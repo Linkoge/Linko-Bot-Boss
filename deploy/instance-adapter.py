@@ -9,6 +9,9 @@
 # access comes from the shared group GROUP (default ACL g:GROUP:rX on the checkout, set once by the script), so no
 # per-file ACL is written here. The instance writes only in its own DATA directory.
 #
+# Propagation: every bind here is made private at once (mount --make-private), so the masks below CODE exist only in
+# this view and never show up at CHECKOUT/.git or CHECKOUT/.data on the host. Nothing here writes in the checkout.
+#
 # Self-contained on purpose: it runs as root and must never import code from the (non-root writable) checkout.
 import os
 import pwd
@@ -49,6 +52,9 @@ def mounted(path):
 
 def bind_ro(source, target):
     run('mount', '--bind', source, target)
+    # A bind of a shared mount joins its peer group, and every mount made below it (the .git stub, the .data tmpfs)
+    # would then appear on the host's own checkout. Leave the group before anything is mounted underneath.
+    run('mount', '--make-private', target)
     run('mount', '-o', 'remount,bind,ro,nosuid,nodev', target)
 
 

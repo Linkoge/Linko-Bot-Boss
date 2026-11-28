@@ -294,7 +294,7 @@ def test_rendered_adapter_mounts_the_whole_checkout_and_masks_secrets(tmp_path, 
     assert result.returncode == 0, result.stderr
     calls = [c for c in fake() if c[0] in ("mount", "umount")]
     code = str(tmp_path / "opt/code")
-    assert calls[:2] == [["mount", "--bind", str(repo), code], ["mount", "-o", "remount,bind,ro,nosuid,nodev", code]]
+    assert calls[:3] == [["mount", "--bind", str(repo), code], ["mount", "--make-private", code], ["mount", "-o", "remount,bind,ro,nosuid,nodev", code]]
     binds = {c[3]: c[2] for c in calls if c[1] == "--bind"}
     assert binds[code + "/.git"] == str(tmp_path / "state/.git")  # HEAD only, never the real .git
     assert binds[code + "/.env"] == "/dev/null" and binds[code + "/prod.env"] == "/dev/null"
@@ -408,3 +408,65 @@ def test_release_commit_survives_a_code_directory_owned_by_another_user(tmp_path
     monkeypatch.setattr(registry.subprocess, "run", foreign)
     assert registry.git(repo, "rev-parse", "HEAD") == ""  # what plain git does there: dubious ownership
     assert registry.release_head(repo) == head
+
+
+GIT_LEAK = ("379 42 253:2 /var/lib/linko-kaxa/shared/.git /home/codex/projects/Linko-Bot-Manager/.git "
+            "rw,relatime shared:1 - ext4 /dev/vda2 rw")
+DATA_LEAK = ("183 42 0:129 / /home/codex/projects/Linko-Bot-Manager/.data ro,nosuid,nodev,noexec,relatime "
+             "shared:340 - tmpfs tmpfs ro,size=4k")
+REAL_GIT = "380 42 253:2 /home/codex/projects/Linko-Bot-Manager/.git /srv/other/.git rw,relatime - ext4 /dev/vda2 rw"
+HOME_MOUNT = "42 1 253:2 / /home rw,relatime shared:1 - ext4 /dev/vda2 rw"
+
+
+def kaxa_config():
+    return instance_adapter.Config(name="kaxa", user="kaxa", owner=ME, checkout="/home/codex/projects/Linko-Bot-Manager",
+                                   code="/opt/linko-bot-manager", state="/var/lib/linko-kaxa/shared",
+                                   data="/home/kaxa/d", port=1)
+
+
+def test_leak_detection_targets_only_the_instance_overlays():
+    config = kaxa_config()
+    info = "\n".join([HOME_MOUNT, GIT_LEAK, DATA_LEAK, REAL_GIT])
+    assert instance_adapter.leaked_overlays(config, info) == [
+        "/home/codex/projects/Linko-Bot-Manager/.git", "/home/codex/projects/Linko-Bot-Manager/.data"]
+    # a .git mount whose source is the real one, a tmpfs elsewhere, or a data tmpfs of another path: untouched
+    real = GIT_LEAK.replace("/var/lib/linko-kaxa/shared/.git", "/home/codex/projects/Linko-Bot-Manager/.git")
+    other = DATA_LEAK.replace("Linko-Bot-Manager/.data", "Other/.data")
+    assert instance_adapter.leaked_overlays(config, "\n".join([real, other, HOME_MOUNT, REAL_GIT])) == []
+    assert instance_adapter.leaked_overlays(config, "") == []
+
+
+def test_apply_plan_unmounts_a_leak_and_never_targets_other_host_paths(tmp_path):
+    repo = checkout(tmp_path)
+    config = kaxa_config()
+    config.checkout = str(repo)
+    info = "\n".join([GIT_LEAK, DATA_LEAK]).replace("/home/codex/projects/Linko-Bot-Manager", str(repo))
+    layout = instance_adapter.Layout(tmp_path / "root")
+    plan = instance_adapter.steps(config, layout, "whole", mountinfo=info)
+    umounts = [s.argv for s in plan if s.argv and s.argv[0] == "umount"]
+    assert umounts == [["umount", f"{repo}/.git"], ["umount", f"{repo}/.data"]]
+    clean = instance_adapter.steps(config, layout, "whole", mountinfo="")
+    assert not [s for s in clean if s.argv and s.argv[0] in ("umount", "mount")]
+
+
+def test_adapter_mounts_are_private_and_never_target_the_host_checkout(tmp_path, fake):
+    repo = checkout(tmp_path)
+    (repo / ".data").mkdir()
+    config = instance_adapter.Config(name="work", user=ME, owner=ME, checkout=str(repo), code=str(tmp_path / "code"),
+                                     state=str(tmp_path / "state"), data=str(tmp_path / "d"), port=1, group=MY_GROUP)
+    source = rendered(config, fake.bin)
+    namespace = {}
+    exec(compile(source.split("\nif __name__ == '__main__':")[0], "adapter", "exec"), namespace)
+    os.environ["HOME"] = str(tmp_path)
+    namespace["pre"]()
+    calls = fake()
+    mounts = [c for c in calls if c[0] == "mount"]
+    targets = [c[-1] for c in mounts]
+    assert not [t for t in targets if t == str(repo) or t.startswith(str(repo) + "/")]  # nothing on the host checkout
+    code = str(tmp_path / "code")
+    for index, call in enumerate(mounts):
+        if call[1] == "--bind":  # every bind leaves the peer group before any mount is made below it
+            assert ["mount", "--make-private", call[-1]] == mounts[index + 1]
+    assert ["mount", "--make-private", code] in mounts
+    assert mounts.index(["mount", "--make-private", code]) < mounts.index(
+        next(c for c in mounts if c[-1] == code + "/.data"))

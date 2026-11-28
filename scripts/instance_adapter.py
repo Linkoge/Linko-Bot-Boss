@@ -38,6 +38,7 @@ SAFE_PATH = re.compile(r'/[A-Za-z0-9/._+-]*')  # nothing systemd or a shell woul
 BEGIN, END = '# --- settings (written by scripts/instance_adapter.py) ---\n', '# --- end settings ---\n'
 PYTHON_TARGET, VENV_TARGET, CODEX_TARGET = '/opt/linko-runtime/python', '/opt/linko-runtime/venv', '/opt/linko-codex/bin'
 BATCH = 400  # paths per chgrp/chmod command
+SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 SYSTEM = Path('/')  # the real prefix: apply/add there need root
 
 
@@ -280,7 +281,39 @@ def current(path):
         return None
 
 
-def steps(config, layout, kind):
+def unescape(field):
+    """A mountinfo path field: \\040-style octal escapes."""
+    return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), field)
+
+
+def leaked_overlays(config, mountinfo):
+    """Mount points on the HOST checkout that only the instance's masks may have put there (an earlier adapter bound
+    them in a shared peer group): CHECKOUT/.git bound from this instance's stub, CHECKOUT/.data as the empty tmpfs.
+    Anything else, above all the real .git (source inside the checkout), is never returned."""
+    checkout = str(config.checkout).rstrip('/')
+    stubs = [config.state, f'/var/lib/linko-{config.name}']
+    found = []
+    for line in mountinfo.splitlines():
+        left, sep, right = line.partition(' - ')
+        fields, rest = left.split(), right.split()
+        if not sep or len(fields) < 5 or len(rest) < 2:
+            continue
+        root, point, fstype, source = unescape(fields[3]), unescape(fields[4]), rest[0], rest[1]
+        if point == f'{checkout}/.git' and any(within(root, s) for s in stubs) and not within(root, checkout):
+            found.append(point)
+        elif point == f'{checkout}/.data' and fstype == 'tmpfs' and source == 'tmpfs' and root == '/':
+            found.append(point)
+    return found
+
+
+def read_mountinfo():
+    try:
+        return Path('/proc/self/mountinfo').read_text()
+    except OSError:
+        return ''
+
+
+def steps(config, layout, kind, mountinfo=None):
     """Every change, in order. ACL steps always run (idempotent upkeep); the rest only when something differs."""
     plan = []
     try:
@@ -291,6 +324,9 @@ def steps(config, layout, kind):
     if not group or not code_view.member(config.user, group):
         plan.append(Step(f'add user {config.user} to {config.group}', ['usermod', '-aG', config.group, config.user]))
     checkout = config.checkout
+    for point in leaked_overlays(config, read_mountinfo() if mountinfo is None else mountinfo):
+        plan.append(Step(f'unmount the instance overlay leaked onto the host at {point} (the real one is hidden under it)',
+                         ['umount', point]))
     entries = [os.path.join(checkout, n) for n in sorted(os.listdir(checkout))
                if not code_view.masked([n]) and not os.path.islink(os.path.join(checkout, n))]
     hidden = code_view.masked(os.listdir(checkout))
@@ -455,6 +491,8 @@ def main(argv=None, output=print):
         config, kind, notes = resolve(command, args.name, layout, args)
         config.group = args.group or config.group
         validate(config)
+        if layout.root == SYSTEM:
+            os.environ['PATH'] = SYSTEM_PATH  # mount, umount, runuser: never from the caller's PATH
         plan = steps(config, layout, kind)
         for line in describe(config, kind, layout, notes):
             output(line)
