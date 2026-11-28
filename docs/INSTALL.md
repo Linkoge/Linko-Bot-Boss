@@ -373,11 +373,11 @@ python3 scripts/instance_adapter.py plan kaxa         # what apply would change;
 sudo python3 scripts/instance_adapter.py apply kaxa   # migrate (or re-apply) an existing instance
 sudo python3 scripts/instance_adapter.py add anna --port 24567 [--like kaxa]   # a new profile
 python3 scripts/instance_adapter.py check             # what the deploy checks; --repair re-grants owned files
+```
 
 Every bind the adapter makes is `mount --make-private` at once, so the masks below the code view (the `.git` stub, the
 `.data` tmpfs) never propagate onto the host checkout. `apply` also unmounts such an overlay left on
 `CHECKOUT/.git` or `CHECKOUT/.data` by an older adapter (only when its source is this instance's stub or the empty tmpfs).
-```
 
 Layout (“whole-checkout”, adapter template `deploy/instance-adapter.py`):
 
