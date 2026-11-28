@@ -4,6 +4,7 @@
 const versionState={data:null,peers:null,peersAt:0,peersLoading:false,updating:false};
 function versionWhen(t){return t?new Date(t*1000).toLocaleString([],{dateStyle:'short',timeStyle:'short'}):'never';}
 function versionLabel(){return versionState.data?.label||state.version||'';}
+function versionStatus(){const d=versionState.data;if(!d||d.behind==null)return '';return d.behind>0?`behind by ${d.behind}`:'latest';}
 function versionTimes(){const d=versionState.data;return d?`Last checked ${versionWhen(d.checked_at)} · last updated ${versionWhen(d.updated_at)}`:'';}
 function versionRefreshViews(){renderVersionPanel();if(!$('project-menu').hidden&&!renderingProjectMenu)renderProjectMenu();}
 async function loadVersion(){
@@ -14,20 +15,33 @@ async function loadVersion(){
 }
 async function updateNow(){
   if(versionState.updating)return;versionState.updating=true;versionRefreshViews();
-  try{versionState.data=await api('/api/self-update/check',{method:'POST',body:'{}'});notice(versionState.data.reason||'Checked');}
-  catch(error){notice(error.message);}
-  finally{versionState.updating=false;versionRefreshViews();}
+  let restarting=false;
+  try{
+    const before=versionState.data?.commit;
+    versionState.data=await api('/api/self-update/check',{method:'POST',body:'{}'});notice(versionState.data.reason||'Checked');
+    if(versionState.data.state==='updated'){restarting=true;versionRefreshViews();await waitForRestart(before);}
+  }catch(error){notice(error.message);}
+  finally{if(!restarting||versionState.updating){versionState.updating=false;versionRefreshViews();}}
+}
+// After a pull the deploy tests, restarts (health check, rollback on failure) and the page reloads on the new commit.
+async function waitForRestart(oldCommit){
+  const end=Date.now()+15*60000;
+  while(Date.now()<end){
+    await new Promise(r=>setTimeout(r,1500));
+    try{const r=await fetch('/api/version',{cache:'no-store'});if(r.ok){const v=await r.json();if(v.commit&&v.commit!==oldCommit){location.reload();return;}}}catch{}
+  }
+  notice('The update did not finish restarting; check the deploy status.');
 }
 function updateButton(){
-  const button=element('button',versionState.updating?'Checking…':'Update now');button.type='button';button.dataset.project='self-update';
-  button.disabled=versionState.updating;button.title='Fetch GitHub now; pulls and deploys when main moved ahead and nothing runs';button.onclick=updateNow;return button;
+  const button=element('button',versionState.updating?'Updating…':'Update');button.type='button';button.dataset.project='self-update';
+  button.disabled=versionState.updating;button.title='Update from GitHub now (refused while work runs or files changed)';button.onclick=updateNow;return button;
 }
 // The very first entry of the project menu, shown with or without a selected project.
 function renderVersionHead(content){
   const box=element('div',undefined,'project-menu-version');box.setAttribute('role','group');box.setAttribute('aria-label','Bot Boss version');
   box.append(element('span','Bot Boss '+(versionLabel()||'…'),'project-menu-version-label'));
-  if(versionState.data&&versionState.data.available!==false&&!state.restricted){
-    box.append(element('span',versionTimes(),'muted project-menu-version-times'),updateButton());
+  if(versionState.data&&versionState.data.available!==false){
+    box.append(element('span',versionStatus(),'muted project-menu-version-times'),updateButton());
   }
   content.append(box);
 }
@@ -50,13 +64,15 @@ function machineVersion(m){
 function renderVersionPanel(){
   const d=versionState.data;
   $('version-label').textContent=versionLabel()||'…';
-  const own=!!d&&d.available!==false&&!state.restricted;
+  const own=!!d&&d.available!==false;
   $('version-auto').hidden=!own;if(!own)return;
+  $('version-status').textContent=versionStatus();
+  $('version-auto-line').hidden=!!state.restricted;
   const toggle=$('version-auto-toggle');toggle.checked=!!d.enabled;
   $('version-auto-note').textContent=d.main?'Main machine: task merges already deploy here; off by default.':'On by default on machines other than Main.';
   $('version-times').textContent=versionTimes();
   $('version-reason').textContent=d.reason||'';
-  $('version-update').disabled=versionState.updating;$('version-update').textContent=versionState.updating?'Checking…':'Update now';
+  $('version-update').disabled=versionState.updating;$('version-update').textContent=versionState.updating?'Updating…':'Update';
 }
 $('version-auto-toggle').onchange=action(async()=>{
   const toggle=$('version-auto-toggle');toggle.disabled=true;

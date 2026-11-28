@@ -145,8 +145,10 @@ class SelfUpdate:
 
     def status(self):
         saved = self.db.setting(KEY, {})
+        remote = saved.get('remote_count')
         return {**self.version, 'label': label(self.version), 'main': self.main(), 'enabled': self.enabled(),
-                'available': not self.restricted, 'checking': bool(self.job and not self.job.done()),
+                'available': True, 'checking': bool(self.job and not self.job.done()),
+                'behind': max(0, remote - self.version.get('commit_count', 0)) if isinstance(remote, int) else None,
                 **{k: saved.get(k) for k in ('checked_at', 'updated_at', 'state', 'reason', 'remote_count')}}
 
     def set_enabled(self, value):
@@ -175,7 +177,7 @@ class SelfUpdate:
 
     def check(self, manual=False):
         """One fetch-and-decide round; records and returns the status. manual=True works even while auto is off."""
-        enabled = self.enabled() or (manual and not self.restricted)
+        enabled = self.enabled() or manual
         if not enabled:
             return self.record('off', 'Auto-update is off.' if not self.restricted else 'Not available here.')
         root, problem = self.checkout()
@@ -186,6 +188,9 @@ class SelfUpdate:
                 '+refs/heads/main:refs/remotes/origin/main')
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             return self.record('failed', 'GitHub fetch failed: ' + str(error)[:200])
+        if manual and self.main():
+            remote = version_info(root, 'refs/remotes/origin/main')['commit_count']
+            return self.record('main', 'Main updates through normal deploys; nothing was pulled.', remote_count=remote)
         try:
             with fence.hold(self.db.path.parent, exclusive=True, wait=5):
                 return self.apply(root, enabled)

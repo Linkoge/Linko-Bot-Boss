@@ -195,7 +195,7 @@ def test_main_defaults_off_and_other_machines_on(updater, monkeypatch):
     assert up.enabled() is False
     assert up.set_enabled(True)['enabled'] is True  # an explicit owner choice wins
     restricted = SelfUpdate(up.db, up.registry, up.pipeline, restricted=True, root=checkout)
-    assert restricted.enabled() is False and restricted.status()['available'] is False
+    assert restricted.enabled() is False and restricted.status()['available'] is True
     with pytest.raises(ValueError):
         restricted.set_enabled(True)
 
@@ -241,3 +241,35 @@ def test_check_without_installed_deploy_changes_nothing(updater):
     git(upstream, 'push', '-q', 'origin', 'main')
     before = git(checkout, 'rev-parse', 'HEAD')
     assert up.check()['state'] == 'skipped' and git(checkout, 'rev-parse', 'HEAD') == before
+
+
+def test_manual_update_on_main_warns_and_pulls_nothing(updater, monkeypatch):
+    up, upstream, checkout = updater
+    monkeypatch.setenv(self_update.ROLE_ENV, 'main')
+    commit(upstream, 'new.txt')
+    git(upstream, 'push', '-q', 'origin', 'main')
+    before = git(checkout, 'rev-parse', 'HEAD')
+    status = up.check(manual=True)
+    assert status['state'] == 'main' and 'normal deploys' in status['reason']
+    assert status['behind'] == 1 and git(checkout, 'rev-parse', 'HEAD') == before
+    assert not (up.pipeline.root / 'request.json').exists()
+
+
+def test_status_reports_behind_then_latest_and_instances_may_update(updater):
+    up, upstream, checkout = updater
+    assert up.status()['behind'] is None
+    assert up.check()['behind'] == 0
+    commit(upstream, 'new.txt')
+    git(upstream, 'push', '-q', 'origin', 'main')
+    instance = SelfUpdate(up.db, up.registry, up.pipeline, restricted=True, root=checkout)
+    assert instance.check()['state'] == 'off'  # auto never runs on an instance
+    status = instance.check(manual=True)
+    assert status['state'] == 'updated' and status['behind'] == 1
+    assert git(checkout, 'rev-parse', 'HEAD') == git(upstream, 'rev-parse', 'HEAD')
+
+
+def test_update_button_markup_waits_for_restart_and_shows_status():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / 'ai_manager/static/version.js').read_text()
+    assert "'Updating…'" in js and 'waitForRestart' in js and 'location.reload()' in js and 'behind by ' in js
+    assert 'state.restricted' not in js.split('function renderVersionHead')[1].split('}')[0]

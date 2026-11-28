@@ -531,7 +531,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def save_self_update(body: dict):
         return updater.set_enabled(body.get("enabled"))
 
-    @app.post("/api/self-update/check", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    @app.post("/api/self-update/check", dependencies=[Depends(require_owner)])
     async def self_update_now():
         return await updater.run_now()
 
