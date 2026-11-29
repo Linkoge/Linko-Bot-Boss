@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from .attachments import native_image
 from .chat_memory import Compactor, manager_view
-from . import harness as harnesses, host_helper
+from . import admin_api, harness as harnesses, host_helper
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
@@ -474,6 +474,12 @@ class Chat:
             "ceiling; the full brief is saved. Ask the owner to run a memory review to condense it."
         )
 
+    def _admin_turn(self, project_id):
+        try:
+            return harnesses.manager_turn(self.db, project_id)[0].id == admin_api.HARNESS
+        except ValueError:
+            return False
+
     def prompt(self, conversation, content, execution_id, thread_id, prior):
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
@@ -499,6 +505,8 @@ class Chat:
             context['autopilot'] = autopilot_context(Goals(self.db), self.autopilot, conversation['project_id'])
         if not self.restricted and host_helper.available():
             context['host_helper'] = host_helper.context()
+        if admin_api.available(self.restricted) and self._admin_turn(conversation['project_id']):
+            context['admin'] = admin_api.context(self.db)  # only under the Admin harness, on Main
         if (self.autopilot and not source and not self.restricted and AUTOPILOT_WORD.search(content or '')
                 and self.autopilot.level() != 'full'):
             # "set up autopilot": the manager cannot sudo before setup, so it hands the owner the one setup command.
@@ -788,6 +796,8 @@ class Chat:
                 tool = extend_tool(tool)
             if not self.restricted and host_helper.available():  # only where the owner installed the root helper
                 tool = host_helper.extend_tool(tool)
+            if harness.id == admin_api.HARNESS and admin_api.available(self.restricted):  # Admin harness, Main only
+                tool = admin_api.extend_tool(tool)
             instructions = harness.instructions(self.restricted)
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)).encode()).hexdigest()
             prior = conversation["thread_id"]

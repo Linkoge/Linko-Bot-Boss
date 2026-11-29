@@ -10,7 +10,7 @@ import time
 
 from pathlib import Path
 
-from . import chat_memory, flaky, host_helper, scratch
+from . import admin_api, chat_memory, flaky, host_helper, scratch
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -129,6 +129,10 @@ class Scheduler:
                 raise ValueError("Autopilot is off on this machine")
             return chat_action(self.autopilot.goals, self.autopilot.locks, args, selected_project, internal,
                                self.db.setting('execution_attachments:' + str(params.get('manager_execution_id')), []))
+        if action == admin_api.ACTION:  # offered only under the Admin harness on Main (admin_api.extend_tool)
+            if not admin_api.available(self.restricted) or harness.id != admin_api.HARNESS:
+                raise ValueError(admin_api.MAIN_ONLY + " under the Admin harness")
+            return await admin_api.manager_action(self.db, args, params["conversation_id"], internal)
         if action == host_helper.ACTION:  # offered only where the root helper is installed (host_helper.extend_tool)
             if self.restricted or not host_helper.available():
                 raise ValueError("The root host helper is not installed on this machine")

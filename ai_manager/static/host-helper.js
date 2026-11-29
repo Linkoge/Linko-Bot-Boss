@@ -24,3 +24,28 @@ function renderHostActions(){
   }
 }
 {const questions=renderQuestions;renderQuestions=function(){questions();renderHostActions();};}
+// Admin harness cards (ai_manager/admin_api.py, Main only): a Tailscale, GitHub or Cloudflare change with its plain
+// summary and diff. It is applied only on Approve; a done change offers Undo, which is itself a new Approve card.
+const ADMIN_STATUS={pending:'Waiting for your approval',running:'Applying…',done:'Done',failed:'Failed (nothing changed)',refused:'Not applied',declined:'Declined'};
+function adminCards(){
+  if(state.restricted)return [];
+  const current=state.history?.conversation?.id,now=Date.now()/1000;
+  return (state.portfolio?.admin_actions||[]).filter(c=>c.conversation_id===current&&(c.status==='pending'||c.status==='running'||now-(c.finished_at||c.decided_at||c.created_at)<HOST_RECENT_SECONDS));
+}
+function renderAdminActions(){
+  const box=$('host-actions');if(!box)return;
+  for(const c of adminCards()){
+    const card=element('div',undefined,'panel host-action admin-action');card.dataset.status=c.status;card.dataset.id=c.id;
+    card.append(element('strong',c.description),element('small',ADMIN_STATUS[c.status]||c.status,'host-action-status'));
+    if(c.diff)card.append(element('pre',c.diff,'admin-diff'));
+    if(c.error)card.append(element('small',c.error,'host-action-error'));
+    const button=(label,primary,run)=>{const b=element('button',label,primary?'primary':'');b.type='button';b.onclick=action(async()=>{await run();await refresh(false);});card.append(b);};
+    if(c.status==='pending')for(const [label,approve] of [['Approve',true],['No',false]])
+      button(label,approve,()=>api(`/api/admin/actions/${c.id}/decision`,{method:'POST',body:JSON.stringify({approve})}));
+    if(c.status==='done'&&c.undo_status==='available')
+      button('Undo',false,()=>api(`/api/admin/undo/${c.undo_id}`,{method:'POST',body:JSON.stringify({conversation_id:c.conversation_id})}));
+    if(c.status==='done'&&c.undo_manual)card.append(element('small',c.undo_manual,'admin-undo-manual'));
+    box.append(card);
+  }
+}
+{const host=renderHostActions;renderHostActions=function(){host();renderAdminActions();};}

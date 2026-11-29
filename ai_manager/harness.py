@@ -1,7 +1,7 @@
 """Switchable harnesses: which prompt, manager actions and autonomy a manager or worker runs under.
 
 A harness is a folder with ``harness.json`` and a prompt file. The built-ins live in the repository's ``harnesses/``
-(Linko manager, Zero, Coding, Zero worker, Office, Humanizer, Visual); more can be dropped into ``AI_MANAGER_HARNESS_DIR`` (default ``<data>/harnesses``) and
+(Linko manager, Zero, Coding, Zero worker, Office, Humanizer, Visual, Admin); more can be dropped into ``AI_MANAGER_HARNESS_DIR`` (default ``<data>/harnesses``) and
 appear in the picker once they validate. An invalid manifest is listed with its reason and never used.
 
 A harness only shapes the prompt, narrows the manager's action list and picks an autonomy the application already
@@ -28,7 +28,9 @@ from pathlib import Path
 from .db import new_id
 
 BUILTIN_DIR = Path(__file__).resolve().parents[1] / "harnesses"
-BUILTIN_FOLDERS = ("linko-manager", "zero", "coding", "zero-worker", "office", "humanizer", "visual")
+BUILTIN_FOLDERS = ("linko-manager", "zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin")
+# Built-ins usable only on Main (AI_MANAGER_MACHINE_ROLE=main): hidden from the picker and refused elsewhere.
+MAIN_ONLY = frozenset({"admin"})
 HARNESS_DIR = "{{HARNESS_DIR}}"  # in a prompt: the harness folder's absolute path (for the tools it ships)
 DEFAULTS = {"manager": "linko", "worker": "coding"}
 HARD_RULES = (1, 3, 10)  # always in every harness prompt
@@ -233,10 +235,17 @@ def catalog(db):
     return found, invalid
 
 
+def usable_here(harness):
+    from .admin_api import on_main
+    return harness.source != "builtin" or harness.id not in MAIN_ONLY or on_main()
+
+
 def get(db, role, harness_id):
     found, invalid = catalog(db)
     harness = found.get(harness_id)
     if harness and harness.role == role:
+        if not usable_here(harness):
+            raise ValueError(f"The {harness.name} harness works only on Main (AI_MANAGER_MACHINE_ROLE=main)")
         return harness
     broken = next((i for i in invalid if i["folder"] == harness_id), None)
     if broken:
@@ -303,7 +312,8 @@ def state(db, project_id):
     found, invalid = catalog(db)
     choice = saved(db, project_id)
     value = {"project_id": project_id, "directory": str(external_dir(db)), "invalid": invalid,
-             "options": {role: [h.public() for h in found.values() if h.role == role] for role in KEYS},
+             "options": {role: [h.public() for h in found.values() if h.role == role and usable_here(h)]
+                         for role in KEYS},
              "autonomy_levels": [{"id": key, "label": label, "description": text, "available": key in AVAILABLE_AUTONOMY}
                                  for key, (label, text) in AUTONOMY.items()]}
     for role in ("manager", "worker") if project_id else ("manager",):

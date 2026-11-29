@@ -140,7 +140,7 @@ def test_invalid_external_harnesses_are_listed_with_their_reason_and_never_used(
     world = World(tmp_path)
     folder = write(tmp_path / "data/harnesses/broken", manifest)
     found, invalid = harness.catalog(world.db)
-    assert set(found) == {"linko", "zero", "coding", "zero-worker", "office", "humanizer", "visual"}
+    assert set(found) == {"linko", "zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin"}
     assert invalid == [{"folder": "broken", "path": str(folder), "error": invalid[0]["error"]}]
     assert reason in invalid[0]["error"]
     with pytest.raises(ValueError, match="broken' is invalid"):

@@ -56,3 +56,7 @@ def isolated_claude_login(tmp_path_factory, monkeypatch):
     # A suite run on an Autopilot machine must not inherit its config lock or hooks (ai_manager/autopilot.py).
     for name in ('AI_MANAGER_AUTOPILOT', 'AI_MANAGER_SNAPSHOT_CMD', 'AI_MANAGER_SCREENSHOT_CMD'):
         monkeypatch.delenv(name, raising=False)
+    # Nor Main's role or the Admin harness's API credentials (ai_manager/admin_api.py): tests that need them set them.
+    for name in ('AI_MANAGER_MACHINE_ROLE', 'AI_MANAGER_TAILSCALE_API_KEY', 'AI_MANAGER_GITHUB_ADMIN_TOKEN',
+                 'AI_MANAGER_CLOUDFLARE_API_TOKEN'):
+        monkeypatch.delenv(name, raising=False)

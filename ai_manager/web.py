@@ -49,7 +49,7 @@ from .proxy import client_allowed, client_ip, enrollment_address, is_https, pars
 from .registry import Registry, release_head
 from . import self_update
 from .self_update import SelfUpdate
-from . import flaky, host_helper
+from . import admin_api, flaky, host_helper
 from .todos import Todos
 
 
@@ -557,6 +557,39 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.post('/api/host-helper/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def host_helper_decide(card_id: str, body: dict):
         return await asyncio.to_thread(host_helper.HostHelper(db).decide, card_id, body.get('approve'))
+
+    # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change is only a card until Approve.
+    def admin_call(function, *args):
+        try:
+            return function(*args)
+        except admin_api.Refused as error:
+            raise HTTPException(403 if str(error) == admin_api.MAIN_ONLY else 400, str(error)) from None
+        except admin_api.ApiError as error:
+            raise HTTPException(502, str(error)) from None
+
+    @app.get('/api/admin', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def admin_status():
+        return {**admin_api.status(db), 'cards': admin_api.cards(db)}
+
+    @app.post('/api/admin/reads/{name}', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def admin_read(name: str, body: dict | None = None):
+        return await asyncio.to_thread(admin_call, admin_api.Admin(db).read, name, (body or {}).get('args'), 'owner')
+
+    @app.post('/api/admin/actions', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def admin_propose(body: dict):
+        if body.get('op') in admin_api.UNDO_ONLY:
+            raise HTTPException(400, 'That change is only proposed by undo')
+        return await asyncio.to_thread(admin_call, admin_api.Admin(db).propose, body.get('op', ''), body.get('args'),
+                                       body.get('conversation_id'), 'owner')
+
+    @app.post('/api/admin/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def admin_decide(card_id: str, body: dict):
+        return await asyncio.to_thread(admin_call, admin_api.Admin(db).decide, card_id, body.get('approve'))
+
+    @app.post('/api/admin/undo/{undo_id}', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def admin_undo(undo_id: str, body: dict):
+        return await asyncio.to_thread(admin_call, admin_api.Admin(db).undo, undo_id, body.get('conversation_id'),
+                                       'owner')
 
     @app.get('/api/repair', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def repair_status():
@@ -1175,6 +1208,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 for r in host_requests(settings.data_dir)],
             "host_actions": [] if restricted else host_helper.HostHelper(db).list()[-20:],
             "host_helper": None if restricted else host_helper.status(),
+            "admin_actions": admin_api.cards(db, restricted),
             "questions": db.all(
                 "SELECT q.*,e.project_id,e.task_id FROM questions q JOIN executions e ON e.id=q.execution_id WHERE q.status='pending'"
                 + (" AND e.project_id=?" if project_id else ""),

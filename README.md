@@ -321,6 +321,8 @@ autonomy. Each harness is a folder with `harness.json` and a prompt file. Built-
   (`visual.py evidence add`); after the merge `delivery.collect_evidence` stores them as chat attachments in the task's
   merge record (`evidence`), and `delivery.references` shows them on the result reply. Never committed.
   Permanent coverage: `tests/test_visual_harness.py`.
+- **Admin** (`admin`, manager, **Main only**): manages the owner's Tailscale ACLs, GitHub repository access and
+  Cloudflare rules. See "Admin harness" below.
 
 **File delivery** (`"delivery": "files"` in a worker's `harness.json`; Office and Humanizer; default `"merge"`). The
 task still runs in its own worktree with repair rounds, but after the worker's turn the application skips the code
@@ -1281,6 +1283,42 @@ Permanent coverage: `tests/test_host_helper.py` (allowlist, preconditions, real 
 check, install snapshot, Approve flow, manager action) and `tests/test_host_helper_browser.py` (card, Approve,
 outdated notice), all with fakes: no real mount, chown or systemctl.
 
+
+## Admin harness
+
+The `admin` manager harness (`harnesses/admin/`, code `ai_manager/admin_api.py`) looks after the owner's Tailscale
+tailnet, GitHub repository access and Cloudflare rules. Its rules are enforced in code, not only in its prompt:
+
+- **Main only.** It exists only where `AI_MANAGER_MACHINE_ROLE=main`: elsewhere the picker hides it, choosing it is
+  refused, and every admin read, proposal, decision and endpoint (`/api/admin*`, 403) refuses. Instances never get it.
+- **One allowlisted client.** All traffic goes through `admin_api.Client`: https only to `api.tailscale.com`,
+  `api.github.com` and `api.cloudflare.com` on port 443, no userinfo, no environment proxies, no redirects, and no
+  `DELETE` method. Any other host raises before anything is sent.
+- **Credentials from the env file only** (`~/.config/linko-bot-manager.env` on Main; never a setting):
+  `AI_MANAGER_TAILSCALE_API_KEY` (Tailscale API access token: devices read, policy file write),
+  `AI_MANAGER_GITHUB_ADMIN_TOKEN` (fine-grained token on the owner's repositories: Administration read/write for deploy
+  keys and branch protection, Metadata read), `AI_MANAGER_CLOUDFLARE_API_TOKEN` (Zone read, Zone WAF edit). They are
+  never stored, logged, put in a card, event or the manager context; error text is scrubbed of them. The manager sees
+  only whether each one is set. Restart the service after editing the env file.
+- **Fixed menu, no deletes.** Reads run at once: `tailscale_devices`, `tailscale_acl`, `github_repos`,
+  `github_deploy_keys`, `github_branch_protection`, `cloudflare_zones`, `cloudflare_rules` (custom firewall phase).
+  Changes: `tailscale_set_acl` (the whole policy; the previous one is saved and the write uses its ETag),
+  `github_add_deploy_key` (read-only or read-write must be explicit), `github_protect_branch` (forbids force-push and
+  branch deletion, keeps the rest), `cloudflare_add_rule` / `cloudflare_update_rule` (block, challenges or log).
+  Nothing removes a repository, machine, key, zone or rule.
+- **Approve and undo.** A change is only a card in its chat (settings rows `admin_action:ID`) with a plain-language
+  summary and a diff computed from the live state; it applies when the owner presses Approve, after re-reading the
+  state (if it changed meanwhile, nothing is applied). A proposal from the manager needs the owner's own message; a
+  worker result is refused. Each applied change records an undo entry (`admin_undo:ID`): Undo is a new Approve card
+  (an ACL goes back to the saved policy, a rule update back to its old settings, an added rule is turned off, a branch
+  protection back to the saved one). An added deploy key, or protection on a branch that had none, needs a delete to
+  undo, so its entry tells the owner where to remove it by hand. Every read, proposal, decision, result and undo is an
+  `events` row (`admin.*`).
+
+Phase 2, not implemented: a root-level egress allowlist outside the agent (nftables/iptables owner-match rules for the
+service user allowing only the three API hosts, the model provider and GitHub git traffic), installed once by the owner
+as root like the host helper, so that even a compromised app process cannot reach other hosts with these credentials.
+Permanent coverage: `tests/test_admin.py`.
 
 ## Product behaviour that is unchanged
 
