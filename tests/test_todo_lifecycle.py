@@ -1,0 +1,100 @@
+"""To-Do lifecycle: started -> in progress (hidden), task done -> archived (restorable), task failed -> back with a note;
+grouped flaky To-Dos, fixed ones auto-archive, new auto To-Dos reach the manager context."""
+import time
+
+from test_web import sign_in
+
+from ai_manager import flaky
+from ai_manager.todos import Todos
+
+pytest_plugins = ['test_web']
+
+
+def started(client):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    project = app.state.registry.add(settings.project_roots[0] / 'one')['id']
+    with app.state.db.transaction() as conn:
+        conn.execute("UPDATE projects SET status='paused' WHERE id=?", (project,))
+    todo = browser.post('/api/todos', json={'project_id': project, 'title': 'Idea', 'details': 'Do it'}).json()
+    receipt = browser.post(f"/api/todos/{todo['id']}/start").json()
+    return browser, app, project, todo, receipt['task_id']
+
+
+def finish(app, task_id, state, blocker=''):
+    with app.state.db.transaction() as conn:
+        conn.execute('UPDATE tasks SET state=?,blocker=? WHERE id=?', (state, blocker, task_id))
+    Todos(app.state.db).reconcile()
+
+
+def test_started_todo_is_hidden_then_archived_when_the_task_is_done_and_restorable(client):
+    browser, app, project, todo, task_id = started(client)
+    data = browser.get('/api/todos').json()
+    assert data['entries'] == [] and [t['id'] for t in data['in_progress']] == [todo['id']]
+    row = app.state.db.one('SELECT * FROM todos WHERE id=?', (todo['id'],))
+    assert row['task_id'] == task_id and row['archived_at'] is None
+    finish(app, task_id, 'done')
+    data = browser.get('/api/todos').json()
+    assert data['entries'] == [] and data['in_progress'] == [] and [t['id'] for t in data['archived']] == [todo['id']]
+    assert browser.post(f"/api/todos/{todo['id']}/restore").status_code == 200
+    data = browser.get('/api/todos').json()
+    assert [t['id'] for t in data['entries']] == [todo['id']] and data['archived'] == []
+    assert not app.state.db.setting('todo_handoff:' + todo['id'])
+    assert browser.post(f"/api/todos/{todo['id']}/restore").status_code == 409  # not archived any more
+
+
+def test_failed_task_returns_the_todo_with_a_note_and_it_can_start_again(client):
+    browser, app, project, todo, task_id = started(client)
+    finish(app, task_id, 'failed', 'Cancelled: owner stopped it')
+    [entry] = browser.get('/api/todos').json()['entries']
+    assert entry['id'] == todo['id'] and entry['note'].startswith('Last try failed') and 'Cancelled' in entry['note']
+    assert entry['task_id'] is None and entry['archived_at'] is None
+    again = browser.post(f"/api/todos/{todo['id']}/start")
+    assert again.status_code == 200 and again.json()['task_id'] != task_id
+    assert browser.get('/api/todos').json()['entries'] == []
+
+
+def seed(app, project, journal, tests, error, now):
+    for test in tests:
+        flaky.append(journal, [flaky.record(test, error.format(n=i), 'flaky', 'abc1234567', now=now - 5 * i)
+                               for i in (1, 2)])
+
+
+def test_many_flaky_tests_with_one_error_signature_make_one_grouped_todo(client):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    project = app.state.registry.add(settings.project_roots[0] / 'one')['id']
+    journal = settings.db_path.parent / flaky.JOURNAL_NAME
+    now = time.time()
+    seed(app, project, journal, ['t.py::a', 't.py::b', 't.py::c'], 'TimeoutError: waited {n}00 ms', now)
+    seed(app, project, journal, ['t.py::lone'], 'KeyError: other', now)
+    made = flaky.sync_todos(app.state.db, Todos(app.state.db), project)
+    assert len(made) == 2 and sum(t.startswith('Fix flaky tests (3)') for t in made) == 1
+    assert 'Fix flaky test t.py::lone' in made
+    grouped = next(t for t in Todos(app.state.db).list(project) if t['title'].startswith('Fix flaky tests (3)'))
+    assert all(f'`t.py::{n}`' in grouped['details'] for n in 'abc')
+    assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == []  # covered tests are not re-created
+    # The manager hears about the new To-Dos exactly once.
+    fresh = Todos(app.state.db).announce()
+    assert len(fresh) == 2 and Todos(app.state.db).announce() == []
+    # Fixed records for every test archive the grouped To-Do, but not before they all exist.
+    flaky.append(journal, [{'time': time.time() + 5, 'test': 't.py::a', 'kind': 'fixed', 'fix_commit': 'x'}])
+    flaky.sync_todos(app.state.db, Todos(app.state.db), project)
+    assert grouped['id'] in [t['id'] for t in Todos(app.state.db).list(project)]
+    flaky.append(journal, [{'time': time.time() + 5, 'test': f't.py::{n}', 'kind': 'fixed', 'fix_commit': 'x'} for n in 'bc'])
+    flaky.sync_todos(app.state.db, Todos(app.state.db), project)
+    assert grouped['id'] not in [t['id'] for t in Todos(app.state.db).list(project)]
+    assert grouped['id'] in [t['id'] for t in Todos(app.state.db).archived(project)]
+
+
+def test_new_auto_todos_are_in_the_manager_prompt_once(client):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    project = app.state.registry.add(settings.project_roots[0] / 'one')['id']
+    journal = settings.db_path.parent / flaky.JOURNAL_NAME
+    seed(app, project, journal, ['t.py::solo'], 'boom', time.time())
+    flaky.sync_todos(app.state.db, Todos(app.state.db), project)
+    conversation = app.state.chat.conversation(project)
+    prompt = app.state.chat.prompt(conversation, 'hello', 'exec', 'thread', None)
+    assert 'Fix flaky test t.py::solo' in str(prompt)
+    assert 'Fix flaky test t.py::solo' not in str(app.state.chat.prompt(conversation, 'hello', 'exec', 'thread', None))

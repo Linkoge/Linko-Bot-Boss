@@ -1097,7 +1097,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         project_id = scope(project_id)
         if project_id:
             registry.get(project_id)
-        return {"entries": Todos(db).list(project_id)}
+        todos = Todos(db)
+        return {"entries": todos.list(project_id), "in_progress": todos.in_progress(project_id),
+                "archived": todos.archived(project_id)}
+
+    @app.post("/api/todos/{entry_id}/restore", dependencies=[Depends(require_owner)])
+    def todo_restore(entry_id: str, project_id: str | None = None):
+        return Todos(db).restore(entry_id, scope(project_id))
 
     @app.post("/api/todos", dependencies=[Depends(require_owner)])
     def todo_add(body: TodoBody):
@@ -1139,7 +1145,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 details = entry["details"]
                 objective = entry["title"] + ("\n\n" + details if details else "")
                 task = tasks.add(project_id, objective, chat.conversation(project_id)["id"],
-                                 request_key="todo-start:" + entry_id, model_route=route, todos=[entry_id],
+                                 request_key="todo-start:" + entry_id + (f":{tries}" if (tries := db.setting("todo_tries:" + entry_id, 0)) else ""), model_route=route, todos=[entry_id],
                                  selected={"selected_context": "To-Do " + entry_id + ": " + entry["title"]},
                                  reuse_objective=False)
         return {"result": "accepted", "task_id": task["id"], "status": task["status"]}

@@ -1433,8 +1433,14 @@ To-Do **Start** uses authenticated, CSRF-protected `POST /api/todos/{id}/start` 
 one task directly with its full title and details verbatim in the worker objective,
 including multi-paragraph text and whitespace at the maximum saved length. The backend resolves the
 source project’s effective worker selection (Automatic selects deterministically within its saved provider pool),
-retains the original conversation and complete source, and archives the entry in the
-same transaction that accepts the task. A durable per-entry handoff makes repeat clicks,
+retains the original conversation and complete source, and marks the entry in progress
+(`todos.task_id`, schema 19; hidden from the list) in the same transaction that accepts the task.
+The scheduler tick (`Todos.reconcile`) then follows the task: done archives the entry
+(`archived_at`, never deleted; the collapsed **Archive** in the To-Do panel has a Restore button,
+`POST /api/todos/{id}/restore`), failed or cancelled returns it to the list with a short
+`note` ("Last try failed: …"). Flaky-test To-Dos (`ai_manager/flaky.py`) are archived when
+the journal records the test fixed; 3+ tests sharing an error signature make one grouped To-Do;
+new auto-created ones (`todos.auto`) appear once in the manager prompt as `new_auto_todos`. A durable per-entry handoff makes repeat clicks,
 concurrent requests and retries after a lost response return the original task. Catalog,
 model or persistence failure leaves the entry available for retry. The UI disables
 pending Start controls and displays either the assignment ID/status or an actionable

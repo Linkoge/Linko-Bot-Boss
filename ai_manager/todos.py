@@ -59,17 +59,87 @@ def migrate_kind(conn):
         conn.execute("UPDATE todos SET kind='idea',title=? WHERE id=?", (title, row["id"]))
 
 
+def migrate_lifecycle(conn):
+    """Schema 19: a started To-Do keeps its row (task_id set, hidden); `note` is the short "last try failed" line;
+    `auto` is 1 for an auto-created To-Do the manager has not been told about yet, 2 once announced."""
+    have = {r[1] for r in conn.execute("PRAGMA table_info(todos)")}
+    for name, definition in (("task_id", "TEXT"), ("note", "TEXT NOT NULL DEFAULT ''"), ("auto", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in have:
+            conn.execute(f"ALTER TABLE todos ADD COLUMN {name} {definition}")
+
+
 class Todos:
     def __init__(self, db):
         self.db = db
 
     def list(self, project_id=None):
+        """The active list: not archived and not in progress."""
         return self.db.all(
-            "SELECT * FROM todos WHERE archived_at IS NULL"
+            "SELECT * FROM todos WHERE archived_at IS NULL AND task_id IS NULL"
             + (" AND project_id=?" if project_id else "")
             + " ORDER BY created_at,id",
             (project_id,) if project_id else (),
         )
+
+    def in_progress(self, project_id=None):
+        return self.db.all(
+            "SELECT * FROM todos WHERE archived_at IS NULL AND task_id IS NOT NULL"
+            + (" AND project_id=?" if project_id else "") + " ORDER BY created_at,id",
+            (project_id,) if project_id else (),
+        )
+
+    def archived(self, project_id=None):
+        return self.db.all(
+            "SELECT * FROM todos WHERE archived_at IS NOT NULL"
+            + (" AND project_id=?" if project_id else "") + " ORDER BY archived_at DESC,id LIMIT 100",
+            (project_id,) if project_id else (),
+        )
+
+    def restore(self, entry_id, project_id=None):
+        """Archived -> active again; the old handoff record goes so the To-Do can be started afresh."""
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM todos WHERE id=? AND archived_at IS NOT NULL", (entry_id,)).fetchone()
+            if not row or (project_id and row["project_id"] != project_id):
+                raise ValueError("Archived To-Do not found in this project; refresh and try again")
+            conn.execute("DELETE FROM settings WHERE key=?", ("todo_handoff:" + entry_id,))
+            conn.execute("UPDATE todos SET archived_at=NULL,task_id=NULL,note='',updated_at=? WHERE id=?",
+                         (time.time(), entry_id))
+            self.db.event(conn, "todo.restored", {"todo_id": entry_id}, row["project_id"])
+        return self.db.one("SELECT * FROM todos WHERE id=?", (entry_id,))
+
+    def reconcile(self):
+        """Follow the linked tasks: done -> archive the To-Do; failed/cancelled -> back to the active list with a note."""
+        changed = []
+        for row in self.db.all("""SELECT t.id,t.project_id,t.task_id,k.state,k.blocker FROM todos t
+                JOIN tasks k ON k.id=t.task_id WHERE t.archived_at IS NULL AND k.state IN ('done','failed')"""):
+            now = time.time()
+            with self.db.transaction() as conn:
+                if row["state"] == "done":
+                    conn.execute("UPDATE todos SET archived_at=?,updated_at=?,note='' WHERE id=? AND task_id=?",
+                                 (now, now, row["id"], row["task_id"]))
+                else:
+                    reason = " ".join((row["blocker"] or "").split())[:120]
+                    conn.execute("UPDATE todos SET task_id=NULL,note=?,updated_at=? WHERE id=? AND task_id=?",
+                                 ("Last try failed" + (": " + reason if reason else ""), now, row["id"], row["task_id"]))
+                    conn.execute("DELETE FROM settings WHERE key=?", ("todo_handoff:" + row["id"],))
+                    tries = conn.execute("SELECT value FROM settings WHERE key=?", ("todo_tries:" + row["id"],)).fetchone()
+                    conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
+                                 ("todo_tries:" + row["id"], json.dumps((json.loads(tries["value"]) if tries else 0) + 1)))
+                self.db.event(conn, "todo.finished" if row["state"] == "done" else "todo.returned",
+                              {"todo_id": row["id"], "task_id": row["task_id"]}, row["project_id"], row["task_id"])
+            changed.append(row["id"])
+        return changed
+
+    def announce(self):
+        """New auto-created To-Dos for the manager's context (once): [{id,title}]; marks them announced."""
+        rows = self.db.all("SELECT id,project_id,title FROM todos WHERE auto=1 AND archived_at IS NULL ORDER BY created_at")
+        if rows:
+            with self.db.transaction() as conn:
+                conn.executemany("UPDATE todos SET auto=2 WHERE id=?", [(r["id"],) for r in rows])
+        return rows
+
+    def new_auto(self):
+        return self.db.all("SELECT id,project_id,title FROM todos WHERE auto=1 AND archived_at IS NULL ORDER BY created_at")
 
     @staticmethod
     def validate(title, details):
@@ -148,7 +218,7 @@ class Todos:
         return {"archived": len(ids)}
 
     def consume(self, conn, ids, project_id, task_id, reason="Started on owner request"):
-        """Archive the started To-Dos inside the accepting task transaction; a replayed start is a no-op."""
+        """Mark the started To-Dos in progress (task_id set, hidden from the list) inside the accepting task transaction; a replayed start is a no-op."""
         if not ids or len(ids) > 200 or len(set(ids)) != len(ids):
             raise ValueError("Select 1–200 distinct To-Do entries")
         task = conn.execute("SELECT project_id FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -167,6 +237,6 @@ class Todos:
             self.require_ready(row)
             record = {"task_id": task_id, "source": dict(row), "reason": reason, "at": time.time()}
             conn.execute("INSERT INTO settings VALUES(?,?)", (key, json.dumps(record)))
-            conn.execute("UPDATE todos SET archived_at=?,updated_at=? WHERE id=?",
-                         (record["at"], record["at"], row["id"]))
+            conn.execute("UPDATE todos SET task_id=?,note='',updated_at=? WHERE id=?",
+                         (task_id, record["at"], row["id"]))
             self.db.event(conn, "todo.consumed", record, project_id, task_id)

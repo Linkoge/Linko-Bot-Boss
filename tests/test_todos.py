@@ -210,7 +210,7 @@ async def test_archived_handoff_read_is_scoped_and_failed_manager_dispatch_retai
     task = await app.state.scheduler.manager_action(one, params)
     read = {"tool": "manager_action", "arguments": {"action": "list_todos", "todo_id": todo["id"]}}
     receipt = await app.state.scheduler.manager_action(one, read)
-    assert receipt["entry"]["archived_at"] and receipt["handoff"]["source"] == todo
+    assert receipt["entry"]["task_id"] == task["id"] and receipt["handoff"]["source"] == todo
     assert receipt["handoff"]["task_id"] == task["id"]
     with pytest.raises(ValueError, match="another project"):
         await app.state.scheduler.manager_action(two, read)

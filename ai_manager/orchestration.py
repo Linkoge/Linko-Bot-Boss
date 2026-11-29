@@ -446,6 +446,7 @@ class Scheduler:
         async with self.lock:
             await asyncio.to_thread(self.clean_scratch)
             await asyncio.to_thread(self.flaky_todos)
+            await asyncio.to_thread(Todos(self.db).reconcile)
             if receipt := self.pipeline.report():
                 await asyncio.to_thread(self.core.repair_deploy, receipt)
             await self.core.runner.tick()  # first: no chat state can keep queued work from starting

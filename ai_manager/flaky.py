@@ -4,10 +4,12 @@
 * `decide(first, rerun)` is the rerun decision: tests that fail again on the serial rerun are real, the others flaky.
 * The journal (<data dir>/flaky-journal.jsonl, never in the repository) is append-only JSON lines: one record per
   failure {time, commit, test, error, kind: flaky|real}, and later {time, test, kind: 'fixed', fix_commit} lines.
-* `sync_todos` turns a test recorded flaky REPEAT times within DAYS days into one ready To-Do "Fix flaky test <id>".
+* `sync_todos` turns a test recorded flaky REPEAT times within DAYS days into one ready To-Do "Fix flaky test <id>";
+  GROUP+ such tests sharing an error signature become one grouped To-Do; a later 'fixed' record archives them.
 """
 import json
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -15,7 +17,7 @@ from pathlib import Path
 JOURNAL_NAME = 'flaky-journal.jsonl'
 JOURNAL_ENV = 'AI_MANAGER_FLAKY_JOURNAL'  # set by the deploy for the suite it runs; unset = no journal (plain dev runs)
 COMMIT_ENV = 'AI_MANAGER_FLAKY_COMMIT'
-REPEAT, DAYS = 2, 14
+REPEAT, DAYS, GROUP = 2, 14, 3
 TITLE = 'Fix flaky test '
 ERROR_LENGTH = 200
 
@@ -140,14 +142,75 @@ def details(test, items):
             f'(see AGENTS.md "Known pitfalls"). Do not weaken or skip it.\n\nRecords:\n{rows}')
 
 
+def signature(error):
+    """The error with numbers and hex ids blanked, so tests that fail the same way share one signature."""
+    return re.sub(r'0x[0-9a-f]+|\d+', '#', (error or '').lower()).strip()[:120]
+
+
+def group_details(sig, tests, offending):
+    rows = '\n'.join(f'- `{test}`' for test in tests)
+    last = max((i for test in tests for i in offending[test]), key=lambda r: r['time'])
+    return (f'{len(tests)} tests were flaky (failed in the parallel phase, passed on the serial rerun) with the same '
+            f'error signature, which points at one shared cause (a fixture, helper or the load) rather than {len(tests)} '
+            f'separate bugs. Find it and fix it once; do not weaken or skip the tests (see AGENTS.md "Known pitfalls").\n\n'
+            f'Signature: {sig}\nLatest error: {last.get("error", "")}\n\nTests:\n{rows}')
+
+
+def covered_tests(db, project_id):
+    """Every test already named by a "Fix flaky test(s)" To-Do of the project, archived ones included."""
+    seen = set()
+    for row in db.all("SELECT title,details FROM todos WHERE project_id=? AND title LIKE 'Fix flaky test%'", (project_id,)):
+        seen.update(re.findall(r'`([^`\s]+::[^`\s]+)`', row['details']))
+        seen.add(row['title'][len(TITLE):]) if row['title'].startswith(TITLE) else None
+    return seen
+
+
+def archive_fixed(db, project_id, records):
+    """Auto-archive open flaky To-Dos whose every test has a 'fixed' record newer than the To-Do."""
+    fixed = {}
+    for item in records:
+        if item['kind'] == 'fixed':
+            fixed[item['test']] = max(fixed.get(item['test'], 0), item.get('time', 0))
+    done = []
+    for row in db.all("SELECT id,title,details,created_at FROM todos WHERE project_id=? AND archived_at IS NULL "
+                      "AND title LIKE 'Fix flaky test%'", (project_id,)):
+        tests = set(re.findall(r'`([^`\s]+::[^`\s]+)`', row['details']))
+        if row['title'].startswith(TITLE):
+            tests.add(row['title'][len(TITLE):])
+        if tests and all(fixed.get(test, 0) > row['created_at'] for test in tests):
+            now = time.time()
+            db.run('UPDATE todos SET archived_at=?,updated_at=?,task_id=NULL WHERE id=?', (now, now, row['id']))
+            done.append(row['title'])
+    return done
+
+
 def sync_todos(db, todos, project_id, now=None):
-    """Create the missing "Fix flaky test <id>" To-Dos (once per test, archived ones count); returns the new titles."""
+    """Create the missing flaky-test To-Dos and archive fixed ones; returns the new titles.
+
+    A test is covered once (archived ones count). GROUP+ uncovered tests sharing an error signature become ONE
+    grouped To-Do; the others get "Fix flaky test <id>" each. New ones are marked auto=1 for the manager's context."""
     records = read(Path(db.path).parent / JOURNAL_NAME)
-    made = []
-    for test, items in sorted(offenders(records, now).items()):
+    archive_fixed(db, project_id, records)
+    covered = covered_tests(db, project_id)
+    offending = {test: items for test, items in offenders(records, now).items() if test not in covered}
+    groups = {}
+    for test, items in offending.items():
+        groups.setdefault(signature(max(items, key=lambda r: r['time']).get('error')), []).append(test)
+    made, singles = [], []
+    for sig, tests in sorted(groups.items()):
+        if len(tests) >= GROUP:
+            tests.sort()
+            title = f'Fix flaky tests ({len(tests)}) failing with: {sig}'[:200]
+            entry = todos.save(project_id, title, group_details(sig, tests, offending)[:24000], kind='ready')
+            db.run('UPDATE todos SET auto=1 WHERE id=?', (entry['id'],))
+            made.append(title)
+        else:
+            singles += tests
+    for test in sorted(singles):
         title = (TITLE + test)[:200]
         if db.one('SELECT 1 FROM todos WHERE project_id=? AND title=?', (project_id, title)):
             continue
-        todos.save(project_id, title, details(test, items)[:24000], kind='ready')
+        entry = todos.save(project_id, title, details(test, offending[test])[:24000], kind='ready')
+        db.run('UPDATE todos SET auto=1 WHERE id=?', (entry['id'],))
         made.append(title)
     return made

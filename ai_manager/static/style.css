@@ -418,3 +418,5 @@ body:not(.office) .office-only{display:none!important}
    Out of flow, so showing or hiding it never moves Send, the microphone or the text field. */
 .composer-footer{position:relative}
 .composer-footer #send-parallel{position:absolute;right:calc(100% + 4px);bottom:0;margin:0}
+
+.todo-note{color:var(--danger,#b3261e)}#todo-extra{margin-top:1rem;color:var(--muted)}.todo-archived{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.25rem 0}

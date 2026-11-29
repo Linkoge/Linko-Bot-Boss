@@ -170,5 +170,34 @@ def test_ideas_render_in_their_own_group_without_start_and_ready_can_start(page,
     assert page.locator('#todo-list [data-todo-kind=idea]').count() == 0
     page.locator('[data-todo-start="' + ready['id'] + '"]').click()
     page.wait_for_function("()=>!todoStarts.size&&$('notice-text').textContent.includes('To-Do started')")
-    assert db.one('SELECT archived_at FROM todos WHERE id=?', (ready['id'],))['archived_at'] is not None
+    assert db.one('SELECT archived_at,task_id FROM todos WHERE id=?', (ready['id'],))['task_id']
     assert db.one('SELECT kind,archived_at FROM todos WHERE id=?', (idea['id'],)) == {'kind': 'ready', 'archived_at': None}
+
+
+def test_started_todo_moves_to_in_progress_then_archive_and_restore(page, browser_context):
+    _, _, root = browser_context
+    db = Database(root / 'data/manager.sqlite3')
+    project_path = root / 'projects' / uuid.uuid4().hex
+    project_path.mkdir()
+    project = Registry(db, (root / 'projects',)).add(project_path)['id']
+    with db.transaction() as conn:
+        conn.execute("UPDATE projects SET status='paused' WHERE id=?", (project,))
+    todo = page.evaluate("p=>api('/api/todos',{method:'POST',body:JSON.stringify({project_id:p,title:'Lifecycle',details:'x'})})", project)
+    page.evaluate('()=>refresh()')
+    page.locator('[data-view=todo]').click()
+    page.wait_for_function("()=>state.ready&&!state.pending.size")
+    page.evaluate('()=>loadTodos()')  # a refresh in flight may have dropped the view's own load
+    page.wait_for_function("id=>document.querySelector('[data-todo-start=\"'+id+'\"]')", arg=todo['id'])
+    page.locator('[data-todo-start="' + todo['id'] + '"]').click()
+    page.wait_for_function("()=>!todoStarts.size&&$('notice-text').textContent.includes('To-Do started')")
+    page.wait_for_function("id=>!document.querySelector('[data-todo-start=\"'+id+'\"]')", arg=todo['id'])
+    task_id = db.one('SELECT task_id FROM todos WHERE id=?', (todo['id'],))['task_id']
+    with db.transaction() as conn:
+        conn.execute("UPDATE tasks SET state='done' WHERE id=?", (task_id,))
+    from ai_manager.todos import Todos
+    Todos(db).reconcile()
+    page.evaluate('()=>loadTodos()')
+    page.wait_for_function("()=>document.querySelector('#todo-extra details summary')?.textContent.includes('Archive (1)')")
+    page.locator('#todo-extra summary').click()
+    page.locator('[data-todo-restore="' + todo['id'] + '"]').click()
+    page.wait_for_function("id=>document.querySelector('[data-todo-start=\"'+id+'\"]')&&!document.querySelector('#todo-extra details')", arg=todo['id'])

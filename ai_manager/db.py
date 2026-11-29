@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS todos(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
  details TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'ready',
  source_task_id TEXT UNIQUE REFERENCES tasks(id), created_at REAL NOT NULL, updated_at REAL NOT NULL,
- archived_at REAL);
+ archived_at REAL, task_id TEXT, note TEXT NOT NULL DEFAULT '', auto INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS todos_project ON todos(project_id,archived_at);
 CREATE TABLE IF NOT EXISTS project_ideas(
  id TEXT PRIMARY KEY, title TEXT NOT NULL, details TEXT NOT NULL,
@@ -186,6 +186,10 @@ class Database:
                 from .model_settings import migrate_stray_models
                 migrate_stray_models(conn)
                 conn.execute("INSERT INTO schema_version VALUES(18)")
+            if not conn.execute("SELECT 1 FROM schema_version WHERE version=19").fetchone():
+                from .todos import migrate_lifecycle
+                migrate_lifecycle(conn)
+                conn.execute("INSERT INTO schema_version VALUES(19)")
             conn.commit()
         private(self.path, 0o600)  # keeps Main's named ACL entry on an instance database (fsmode.py)
 

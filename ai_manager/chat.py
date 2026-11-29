@@ -478,6 +478,10 @@ class Chat:
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
         context['deployment'] = Pipeline(self.db, self.registry).summary(conversation['project_id'])
+        if not self.restricted and (fresh := Todos(self.db).announce()):
+            context['new_auto_todos'] = {
+                "note": "These To-Dos were created automatically (flaky tests). Tell the owner about them briefly, once.",
+                "entries": [{"id": r["id"], "title": r["title"]} for r in fresh][:10]}
         context['harness'] = harnesses.context(self.db, conversation['project_id'])  # counted in the context ceiling
         if conversation['project_id']:
             self.fit_context(context)
