@@ -172,6 +172,7 @@ class Pipeline:
     def __init__(self, db, registry, restricted=False):
         self.db, self.registry, self.job, self.restricted = db, registry, None, restricted
         self.self_update = None  # self_update.SelfUpdate, set by the app
+        self.discovery = None  # machine_discovery.Discovery, set by the app
         self.root = db.path.parent / 'deploy'
         self.backups = GitHubBackup(db, registry, self.deployable)
         self.sync = GitHubSync(self)

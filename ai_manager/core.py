@@ -885,3 +885,5 @@ class Core:
         await self.pipeline.backups.close()
         if self.pipeline.self_update:
             await self.pipeline.self_update.close()
+        if self.pipeline.discovery:
+            await self.pipeline.discovery.close()

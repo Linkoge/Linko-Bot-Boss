@@ -1,13 +1,27 @@
 """Saved machines (other Bot Boss instances) for the header menu's one-click instance switcher.
 
-The list lives in this instance's settings table; each instance keeps its own login and its own list.
+Two sources, merged on every read: the shared list `ai_manager/machines.json` (committed; only name, url and an
+optional tailscale hostname; Main's discovery writes it, see machine_discovery.py) and this instance's own settings
+rows (`machines`: local additions, renames; `machines_hidden`: shared entries this instance hides). A local entry with
+the same url or hostname overrides the shared one. Each instance keeps its own login.
 """
+import hashlib
+import ipaddress
+import json
+import logging
+import os
 import re
 import uuid
+from pathlib import Path
 from urllib.parse import urlsplit
 
+log = logging.getLogger('ai_manager.machines')
 KEY = 'machines'
-MAX_MACHINES = 20
+HIDDEN_KEY = 'machines_hidden'
+MAX_MACHINES = 50
+DEFAULT_PORT = 8787
+SHARED_ENV = 'AI_MANAGER_MACHINES_FILE'
+SHARED_FILE = Path(__file__).resolve().parent / 'machines.json'
 _CONTROL = re.compile(r'[\x00-\x20\x7f]')
 
 
@@ -16,6 +30,8 @@ def clean_url(value) -> str:
     if not isinstance(value, str):
         raise ValueError('URL must be text')
     value = value.strip()
+    if value and '://' not in value and not _CONTROL.search(value):
+        value = 'http://' + value  # "100.1.2.3:8787" or "host.tail.ts.net" typed without a scheme
     if not value or len(value) > 300 or _CONTROL.search(value) or '\\' in value:
         raise ValueError('Enter a valid http or https URL')
     try:
@@ -33,7 +49,7 @@ def clean_url(value) -> str:
 def clean(items) -> list[dict]:
     """Validate a full replacement list; ids are kept or assigned, names and URLs must be unique."""
     if not isinstance(items, list) or len(items) > MAX_MACHINES:
-        raise ValueError(f'Provide a list of at most {MAX_MACHINES} machines')
+        raise ValueError(f'At most {MAX_MACHINES} machines fit in the list')
     out, names, urls = [], set(), set()
     for item in items:
         if not isinstance(item, dict):
@@ -42,8 +58,10 @@ def clean(items) -> list[dict]:
         if not isinstance(name, str) or not (name := ' '.join(name.split())) or len(name) > 60:
             raise ValueError('Name must be 1-60 characters')
         url = clean_url(item.get('url'))
-        if name.lower() in names or url.lower() in urls:
-            raise ValueError('Each machine needs a unique name and URL')
+        if name.lower() in names:
+            raise ValueError(f'The name "{name}" is already used by another machine')
+        if url.lower() in urls:
+            raise ValueError(f'{url} is already in the list')
         names.add(name.lower())
         urls.add(url.lower())
         ident = item.get('id')
@@ -52,11 +70,161 @@ def clean(items) -> list[dict]:
     return out
 
 
-def read(db) -> list[dict]:
+def host_of(url) -> str:
+    try:
+        return (urlsplit(url).hostname or '').lower().rstrip('.')
+    except ValueError:
+        return ''
+
+
+def tailnet_host(host) -> bool:
+    """A Tailscale address: 100.64.0.0/10, a *.ts.net name, or a bare MagicDNS name (one label, no dots)."""
+    host = (host or '').lower().rstrip('.')
+    if not host or not re.fullmatch(r'[a-z0-9.\-]+', host):
+        return False
+    try:
+        return ipaddress.ip_address(host) in ipaddress.ip_network('100.64.0.0/10')
+    except ValueError:
+        pass
+    return host.endswith('.ts.net') or '.' not in host
+
+
+def shared_path() -> Path:
+    return Path(os.environ.get(SHARED_ENV) or SHARED_FILE)
+
+
+def shared_id(url) -> str:
+    return hashlib.sha256(url.lower().encode()).hexdigest()[:12]
+
+
+def read_shared(path=None) -> list[dict]:
+    """The committed list, tailnet entries only; anything else is dropped with a log line (a repo change must not
+    be able to inject outside links)."""
+    path = Path(path) if path else shared_path()
+    try:
+        data = json.loads(path.read_text())
+        items = data.get('machines') if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError('expected {"machines": [...]}')
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:
+        log.warning('shared machine list %s unreadable: %s', path, error)
+        return []
+    out, urls = [], set()
+    for item in items[:MAX_MACHINES * 2]:
+        try:
+            if not isinstance(item, dict):
+                raise ValueError('not an object')
+            name = ' '.join(str(item.get('name', '')).split())
+            url = clean_url(item.get('url'))
+            if not name or len(name) > 60:
+                raise ValueError('bad name')
+            if not tailnet_host(host_of(url)):
+                raise ValueError('not a tailnet address')
+            hostname = item.get('hostname')
+            hostname = hostname.strip().lower().rstrip('.') if isinstance(hostname, str) else ''
+            if hostname and not tailnet_host(hostname):
+                raise ValueError('hostname is not a tailnet name')
+        except ValueError as error:
+            log.warning('shared machine entry dropped (%s): %.80r', error, item)
+            continue
+        if url.lower() in urls:
+            continue
+        urls.add(url.lower())
+        out.append({'name': name, 'url': url, **({'hostname': hostname} if hostname else {})})
+    return out
+
+
+def write_shared(entries, path=None) -> bool:
+    """Atomically write the shared file (name, url, optional hostname only); False when nothing changed."""
+    path = Path(path) if path else shared_path()
+    body = json.dumps({'machines': [{k: e[k] for k in ('name', 'url', 'hostname') if e.get(k)} for e in entries]},
+                      indent=2) + '\n'
+    try:
+        if path.read_text() == body:
+            return False
+    except OSError:
+        pass
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(body)
+    os.replace(temporary, path)
+    return True
+
+
+def keys(entry) -> set:
+    """(host, port) pairs naming this machine: its url's, and its tailscale hostname on the same port."""
+    parts = urlsplit(entry['url'])
+    try:
+        port = parts.port or (443 if parts.scheme == 'https' else 80)
+    except ValueError:
+        port = 0
+    found = {(host_of(entry['url']), port)}
+    if entry.get('hostname'):
+        found.add((entry['hostname'].lower().rstrip('.'), port))
+    return found
+
+
+def same(entry, other) -> bool:
+    """Two entries are the same machine: the same url, or the same host/hostname on the same port."""
+    return entry['url'].lower() == other['url'].lower() or bool(keys(entry) & keys(other))
+
+
+def read_local(db) -> list[dict]:
     return db.setting(KEY, [])
 
 
-def save(db, items) -> list[dict]:
-    machines = clean(items)
-    db.set_setting(KEY, machines)
-    return machines
+def read(db, shared=None) -> list[dict]:
+    """What this machine shows: shared entries (minus hidden, local overrides replacing them) then local entries."""
+    shared = read_shared() if shared is None else shared
+    local, hidden = read_local(db), db.setting(HIDDEN_KEY, [])
+    out, used = [], []
+    for entry in shared:
+        if any(same(entry, h) for h in hidden):
+            continue
+        override = next((m for m in local if same(entry, m)), None)
+        if override:  # the local entry replaces the shared one, in its place
+            used.append(override)
+            out.append(override)
+        else:
+            out.append({'id': shared_id(entry['url']), **entry, 'shared': True})
+    return out + [m for m in local if m not in used]
+
+
+def mark_self(machines, identity, request_host='', port=DEFAULT_PORT) -> list[dict]:
+    """Flag the entry that is this machine: its url is the host (and port) the request came to, or a host in `identity`
+    (lowercase tailscale names/addresses from `tailscale status --json` Self) on this server's port or a default web port."""
+    here = {h.lower().rstrip('.') for h in (identity or ())}
+    asked = None
+    if request_host:
+        parts = urlsplit('//' + request_host)
+        try:
+            asked = (parts.hostname or '', parts.port)
+        except ValueError:
+            pass
+
+    def mine(m):
+        parts = urlsplit(m['url'])
+        host = host_of(m['url'])
+        try:
+            number = parts.port or (443 if parts.scheme == 'https' else 80)
+        except ValueError:
+            return False
+        if asked and host == asked[0].lower() and number == (asked[1] or (443 if parts.scheme == 'https' else 80)):
+            return True
+        names = {host, (m.get('hostname') or '').lower()} - {''}
+        return bool(names & here) and number in (port, 80, 443)
+    return [{**m, 'self': True} if mine(m) else m for m in machines]
+
+
+def save(db, items, shared=None) -> list[dict]:
+    """Replace the visible list: entries equal to a shared one stay shared, changed ones become local overrides,
+    shared entries missing from `items` become hidden."""
+    shared = read_shared() if shared is None else shared
+    cleaned = clean(items)
+    local = [m for m in cleaned if not any(same(s, m) and s['name'] == m['name'] and s['url'].lower() == m['url'].lower() for s in shared)]
+    hidden = [{'name': s['name'], 'url': s['url'], **({'hostname': s['hostname']} if s.get('hostname') else {})}
+              for s in shared if not any(same(s, m) for m in cleaned)]
+    db.set_setting(KEY, local)
+    db.set_setting(HIDDEN_KEY, hidden)
+    return read(db, shared)

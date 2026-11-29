@@ -1,0 +1,214 @@
+"""Shared machine list (ai_manager/machines.json), tailnet-only filtering, Main-only discovery, merge and "this machine"."""
+import json
+import logging
+
+import pytest
+from test_web import client, sign_in  # noqa: F401  (the app fixture)
+
+from ai_manager import machine_discovery as md
+from ai_manager import machines
+from ai_manager.db import Database
+
+VERSION = {'version': '2026.11.29.5', 'commit': 'abcdef1', 'commit_count': 5}
+STATUS = {
+    'Self': {'HostName': 'mainpc', 'DNSName': 'mainpc.tail1234.ts.net.', 'TailscaleIPs': ['100.64.0.1', 'fd7a::1']},
+    'Peer': {
+        'k1': {'HostName': 'vm-one', 'DNSName': 'vm-one.tail1234.ts.net.', 'Online': True, 'TailscaleIPs': ['100.64.0.2', 'fd7a::2']},
+        'k2': {'HostName': 'vm-off', 'DNSName': 'vm-off.tail1234.ts.net.', 'Online': False, 'TailscaleIPs': ['100.64.0.3']},
+        'k3': {'HostName': 'printer', 'DNSName': 'printer.tail1234.ts.net.', 'Online': True, 'TailscaleIPs': ['100.64.0.4']},
+        'k4': {'HostName': 'public', 'Online': True, 'TailscaleIPs': ['8.8.8.8']},
+    },
+}
+
+
+def write(path, items):
+    path.write_text(json.dumps({'machines': items}))
+
+
+@pytest.fixture
+def shared(tmp_path, monkeypatch):
+    path = tmp_path / 'machines.json'
+    monkeypatch.setenv(machines.SHARED_ENV, str(path))
+    return path
+
+
+def test_the_committed_shared_file_is_valid_and_only_has_allowed_keys():
+    data = json.loads(machines.SHARED_FILE.read_text())
+    assert set(data) == {'machines'}
+    assert all(set(m) <= {'name', 'url', 'hostname'} for m in data['machines'])
+    assert len(machines.read_shared(machines.SHARED_FILE)) == len(data['machines'])  # every committed entry is tailnet
+
+
+@pytest.mark.parametrize('url', ['http://100.64.0.2:8787', 'http://100.127.255.254:9000', 'http://vm.tail1234.ts.net:8787',
+                                 'https://vm.tail1234.ts.net', 'http://vm-one:8787'])
+def test_tailnet_urls_are_kept(shared, url):
+    write(shared, [{'name': 'A', 'url': url}])
+    assert [m['url'] for m in machines.read_shared()] == [url]
+
+
+@pytest.mark.parametrize('url', ['http://100.63.255.255:8787', 'http://100.128.0.1', 'http://example.com', 'https://evil.ts.net.example.com',
+                                 'http://192.168.1.5:8787', 'http://8.8.8.8', 'javascript:alert(1)', 'http://u:p@100.64.0.2', 42, None])
+def test_outside_urls_are_dropped_with_a_log_line(shared, caplog, url):
+    write(shared, [{'name': 'Bad', 'url': url}, {'name': 'Good', 'url': 'http://100.64.0.9:8787'}])
+    with caplog.at_level(logging.WARNING, logger='ai_manager.machines'):
+        assert [m['name'] for m in machines.read_shared()] == ['Good']
+    assert 'dropped' in caplog.text
+
+
+def test_bad_hostname_and_bad_file_are_ignored(shared, caplog):
+    write(shared, [{'name': 'X', 'url': 'http://100.64.0.9', 'hostname': 'evil.example.com'}])
+    assert machines.read_shared() == []
+    shared.write_text('not json')
+    assert machines.read_shared() == []
+    shared.unlink()
+    assert machines.read_shared() == []
+
+
+def test_adding_a_valid_tailnet_url_works_with_or_without_scheme():
+    for typed, saved in (('http://100.64.0.2:8787', 'http://100.64.0.2:8787'), ('100.64.0.2:8787', 'http://100.64.0.2:8787'),
+                         ('http://box.tail1234.ts.net:8787/', 'http://box.tail1234.ts.net:8787'), ('box.tail1234.ts.net', 'http://box.tail1234.ts.net')):
+        assert machines.clean_url(typed) == saved
+    for bad in ('javascript:alert(1)', 'data:text/html,x', 'ftp://h', 'a b', ''):
+        with pytest.raises(ValueError):
+            machines.clean_url(bad)
+
+
+def test_rejection_reasons_are_short_and_specific():
+    with pytest.raises(ValueError, match='already used'):
+        machines.clean([{'name': 'A', 'url': 'http://a.example'}, {'name': 'a', 'url': 'http://b.example'}])
+    with pytest.raises(ValueError, match='already in the list'):
+        machines.clean([{'name': 'A', 'url': 'http://a.example'}, {'name': 'B', 'url': 'http://a.example'}])
+
+
+def test_merge_override_hide_and_ids(shared, tmp_path):
+    write(shared, [{'name': 'VM One', 'url': 'http://100.64.0.2:8787', 'hostname': 'vm-one.tail1234.ts.net'},
+                   {'name': 'VM Two', 'url': 'http://100.64.0.5:8787'}])
+    db = Database(tmp_path / 'db.sqlite')
+    db.set_setting(machines.KEY, [{'id': 'aaaaaaaaaaaa', 'name': 'Mine', 'url': 'http://localhost:9999'}])
+    merged = machines.read(db)
+    assert [(m['name'], m.get('shared', False)) for m in merged] == [('VM One', True), ('VM Two', True), ('Mine', False)]
+    ids = [m['id'] for m in merged]
+    assert len(set(ids)) == 3 and ids[0] == machines.shared_id('http://100.64.0.2:8787')
+    # Saving what is shown changes nothing: shared entries stay shared, nothing is hidden.
+    machines.save(db, merged)
+    assert db.setting(machines.KEY) == [{'id': 'aaaaaaaaaaaa', 'name': 'Mine', 'url': 'http://localhost:9999'}]
+    assert db.setting(machines.HIDDEN_KEY) == []
+    # Rename a shared entry: a local override, found again by url; the shared file is untouched.
+    renamed = [{**merged[0], 'name': 'Office VM'}, *merged[1:]]
+    out = machines.save(db, renamed)
+    assert [m['name'] for m in out] == ['Office VM', 'VM Two', 'Mine']
+    assert json.loads(shared.read_text())['machines'][0]['name'] == 'VM One'
+    # An override matched by hostname + port (the local entry uses the MagicDNS name).
+    out = machines.save(db, [{'name': 'Via DNS', 'url': 'http://vm-one.tail1234.ts.net:8787'}, *merged[1:]])
+    assert [m['name'] for m in out] == ['Via DNS', 'VM Two', 'Mine']
+    # Hide (remove) a shared entry here only.
+    out = machines.save(db, [m for m in merged if m['name'] != 'VM Two'])
+    assert [m['name'] for m in out] == ['VM One', 'Mine']
+    assert [h['url'] for h in db.setting(machines.HIDDEN_KEY)] == ['http://100.64.0.5:8787']
+    # The same host on another port is another machine, not an override.
+    out = machines.save(db, [*out, {'name': 'Second instance', 'url': 'http://100.64.0.2:8788'}])
+    assert 'VM One' in [m['name'] for m in out] and 'Second instance' in [m['name'] for m in out]
+
+
+def test_this_machine_is_marked_by_own_tailscale_identity_or_request_host():
+    items = [{'name': 'Me', 'url': 'http://100.64.0.1:8787'}, {'name': 'Me by name', 'url': 'https://mainpc.tail1234.ts.net'},
+             {'name': 'Other', 'url': 'http://100.64.0.2:8787'}, {'name': 'Hostnamed', 'url': 'http://100.64.0.7', 'hostname': 'mainpc'}]
+    marked = machines.mark_self(items, md.self_hosts(STATUS))
+    assert [m['name'] for m in marked if m.get('self')] == ['Me', 'Me by name', 'Hostnamed']
+    asked = machines.mark_self(items, set(), '100.64.0.2:8787')
+    assert [m['name'] for m in asked if m.get('self')] == ['Other']
+    assert not any(m.get('self') for m in machines.mark_self(items, set(), ''))
+
+
+def test_status_parsing_picks_online_tailnet_peers_only():
+    peers = md.online_peers(STATUS)
+    assert [(p['name'], p['ip'], p['hostname']) for p in peers] == [('vm-one', '100.64.0.2', 'vm-one.tail1234.ts.net'),
+                                                                     ('printer', '100.64.0.4', 'printer.tail1234.ts.net')]
+    assert md.self_hosts(STATUS) >= {'100.64.0.1', 'mainpc', 'mainpc.tail1234.ts.net'}
+    assert md.online_peers({}) == [] and md.self_hosts(None) == set()
+
+
+def discovery(path, *, main=True, status=STATUS, answers=None):
+    probed = []
+
+    def probe(url, timeout):
+        probed.append((url, timeout))
+        return (answers or {}).get(url)
+    found = md.Discovery(lambda: main, 8787, status=lambda: status, probe=probe, path=path)
+    found.probed = probed
+    return found
+
+
+def test_discovery_adds_responding_bot_boss_peers_to_the_shared_file(shared):
+    write(shared, [{'name': 'Old', 'url': 'http://100.64.0.9:8787'}])
+    found = discovery(shared, answers={'http://100.64.0.2:8787': VERSION, 'http://100.64.0.4:8787': {'hello': 'printer'}})
+    result = found.find()
+    assert [a['name'] for a in result['added']] == ['vm-one']
+    assert {url for url, _ in found.probed} == {'http://100.64.0.2:8787', 'http://100.64.0.4:8787'}  # offline, outside and self are not probed
+    assert all(timeout <= 3 for _, timeout in found.probed)
+    assert json.loads(shared.read_text())['machines'] == [
+        {'name': 'Old', 'url': 'http://100.64.0.9:8787'},
+        {'name': 'vm-one', 'url': 'http://100.64.0.2:8787', 'hostname': 'vm-one.tail1234.ts.net'}]
+    assert discovery(shared, answers={'http://100.64.0.2:8787': VERSION}).find()['added'] == []  # again: nothing new
+
+
+def test_discovery_probes_extra_ports_and_names_them_apart(shared, monkeypatch):
+    monkeypatch.setenv(md.PORTS_ENV, '8800')
+    both = {'http://100.64.0.2:8787': VERSION, 'http://100.64.0.2:8800': VERSION}
+    found = discovery(shared, answers=both)
+    assert [a['name'] for a in found.find()['added']] == ['vm-one', 'vm-one:8800']
+    assert [m['url'] for m in machines.read_shared(shared)] == list(both)
+
+
+def test_a_vm_refuses_to_find_or_write(shared):
+    found = discovery(shared, main=False, answers={'http://100.64.0.2:8787': VERSION})
+    with pytest.raises(ValueError, match='Only Main'):
+        found.find()
+    assert found.probed == [] and not shared.exists()
+
+
+def test_missing_tailscale_skips_cleanly(shared, monkeypatch):
+    with pytest.raises(ValueError, match='Tailscale is not available'):
+        discovery(shared, status=None).find()
+    assert not shared.exists()
+    monkeypatch.setattr(md, 'tailscale_bin', lambda: None)
+    assert md.run_status() is None
+
+
+def test_run_status_parses_the_cli_output(tmp_path, monkeypatch):
+    fake = tmp_path / 'tailscale'
+    fake.write_text('#!/bin/sh\necho \'{"Self":{"HostName":"x"}}\'\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(md, 'tailscale_bin', lambda: str(fake))
+    assert md.run_status() == {'Self': {'HostName': 'x'}}
+
+
+def test_write_shared_keeps_only_allowed_keys(shared):
+    assert machines.write_shared([{'name': 'A', 'url': 'http://100.64.0.2', 'token': 'x', 'id': '1'}], shared)
+    assert json.loads(shared.read_text()) == {'machines': [{'name': 'A', 'url': 'http://100.64.0.2'}]}
+    assert not machines.write_shared([{'name': 'A', 'url': 'http://100.64.0.2'}], shared)
+
+
+def test_api_merges_marks_self_and_discovery_is_main_only(client, shared):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    write(shared, [{'name': 'Shared VM', 'url': 'http://100.64.0.2:8787'}, {'name': 'Outside', 'url': 'http://example.com'}])
+    found = app.state.machine_discovery
+    found.status = lambda: STATUS
+    found.probe = lambda url, timeout: VERSION if url == 'http://100.64.0.2:8787' or url == 'http://100.64.0.4:8787' else None
+    found.path = shared
+    got = browser.get('/api/machines').json()['machines']
+    assert [m['name'] for m in got] == ['Shared VM'] and got[0]['shared']
+    saved = browser.put('/api/machines', json={'machines': [*got, {'name': 'Me', 'url': f'100.64.0.1:{settings.port}'}]}).json()['machines']
+    assert [(m['name'], bool(m.get('self'))) for m in saved] == [('Shared VM', False), ('Me', True)]
+    rejected = browser.put('/api/machines', json={'machines': [*saved, {'name': 'Bad', 'url': 'javascript:alert(1)'}]})
+    assert rejected.status_code == 422 and 'valid http' in rejected.json()['detail']
+    found.main = lambda: False
+    refused = browser.post('/api/machines/discover')
+    assert refused.status_code == 409 and 'Only Main' in refused.json()['detail']
+    assert [m['name'] for m in machines.read_shared(shared)] == ['Shared VM']  # a VM wrote nothing
+    found.main = lambda: True
+    result = browser.post('/api/machines/discover').json()
+    assert [a['name'] for a in result['added']] == ['printer']
+    assert {m['name'] for m in result['machines']} == {'Shared VM', 'Me', 'printer'}
+    assert json.loads(shared.read_text())['machines'][-1]['name'] == 'printer'

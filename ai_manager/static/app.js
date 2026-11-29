@@ -220,24 +220,38 @@ async function setProjectVisibility(p,visible){
 }
 let machinesLoaded=false;
 function sameOrigin(url){try{const u=new URL(url);return u.origin===location.origin;}catch{return false;}}
-async function saveMachines(list){const r=await api('/api/machines',{method:'PUT',body:JSON.stringify({machines:list})});state.machines=r.machines;state.machineForm=false;state.machineDraft=null;renderProjectMenu();if(typeof loadMachineVersions==='function')loadMachineVersions(true);}
+// A rejected save keeps the form open and says why in one short line under it (state.machineNote), not only in a toast.
+async function saveMachines(list){
+  let r;try{r=await api('/api/machines',{method:'PUT',body:JSON.stringify({machines:list})});}
+  catch(error){state.machineNote=error.message;renderProjectMenu();return false;}
+  state.machines=r.machines;state.machineForm=false;state.machineDraft=null;state.machineNote='';renderProjectMenu();if(typeof loadMachineVersions==='function')loadMachineVersions(true);return true;
+}
+async function findMachines(){
+  try{const r=await api('/api/machines/discover',{method:'POST',body:'{}'});state.machines=r.machines;state.machineNote=r.added.length?`Found ${r.added.length} new: ${r.added.map(a=>a.name).join(', ')}`:`No new machines (${r.probed} probed)`;if(typeof loadMachineVersions==='function')loadMachineVersions(true);}
+  catch(error){state.machineNote=error.message;}
+  renderProjectMenu();
+}
 function renderMachines(section){
   const list=state.machines||[];
   if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;if(!$('project-menu').hidden)renderProjectMenu();}).catch(()=>{machinesLoaded=false;});}
   const here=element('div','This machine · '+location.host,'project-menu-machine-here');section.append(here);
   for(const m of list){
     const row=element('div',undefined,'project-menu-machine');
-    if(sameOrigin(m.url)){row.append(element('span',m.name+' · This machine',undefined),element('span'));row.classList.add('current');}
+    if(m.self||sameOrigin(m.url)){row.append(element('span',m.name+' · This machine',undefined),element('span'));row.classList.add('current');}
     else{const go=element('button',m.name);go.title=m.url;go.dataset.machine=m.id;go.onclick=()=>{location.assign(m.url);};row.append(go,typeof machineVersion==='function'?machineVersion(m):'');}
     const edit=element('button','✎');edit.type='button';edit.setAttribute('aria-label','Edit '+m.name);edit.onclick=()=>{const name=prompt('Machine name',m.name);if(name===null)return;const url=prompt('Machine URL',m.url);if(url===null)return;action(()=>saveMachines(list.map(x=>x.id===m.id?{...x,name,url}:x)))();};
     const del=element('button','×');del.type='button';del.setAttribute('aria-label','Remove '+m.name);del.onclick=action(()=>saveMachines(list.filter(x=>x.id!==m.id)));
     row.append(edit,del);section.append(row);
   }
-  if(!state.machineForm){const open=element('button','Add machine');open.type='button';open.dataset.project='add-machine';open.onclick=()=>{state.machineForm=true;state.machineDraft=null;renderProjectMenu();menu_focus_machine();};section.append(open);return;}
+  if(state.machineNote)section.append(element('div',state.machineNote,'project-menu-machine-note'));
+  if(!state.machineForm){
+    const open=element('button','Add machine');open.type='button';open.dataset.project='add-machine';open.onclick=()=>{state.machineForm=true;state.machineDraft=null;state.machineNote='';renderProjectMenu();menu_focus_machine();};section.append(open);
+    if(versionState?.data?.main){const find=element('button','Find machines');find.type='button';find.dataset.project='find-machines';find.onclick=action(findMachines);section.append(find);}
+    return;}
   const form=element('form',undefined,'project-menu-machine-form'),name=element('input'),url=element('input'),add=element('button','Save'),cancel=element('button','Cancel');
-  name.placeholder='Name';name.maxLength=60;name.setAttribute('aria-label','Machine name');url.placeholder='https://…';url.type='url';url.setAttribute('aria-label','Machine URL');add.type='submit';cancel.type='button';
-  cancel.onclick=()=>{state.machineForm=false;state.machineDraft=null;renderProjectMenu();};
-  form.onsubmit=event=>{event.preventDefault();action(async()=>{await saveMachines([...list,{name:name.value,url:url.value}]);})();};
+  name.placeholder='Name';name.maxLength=60;name.setAttribute('aria-label','Machine name');url.placeholder='http://100.x.y.z:8787';url.type='text';url.inputMode='url';form.noValidate=true;url.setAttribute('aria-label','Machine URL');add.type='submit';cancel.type='button';
+  cancel.onclick=()=>{state.machineForm=false;state.machineDraft=null;state.machineNote='';renderProjectMenu();};
+  form.onsubmit=event=>{event.preventDefault();action(()=>saveMachines([...list,{name:name.value,url:url.value}]))();};
   // Periodic refreshes rebuild this form: keep typed values in state and restore them.
   const draft=state.machineDraft||(state.machineDraft={name:'',url:''});name.value=draft.name;url.value=draft.url;
   name.oninput=()=>{draft.name=name.value;};url.oninput=()=>{draft.url=url.value;};

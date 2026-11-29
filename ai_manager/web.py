@@ -48,6 +48,7 @@ from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, enrollment_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
 from . import deploy_install, self_update
+from .machine_discovery import Discovery
 from .self_update import SelfUpdate
 from . import admin_api, flaky, host_helper
 from .todos import Todos
@@ -316,6 +317,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     # Bot Boss's own version (self_update.py): derived from git once at startup, like release_commit.
     updater = SelfUpdate(db, registry, pipeline, restricted)
     pipeline.self_update = updater
+    discovery = Discovery(updater.main, settings.port)
+    pipeline.discovery = discovery
     # The access switch (access.py) applies to instances only; Main ignores the flag.
     gate = access.Gate(db, access.TTL) if restricted else None
     stopped = set()
@@ -370,6 +373,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             lock_file.close()
 
     app = FastAPI(title="Linko Bot Boss", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.machine_discovery = discovery
     app.state.db, app.state.registry, app.state.chat, app.state.auth = db, registry, chat, auth
     app.state.core, app.state.scheduler = core, scheduler
     app.state.github_projects = github
@@ -986,9 +990,21 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return result
 
     @app.get('/api/machines', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def read_machines():
-        from .machines import read
-        return {'machines': read(db)}
+    async def read_machines(request: Request):
+        from .machines import mark_self, read
+        identity = await asyncio.to_thread(discovery.identity)
+        return {'machines': mark_self(read(db), identity, request.headers.get('host', ''), settings.port)}
+
+    @app.post('/api/machines/discover', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def discover_machines(request: Request):
+        """Main only: probe the tailnet's online peers for Bot Boss and add responders to the shared list file."""
+        from .machines import mark_self, read
+        try:
+            found = await asyncio.to_thread(discovery.find)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        identity = await asyncio.to_thread(discovery.identity)
+        return {**found, 'machines': mark_self(read(db), identity, request.headers.get('host', ''), settings.port)}
 
     @app.get("/api/harnesses", dependencies=[Depends(require_owner)])
     def read_harnesses(project_id: str | None = None):
@@ -1010,10 +1026,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return {**harness.state(db, project_id), "notice": text}
 
     @app.put('/api/machines', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def save_machines(body: dict):
+    async def save_machines(body: dict, request: Request):
         from .machines import save
         try:
-            return {'machines': save(db, body.get('machines'))}
+            from .machines import mark_self
+            saved = save(db, body.get('machines'))
+            return {'machines': mark_self(saved, await asyncio.to_thread(discovery.identity), request.headers.get('host', ''), settings.port)}
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
 

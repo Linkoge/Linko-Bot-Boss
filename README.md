@@ -880,10 +880,24 @@ yet migrated must still list every top-level runtime path (`RUNTIME_PATHS` in `a
 
 Project menu → **Machines** (owner only, main-style instances; hidden on a restricted instance) lists saved machines (name + URL) of
 your other Bot Boss instances. Clicking one navigates the same window/PWA to that URL; the entry matching the current origin is
-marked "This machine" and is not a link. **Add machine** opens a small form that takes a name and an http/https URL; ✎ edits and × removes. The list is
-stored in this instance's settings (`machines`) through the owner-only `GET`/`PUT /api/machines` (`ai_manager/machines.py`
-validates: http/https only, no credentials, query or fragment, unique names/URLs, at most 20). Each instance keeps its own
-login and its own list.
+marked "This machine" and is not a link. **Add machine** opens a small form that takes a name and an http/https URL (a bare
+`100.x.y.z:8787` or MagicDNS name gets `http://`); a rejected save keeps the form open and says why in one line. ✎ edits and × removes.
+The list is the union of two sources, served by the owner-only `GET`/`PUT /api/machines` (`ai_manager/machines.py`; local
+entries: http/https only, no credentials, query or fragment, unique names/URLs, at most 50):
+
+- **Shared list**, `ai_manager/machines.json` (committed: only `name`, `url`, optional tailscale `hostname`; no secrets). On
+  read only tailnet addresses are kept (100.64.0.0/10, `*.ts.net`, a bare MagicDNS name); anything else is dropped with a log
+  line, so a repo change cannot add outside links. Every machine shows it.
+- **Local entries** in this instance's settings (`machines`, plus `machines_hidden` for shared entries removed here). A local
+  entry with the same url (or hostname and port) overrides the shared one (rename, hide).
+
+The entry whose host is one of this machine's own Tailscale names/addresses (`tailscale status --json` Self) or the request host
+is marked "This machine". **Find machines** (Main only, `AI_MANAGER_MACHINE_ROLE=main` or the Main fallback; `POST
+/api/machines/discover`, also hourly from the runner loop) runs `tailscale status --json`, probes each online peer's
+`/api/version` on port 8787, this server's port and `AI_MANAGER_DISCOVERY_PORTS` (2 s timeout), and adds responders to
+`machines.json` (`ai_manager/machine_discovery.py`; skipped cleanly without tailscale; a VM refuses with 409). The app has no
+app-initiated commit path, so Main only writes the file in its checkout: the next normal merge (which saves local changes in the
+project folder) carries it to GitHub and VMs get it with their auto-update. Each instance keeps its own login.
 
 Each saved machine shows its version next to its name: green **latest** (same or newer commit count than this machine),
 orange **behind by N** (commits on main), or **offline** (unreachable, or no Bot Boss answer). This server fetches every
