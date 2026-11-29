@@ -1229,6 +1229,49 @@ bounded retries, detection, result delivery, bootstrap snapshot, deploy safeguar
 probes, live database changes, service restarts or host installation are part of those checks.
 
 
+## Root host helper
+
+A small fixed set of host checks and repairs that would otherwise mean the owner pasting shell commands
+(`scripts/host_helper.py`, standard library only). Safety is enforced in code, not by the owner's judgment:
+
+- **Installed once by the owner as root** (`sudo python3 scripts/host_helper.py install`; [INSTALL](docs/INSTALL.md#51-optional-root-host-helper)).
+  It copies itself and a snapshot of `scripts/instance_adapter.py` (with `ai_manager/code_view.py`, `fsmode.py` and
+  `deploy/instance-adapter.py`) into `/usr/local/lib/linko-host-helper/` (root:root, directories 0755, files 0644),
+  writes `/etc/linko/host-helper.json` and the system unit `linko-host-helper.service`, and prints the installed
+  sha256. The app, workers and manager cannot modify that copy, and merged repo changes never reach it until the owner
+  reinstalls; meanwhile the chat shows "Host helper outdated" with the install command (the app compares the
+  installed `manifest.json` hashes with the repo files).
+- **Socket**: `/run/linko-host-helper/helper.sock`, owned by the app user, mode 0600, and every connection's peer uid
+  (`SO_PEERCRED`) must be the app user. A request is exactly `{"action", "args"}`; the action comes from the
+  hard-coded `CATALOG`, each argument must match its enum or short name pattern, nothing else is accepted (no shell,
+  no free-form commands, no paths). Every binary is an absolute path with a fixed argv.
+- **Checks** (read-only, run at once): `mounts` (mountinfo entries on the checkout, leaked overlays marked),
+  `checkout_perms` (owner/mode of `.git` and `.data`), `project_git` (`git status --short` and `git log -1` of a
+  registered project, run as the app user, never root), `units` (systemd state of `linko-bot-manager@NAME`
+  instances), `disk`, `version`.
+- **Actions** (only after the owner presses Approve on the chat card; each re-checks its preconditions as root and
+  refuses anything else): `remove_leaked_overlay` (`.git`/`.data`: unmounts only a mount whose source is an instance
+  stub under `/var/lib/linko-NAME/` or a tmpfs, never the real directory), `restore_git_owner` (`chown -R` of exactly
+  the main checkout's `.git` to the checkout owner; refuses symlinks, mount points, other filesystems and hard links),
+  `restart_service` (only an existing `linko-bot-manager@NAME.service`), `apply_instance_adapter NAME` (the
+  root-owned snapshot's `instance_adapter.py apply` for an existing instance unit). Nothing deletes data, changes
+  network, firewall or Tailscale exposure, or reads or writes secrets.
+- **Chat**: only where the helper is installed and reachable, the manager gets the extra tool action `host_helper`
+  (`{op: check|propose|list}`) and a `host_helper` context entry; the default manager tool is unchanged. `propose`
+  (owner's own message only) creates a pending card with a plain-English line and Approve / No; nothing runs before
+  Approve. API: `GET /api/host-helper`, `POST /api/host-helper/checks/NAME`, `POST /api/host-helper/actions`,
+  `POST /api/host-helper/actions/ID/decision`. Every check, request, decision and result is an event
+  (`host.check`, `host.requested`, `host.approved`/`host.declined`, `host.result`); the helper also logs each request
+  to its journal.
+- **Limits**: Approve is the app's gate; a process running as the app user could talk to the socket directly, which is
+  why every action is narrow and self-checking. With the separate worker user installed, workers cannot reach the
+  socket at all. Restricted instances never offer it.
+
+Permanent coverage: `tests/test_host_helper.py` (allowlist, preconditions, real mountinfo lines, socket mode and peer
+check, install snapshot, Approve flow, manager action) and `tests/test_host_helper_browser.py` (card, Approve,
+outdated notice), all with fakes: no real mount, chown or systemctl.
+
+
 ## Product behaviour that is unchanged
 
 - Chat has no modes: the manager does what is asked. Composer with recording/transcription,

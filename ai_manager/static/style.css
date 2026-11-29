@@ -408,3 +408,8 @@ body:not(.office) .office-only{display:none!important}
 #humanize-file-results{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
 #humanize-file-results li{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;overflow-wrap:anywhere}
 #humanize-file-results a{flex:none}
+/* Root host helper approval cards (host-helper.js) */
+#host-actions .host-action{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.5rem 0}
+#host-actions .host-action strong{flex:1 1 100%}
+#host-actions .host-action-error{flex:1 1 100%;white-space:pre-wrap;color:var(--danger,#c0392b)}
+#host-actions .host-helper-outdated{margin:.5rem 0;font-size:.9em}

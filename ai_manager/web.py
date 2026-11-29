@@ -49,7 +49,7 @@ from .proxy import client_allowed, client_ip, enrollment_address, is_https, pars
 from .registry import Registry, release_head
 from . import self_update
 from .self_update import SelfUpdate
-from . import flaky
+from . import flaky, host_helper
 from .todos import Todos
 
 
@@ -539,6 +539,24 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def machine_versions():
         from .machines import read
         return {'version': updater.version, 'machines': await asyncio.to_thread(self_update.peers, updater.version, read(db))}
+
+    # Root host helper (scripts/host_helper.py): checks run at once; an action is only a card until the owner approves.
+    @app.get('/api/host-helper', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def host_helper_status(conversation_id: str | None = None):
+        return {**host_helper.status(), 'cards': host_helper.HostHelper(db).list(conversation_id)}
+
+    @app.post('/api/host-helper/checks/{name}', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def host_helper_check(name: str, body: dict | None = None):
+        return await asyncio.to_thread(host_helper.HostHelper(db).check, name, (body or {}).get('args'), 'owner')
+
+    @app.post('/api/host-helper/actions', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def host_helper_propose(body: dict):
+        return host_helper.HostHelper(db).propose(body.get('action', ''), body.get('args'), body.get('conversation_id'),
+                                                  'owner')
+
+    @app.post('/api/host-helper/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def host_helper_decide(card_id: str, body: dict):
+        return await asyncio.to_thread(host_helper.HostHelper(db).decide, card_id, body.get('approve'))
 
     @app.get('/api/repair', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def repair_status():
@@ -1149,6 +1167,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 {**r, "conversation_known": bool(r.get("conversation_id") and db.one(
                     "SELECT 1 FROM conversations WHERE id=?", (r["conversation_id"],)))}
                 for r in host_requests(settings.data_dir)],
+            "host_actions": [] if restricted else host_helper.HostHelper(db).list()[-20:],
+            "host_helper": None if restricted else host_helper.status(),
             "questions": db.all(
                 "SELECT q.*,e.project_id,e.task_id FROM questions q JOIN executions e ON e.id=q.execution_id WHERE q.status='pending'"
                 + (" AND e.project_id=?" if project_id else ""),
