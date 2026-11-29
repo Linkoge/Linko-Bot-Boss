@@ -84,8 +84,8 @@ Symptom: the saved value is the OLD one (`Actual value: acme`) although the "sav
 Cause: the status GET fired by opening the panel replies after `fill()` and rewrites the field before the click submits it.
 Do: wait for that response (`page.expect_response(...)`) and for the field to equal it before filling.
 
-### `position:relative` on a composer container moves the audio panel   (2026-11-29, task ea426e)
-When: you give `.composer-footer` (or another composer ancestor) `position:relative/absolute` in `ai_manager/static/style.css`.
-Symptom: `tests/test_audio_continuity.py::test_recording_bottom_row_timer_and_toggle` fails (`assert 6.0 <= 1`) in the deploy's full suite only if you did not run that file.
-Cause: `.composer-audio .audio-panel` is absolutely placed against the composer; a new positioned ancestor changes its containing block.
-Do: lay the new element out in flow (negative margins/`left`) instead; run `pytest -q tests/test_audio_continuity.py`.
+### Composer CSS breaks the recording row far from the change   (2026-11-29, tasks ea426e, 5ac535)
+When: you position something in the chat composer (`.composer-footer`, `.composer-input`) in `ai_manager/static/style.css`.
+Symptom: your own layout test passes, but `tests/test_audio_continuity.py` fails (`assert 6.0 <= 1`, "`.composer-input` intercepts pointer events"), in the deploy's full suite if you did not run that file.
+Cause: the recording row `.composer-audio .audio-panel` is `position:absolute` against `.composer`; any positioned closer ancestor captures it.
+Do: lay the new element out in flow (negative margins/`left`, see `#send-parallel`); never make a composer ancestor positioned; run `pytest -q tests/test_audio_continuity.py`.
