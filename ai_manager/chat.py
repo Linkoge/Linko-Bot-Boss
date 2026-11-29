@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from .attachments import native_image
 from .chat_memory import Compactor, manager_view
-from . import harness as harnesses
+from . import harness as harnesses, host_helper
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
@@ -493,6 +493,8 @@ class Chat:
         if self.autopilot and self.autopilot.config():  # absent everywhere Autopilot is not configured
             from .autopilot import Goals, context as autopilot_context
             context['autopilot'] = autopilot_context(Goals(self.db), self.autopilot, conversation['project_id'])
+        if not self.restricted and host_helper.available():
+            context['host_helper'] = host_helper.context()
         if (self.autopilot and not source and not self.restricted and AUTOPILOT_WORD.search(content or '')
                 and self.autopilot.level() != 'full'):
             # "set up autopilot": the manager cannot sudo before setup, so it hands the owner the one setup command.
@@ -780,6 +782,8 @@ class Chat:
             if self.autopilot and self.autopilot.config():  # only where this machine's own env sets the config lock
                 from .autopilot import extend_tool
                 tool = extend_tool(tool)
+            if not self.restricted and host_helper.available():  # only where the owner installed the root helper
+                tool = host_helper.extend_tool(tool)
             instructions = harness.instructions(self.restricted)
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)).encode()).hexdigest()
             prior = conversation["thread_id"]

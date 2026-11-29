@@ -335,6 +335,19 @@ the account), then `python3 scripts/install_repair.py install`, restores same-us
 Without the installation the app keeps working and shows "Workers run with your user's
 rights". Details: [How work runs](../README.md#how-work-runs).
 
+### 5.1 Optional: root host helper
+
+Lets the chat run fixed host checks and owner-approved repairs (leaked instance overlays on `.git`/`.data`, `.git`
+ownership, instance restarts, re-applying an instance adapter) instead of pasting shell commands. Run once, as root,
+from the checkout; re-run it whenever the chat says "Host helper outdated":
+
+```bash
+sudo python3 scripts/host_helper.py install
+```
+
+It prints the installed file's sha256 and starts `linko-host-helper.service`. `sudo python3 scripts/host_helper.py
+uninstall` removes it. Details: [Root host helper](../README.md#root-host-helper).
+
 ## 6. Optional extra instances
 
 For another instance of the same checkout, each instance needs a separate data
