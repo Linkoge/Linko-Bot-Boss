@@ -243,11 +243,18 @@ async def test_switching_off_kills_a_running_command_and_removes_the_tools(machi
     assert "autonomy.killed" in db_kinds(switch)
 
 
-def test_worker_user_prefix_only_on_full_control(machine):
-    db, settings = machine
-    assert Autonomy(db, settings, FULL, "linko-worker-test").prefix == ["sudo", "-n", "-u", "linko-worker-test", "--"]
-    assert Autonomy(db, settings, READ, "linko-worker-test").prefix == []
-    assert Autonomy(db, settings, FULL, None).prefix == []
+@pytest.mark.asyncio
+async def test_full_control_runs_as_the_service_user_with_its_home(machine, tmp_path):
+    import pwd
+    entry = pwd.getpwuid(os.getuid())
+    switch = make(machine, FULL)
+    switch.set(True)
+    result = await switch.call("machine_shell", {"command": "id -u; echo $HOME; echo ~"}, CTX)
+    assert result["output"].split() == [str(os.getuid()), entry.pw_dir, entry.pw_dir]
+    assert not hasattr(switch, "prefix")
+    main = make(machine, READ)
+    main.set(True)
+    assert "machine_shell" not in {t["name"] for t in main.tools()}
 
 
 def test_worker_prompt_gets_machine_access_only_with_full_control_on(system):

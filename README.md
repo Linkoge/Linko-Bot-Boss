@@ -1133,10 +1133,12 @@ is fixed at server startup from env and host (`ai_manager/autonomy.py`) and show
 
 - **Full control** only when all three hold: `AI_MANAGER_MACHINE_ROLE` is set and not `main`, the Autopilot env line
   `AI_MANAGER_AUTOPILOT=full` is present and its sudo rule works (the same Autopilot locks). The manager gets
-  `machine_shell` (bash as the worker user, default 120 s, at most 600 s, output capped) and file tools (list, find
-  newest first, read, write, view image natively) that run as that user. Every call, with command, exit code and
+  `machine_shell` (bash as the Bot Boss service user, i.e. the owner's own account, `~` is its home; default 120 s, at
+  most 600 s, output capped) and file tools (list, find newest first, read, write, view image natively) that run as
+  that same user, so no ACL or sudo step is needed for the owner's files. Every call, with command, exit code and
   output, is an `autonomy.*` event on the manager execution. Workers started meanwhile get a `machine_access` grant to
-  work outside their workspace and use the network; they still never push or deploy.
+  work outside their workspace and use the network (they still run as the worker user, which cannot reach the owner's
+  home without a root-side change); they still never push or deploy.
 - **Read-only on Main** everywhere else (an unset role counts as Main): no shell, ever. List, find, read and view image
   plus a fixed allowlist of read-only commands (`machine_command`: git status/log/diff, df, ls, file, systemctl status,
   journalctl tail) with validated arguments. A hard denylist blocks `~/.ssh`, `~/.gnupg`, keyrings, browser profiles,

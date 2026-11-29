@@ -15,9 +15,9 @@ re-checks the switch, so a call made mid-turn is refused. Tools are separate dyn
 """
 import asyncio
 import fnmatch
-import getpass
 import json
 import os
+import pwd
 import re
 import signal
 import subprocess
@@ -34,7 +34,7 @@ LABELS = {FULL: "Full control", READ: "Read-only on Main"}
 ROLE_ENV = "AI_MANAGER_MACHINE_ROLE"
 SHELL_DEFAULT, SHELL_MAX = 120, 600
 HEAD, TAIL = 24 * 1024, 8 * 1024  # bytes of shell output kept (head and tail)
-COMMAND_SECONDS, FS_SECONDS = 30, 60
+COMMAND_SECONDS = 30
 WORKER_GRANT = ("Autonomy is on on this dedicated machine: you may work outside your workspace (anywhere the worker "
                 "user and its sudo rule reach) and use the network. Still never push, merge or deploy: the "
                 "application does that.")
@@ -109,21 +109,23 @@ def descendants(root, proc=Path("/proc")):
     return found
 
 
-class Shell:
-    """bash commands as the worker user (`prefix` is the sudo -u argv, empty when workers share the service user)."""
+def service_env():
+    """The server's environment with HOME and USER of the account it runs as (so `~` is the owner's home)."""
+    try:
+        entry = pwd.getpwuid(os.getuid())
+        return {**os.environ, "HOME": entry.pw_dir, "USER": entry.pw_name, "LOGNAME": entry.pw_name}
+    except KeyError:
+        return dict(os.environ)
 
-    def __init__(self, prefix=()):
-        self.prefix = list(prefix)
+
+class Shell:
+    """bash commands as the service user (the owner's own account), with HOME set to that user's home."""
+
+    def __init__(self):
         self.running = {}  # id -> (process, state dict)
 
     def _kill(self, process):
         pids = descendants(process.pid)
-        if self.prefix and pids:
-            try:
-                subprocess.run([*self.prefix, "kill", "-KILL", *map(str, pids)], capture_output=True, timeout=10,
-                               stdin=subprocess.DEVNULL)
-            except (OSError, subprocess.SubprocessError):
-                pass
         for target in (lambda: os.killpg(process.pid, signal.SIGKILL), *(
                 (lambda pid=pid: os.kill(pid, signal.SIGKILL)) for pid in [*pids, process.pid])):
             try:
@@ -148,7 +150,7 @@ class Shell:
         script = f"cd -- {json.dumps(str(cwd))} && {command}" if cwd else command
         started = time.monotonic()
         process = await asyncio.create_subprocess_exec(
-            *self.prefix, "/bin/bash", "-c", script, stdin=asyncio.subprocess.DEVNULL,
+            "/bin/bash", "-c", script, stdin=asyncio.subprocess.DEVNULL, env=service_env(),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True, cwd="/")
         state, key = {"killed": False}, object()
         self.running[key] = (process, state)
@@ -290,25 +292,17 @@ COMMAND_TOOL = _tool("machine_command", "Run one allowlisted read-only command (
                       "unit": {"type": "string"}, "lines": {"type": "integer"}, "user": {"type": "boolean"},
                       "staged": {"type": "boolean"}}, ["command"])
 NAMES = {*FILE_TOOLS, WRITE_TOOL["name"], SHELL_TOOL["name"], COMMAND_TOOL["name"]}
-WORKER_PYTHON = "/usr/bin/python3"
 
 
 class Autonomy:
-    def __init__(self, db, settings, grant, worker=None):
+    def __init__(self, db, settings, grant):
         self.db, self.settings, self.grant = db, settings, grant
-        me = getpass.getuser()
-        self.prefix = ["sudo", "-n", "-u", worker, "--"] if grant == FULL and worker and worker != me else []
-        self.shell = Shell(self.prefix)
+        self.shell = Shell()
         self.deny = make_deny(settings)
 
     @classmethod
     def for_machine(cls, db, settings, locks):
-        grant = machine_grant(settings, locks)
-        worker = None
-        if grant == FULL:
-            from .autopilot import worker_user
-            worker = worker_user()
-        return cls(db, settings, grant, worker)
+        return cls(db, settings, machine_grant(settings, locks))
 
     def on(self):
         return bool(self.grant) and bool((self.db.setting(SETTING) or {}).get("on"))
@@ -346,24 +340,8 @@ class Autonomy:
         return WORKER_GRANT if self.full() else None
 
     async def _fs(self, op, args):
-        if self.grant == FULL and self.prefix:  # as the worker user: it reaches exactly what that user reaches
-            source = Path(autonomy_fs.__file__).read_text()
-            process = await asyncio.create_subprocess_exec(
-                *self.prefix, WORKER_PYTHON, "-I", "-c", source, stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd="/")
-            try:
-                out, err = await asyncio.wait_for(process.communicate(json.dumps({"op": op, "args": args}).encode()),
-                                                  FS_SECONDS)
-            except asyncio.TimeoutError:
-                process.kill()
-                raise ValueError(f"{op} timed out") from None
-            try:
-                reply = json.loads(out)
-            except ValueError:
-                raise ValueError(f"{op} failed: {err.decode(errors='replace')[-500:]}") from None
-        else:
-            deny = self.deny if self.grant == READ else autonomy_fs._never
-            reply = await asyncio.to_thread(autonomy_fs.run, op, args, deny)
+        deny = self.deny if self.grant == READ else autonomy_fs._never
+        reply = await asyncio.to_thread(autonomy_fs.run, op, args, deny)
         if not reply.get("ok"):
             raise ValueError(reply.get("error", f"{op} failed"))
         return reply["result"]

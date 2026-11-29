@@ -1,7 +1,5 @@
-"""The autonomy file tools' operations (ai_manager/autonomy.py). Standard library only and self-contained: on a full-
-control VM the app runs this file's source as the worker user (`python3 -I -c SOURCE`, request JSON on stdin, reply
-JSON on stdout), so the tools reach exactly what that user reaches. Elsewhere it runs in-process with a `deny` check.
-"""
+"""The autonomy file tools' operations (ai_manager/autonomy.py). Standard library only. They run in-process as the
+service user (the owner's account) with a `deny` check on Main (read-only grant) and none under Full control."""
 import base64
 import fnmatch
 import json
