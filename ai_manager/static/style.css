@@ -414,7 +414,7 @@ body:not(.office) .office-only{display:none!important}
 #host-actions .host-action-error{flex:1 1 100%;white-space:pre-wrap;color:var(--danger,#c0392b)}
 #host-actions .host-helper-outdated{margin:.5rem 0;font-size:.9em}
 
-/* Parallel send (Main only): ⇈ floats immediately left of the bottom button of the right stack (Send), on its row.
-   Out of flow, so showing or hiding it never moves Send, the microphone or the text field. */
-.composer-footer{position:relative}
-.composer-footer #send-parallel{position:absolute;right:calc(100% + 4px);bottom:0;margin:0}
+/* Parallel send (Main only): ⇈ floats immediately left of Send on its row, positioned against .composer (not the
+   footer: the audio panel is also positioned against .composer). Out of flow, so showing or hiding it never moves
+   Send, the microphone or the text field. 56px = composer padding 8 + button 44 + gap 4; 6px = composer bottom padding. */
+.composer-footer #send-parallel{position:absolute;right:56px;bottom:6px;margin:0}
