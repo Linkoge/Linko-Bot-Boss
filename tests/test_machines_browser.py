@@ -101,7 +101,7 @@ def test_machine_list_shared_local_self_errors_and_find(tmp_path):
 
             # Find machines: Main only; the fake tailscale has no peers.
             page.locator('[data-project=find-machines]').click()
-            page.wait_for_function('()=>document.querySelector(".project-menu-machine-note")?.textContent.startsWith("No new machines")')
+            page.wait_for_function('()=>document.querySelector(".project-menu-machine-note")?.textContent.includes("peer(s) seen")&&document.querySelector(".project-menu-machine-details")')
             browser.close()
     finally:
         process.terminate()
