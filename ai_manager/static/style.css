@@ -370,53 +370,7 @@ body:not(.office) .office-only{display:none!important}
 .attachment-card .attachment-type{font-size:10px;font-weight:700;letter-spacing:.6px;color:var(--muted);flex:none}
 @media(min-width:901px){body.office.chats-open main{margin-left:280px;width:auto;max-width:none}body.office #chat-sidebar-backdrop{display:none!important}}
 @media(max-width:900px){#chat-sidebar{width:min(320px,86vw);padding-top:calc(60px + env(safe-area-inset-top));box-shadow:4px 0 24px #0008}body.office .navigation{z-index:40}body.office #office-bar{position:relative;z-index:41}}
-/* Parallel send (Main only): the message and the task it delegates carry a visible "parallel" badge. */
-.parallel-badge{display:inline-block;margin-left:6px;padding:0 6px;border:1px solid var(--accent-border);border-radius:8px;color:var(--accent);font-size:11px;font-weight:600;line-height:16px;vertical-align:middle}
-#harness-button{position:relative}#harness-button[data-autopilot=on]::after{content:"";position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:#5fd3a0}#autopilot-group{margin-top:10px;padding-top:8px;border-top:1px solid var(--border)}.autopilot-switch{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:36px;margin:0!important;cursor:pointer}.autopilot-switch input{appearance:none;-webkit-appearance:none;position:relative;width:34px;height:20px;margin:0;border-radius:999px;border:1px solid var(--border);background:#1a2130;cursor:pointer;transition:background .15s}.autopilot-switch input::before{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--muted);transition:transform .15s}.autopilot-switch input:checked{background:#2f7a5b;border-color:#3f9a74}.autopilot-switch input:checked::before{transform:translateX(14px);background:#fff}.autopilot-switch input:disabled{opacity:.45;cursor:not-allowed}.autopilot-switch:has(input:disabled){cursor:default}#autopilot-setup-hint{margin:2px 0 0}#autopilot-setup-hint a{color:var(--accent)}.autopilot-copy{display:flex;gap:8px;align-items:flex-start;margin:6px 0 12px}.autopilot-copy pre{flex:1;min-width:0;margin:0;padding:9px 11px;background:#101620;border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}.autopilot-goal{border-top:1px solid var(--border);padding:8px 0}.autopilot-goal-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.autopilot-goal-head strong{flex:1;min-width:0;overflow-wrap:anywhere}.autopilot-goal-reason{margin:4px 0 0;color:#e4c58b;font-size:12px}.autopilot-goal-actions{display:flex;gap:6px}
-.project-menu-version{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:6px 10px 8px;border-bottom:1px solid var(--border);font-size:13px}
-.project-menu-version-label{font-weight:600}.project-menu-version-times{font-size:12px}
-.machine-version{padding:0 8px;font-size:12px;white-space:nowrap}.machine-version.latest{color:#5fd38d}.machine-version.behind{color:#f0a14a}.machine-version.offline{color:var(--muted)}
-
-.host-agent-line{margin:10px 0 0!important;padding-top:8px;border-top:1px solid var(--border);overflow-wrap:anywhere}.host-agent-line[data-state=stuck],.host-agent-line[data-state=login_expired]{color:#e4a0a0}.host-agent-line[data-state=running]{color:#8fd6b4}#harness-button[data-host-agent=bad]::before{content:"";position:absolute;top:6px;left:6px;width:7px;height:7px;border-radius:50%;background:#e06c6c}
-
-/* Instances (.restricted): Humanizer replaces Clear chat in the chat menu; Writing lives in its sheet; Language is a setting. */
-#language-panel,#humanizer-button{display:none}
-.restricted #humanizer-button{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;min-height:44px;flex:none;padding:4px;border-radius:50%}
-.restricted #chat-menu-button,.restricted #chat-menu{display:none!important}
-.restricted #clear-chat{display:none!important}
-.restricted #language-panel:not([hidden]){display:block}
-#humanizer-dialog{max-width:520px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:12px 14px}
-#humanizer-dialog .panel{display:block!important;border:0;padding:0;margin:0;background:transparent}
-
-/* Instance chat menu holds only Humanizer; the Humanizer sheet has an X, a Save/Close row and a rules section. */
-#humanizer-x{display:none}
-.humanizer-head{display:none}
-.restricted .humanizer-head{display:block;position:absolute;top:8px;right:8px;margin:0;padding:0;background:none;z-index:1}
-.restricted #humanizer-x{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;min-height:30px;padding:0;border-radius:50%;font-size:20px;font-weight:300;line-height:1}
-.restricted #humanizer-dialog h2,.restricted #humanizer-dialog h3{padding-right:40px}
-.humanizer-actions{display:flex;flex-direction:row;gap:8px;margin-top:10px}
-.humanizer-actions button{flex:1 1 0;width:auto}
-#humanizer-rules{margin-top:18px;padding-top:12px;border-top:1px solid var(--border)}
-#humanizer-rules h3{margin:0 0 8px;font-size:16px}#humanizer-rules ul{margin:0;padding-left:18px}#humanizer-rules li{margin:0 0 6px;font-size:13px;line-height:1.45}
-
-/* Humanize a file (instances): the script only, with a spinner while it runs and the recent results below. */
-#humanize-file{margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border)}
-#humanize-file h3{margin:0 0 6px;font-size:16px}#humanize-file form{display:grid;gap:8px}
-#humanize-file-busy{display:flex;align-items:center;gap:8px}#humanize-file-busy[hidden]{display:none}
-.spinner{width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-#humanize-file-results{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
-#humanize-file-results li{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;overflow-wrap:anywhere}
-#humanize-file-results a{flex:none}
-/* Root host helper approval cards (host-helper.js) */
-#host-actions .host-action{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.5rem 0}
-#host-actions .host-action strong{flex:1 1 100%}
-#host-actions .host-action-error{flex:1 1 100%;white-space:pre-wrap;color:var(--danger,#c0392b)}
-#host-actions .host-helper-outdated{margin:.5rem 0;font-size:.9em}
-
-/* Parallel send (Main only): ⇈ floats immediately left of the bottom button of the right stack (Send), on its row.
-   Out of flow, so showing or hiding it never moves Send, the microphone or the text field. */
-.composer-footer{position:relative}
-.composer-footer #send-parallel{position:absolute;right:calc(100% + 4px);bottom:0;margin:0}
-
-.todo-note{color:var(--danger,#b3261e)}#todo-extra{margin-top:1rem;color:var(--muted)}.todo-archived{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.25rem 0}
+/* Parallel send (Main only): ⇈ sits immediately left of Send, on its row. It follows #send in the column, is pulled up
+   over Send's row (44px + the 4px gap) and shifted left, so the footer's height never changes. The footer must NOT become
+   positioned: the audio panel is absolutely placed against the composer. */
+.composer-footer #send-parallel{position:relative;left:-48px;margin:-48px 0 0}
