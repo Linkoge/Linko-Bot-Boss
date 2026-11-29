@@ -101,6 +101,10 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
             page.locator('#version-auto-toggle').click()
             page.wait_for_function('()=>versionState.data&&versionState.data.enabled===false')
             assert httpx.get(url + '/api/version', timeout=5).json() == mine
+            # The manual Update button: refused here (no installed deploy), so it shows the short reason and re-enables.
+            page.locator('#version-update').click()
+            page.wait_for_function('()=>document.getElementById("version-reason").textContent.includes("Deploy is not installed")')
+            page.wait_for_function('()=>document.getElementById("version-update").textContent==="Update"&&!document.getElementById("version-update").disabled')
             browser.close()
     finally:
         for server in servers:

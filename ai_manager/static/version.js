@@ -29,6 +29,9 @@ async function waitForRestart(oldCommit){
   while(Date.now()<end){
     await new Promise(r=>setTimeout(r,1500));
     try{const r=await fetch('/api/version',{cache:'no-store'});if(r.ok){const v=await r.json();if(v.commit&&v.commit!==oldCommit){location.reload();return;}}}catch{}
+    try{const d=await api('/api/self-update');const f=d.deploy;
+      if(f&&['failed','rolled_back','rollback_failed'].includes(f.status)){
+        versionState.data=d;notice((f.status==='rolled_back'?'Update rolled back (health check failed): ':'Update failed: ')+f.reason);return;}}catch{}
   }
   notice('The update did not finish restarting; check the deploy status.');
 }
@@ -67,9 +70,9 @@ function renderVersionPanel(){
   const own=!!d&&d.available!==false;
   $('version-auto').hidden=!own;if(!own)return;
   $('version-status').textContent=versionStatus();
-  $('version-auto-line').hidden=!!state.restricted;
   const toggle=$('version-auto-toggle');toggle.checked=!!d.enabled;
-  $('version-auto-note').textContent=d.main?'Main machine: task merges already deploy here; off by default.':'On by default on machines other than Main.';
+  toggle.parentElement.hidden=!!state.restricted;toggle.disabled=!!state.restricted;
+  $('version-auto-note').textContent=d.main?'Main machine: task merges already deploy here; off by default. Update only checks and reports.':'On by default on machines other than Main: updates when idle, never forced.';
   $('version-times').textContent=versionTimes();
   $('version-reason').textContent=d.reason||'';
   $('version-update').disabled=versionState.updating;$('version-update').textContent=versionState.updating?'Updating…':'Update';

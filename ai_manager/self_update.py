@@ -3,7 +3,7 @@
 Version: derived from git at startup, never bumped by hand: `YYYY.MM.DD.N (hash)`, where the date is the HEAD
 commit's date (UTC) and N is `git rev-list --count HEAD`. Machines with the same main history compare by N.
 
-Auto-update (off on Main, where task merges already deploy; on by default elsewhere; never on a restricted instance):
+Auto-update (off on Main, where task merges already deploy; on by default elsewhere, instances included):
 every CHECK_SECONDS fetch origin's main into refs/remotes/origin/main; when main moved ahead, the checkout is on main
 and clean, and nothing runs, fast-forward and queue the existing deploy (tests, health check, rollback). Never force,
 reset or commit; local changes or a diverged main are skipped and reported.
@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import fence
+from .pipeline import read
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLE_ENV = 'AI_MANAGER_MACHINE_ROLE'
@@ -138,8 +139,6 @@ class SelfUpdate:
         return is_main(self.registry, self.root)
 
     def enabled(self):
-        if self.restricted:
-            return False
         saved = self.db.setting(KEY, {})
         return saved['enabled'] if isinstance(saved.get('enabled'), bool) else not self.main()
 
@@ -149,7 +148,17 @@ class SelfUpdate:
         return {**self.version, 'label': label(self.version), 'main': self.main(), 'enabled': self.enabled(),
                 'available': True, 'checking': bool(self.job and not self.job.done()),
                 'behind': max(0, remote - self.version.get('commit_count', 0)) if isinstance(remote, int) else None,
+                'deploy': self.deploy_result(saved.get('updated_at')),
                 **{k: saved.get(k) for k in ('checked_at', 'updated_at', 'state', 'reason', 'remote_count')}}
+
+    def deploy_result(self, since):
+        """The finished deploy of our last pull ({'status', 'reason'}), so the page can say 'rolled back'; else None."""
+        if not since:
+            return None
+        last = read(self.pipeline.root / 'result.json') or {}
+        if last.get('source') != 'self-update' or (last.get('requested_at') or 0) < since - 5:
+            return None
+        return {'status': str(last.get('status', ''))[:30], 'reason': str(last.get('reason', ''))[:300]}
 
     def set_enabled(self, value):
         if self.restricted:
@@ -179,7 +188,7 @@ class SelfUpdate:
         """One fetch-and-decide round; records and returns the status. manual=True works even while auto is off."""
         enabled = self.enabled() or manual
         if not enabled:
-            return self.record('off', 'Auto-update is off.' if not self.restricted else 'Not available here.')
+            return self.record('off', 'Auto-update is off.')
         root, problem = self.checkout()
         if problem:
             return self.record('skipped', problem)
@@ -188,7 +197,7 @@ class SelfUpdate:
                 '+refs/heads/main:refs/remotes/origin/main')
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             return self.record('failed', 'GitHub fetch failed: ' + str(error)[:200])
-        if manual and self.main():
+        if self.main():  # Main never pulls, even if the owner switched auto-update on
             remote = version_info(root, 'refs/remotes/origin/main')['commit_count']
             return self.record('main', 'Main updates through normal deploys; nothing was pulled.', remote_count=remote)
         try:
@@ -221,8 +230,8 @@ class SelfUpdate:
         return self.status()
 
     def tick(self):
-        """From the runner loop: start a background check when due. Inert on restricted instances and when off."""
-        if self.restricted or self.clock() < self.due or (self.job and not self.job.done()):
+        """From the runner loop: start a background check when due. Inert when off."""
+        if self.clock() < self.due or (self.job and not self.job.done()):
             return
         self.due = self.clock() + CHECK_SECONDS
         if self.enabled():

@@ -195,7 +195,7 @@ def test_main_defaults_off_and_other_machines_on(updater, monkeypatch):
     assert up.enabled() is False
     assert up.set_enabled(True)['enabled'] is True  # an explicit owner choice wins
     restricted = SelfUpdate(up.db, up.registry, up.pipeline, restricted=True, root=checkout)
-    assert restricted.enabled() is False and restricted.status()['available'] is True
+    assert restricted.enabled() is True and restricted.status()['available'] is True  # instances: auto on by default
     with pytest.raises(ValueError):
         restricted.set_enabled(True)
 
@@ -262,8 +262,7 @@ def test_status_reports_behind_then_latest_and_instances_may_update(updater):
     commit(upstream, 'new.txt')
     git(upstream, 'push', '-q', 'origin', 'main')
     instance = SelfUpdate(up.db, up.registry, up.pipeline, restricted=True, root=checkout)
-    assert instance.check()['state'] == 'off'  # auto never runs on an instance
-    status = instance.check(manual=True)
+    status = instance.check()  # auto-update runs on an instance too
     assert status['state'] == 'updated' and status['behind'] == 1
     assert git(checkout, 'rev-parse', 'HEAD') == git(upstream, 'rev-parse', 'HEAD')
 
@@ -273,3 +272,33 @@ def test_update_button_markup_waits_for_restart_and_shows_status():
     js = (Path(__file__).resolve().parents[1] / 'ai_manager/static/version.js').read_text()
     assert "'Updating…'" in js and 'waitForRestart' in js and 'location.reload()' in js and 'behind by ' in js
     assert 'state.restricted' not in js.split('function renderVersionHead')[1].split('}')[0]
+
+
+def test_main_never_pulls_even_when_auto_is_switched_on(updater, monkeypatch):
+    up, upstream, checkout = updater
+    monkeypatch.setenv(self_update.ROLE_ENV, 'main')
+    up.set_enabled(True)
+    commit(upstream, 'new.txt')
+    git(upstream, 'push', '-q', 'origin', 'main')
+    before = git(checkout, 'rev-parse', 'HEAD')
+    assert up.check()['state'] == 'main' and git(checkout, 'rev-parse', 'HEAD') == before
+
+
+def test_status_reports_a_rolled_back_deploy_of_our_pull(updater):
+    up, upstream, checkout = updater
+    commit(upstream, 'new.txt')
+    git(upstream, 'push', '-q', 'origin', 'main')
+    assert up.check()['deploy'] is None
+    requested = read(up.pipeline.root / 'request.json')['requested_at']
+    (up.pipeline.root / 'result.json').write_text(json.dumps(
+        {'status': 'rolled_back', 'reason': 'health check failed', 'source': 'self-update', 'requested_at': requested}))
+    assert up.status()['deploy'] == {'status': 'rolled_back', 'reason': 'health check failed'}
+    (up.pipeline.root / 'result.json').write_text(json.dumps(
+        {'status': 'rolled_back', 'reason': 'x', 'source': 'task', 'requested_at': requested}))
+    assert up.status()['deploy'] is None
+
+
+def test_button_script_reports_rollback_and_refusal_reasons():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / 'ai_manager/static/version.js').read_text()
+    assert 'rolled_back' in js and 'health check failed' in js and 'notice(versionState.data.reason' in js
