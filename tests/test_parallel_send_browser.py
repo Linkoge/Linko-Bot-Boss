@@ -29,6 +29,8 @@ def test_parallel_send_button_badges_and_flag(page, browser_context):  # noqa: F
     refreshed(page, 'refresh(false)')
     page.wait_for_function("()=>!document.getElementById('send-parallel').hidden")
     assert page.locator('#send-parallel').inner_text() == '⇈'
+    box, send = page.locator('#send-parallel').bounding_box(), page.locator('#send').bounding_box()
+    assert abs(box['y'] - send['y']) <= 1 and box['x'] + box['width'] <= send['x']  # same row, left of Send
     with page.expect_request(lambda request: request.url.endswith('/api/chat') and request.method == 'POST') as sent:
         page.locator('#send-parallel').click()
     assert sent.value.post_data_json['parallel'] is True
