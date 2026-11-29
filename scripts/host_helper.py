@@ -415,7 +415,7 @@ class Server:
     def __init__(self, host, path, uid, peer=peer_uid, log=None):
         self.host, self.path, self.uid, self.peer = host, Path(path), int(uid), peer
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
-        self.sock = None
+        self.sock, self.closed = None, False
 
     def bind(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -434,9 +434,22 @@ class Server:
         return self
 
     def serve_forever(self):
-        while True:
-            conn, _ = self.sock.accept()
+        while not self.closed:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                if self.closed:  # close() from another thread ends the loop quietly
+                    return
+                raise
             threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def close(self):
+        self.closed = True
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
 
     def handle(self, conn):
         with conn:

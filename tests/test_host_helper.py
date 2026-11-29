@@ -254,10 +254,13 @@ def server(host, monkeypatch):
     peer = {'uid': os.getuid()}
     log = []
     srv = helper.Server(host_obj, path, os.getuid(), peer=lambda conn: peer['uid'], log=log.append).bind()
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
     monkeypatch.setenv(app_helper.SOCKET_ENV, str(path))
     yield srv, host_obj, run, peer, log
-    srv.sock.close()
+    srv.close()
+    thread.join(5)
+    assert not thread.is_alive()  # a clean stop, no exception left in the server thread
     shutil.rmtree(directory, ignore_errors=True)
 
 
