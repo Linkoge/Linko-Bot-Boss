@@ -1,6 +1,6 @@
 """Real Chromium: the compact Autopilot switch in the harness menu and the tiny Settings > Autopilot panel.
 Not set up: the switch is disabled with "Not set up · Set up", the link opens the panel with its one copyable command.
-Set up (config lock + a fake sudo that succeeds): the switch turns it off/on at once, persisted locally, with a dot on
+Set up (config lock + a fake sudo that succeeds): the switch turns it off/on at once, persisted locally, with the icon green on
 the harness button. An instance shows neither."""
 import os
 
@@ -67,9 +67,11 @@ def test_autopilot_switch_and_panel(tmp_path, mode):
             return
         assert toggle.is_enabled() and toggle.is_checked() and page.locator('#autopilot-setup-hint').is_hidden()
         assert page.locator('#harness-button').get_attribute('data-autopilot') == 'on'
+        assert page.evaluate("()=>[getComputedStyle($('harness-button')).color,getComputedStyle($('harness-button'),'::after').content]") == ['rgb(95, 211, 160)', 'none']
         toggle.click()
         page.wait_for_function("()=>state.autopilotOn===false&&!$('autopilot-toggle').disabled")
         assert not toggle.is_checked() and page.locator('#harness-button').get_attribute('data-autopilot') == 'off'
+        assert page.evaluate("()=>getComputedStyle($('harness-button')).color") != 'rgb(95, 211, 160)'
         page.reload()
         page.wait_for_function('()=>state.ready&&!!state.history')
         open_menu(page)
