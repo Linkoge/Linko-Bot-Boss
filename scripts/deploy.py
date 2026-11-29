@@ -51,6 +51,33 @@ def test_command(saved):
     return saved
 
 
+ROLE_ENV = 'AI_MANAGER_MACHINE_ROLE'
+SMOKE = ['-m', 'pytest', '-q', '-m', 'smoke']
+
+
+def machine_role(config=None, environ=None):
+    """The machine role (AI_MANAGER_MACHINE_ROLE) from the environment or the service env file; '' when unset."""
+    environ = os.environ if environ is None else environ
+    if environ.get(ROLE_ENV, '').strip():
+        return environ[ROLE_ENV].strip().lower()
+    path = Path((config or {}).get('env_file') or Path.home() / '.config/linko-bot-manager.env')
+    try:
+        for line in path.read_text().splitlines():
+            key, _, value = line.strip().partition('=')
+            if key == ROLE_ENV:
+                return value.strip().strip('\'"').lower()
+    except OSError:
+        pass
+    return ''
+
+
+def gate_kind(role, target, origin_main):
+    """'light' (smoke + health check + rollback) for a non-Main machine (role set, not main) deploying exactly the
+    commit origin/main already holds, i.e. verified on Main; 'full' (the whole suite) for Main, an unset role or any
+    commit not known to be origin/main."""
+    return 'light' if role and role != 'main' and target and target == origin_main else 'full'
+
+
 def suite_report(output, limit=1400):
     """The receipt text of a finished suite run: the failed tests and the last line, or the flaky tests it recorded."""
     lines = output.strip().splitlines()
@@ -505,7 +532,14 @@ class Deploy:
                 self.wait_health(target)
                 raise Stop('success', f'{target[:10]} is already live; nothing to deploy')
             tests = None if self.setup else test_command(self.config.get('test_cmd'))
-            if tests and not request.get('skip_tests'):
+            if tests and not request.get('skip_tests') and gate_kind(
+                    machine_role(self.config), target, self.git('rev-parse', '-q', '--verify', 'refs/remotes/origin/main',
+                                                                check=False)) == 'light':
+                self.log('light gate: commit equals origin/main (verified on Main); running smoke only')
+                result = run([tests[0], *SMOKE], cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False)
+                if result.returncode:
+                    raise Stop('failed', 'smoke suite failed: ' + (result.stdout + result.stderr).strip()[-600:], repairable=True)
+            elif tests and not request.get('skip_tests'):
                 env = {**os.environ, flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target}
                 result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env)
                 report = suite_report(result.stdout + result.stderr)

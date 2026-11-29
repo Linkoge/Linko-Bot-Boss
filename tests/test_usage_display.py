@@ -1,8 +1,12 @@
 """Permanent UI regression using the real usage renderer and Send implementation."""
+import shutil
 import subprocess
+
+import pytest
 from pathlib import Path
 
 
+@pytest.mark.skipif(shutil.which('node') is None, reason='node is not on PATH')
 def test_provider_usage_display_and_send_independence():
     static = Path(__file__).resolve().parents[1] / 'ai_manager/static'
     program = r"""

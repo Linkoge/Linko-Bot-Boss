@@ -126,3 +126,58 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_update_line_shows_the_actual_outcome(tmp_path):
+    """The Update UI never stays silent: Main-by-fallback, running deploy and failed deploy each show one line."""
+    (tmp_path / 'projects').mkdir()
+    port = free_port()
+    env = {**os.environ, 'AI_MANAGER_DATA': str(tmp_path / 'data'), 'AI_MANAGER_PORT': str(port),
+           'AI_MANAGER_PROJECT_ROOTS': str(tmp_path / 'projects'), 'AI_MANAGER_SECURE_COOKIE': '0',
+           'AI_MANAGER_RESTRICTED': '0', 'AI_MANAGER_PROJECT': '', 'AI_MANAGER_MACHINE_ROLE': '', 'PYTHONPATH': str(ROOT)}
+    process = subprocess.Popen([sys.executable, '-c', PROGRAM], env=env, cwd=ROOT)
+    url = f'http://127.0.0.1:{port}'
+    base = {'version': '2026.01.01.1', 'commit': 'abcdef1', 'commit_count': 1, 'label': '2026.01.01.1 (abcdef1)',
+            'main': True, 'enabled': False, 'available': True, 'behind': 0, 'deploy_installed': True,
+            'checked_at': 1, 'updated_at': None, 'state': 'main', 'deploy': None}
+    fallback = 'This machine counts as Main (role not set): updates come through deploys. Set AI_MANAGER_MACHINE_ROLE=vm to let it pull.'
+    answers = {'now': {**base, 'reason': 'x', 'line': fallback}}
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                if httpx.get(url + '/api/version', timeout=1).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.1)
+        else:
+            pytest.fail('Disposable server did not start')
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page(viewport={'width': 1200, 'height': 900})
+            page.set_default_timeout(15000)
+            page.route('**/api/self-update', lambda route: route.fulfill(json=answers['now']))
+            page.route('**/api/self-update/check', lambda route: route.fulfill(json=answers['now']))
+            page.goto(url)
+            page.locator('#username').fill('owner')
+            page.locator('#password').fill(secrets.token_urlsafe(16))
+            page.locator('#setup-token').fill((tmp_path / 'data/setup-token').read_text())
+            page.locator('#login-button').click()
+            page.wait_for_function('()=>state.ready&&!!state.history')
+            page.locator('.tabs [data-view=settings]').click()
+            page.wait_for_function('s=>document.getElementById("version-reason").textContent===s', arg=fallback)
+            for line in ('Update failed: node missing', 'Testing… started 12:00'):
+                answers['now'] = {**base, 'line': line}
+                page.evaluate('()=>loadVersion()')
+                page.wait_for_function('s=>document.getElementById("version-reason").textContent===s', arg=line)
+            page.locator('#project-menu-button').click()
+            page.wait_for_function('()=>document.querySelector("#project-menu .project-menu-version-line")?.textContent==="Testing… started 12:00"')
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

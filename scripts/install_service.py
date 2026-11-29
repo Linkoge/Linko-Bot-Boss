@@ -30,6 +30,23 @@ def install_instance(repo, home, directory, codex, name, start):
     print(f"Installed {service}. Add it to the deploy list: python3 scripts/install_deploy.py --instance {name}")
 
 
+def set_role(home, role):
+    """Write AI_MANAGER_MACHINE_ROLE=<role> into the service env file (created 0600 if missing; other lines kept)."""
+    if role not in ("main", "vm"):
+        raise SystemExit("--role is main or vm")
+    path = home / ".config/linko-bot-manager.env"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = path.read_text().splitlines() if path.exists() else []
+    lines = [line for line in lines if not line.strip().startswith("AI_MANAGER_MACHINE_ROLE=")]
+    lines.append(f"AI_MANAGER_MACHINE_ROLE={role}")
+    old = os.umask(0o077)
+    try:
+        path.write_text("\n".join(lines) + "\n")
+    finally:
+        os.umask(old)
+    path.chmod(0o600)
+
+
 def install_deploy_step(repo, home):
     """The deploy mechanism is part of a normal install (idempotent, user systemd, no sudo); never fails the install."""
     try:
@@ -46,6 +63,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--hostname")
     parser.add_argument("--start", action="store_true")
+    parser.add_argument("--role", choices=["main", "vm"],
+                        help="Write AI_MANAGER_MACHINE_ROLE into the service env file (vm: this machine pulls updates)")
     parser.add_argument("--instance", help="Install and enable linko-bot-manager@NAME (a restricted work instance)")
     parser.add_argument("--replace-manager-unit", action="store_true", help="Replace this manager's reviewed unit only")
     args = parser.parse_args()
@@ -65,6 +84,8 @@ def main():
     if args.instance:
         install_instance(repo, home, directory, codex, args.instance, args.start)
         return
+    if args.role:
+        set_role(home, args.role)
     hostname = args.hostname
     if not hostname:
         status = json.loads(

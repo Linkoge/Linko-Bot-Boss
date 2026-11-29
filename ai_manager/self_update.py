@@ -34,6 +34,15 @@ BUSY = ("SELECT 1 FROM executions WHERE finished_at IS NULL UNION ALL "
         "SELECT 1 FROM messages WHERE status IN ('queued','streaming') LIMIT 1")
 
 
+MAIN_FALLBACK = ('This machine counts as Main (role not set): updates come through deploys. '
+                 'Set AI_MANAGER_MACHINE_ROLE=vm to let it pull.')
+
+
+def role_fallback(registry=None, root=ROOT):
+    """True when Main status comes only from the unset-role + registered-checkout fallback."""
+    return not os.getenv(ROLE_ENV, '').strip() and is_main(registry, root)
+
+
 def git(root, *args, timeout=FETCH_SECONDS):
     result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=timeout,
                             stdin=subprocess.DEVNULL,
@@ -149,8 +158,25 @@ class SelfUpdate:
                 'available': True, 'checking': bool(self.job and not self.job.done()),
                 'behind': max(0, remote - self.version.get('commit_count', 0)) if isinstance(remote, int) else None,
                 'deploy': self.deploy_result(saved.get('updated_at')),
+                'role_fallback': role_fallback(self.registry, self.root),
+                'line': self.line(saved),
                 'deploy_installed': (self.pipeline.root / 'installed.json').is_file(),
                 **{k: saved.get(k) for k in ('checked_at', 'updated_at', 'state', 'reason', 'remote_count')}}
+
+    def line(self, saved):
+        """The one short line the Update UI shows: what actually happened, never silence."""
+        state = read(self.pipeline.root / 'state.json') or {}
+        if state.get('phase') or self.pipeline.pending():
+            started = (read(self.pipeline.root / 'request.json') or {}).get('requested_at') or state.get('at')
+            when = time.strftime('%H:%M', time.localtime(started)) if started else ''
+            return 'Testing… started ' + when if when else 'Testing…'
+        last = read(self.pipeline.root / 'result.json') or {}
+        if last.get('status') in ('failed', 'rolled_back', 'rollback_failed'):
+            reason = ' '.join(str(last.get('reason', '')).split())
+            return ('Update failed: ' + (reason[:160] or last['status'].replace('_', ' ')))
+        if role_fallback(self.registry, self.root):
+            return MAIN_FALLBACK
+        return str(saved.get('reason') or '')[:200]
 
     def deploy_result(self, since):
         """The finished deploy of our last pull ({'status', 'reason'}), so the page can say 'rolled back'; else None."""
@@ -211,7 +237,9 @@ class SelfUpdate:
             return self.record('failed', 'GitHub fetch failed: ' + str(error)[:200])
         if self.main():  # Main never pulls, even if the owner switched auto-update on
             remote = version_info(root, 'refs/remotes/origin/main')['commit_count']
-            return self.record('main', 'Main updates through normal deploys; nothing was pulled.', remote_count=remote)
+            reason = ('Main updates through normal deploys; nothing was pulled.' if os.getenv(ROLE_ENV, '').strip() else
+                      MAIN_FALLBACK)
+            return self.record('main', reason, remote_count=remote)
         try:
             with fence.hold(self.db.path.parent, exclusive=True, wait=5):
                 return self.apply(root, enabled)

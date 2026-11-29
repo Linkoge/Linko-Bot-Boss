@@ -186,6 +186,10 @@ class Doctor:
         _, linger = command(['loginctl', 'show-user', str(os.getuid()), '--property=Linger', '--value'])
         self.report(linger == 'yes', 'user linger enabled', 'loginctl enable-linger "$USER"')
         env = self.instance(SERVICE, self.home / '.config/linko-bot-manager.env', expected)
+        if not env.get('AI_MANAGER_MACHINE_ROLE', '').strip():
+            self.report(False, 'AI_MANAGER_MACHINE_ROLE not set (a checkout registered as a project counts as Main)',
+                        'set AI_MANAGER_MACHINE_ROLE=main on Main or =vm on other machines in the service env file '
+                        '(scripts/install_service.py --role vm); restart', warning=True)
         data = Path(env.get('AI_MANAGER_DATA', str(self.home / '.local/share/linko-bot-manager'))).expanduser()
         instances = {}
         try:

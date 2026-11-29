@@ -901,7 +901,13 @@ unauthenticated and read-only and returns only `{version, commit, commit_count}`
 **Auto-update from GitHub** (Settings → Version, owner's switch, saved as the `self_update` setting) is on by default on
 machines other than Main and off on Main, where task merges already deploy. Main is `AI_MANAGER_MACHINE_ROLE=main`, or,
 with no role set, a machine where this checkout is a registered project (it merges and deploys Bot Boss itself); any
-other role value is a non-Main machine. Restricted instances never update (they share Main's checkout). Every 30 minutes
+other role value is a non-Main machine. **VMs and every other non-Main machine must set `AI_MANAGER_MACHINE_ROLE=vm`**
+(`python3 scripts/install_service.py --role vm` writes it into `~/.config/linko-bot-manager.env`); the unset fallback keeps
+Main behaviour for safety, so Update only checks, and the page says so (`This machine counts as Main (role not set)…`; `doctor.py`
+warns). The Update line also shows `Testing…` with its start time while a deploy runs and `Update failed: <reason>` from the last
+failed deploy. **Light gate:** on a non-Main machine whose deployed commit equals `refs/remotes/origin/main` (already verified on
+Main) the deploy runs the smoke suite, health check and automatic rollback instead of the full suite; Main, an unset role or an
+unverified commit run the full suite. Node-based tests skip when `node` is not on `PATH`. Restricted instances never update (they share Main's checkout). Every 30 minutes
 (first check 2 minutes after start) it fetches `origin`'s main (any remote URL, e.g. an SSH deploy key
 `git@github.com:...`; 60-second timeout, no prompts) into `refs/remotes/origin/main`. When main moved ahead, the
 installed deploy (`<data>/deploy/installed.json`) runs this checkout, the checkout is on `main` with no tracked local

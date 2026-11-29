@@ -18,7 +18,7 @@ async function updateNow(){
   let restarting=false;
   try{
     const before=versionState.data?.commit;
-    versionState.data=await api('/api/self-update/check',{method:'POST',body:'{}'});notice(versionState.data.reason||'Checked');
+    versionState.data=await api('/api/self-update/check',{method:'POST',body:'{}'});notice(versionState.data.line||versionState.data.reason||'Checked');
     if(versionState.data.state==='deploy_missing')return;
     if(versionState.data.state==='updated'){restarting=true;versionRefreshViews();await waitForRestart(before);}
   }catch(error){notice(error.message);}
@@ -57,6 +57,7 @@ function renderVersionHead(content){
   box.append(element('span','Bot Boss '+(versionLabel()||'…'),'project-menu-version-label'));
   if(versionState.data&&versionState.data.available!==false){
     box.append(element('span',versionStatus(),'muted project-menu-version-times'),updateButton());
+    if(versionState.data.line)box.append(element('span',versionState.data.line,'muted project-menu-version-line'));
   }
   content.append(box);
 }
@@ -86,7 +87,7 @@ function renderVersionPanel(){
   toggle.parentElement.hidden=!!state.restricted;toggle.disabled=!!state.restricted;
   $('version-auto-note').textContent=d.main?'Main machine: task merges already deploy here; off by default. Update only checks and reports.':'On by default on machines other than Main: updates when idle, never forced.';
   $('version-times').textContent=versionTimes();
-  $('version-reason').textContent=d.reason||'';
+  $('version-reason').textContent=d.line||d.reason||'';
   $('version-update').disabled=versionState.updating;$('version-update').textContent=versionState.updating?'Updating…':(d.deploy_installed===false?'Install deploy':'Update');
 }
 $('version-auto-toggle').onchange=action(async()=>{

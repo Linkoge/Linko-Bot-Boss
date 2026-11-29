@@ -301,7 +301,7 @@ def test_status_reports_a_rolled_back_deploy_of_our_pull(updater):
 def test_button_script_reports_rollback_and_refusal_reasons():
     from pathlib import Path
     js = (Path(__file__).resolve().parents[1] / 'ai_manager/static/version.js').read_text()
-    assert 'rolled_back' in js and 'health check failed' in js and 'notice(versionState.data.reason' in js
+    assert 'rolled_back' in js and 'health check failed' in js and 'notice(versionState.data.line||versionState.data.reason' in js
 
 
 def test_update_reports_deploy_missing_state(client):
@@ -337,3 +337,31 @@ def test_install_deploy_endpoint_reports_failure_as_one_line(client, monkeypatch
     sign_in(client, settings)
     answer = client.post('/api/self-update/install-deploy')
     assert answer.status_code == 409 and answer.json()['detail'] == 'no systemd here'
+
+
+def test_line_says_main_by_fallback_never_silent(updater, monkeypatch):
+    up, upstream, checkout = updater
+    up.registry.list = lambda: [{'path': str(checkout)}]  # the checkout is a registered project, role unset
+    commit(upstream, 'new.txt')
+    git(upstream, 'push', '-q', 'origin', 'main')
+    status = up.check(manual=True)
+    assert status['state'] == 'main' and status['reason'] == self_update.MAIN_FALLBACK
+    assert status['line'] == self_update.MAIN_FALLBACK and status['role_fallback'] is True
+    monkeypatch.setenv(self_update.ROLE_ENV, 'main')  # explicit role: ordinary Main message, no fallback line
+    status = up.check(manual=True)
+    assert status['role_fallback'] is False and 'normal deploys' in status['line']
+    monkeypatch.setenv(self_update.ROLE_ENV, 'vm')
+    assert up.status()['main'] is False and up.status()['role_fallback'] is False
+
+
+def test_line_reports_failed_last_deploy_and_running_deploy(updater):
+    up, _, _ = updater
+    root = up.pipeline.root
+    (root / 'result.json').write_text(json.dumps({'status': 'failed', 'reason': 'full backend suite failed:\n  test_x'}))
+    assert up.status()['line'] == 'Update failed: full backend suite failed: test_x'
+    (root / 'request.json').write_text(json.dumps({'id': 'a', 'requested_at': time.time()}))
+    line = up.status()['line']
+    assert line.startswith('Testing… started ') and re.search(r'\d\d:\d\d$', line)
+    (root / 'request.json').unlink()
+    (root / 'result.json').write_text(json.dumps({'status': 'success', 'reason': 'deployed'}))
+    assert not up.status()['line'].startswith(('Update failed', 'Testing'))

@@ -533,3 +533,22 @@ def test_explicit_emergency_intent_bypasses_scheduling_gates_but_preserves_cance
     (deploy.root / 'request.json').unlink()
     with pytest.raises(deploy_script.Stop, match='withdrawn'):
         deploy.check_request(request)
+
+
+@pytest.mark.parametrize('role,target,origin,kind', [
+    ('vm', 'abc', 'abc', 'light'),    # non-Main, commit already verified on Main
+    ('main', 'abc', 'abc', 'full'),   # Main keeps the full suite
+    ('', 'abc', 'abc', 'full'),       # unset role is treated as Main
+    ('vm', 'abc', 'def', 'full'),     # unverified commit
+    ('vm', 'abc', '', 'full'),        # no origin/main ref
+])
+def test_gate_kind_selects_light_only_for_non_main_with_verified_commit(role, target, origin, kind):
+    assert deploy_script.gate_kind(role, target, origin) == kind
+
+
+def test_machine_role_reads_environment_then_service_env_file(tmp_path):
+    env_file = tmp_path / 'service.env'
+    env_file.write_text("OTHER=1\nAI_MANAGER_MACHINE_ROLE='VM'\n")
+    assert deploy_script.machine_role({'env_file': str(env_file)}, {}) == 'vm'
+    assert deploy_script.machine_role({'env_file': str(env_file)}, {'AI_MANAGER_MACHINE_ROLE': 'main'}) == 'main'
+    assert deploy_script.machine_role({'env_file': str(tmp_path / 'none')}, {}) == ''

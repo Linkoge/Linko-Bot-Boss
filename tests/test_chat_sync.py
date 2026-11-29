@@ -1,8 +1,12 @@
 """Run the real client synchronizer: every cached unfinished reply must be checked."""
+import shutil
 import subprocess
+
+import pytest
 from pathlib import Path
 
 
+@pytest.mark.skipif(shutil.which('node') is None, reason='node is not on PATH')
 def test_client_batches_all_unfinished_reply_ids_without_dropping_older_ones():
     app = Path(__file__).resolve().parents[1] / 'ai_manager/static/app.js'
     program = r"""

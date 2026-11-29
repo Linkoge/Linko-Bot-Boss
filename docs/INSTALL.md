@@ -155,6 +155,10 @@ account. Authenticate Git access first if the repository is private.
 
 ## 2. Create the service environment
 
+On any machine other than Main (a VM) set `AI_MANAGER_MACHINE_ROLE=vm` in this env file, or run
+`python3 scripts/install_service.py --role vm`; without it the machine counts as Main and its Update button only checks. Main
+sets `AI_MANAGER_MACHINE_ROLE=main`.
+
 The main unit reads `~/.config/linko-bot-manager.env`. Its `EnvironmentFile=-…`
 prefix makes a missing file **silently optional** to systemd, so create it yourself.
 Use `command -v codex`, `command -v node` and `command -v claude` to find absolute
