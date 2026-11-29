@@ -13,6 +13,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -264,10 +265,11 @@ def server(host, monkeypatch):
     shutil.rmtree(directory, ignore_errors=True)
 
 
-def raw(path, data):
+def raw(path, data, pause=0.0):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(10)
         conn.connect(str(path))
+        time.sleep(pause)  # a slow client: the server must not have replied and closed yet
         conn.sendall(data)
         return json.loads(conn.makefile().readline())
 
@@ -285,6 +287,8 @@ def test_socket_is_private_to_the_app_user_and_checks_peers(server):
     reply = app_helper.call('remove_leaked_overlay', {'target': '.git'})
     assert reply == {'ok': False, 'refused': True, 'error': 'not the app user'} and run.calls == []
     assert any('refused connection' in line for line in log)
+    # Refused or not, the server reads the request before answering: a client still sending gets the refusal.
+    assert raw(srv.path, b'{"action": "mounts", "args": {}}\n', pause=0.3)['error'] == 'not the app user'
 
 
 # -- install -----------------------------------------------------------------------------------------------------------

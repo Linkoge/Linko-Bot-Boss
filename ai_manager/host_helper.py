@@ -80,7 +80,10 @@ def call(action, args, timeout=CHECK_SECONDS):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(timeout)
             conn.connect(str(socket_path()))
-            conn.sendall((json.dumps({'action': action, 'args': args}) + '\n').encode())
+            try:
+                conn.sendall((json.dumps({'action': action, 'args': args}) + '\n').encode())
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the helper answered early (a refusal) and closed: its reply is still readable below
             data = b''
             while not data.endswith(b'\n'):
                 chunk = conn.recv(65536)

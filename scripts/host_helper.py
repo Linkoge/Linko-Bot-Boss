@@ -457,16 +457,18 @@ class Server:
             request = None
             try:
                 uid = self.peer(conn)
-                if uid != self.uid:
-                    self.log(f'host-helper: refused connection from uid {uid}')
-                    conn.sendall(b'{"ok": false, "refused": true, "error": "not the app user"}\n')
-                    return
+                # The (bounded) request is read before any reply, even a refusal: replying and closing while the
+                # client is still sending would fail its send (EPIPE) instead of giving it the refusal.
                 data = b''
                 while b'\n' not in data and len(data) <= MAX_REQUEST:
                     chunk = conn.recv(MAX_REQUEST + 1)
                     if not chunk:
                         break
                     data += chunk
+                if uid != self.uid:  # never parsed, never dispatched
+                    self.log(f'host-helper: refused connection from uid {uid}')
+                    conn.sendall(b'{"ok": false, "refused": true, "error": "not the app user"}\n')
+                    return
                 if len(data) > MAX_REQUEST:
                     reply = {'ok': False, 'refused': True, 'error': 'request too large'}
                 else:
