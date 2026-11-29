@@ -413,3 +413,8 @@ body:not(.office) .office-only{display:none!important}
 #host-actions .host-action strong{flex:1 1 100%}
 #host-actions .host-action-error{flex:1 1 100%;white-space:pre-wrap;color:var(--danger,#c0392b)}
 #host-actions .host-helper-outdated{margin:.5rem 0;font-size:.9em}
+
+/* Parallel send (Main only): ⇈ floats immediately left of the bottom button of the right stack (Send), on its row.
+   Out of flow, so showing or hiding it never moves Send, the microphone or the text field. */
+.composer-footer{position:relative}
+.composer-footer #send-parallel{position:absolute;right:calc(100% + 4px);bottom:0;margin:0}

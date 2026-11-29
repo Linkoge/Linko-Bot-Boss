@@ -83,3 +83,42 @@ def test_parallel_button_shows_with_an_idle_composer_and_follows_the_queue(page,
     # The task finishes: the button goes away on the next poll, without a reload.
     db.run("UPDATE tasks SET state='done' WHERE id=?", (queued['id'],))
     page.wait_for_function("()=>document.getElementById('send-parallel').hidden", timeout=15000)
+
+
+def _boxes(page):
+    return {name: page.locator(f'#{name}').bounding_box() for name in ('send', 'microphone', 'attach', 'message-input')}
+
+
+def test_parallel_button_sits_left_of_send_and_moves_nothing(page, browser_context, tmp_path):  # noqa: F811
+    """⇈ appears immediately left of Send on Send's row; Send, the microphone, Attach and the text field keep their
+    exact boxes with and without it, on desktop and at 390 px."""
+    _, _, root = browser_context
+    db = Database(root / 'data/manager.sqlite3')
+    path = root / 'projects' / 'parallel-layout'
+    path.mkdir()
+    project = Registry(db, (root / 'projects',)).add(path)['id']
+    db.run("UPDATE projects SET status='paused' WHERE id=?", (project,))
+    page.evaluate('id=>selectProject(id)', project)
+    page.wait_for_function('id=>state.project===id&&!!state.history', arg=project)
+    page.locator('#message-input').fill('Typed while an agent works')
+    page.wait_for_function("()=>!document.getElementById('send').hidden")
+    assert page.locator('#send-parallel').is_hidden()
+    for width, height in ((1280, 800), (390, 800)):
+        page.set_viewport_size({'width': width, 'height': height})
+        page.wait_for_function("()=>!document.getElementById('send').hidden")
+        before = _boxes(page)
+        page.locator('#chat-form').screenshot(path=tmp_path / f'before-{width}.png')
+        Tasks(db).add(project, f'Running work {width}')
+        page.wait_for_function("()=>!document.getElementById('send-parallel').hidden", timeout=15000)
+        after = _boxes(page)
+        page.locator('#chat-form').screenshot(path=tmp_path / f'after-{width}.png')
+        assert after == before, (width, before, after)
+        parallel = page.locator('#send-parallel').bounding_box()
+        send = after['send']
+        assert parallel['y'] == send['y'] and parallel['height'] == send['height']  # same row
+        assert parallel['x'] + parallel['width'] <= send['x']  # left of Send
+        assert send['x'] - (parallel['x'] + parallel['width']) <= 8  # immediately beside it
+        assert parallel['x'] >= 0
+        db.run("DELETE FROM tasks WHERE project_id=?", (project,))
+        page.wait_for_function("()=>document.getElementById('send-parallel').hidden", timeout=15000)
+        assert _boxes(page) == before
