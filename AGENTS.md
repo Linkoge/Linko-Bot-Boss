@@ -95,3 +95,9 @@ When: a test launches a worker (world.core.launch) and then `asyncio.sleep(n)`s 
 Symptom: passes on a fast host, fails on a slow/loaded one (e.g. the VM's light gate): no `continuation` in the last turn, empty `native_thread`.
 Cause: the worker had not reached its turn within the sleep, so the test acted on a task that was not mid-turn yet.
 Do: poll for the state (world.lab.turns non-empty and `native_thread` set) with a generous bound, as in `test_restart_mid_task_resumes_...`.
+
+### New harness-menu control breaks pinned labels and tab order   (2026-11-30, task 58f87f)
+When: you add a label, switch or focusable control to `#harness-menu` (`ai_manager/static/index.html`).
+Symptom: `tests/test_harness_browser.py` fails on the exact visible-label list or the Shift+Tab focus order; `tests/test_autopilot_browser.py` on the group's height bound.
+Cause: those tests pin every visible label, the focus order and the Autopilot group's size; the menu already has an "Autonomy" select, so reuse of that word is ambiguous.
+Do: update the label list, focus steps and height bound in the same commit; run both browser files.
