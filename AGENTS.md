@@ -83,3 +83,9 @@ When: a Playwright test opens a Settings panel through the project menu (`openGi
 Symptom: the saved value is the OLD one (`Actual value: acme`) although the "saved" text appeared; only under load.
 Cause: the status GET fired by opening the panel replies after `fill()` and rewrites the field before the click submits it.
 Do: wait for that response (`page.expect_response(...)`) and for the field to equal it before filling.
+
+### Composer CSS breaks the recording row far from the change   (2026-11-29, task 5ac535)
+When: you position something in the chat composer (`.composer-footer`, `.composer-input`) in `ai_manager/static/style.css`.
+Symptom: your own layout test passes, but `tests/test_audio_continuity.py` fails ~36 cases (`assert 6.0 <= 1`, "`.composer-input` intercepts pointer events").
+Cause: the recording row `.composer-audio .audio-panel` is `position:absolute` against `.composer`; giving a closer ancestor `position` captures it.
+Do: place new floating controls against `.composer` (see `#send-parallel`) and run `pytest -q tests/test_audio_continuity.py` with your test.

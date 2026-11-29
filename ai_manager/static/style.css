@@ -417,8 +417,9 @@ body:not(.office) .office-only{display:none!important}
 #host-actions .admin-undo-manual{flex:1 1 100%}
 
 /* Parallel send (Main only): ⇈ floats immediately left of the bottom button of the right stack (Send), on its row.
-   Out of flow, so showing or hiding it never moves Send, the microphone or the text field. */
-.composer-footer{position:relative}
-.composer-footer #send-parallel{position:absolute;right:calc(100% + 4px);bottom:0;margin:0}
+   Out of flow, so showing or hiding it never moves Send, the microphone or the text field. It is placed against
+   .composer (padding 6px 8px, a 44px button column), never by making .composer-footer a containing block: that would
+   also capture the absolutely positioned recording row (.composer-audio .audio-panel) and squeeze it into the column. */
+.composer-footer #send-parallel{position:absolute;right:calc(8px + 44px + 4px);bottom:6px;margin:0}
 
 .todo-note{color:var(--danger,#b3261e)}#todo-extra{margin-top:1rem;color:var(--muted)}.todo-archived{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.25rem 0}
