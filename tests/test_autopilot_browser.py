@@ -47,7 +47,7 @@ def test_autopilot_switch_and_panel(tmp_path, mode):
         open_menu(page)
         toggle = page.locator('#autopilot-toggle')
         box = page.locator('#autopilot-group').bounding_box()
-        assert box['height'] < 90  # one compact row (plus the one-line hint when not set up)
+        assert box['height'] < 130  # two compact rows, Autonomy and Autopilot (plus the one-line hint when not set up)
         if mode == 'not-set-up':
             assert toggle.is_disabled() and not toggle.is_checked()
             assert page.locator('#autopilot-setup-hint').inner_text() == 'Not set up · Set up'
@@ -84,4 +84,35 @@ def test_autopilot_switch_and_panel(tmp_path, mode):
         page.wait_for_function("()=>autopilot.data!==null&&$('autopilot-state').textContent!==''")
         assert page.locator('#autopilot-state').inner_text() == 'Set up: yes · on'
         assert page.locator('#autopilot-setup').is_hidden()
+        assert not errors
+
+
+@pytest.mark.parametrize('machine,label', [('main', 'Read-only on Main'), ('vm', 'Full control')])
+def test_autonomy_switch_shows_what_it_grants_here(tmp_path, machine, label):
+    """The Autonomy row says what "on" means on this machine; on turns the harness icon green, saved locally."""
+    env = machine_env(tmp_path, machine == 'vm')
+    env['AI_MANAGER_MACHINE_ROLE'] = 'vm' if machine == 'vm' else ''
+    with served(tmp_path, office=False, extra_env=env) as (browser, url):
+        page = browser.new_context(viewport={'width': 1200, 'height': 900}).new_page()
+        page.set_default_timeout(10000)
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        sign_in(page, url, tmp_path)
+        open_menu(page)
+        if machine == 'vm':  # Autopilot is on by default once set up: switch it off to see Autonomy alone
+            page.locator('#autopilot-toggle').click()
+            page.wait_for_function("()=>state.autopilotOn===false&&!$('autopilot-toggle').disabled")
+        row, toggle = page.locator('#autonomy-row'), page.locator('#autonomy-toggle')
+        assert row.is_visible() and page.locator('#autonomy-grant').inner_text() == label
+        assert not toggle.is_checked() and page.locator('#harness-button').get_attribute('data-autopilot') == 'off'
+        toggle.click()
+        page.wait_for_function("()=>state.autonomy&&state.autonomy.on===true&&!$('autonomy-toggle').disabled")
+        assert toggle.is_checked() and page.locator('#harness-button').get_attribute('data-autopilot') == 'on'
+        assert page.evaluate("()=>getComputedStyle($('harness-button')).color") == 'rgb(95, 211, 160)'
+        page.reload()
+        page.wait_for_function('()=>state.ready&&!!state.history')
+        open_menu(page)
+        page.wait_for_function("()=>$('autonomy-toggle').checked===true")  # saved on this machine
+        toggle.click()
+        page.wait_for_function("()=>state.autonomy.on===false&&$('harness-button').dataset.autopilot==='off'")
         assert not errors

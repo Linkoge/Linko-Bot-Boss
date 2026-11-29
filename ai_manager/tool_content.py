@@ -9,8 +9,9 @@ from dataclasses import dataclass
 class ImageResult:
     metadata: dict
     images: list[bytes]
+    mime: str = 'image/png'
 
     def content_items(self):
         return [{'type': 'inputText', 'text': json.dumps(self.metadata)}, *[
-            {'type': 'inputImage', 'imageUrl': 'data:image/png;base64,' + base64.b64encode(data).decode()}
+            {'type': 'inputImage', 'imageUrl': 'data:' + self.mime + ';base64,' + base64.b64encode(data).decode()}
             for data in self.images]]

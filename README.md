@@ -1125,6 +1125,27 @@ verifies it (desktop screenshot vs. reference images with a vision model), score
 pass and a final Opus medium check confirms. Stalls switch approach, then pause and ask; budgets pause; a cheap 20-minute
 probe keeps idle checks token-free. Setup, commands and rules: **[docs/AUTOPILOT.md](docs/AUTOPILOT.md)**.
 
+## Autonomy (Machine access)
+
+The **Machine access** switch in the harness menu (☼; owner only, local to the machine, off by default, never on an
+instance) turns the manager's machine tools on. Off is exactly the normal manager: only `manager_action`. What on grants
+is fixed at server startup from env and host (`ai_manager/autonomy.py`) and shown next to the switch:
+
+- **Full control** only when all three hold: `AI_MANAGER_MACHINE_ROLE` is set and not `main`, the Autopilot env line
+  `AI_MANAGER_AUTOPILOT=full` is present and its sudo rule works (the same Autopilot locks). The manager gets
+  `machine_shell` (bash as the worker user, default 120 s, at most 600 s, output capped) and file tools (list, find
+  newest first, read, write, view image natively) that run as that user. Every call, with command, exit code and
+  output, is an `autonomy.*` event on the manager execution. Workers started meanwhile get a `machine_access` grant to
+  work outside their workspace and use the network; they still never push or deploy.
+- **Read-only on Main** everywhere else (an unset role counts as Main): no shell, ever. List, find, read and view image
+  plus a fixed allowlist of read-only commands (`machine_command`: git status/log/diff, df, ls, file, systemctl status,
+  journalctl tail) with validated arguments. A hard denylist blocks `~/.ssh`, `~/.gnupg`, keyrings, browser profiles,
+  env files, `secrets/`, databases, the app's env file and data directory, `/proc`, and files with key-shaped content,
+  checked as written and after resolving symlinks.
+
+Turning it off kills running shell commands at once; the tools are gone from the next turn and every call re-checks the
+switch. The harness icon is green while Machine access or Autopilot is on.
+
 ## Emergency host repair
 
 This is the owner's host agent. It does whatever host work the owner explicitly asks for in their own chat message:

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from .attachments import native_image
+from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
 from . import admin_api, harness as harnesses, host_helper
 from .codex import AppServer, CodexError, TurnUsage, process_start
@@ -91,6 +92,7 @@ class Chat:
         self.action_handler = None
         self.restricted = False
         self.autopilot = None  # autopilot.Locks, set by create_app: the tool/context extension needs the config lock
+        self.autonomy = None  # autonomy.Autonomy, set by create_app: extra machine tools only while the switch is on
         self.attachments = None
         self.remote_note = dict  # set by create_app on Main: remote.manager_note (reachable VMs), else nothing
         self.workspace = db.path.parent / "chat-workspace"
@@ -800,24 +802,32 @@ class Chat:
             if harness.id == admin_api.HARNESS and admin_api.available(self.restricted):  # Admin harness, Main only
                 tool = admin_api.extend_tool(tool)
             instructions = harness.instructions(self.restricted)
-            schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)).encode()).hexdigest()
+            # Autonomy on: separate machine tools (autonomy.py); off: none, and the schema is exactly today's.
+            extra = self.autonomy.tools() if self.autonomy and not self.restricted else []
+            schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
+                                     + (json.dumps(extra, sort_keys=True) if extra else "")).encode()).hexdigest()
             prior = conversation["thread_id"]
             if self.db.setting("manager_tool_schema:" + conversation["id"]) != schema:
                 prior = None
             cwd = (self.registry.allowed_path(self.registry.get(conversation["project_id"])["path"])
                    if conversation["project_id"] else self.workspace)
             queue = asyncio.Queue()
-            handler = lambda params: self.action_handler(
-                conversation["project_id"],
-                {**params, "manager_execution_id": execution_id, "conversation_id": conversation["id"],
-                 "internal": not owner_authored(self.db, execution_id), "harness": harness.id, "autonomy": autonomy},
-            )
+            def handler(params):
+                if self.autonomy and params.get("tool") in AUTONOMY_TOOLS:
+                    return self.autonomy.call(params["tool"], params.get("arguments"), {
+                        "execution_id": execution_id, "conversation_id": conversation["id"],
+                        "project_id": conversation["project_id"]})
+                return self.action_handler(
+                    conversation["project_id"],
+                    {**params, "manager_execution_id": execution_id, "conversation_id": conversation["id"],
+                     "internal": not owner_authored(self.db, execution_id), "harness": harness.id, "autonomy": autonomy},
+                )
             if prior:
                 # A resumed (recovered) thread may call tools as soon as it is loaded: register first.
                 thread_id = prior
                 self._register(prior, queue, handler)
             new_thread = await self.server.thread(
-                cwd, instructions, prior, route["model"], dynamic_tools=[tool]
+                cwd, instructions, prior, route["model"], dynamic_tools=[tool, *extra]
             )
             if new_thread != thread_id:
                 if thread_id:

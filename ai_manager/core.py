@@ -404,6 +404,7 @@ class Core:
         self.jobs, self.servers, self.cancelling = {}, {}, set()
         self.gates = {}  # execution id -> directories opened to the isolated worker user, closed when the run ends
         self.runner = Runner(self, stall)  # starts, resumes and unsticks work: ai_manager/runner.py
+        self.autonomy = None  # autonomy.Autonomy, set by create_app: on a full-control VM it widens the worker's grant
 
     # -- scheduling ------------------------------------------------------------------------------------------------
     def launch(self, task):
@@ -604,6 +605,8 @@ class Core:
             value["task_context"] = json.loads(selected["payload"])
         if (harnesses.task_choice(self.db, task["id"]) or {}).get("id") in writing.HARNESSES:
             value["writing_style"] = writing.prompt(self.db)  # the owner's samples and punctuation habits
+        if self.autonomy and (grant := self.autonomy.worker_grant()):
+            value["machine_access"] = grant
         if task["native_thread"]:
             value["continuation"] = ("This task already has work in the workspace. Inspect it and the git log first; "
                                      "do not repeat finished work or replay uncertain operations.")

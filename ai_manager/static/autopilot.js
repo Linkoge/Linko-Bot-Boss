@@ -1,20 +1,23 @@
 'use strict';
-// Autopilot (ai_manager/autopilot.py, docs/AUTOPILOT.md): the on/off switch in the harness menu, a dot on the harness
-// button while it is on, and the small Settings > Autopilot panel (status, the one setup command, goals).
+// Autopilot (ai_manager/autopilot.py, docs/AUTOPILOT.md): the on/off switch in the harness menu (with the Autonomy
+// switch, ai_manager/autonomy.py), the harness button green while either is on, and the small Settings > Autopilot
+// panel (status, the one setup command, goals).
 // The switch is only the local soft switch: it is disabled until scripts/autopilot_setup.sh set both locks, and it can
 // never set a lock. Hidden on restricted instances.
 const autopilot={data:null};
 function renderAutopilotSwitch(){
-  const level=state.autopilot,setUp=level==='full',on=setUp&&!!state.autopilotOn;
-  $('harness-button').dataset.autopilot=on&&!state.restricted?'on':'off';
+  const level=state.autopilot,setUp=level==='full',on=setUp&&!!state.autopilotOn,auto=state.autonomy,autoOn=!!(auto&&auto.on);
+  $('harness-button').dataset.autopilot=(on||autoOn)&&!state.restricted?'on':'off';
   const group=$('autopilot-group');group.hidden=!!state.restricted||!level||!!harnessMenu.env;/* this machine only */if(group.hidden)return;
+  // Autonomy (ai_manager/autonomy.py): the grant label says what "on" means on this machine.
+  $('autonomy-row').hidden=!auto;if(auto){const t=$('autonomy-toggle');t.checked=autoOn;t.setAttribute('aria-checked',String(autoOn));$('autonomy-grant').textContent=auto.label;$('autonomy-row').title=auto.grant==='full'?'Shell and files as the worker user':'Read files and a few read-only commands; secrets blocked';}
   const toggle=$('autopilot-toggle');toggle.disabled=!setUp;toggle.checked=on;toggle.setAttribute('aria-checked',String(on));
   $('autopilot-setup-hint').hidden=setUp;
 }
 function applyAutopilot(data){state.autopilot=data.status.level;state.autopilotOn=data.on;renderAutopilotSwitch();}
 async function refreshAutopilot(){
   if(state.restricted)return;
-  try{const auth=await api('/api/auth-status');state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;renderAutopilotSwitch();}catch{}
+  try{const auth=await api('/api/auth-status');state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;renderAutopilotSwitch();}catch{}
 }
 function autopilotGoalButtons(goal){
   const box=element('div',undefined,'autopilot-goal-actions');
@@ -55,6 +58,12 @@ $('autopilot-toggle').onchange=async()=>{
   try{const data=await api('/api/autopilot/switch',{method:'POST',body:JSON.stringify({on:wanted})});applyAutopilot(data);if(!$('view-settings').hidden)renderAutopilot(data);}
   catch(error){$('harness-status').textContent=error.message;await refreshAutopilot();}
   finally{renderAutopilotSwitch();}
+};
+$('autonomy-toggle').onchange=async()=>{
+  const toggle=$('autonomy-toggle');toggle.disabled=true;
+  try{state.autonomy=await api('/api/autonomy',{method:'POST',body:JSON.stringify({on:toggle.checked})});}
+  catch(error){$('harness-status').textContent=error.message;await refreshAutopilot();}
+  finally{toggle.disabled=false;renderAutopilotSwitch();}
 };
 const openAutopilot=()=>loadAutopilot().catch(error=>{$('autopilot-state').textContent=error.message;});
 $('autopilot-setup-link').onclick=event=>{

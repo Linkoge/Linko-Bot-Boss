@@ -24,6 +24,7 @@ from .attachments import Attachments
 from .audio import Audio
 from .auth import Auth
 from .auto_mode import AutoMode
+from .autonomy import Autonomy
 from . import autopilot
 from . import chat_memory, writing
 from .chat import Chat
@@ -306,6 +307,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     # Autopilot (autopilot.py): both locks live outside the app (env line, owner-installed sudoers); off by default.
     autopilot_locks = autopilot.Locks(settings)
     chat.autopilot = autopilot_locks
+    # Autonomy (autonomy.py): the machine's grant is fixed here at startup from env and host; the switch is local.
+    autonomy_switch = Autonomy.for_machine(db, settings, autopilot_locks)
+    chat.autonomy = core.autonomy = autonomy_switch
     scheduler.autopilot = autopilot.Engine(db, registry, settings, chat.server, pipeline, core, autopilot_locks,
                                            workspace=chat.compactor.workspace)
     github = GitHubProjects(db, registry, settings, pipeline, fetch=github_fetch)
@@ -520,6 +524,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             # (no sudo probe). autopilot_on is the local soft switch, meaningful only on full.
             "autopilot": (autopilot_locks.level() if session else None),
             "autopilot_on": (autopilot.on(db) if session and not restricted else None),
+            "autonomy": (autonomy_switch.state() if session and not restricted else None),
         }
 
     @app.get("/api/flaky", dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1543,6 +1548,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise ValueError("Autopilot is not set up on this machine: run the setup command in Settings > Autopilot")
         db.set_setting(autopilot.PAUSED, not body.on)
         return autopilot_view()
+
+    @app.post("/api/autonomy", dependencies=autopilot_only)
+    def autonomy_set(body: AutopilotSwitch):  # the owner's switch; off also kills running shell commands
+        return autonomy_switch.set(body.on)
 
     @app.post("/api/autopilot/goals", dependencies=autopilot_only)
     def autopilot_goal_create(body: GoalBody):
