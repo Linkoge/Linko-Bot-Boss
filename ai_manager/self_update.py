@@ -18,7 +18,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import fence
+from . import deploy_install, fence
 from .pipeline import read
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +149,7 @@ class SelfUpdate:
                 'available': True, 'checking': bool(self.job and not self.job.done()),
                 'behind': max(0, remote - self.version.get('commit_count', 0)) if isinstance(remote, int) else None,
                 'deploy': self.deploy_result(saved.get('updated_at')),
+                'deploy_installed': (self.pipeline.root / 'installed.json').is_file(),
                 **{k: saved.get(k) for k in ('checked_at', 'updated_at', 'state', 'reason', 'remote_count')}}
 
     def deploy_result(self, since):
@@ -167,6 +168,15 @@ class SelfUpdate:
             raise ValueError('enabled must be true or false')
         self.db.set_setting(KEY, {**self.db.setting(KEY, {}), 'enabled': value})
         return self.status()
+
+    def install_deploy(self):
+        """Install the deploy mechanism for this checkout (the Install button); ValueError carries a one-line reason."""
+        if self.restricted:
+            raise ValueError('Not available on a restricted instance')
+        if not deploy_install.owns_checkout(self.root):
+            raise ValueError('This user does not own the checkout; install deploy as its owner')
+        deploy_install.install(self.pipeline.root.parent, self.root)
+        return self.record('installed', 'Deploy installed.')
 
     def busy(self):
         return self.pipeline.pending() or bool(self.db.one(BUSY))
@@ -190,6 +200,8 @@ class SelfUpdate:
         if not enabled:
             return self.record('off', 'Auto-update is off.')
         root, problem = self.checkout()
+        if problem and not (self.pipeline.root / 'installed.json').is_file():
+            return self.record('deploy_missing', 'Deploy not installed.')
         if problem:
             return self.record('skipped', problem)
         try:

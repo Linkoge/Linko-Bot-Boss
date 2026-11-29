@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -27,6 +28,18 @@ def install_instance(repo, home, directory, codex, name, start):
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "--user", "enable", *(["--now"] if start else []), service], check=True)
     print(f"Installed {service}. Add it to the deploy list: python3 scripts/install_deploy.py --instance {name}")
+
+
+def install_deploy_step(repo, home):
+    """The deploy mechanism is part of a normal install (idempotent, user systemd, no sudo); never fails the install."""
+    try:
+        sys.path.insert(0, str(repo / "scripts"))
+        import install_deploy
+
+        data = Path(os.getenv("AI_MANAGER_DATA", "~/.local/share/linko-bot-manager")).expanduser()
+        install_deploy.install(repo, data, home)
+    except (Exception, SystemExit) as error:
+        print(f"Deploy was not installed ({error}). Next step: python3 scripts/install_deploy.py")
 
 
 def main():
@@ -93,6 +106,7 @@ def main():
     if args.start:
         subprocess.run(["systemctl", "--user", "start", "linko-bot-manager.service"], check=True)
     print("Installed dedicated private manager user service")
+    install_deploy_step(repo, home)
 
 
 if __name__ == "__main__":

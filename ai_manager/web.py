@@ -47,7 +47,7 @@ from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, enrollment_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
-from . import self_update
+from . import deploy_install, self_update
 from .self_update import SelfUpdate
 from . import admin_api, flaky, host_helper
 from .todos import Todos
@@ -355,6 +355,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             registry.discover()
             reviews.recover()
             scheduler.start()
+            await asyncio.to_thread(deploy_install.self_heal, settings.data_dir, Path(__file__).resolve().parents[1],
+                                    restricted)
             await asyncio.to_thread(publish)
             watcher = asyncio.create_task(watch_access()) if gate else None
             yield
@@ -530,6 +532,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.put("/api/self-update", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def save_self_update(body: dict):
         return updater.set_enabled(body.get("enabled"))
+
+    @app.post("/api/self-update/install-deploy", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def self_update_install_deploy():
+        try:
+            return await asyncio.to_thread(updater.install_deploy)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error))
 
     @app.post("/api/self-update/check", dependencies=[Depends(require_owner)])
     async def self_update_now():

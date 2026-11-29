@@ -240,7 +240,7 @@ def test_check_without_installed_deploy_changes_nothing(updater):
     commit(upstream, 'new.txt')
     git(upstream, 'push', '-q', 'origin', 'main')
     before = git(checkout, 'rev-parse', 'HEAD')
-    assert up.check()['state'] == 'skipped' and git(checkout, 'rev-parse', 'HEAD') == before
+    assert up.check()['state'] == 'deploy_missing' and git(checkout, 'rev-parse', 'HEAD') == before
 
 
 def test_manual_update_on_main_warns_and_pulls_nothing(updater, monkeypatch):
@@ -302,3 +302,38 @@ def test_button_script_reports_rollback_and_refusal_reasons():
     from pathlib import Path
     js = (Path(__file__).resolve().parents[1] / 'ai_manager/static/version.js').read_text()
     assert 'rolled_back' in js and 'health check failed' in js and 'notice(versionState.data.reason' in js
+
+
+def test_update_reports_deploy_missing_state(client):
+    client, _, settings = client
+    sign_in(client, settings)
+    assert client.get('/api/self-update').json()['deploy_installed'] is False
+    result = client.post('/api/self-update/check').json()
+    assert result['state'] == 'deploy_missing' and result['deploy_installed'] is False
+
+
+def test_install_deploy_endpoint_needs_login_and_csrf(client, monkeypatch):
+    from ai_manager import deploy_install
+    client, _, settings = client
+    calls = []
+    monkeypatch.setattr(deploy_install, 'install', lambda data, root=None, home=None: calls.append(data))
+    assert client.post('/api/self-update/install-deploy').status_code == 401
+    sign_in(client, settings)
+    token = client.headers.pop('X-CSRF-Token')
+    assert client.post('/api/self-update/install-deploy').status_code == 403
+    client.headers['X-CSRF-Token'] = token
+    assert calls == []
+    answer = client.post('/api/self-update/install-deploy')
+    assert answer.status_code == 200 and answer.json()['state'] == 'installed' and calls == [settings.data_dir]
+
+
+def test_install_deploy_endpoint_reports_failure_as_one_line(client, monkeypatch):
+    from ai_manager import deploy_install
+
+    def broken(*args, **kwargs):
+        raise ValueError('no systemd here')
+    client, _, settings = client
+    monkeypatch.setattr(deploy_install, 'install', broken)
+    sign_in(client, settings)
+    answer = client.post('/api/self-update/install-deploy')
+    assert answer.status_code == 409 and answer.json()['detail'] == 'no systemd here'

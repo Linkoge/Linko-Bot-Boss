@@ -22,6 +22,12 @@ import uvicorn
 from fake_codex import FakeServer
 from ai_manager.config import Settings
 from ai_manager.web import create_app
+from ai_manager import deploy_install
+import json
+def fake_install(data, root=None, home=None):  # never touches the real user's systemd units
+    (data / 'deploy').mkdir(parents=True, exist_ok=True)
+    (data / 'deploy' / 'installed.json').write_text(json.dumps({'repo': ''}))
+deploy_install.install = fake_install
 s = Settings()
 uvicorn.run(create_app(s, FakeServer(s)), host='127.0.0.1', port=s.port, log_level='error')
 '''
@@ -90,7 +96,7 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
             head = page.locator('#project-menu-content > :first-child')
             assert 'project-menu-version' in head.get_attribute('class')
             assert label in head.inner_text()
-            page.wait_for_function('()=>!!document.querySelector("#project-menu [data-project=self-update]")')
+            page.wait_for_function('()=>!!document.querySelector("#project-menu [data-project=install-deploy]")')
             states = page.evaluate('()=>[...document.querySelectorAll("#project-menu .project-menu-machine")].map(r=>r.querySelector(".machine-version").textContent)')
             assert states == [f"{mine['version']} · latest", '2026.01.01.1 · behind by 2', 'offline']
             page.locator('#project-menu-close').click()
@@ -101,8 +107,12 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
             page.locator('#version-auto-toggle').click()
             page.wait_for_function('()=>versionState.data&&versionState.data.enabled===false')
             assert httpx.get(url + '/api/version', timeout=5).json() == mine
-            # The manual Update button: refused here (no installed deploy), so it shows the short reason and re-enables.
+            # Deploy missing: the Update button becomes a small Install button; it installs, then retries the update.
+            page.wait_for_function('()=>document.getElementById("version-update").textContent==="Install deploy"')
+            assert 'Deploy not installed' in page.locator('#version-status').inner_text()
             page.locator('#version-update').click()
+            page.wait_for_function('()=>versionState.data&&versionState.data.deploy_installed===true')
+            # The retried update is refused by the fake registry (no repo): short reason, button back to Update.
             page.wait_for_function('()=>document.getElementById("version-reason").textContent.includes("Deploy is not installed")')
             page.wait_for_function('()=>document.getElementById("version-update").textContent==="Update"&&!document.getElementById("version-update").disabled')
             browser.close()

@@ -13,6 +13,7 @@ os.environ.setdefault('AI_MANAGER_SQLITE_SYNCHRONOUS', 'OFF')
 # Test passwords protect nothing: minimal argon2 parameters (ai_manager/auth.py password_hasher()) instead of ~85 ms of
 # CPU and 64 MiB per hash, the suite's largest fixed cost after fsync and the part that slows most on a loaded host.
 os.environ.setdefault('AI_MANAGER_TEST_WEAK_PASSWORD_HASH', '1')
+os.environ.setdefault('AI_MANAGER_DEPLOY_SELF_HEAL', '0')  # tests never install real user units
 # Never the machine's real root host helper (ai_manager/host_helper.py): once the owner installed it, its socket would
 # extend every test's manager tool and reach root. tests/test_host_helper.py points these at its own fake server.
 os.environ['AI_MANAGER_HOST_HELPER_SOCKET'] = '/nonexistent/linko-host-helper/helper.sock'

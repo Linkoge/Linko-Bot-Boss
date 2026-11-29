@@ -722,7 +722,8 @@ never cut off by a deploy. An owner message sent while the fence is held (the re
 accepted and shown as `queued` rather than refused: it is kept as a `chat_held:` setting with no execution, so the
 deploy's idle check does not see it, and the first scheduler tick with the fence free (normally the restarted service's)
 starts it, oldest first, as an ordinary turn. Worker-result deliveries are still refused then and retried later.
-A request past its backup finishes or rolls back by itself. One-time operator bootstrap, no sudo:
+A request past its backup finishes or rolls back by itself. The deploy mechanism installs itself (`scripts/install_service.py`; the manager at startup when run by the checkout's owner; the
+Update screen's Install button, `POST /api/self-update/install-deploy`). Manual fallback, no sudo:
 `python3 scripts/install_deploy.py`. Manual deploy: `python3 scripts/deploy.py --now`.
 The existing installed runtime is migrated once to its registered project's saved setup; explicit removal stays removed.
 The host CLI's `--now` targets the installed runtime's registered project and respects its saved setup, including

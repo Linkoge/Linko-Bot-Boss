@@ -471,7 +471,10 @@ env files, systemd template units and the main deploy registry. Doctor does not
 prove provider login or that your browser hostname/DNS/proxy works; test those by
 signing in and sending a request through each provider you intend to use.
 
-For coordinated updates, install the deploy mechanism once from the main environment:
+The deploy mechanism is installed automatically: `scripts/install_service.py` runs it, and a manager started as the
+checkout's owner installs it itself if it is missing (logged as `deploy.self_heal`; skipped for instances, other users'
+checkouts and tests). If it is still missing, Settings > Version and the Update button show "Deploy not installed" with an
+Install button, and `doctor` warns. Manual fallback (idempotent, no sudo):
 
 ```bash
 python3 scripts/install_deploy.py

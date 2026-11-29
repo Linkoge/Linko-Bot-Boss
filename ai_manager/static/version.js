@@ -4,7 +4,7 @@
 const versionState={data:null,peers:null,peersAt:0,peersLoading:false,updating:false};
 function versionWhen(t){return t?new Date(t*1000).toLocaleString([],{dateStyle:'short',timeStyle:'short'}):'never';}
 function versionLabel(){return versionState.data?.label||state.version||'';}
-function versionStatus(){const d=versionState.data;if(!d||d.behind==null)return '';return d.behind>0?`behind by ${d.behind}`:'latest';}
+function versionStatus(){const d=versionState.data;if(d&&d.deploy_installed===false)return 'Deploy not installed';if(!d||d.behind==null)return '';return d.behind>0?`behind by ${d.behind}`:'latest';}
 function versionTimes(){const d=versionState.data;return d?`Last checked ${versionWhen(d.checked_at)} · last updated ${versionWhen(d.updated_at)}`:'';}
 function versionRefreshViews(){renderVersionPanel();if(!$('project-menu').hidden&&!renderingProjectMenu)renderProjectMenu();}
 async function loadVersion(){
@@ -19,6 +19,7 @@ async function updateNow(){
   try{
     const before=versionState.data?.commit;
     versionState.data=await api('/api/self-update/check',{method:'POST',body:'{}'});notice(versionState.data.reason||'Checked');
+    if(versionState.data.state==='deploy_missing')return;
     if(versionState.data.state==='updated'){restarting=true;versionRefreshViews();await waitForRestart(before);}
   }catch(error){notice(error.message);}
   finally{if(!restarting||versionState.updating){versionState.updating=false;versionRefreshViews();}}
@@ -35,7 +36,18 @@ async function waitForRestart(oldCommit){
   }
   notice('The update did not finish restarting; check the deploy status.');
 }
+async function installDeploy(){
+  if(versionState.updating)return;versionState.updating=true;versionRefreshViews();
+  try{versionState.data=await api('/api/self-update/install-deploy',{method:'POST',body:'{}'});notice('Deploy installed');}
+  catch(error){notice(error.message);versionState.updating=false;versionRefreshViews();return;}
+  versionState.updating=false;await updateNow();
+}
+function installButton(){
+  const button=element('button',versionState.updating?'Installing…':'Install');button.type='button';button.dataset.project='install-deploy';
+  button.disabled=versionState.updating;button.title='Deploy not installed: install it, then update';button.onclick=installDeploy;return button;
+}
 function updateButton(){
+  if(versionState.data?.deploy_installed===false||versionState.data?.state==='deploy_missing')return installButton();
   const button=element('button',versionState.updating?'Updating…':'Update');button.type='button';button.dataset.project='self-update';
   button.disabled=versionState.updating;button.title='Update from GitHub now (refused while work runs or files changed)';button.onclick=updateNow;return button;
 }
@@ -75,14 +87,14 @@ function renderVersionPanel(){
   $('version-auto-note').textContent=d.main?'Main machine: task merges already deploy here; off by default. Update only checks and reports.':'On by default on machines other than Main: updates when idle, never forced.';
   $('version-times').textContent=versionTimes();
   $('version-reason').textContent=d.reason||'';
-  $('version-update').disabled=versionState.updating;$('version-update').textContent=versionState.updating?'Updating…':'Update';
+  $('version-update').disabled=versionState.updating;$('version-update').textContent=versionState.updating?'Updating…':(d.deploy_installed===false?'Install deploy':'Update');
 }
 $('version-auto-toggle').onchange=action(async()=>{
   const toggle=$('version-auto-toggle');toggle.disabled=true;
   try{versionState.data=await api('/api/self-update',{method:'PUT',body:JSON.stringify({enabled:toggle.checked})});}
   finally{toggle.disabled=false;versionRefreshViews();}
 });
-$('version-update').onclick=updateNow;
+$('version-update').onclick=()=>versionState.data?.deploy_installed===false?installDeploy():updateNow();
 $('project-menu-button').addEventListener('click',()=>{if(!$('project-menu').hidden){loadVersion();loadMachineVersions();}});
 document.querySelector('.tabs [data-view=settings]')?.addEventListener('click',loadVersion);
 renderVersionPanel();

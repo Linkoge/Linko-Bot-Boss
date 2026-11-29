@@ -197,8 +197,9 @@ class Doctor:
                     raise ValueError('Invalid instance')
                 instances[item['name']] = item
         except FileNotFoundError:
-            self.report(False, 'coordinated deploy installed',
-                        'run python3 scripts/install_deploy.py to update all instances together', warning=True)
+            self.report(False, 'Deploy not installed (the Update button cannot work)',
+                        'start the manager as the checkout owner (it installs deploy itself) or run '
+                        'python3 scripts/install_deploy.py', warning=True)
         except (OSError, ValueError, KeyError, TypeError):
             self.report(False, 'deploy instance registry readable', 'repair DATA/deploy/installed.json using install_deploy.py')
         for path in (self.home / '.config').glob('linko-bot-manager-*.env'):
