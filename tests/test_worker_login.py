@@ -261,3 +261,61 @@ def test_result_notice_tells_the_manager_to_stop_after_the_same_failure_twice(tm
     notice = Chat.result_notice(result, Chat.repeated_failures(chat, result))
     assert '2 times' in notice['repeated_failure'] and 'Do not queue' in notice['repeated_failure']
     assert Chat.repeated_failures(chat, {**result, 'status': 'completed'}) == 0
+
+
+# ---- a long-lived `claude setup-token` token replaces the copied login ----------------------------------------------
+def fake_token():
+    return 'sk-ant-oat01-' + 'Q' * 40
+
+
+def test_launcher_passes_only_the_staged_token_and_skips_the_login_copy(tmp_path, monkeypatch, capsys):
+    home = tmp_path / 'worker-home'
+    home.mkdir()
+    secret = fake_token()
+    staged, owner = tmp_path / 'staged.token', tmp_path / 'staged.json'
+    staged.write_text(secret + '\n')
+    owner.write_text(login('owner', 8))
+    user = SimpleNamespace(pw_dir=str(home), pw_name='linko-worker')
+    monkeypatch.setattr(launcher.pwd, 'getpwuid', lambda uid: user)
+    monkeypatch.setenv('CLAUDE_CODE_OAUTH_TOKEN', 'inherited-must-not-leak')
+    launched = []
+    monkeypatch.setattr(launcher.os, 'execve', lambda binary, argv, env: launched.append((argv, env)))
+    config = {'programs': {'claude': '/opt/claude'}, 'tmpdir': str(tmp_path / 'scratch')}
+    launcher.run(config, ['--tag', 't1', '--claude-token', str(staged), '--claude-login', str(owner), 'claude', '--', '-p'])
+    argv, env = launched[0]
+    assert env['CLAUDE_CODE_OAUTH_TOKEN'] == secret and secret not in ' '.join(argv)
+    assert not (home / '.claude').exists()  # the copied login is skipped
+    assert secret not in capsys.readouterr().err
+    # no token: nothing is passed, even though the app's own environment has one
+    launcher.run(config, ['--tag', 't2', 'claude', '--', '-p'])
+    assert 'CLAUDE_CODE_OAUTH_TOKEN' not in launched[1][1]
+
+
+def test_host_stages_token_in_a_private_file_never_argv(tmp_path, monkeypatch):
+    from ai_manager.claude_host import owner_token
+    secret = fake_token()
+    host, _, acl = staging_host(tmp_path, monkeypatch, (ROOT / 'scripts/worker_launcher.py').read_text())
+    monkeypatch.delenv('CLAUDE_CODE_OAUTH_TOKEN', raising=False)
+    env_file = tmp_path / 'app.env'
+    monkeypatch.setenv('AI_MANAGER_ENV_FILE', str(env_file))
+    assert host.stage_token('exec-9-turn') is None  # unset: nothing staged
+    env_file.write_text(f'OTHER=1\nCLAUDE_CODE_OAUTH_TOKEN={secret}\n')
+    assert owner_token() == secret  # read from the env file the app already uses
+    monkeypatch.setenv('CLAUDE_CODE_OAUTH_TOKEN', secret)
+    staged = host.stage_token('exec-9-turn')
+    assert staged.read_text() == secret and stat.S_IMODE(staged.stat().st_mode) == 0o600
+    assert acl[1][:2] == ('-m', 'u:linko-worker:r--')
+    argv = host.command(['/opt/claude', '-p'], '/work', None, staged)
+    assert argv[argv.index('--claude-token') + 1] == str(staged) and '--claude-login' not in argv
+    assert secret not in ' '.join(argv)
+    host.worker_prefix = [*PREFIX[:-1], str(tmp_path / 'old-launcher.py')]
+    (tmp_path / 'old-launcher.py').write_text('# launcher from before the token\n')
+    assert host.stage_token('y') is None
+
+
+@pytest.mark.asyncio
+async def test_stale_token_message_names_the_token_and_does_not_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv('CLAUDE_CODE_OAUTH_TOKEN', fake_token())
+    turn, runs = await stale_turn(tmp_path, failures=5, native=True)
+    assert runs == 1 and 'CLAUDE_CODE_OAUTH_TOKEN' in turn['error']['message']
+    assert fake_token() not in json.dumps(turn)

@@ -72,6 +72,28 @@ def stale_login(error):
     return error.get('httpStatusCode') == 401 or '401' in lower or any(m in lower for m in STALE_MARKERS)
 
 
+TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN'
+STALE_TOKEN = ("Worker Claude token (CLAUDE_CODE_OAUTH_TOKEN) was rejected; "
+               "run `claude setup-token` and update the env file")
+
+
+def owner_token(environ=None):
+    """The long-lived `claude setup-token` token of this app: its environment, else the env file it reads. Never logged."""
+    environ = os.environ if environ is None else environ
+    value = (environ.get(TOKEN_ENV) or '').strip()
+    if value:
+        return value
+    path = Path(environ.get('AI_MANAGER_ENV_FILE') or '~/.config/linko-bot-manager.env').expanduser()
+    try:
+        for line in path.read_text().splitlines():
+            key, sep, rest = line.strip().partition('=')
+            if sep and key == TOKEN_ENV and rest.strip().strip('"\''):
+                return rest.strip().strip('"\'')
+    except OSError:
+        pass
+    return ''
+
+
 def owner_login():
     """The service user's live Claude login file (the one its own `claude` refreshes)."""
     return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / '.credentials.json'
@@ -158,6 +180,20 @@ class Host:
     def setfacl(self, *args):
         subprocess.run(['setfacl', *args], check=True, capture_output=True, timeout=60)
 
+    def launcher_takes_token(self):
+        try:
+            return b'--claude-token' in Path(self.worker_prefix[-1]).read_bytes()
+        except (OSError, IndexError, TypeError):
+            return False
+
+    def stage_token(self, name):
+        """Hand the long-lived token to the launcher through a per-turn 0600 file (sudo drops the environment, and
+        argv would leak it). Returns the file or None (no token, same-user mode, old launcher, ACLs unavailable)."""
+        token = owner_token()
+        if not token or not self.worker_prefix or not self.launcher_takes_token():
+            return None
+        return self.stage(f'{name}.token', token)
+
     def stage_login(self, name):
         """Copy the service user's current Claude login to a per-turn file only the worker user may also read; the
         root-owned launcher installs it in the worker's home before `claude` starts (newest login wins). Claude rotates
@@ -165,14 +201,19 @@ class Host:
         file, or None (same-user mode, no owner login, an old launcher, ACLs unavailable). Never logs the contents."""
         if not self.worker_prefix or not self.launcher_syncs_login():
             return None
+        try:
+            return self.stage(f'{name}.json', owner_login().read_text())
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def stage(self, filename, text):
         user = self.worker_prefix[self.worker_prefix.index('-u') + 1]
         try:
-            text = owner_login().read_text()
             if not self.login_ready:
                 self.login_dir.mkdir(mode=0o700, exist_ok=True)
                 self.setfacl('-m', f'u:{user}:--x', str(self.login_dir))
                 self.login_ready = True
-            target = self.login_dir / f'{name}.json'
+            target = self.login_dir / filename
             fd, temporary = tempfile.mkstemp(dir=self.login_dir, prefix='.staging-')
             try:
                 with os.fdopen(fd, 'w') as stream:
@@ -243,11 +284,12 @@ class Host:
                 if state['process'].returncode is None:
                     self.stop(state['process'], signal.SIGKILL)
 
-    def command(self, args, cwd, login=None):
+    def command(self, args, cwd, login=None, token=None):
         if not self.worker_prefix:
             return args
         return [*self.worker_prefix, 'run', '--tag', self.worker_tag, '--cwd', cwd,
-                *(['--claude-login', str(login)] if login else []), 'claude', '--', *args[1:]]
+                *(['--claude-token', str(token)] if token else ['--claude-login', str(login)] if login else []),
+                'claude', '--', *args[1:]]
 
     def stop(self, process, sig):
         """Signal a turn. A worker-user turn cannot be signalled by this user; the launcher signals it by run tag."""
@@ -369,20 +411,23 @@ class Host:
     async def launch(self, thread_id, turn_id, text, params, retried=False):
         """Start one `claude -p` process for the turn (again, once, after a stale login: see pump)."""
         thread = self.load(thread_id)
-        login = self.stage_login(f'{self.worker_tag}-{turn_id}') if self.worker_prefix else None
+        name = f'{self.worker_tag}-{turn_id}'
+        token = self.stage_token(name) if self.worker_prefix else None
+        login = None if token or not self.worker_prefix else self.stage_login(name)  # a token replaces the copied login
         try:
             process = await asyncio.create_subprocess_exec(
-                *self.command(self.turn_args(thread, params), thread['cwd'], login), cwd=thread['cwd'],
+                *self.command(self.turn_args(thread, params), thread['cwd'], login, token), cwd=thread['cwd'],
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 limit=64 * 1024 * 1024)
         except BaseException:
-            if login:
-                login.unlink(missing_ok=True)
+            for staged in (login, token):
+                if staged:
+                    staged.unlink(missing_ok=True)
             raise
         process.stdin.write(text.encode())
         process.stdin.close()
         self.running[thread_id] = {'turn': turn_id, 'process': process, 'interrupted': False}
-        asyncio.create_task(self.pump(thread_id, turn_id, process, login, (text, params, retried)))
+        asyncio.create_task(self.pump(thread_id, turn_id, process, token or login, (text, params, retried)))
 
     async def rpc_turn_interrupt(self, params):
         state = self.running.get(params['threadId'])
@@ -456,7 +501,9 @@ class Host:
             status, error = 'completed', None
         elif result:
             status, error = 'failed', failure(result)
-            if self.native and again and stale_login(error):
+            if self.native and again and stale_login(error) and owner_token():
+                error = {**error, 'message': STALE_TOKEN}  # a copied login is not involved: nothing to re-sync
+            elif self.native and again and stale_login(error):
                 text, params, retried = again
                 if not retried:  # a worker turn: re-sync the login from the owner's live file and run it once more
                     try:

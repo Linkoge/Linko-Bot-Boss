@@ -208,6 +208,12 @@ error output); injected instructions must not reach root, keys or the host agent
   `sudo -u linko-worker -H codex login --device-auth`. Use the executables listed in `/etc/linko/worker.json` if they
   are not on root's PATH. Never commit credential files. A launcher installed before this sync existed ignores it
   (doctor reports the launcher as stale): re-run `sudo python3 scripts/install_worker_user.py install` once.
+  **Long-lived token (recommended, never expires mid-run):** 1. As the service user run `claude setup-token` and copy
+  the token. 2. Add `CLAUDE_CODE_OAUTH_TOKEN=<token>` to `~/.config/linko-bot-manager.env` (0600) and restart the app.
+  3. Re-run `sudo python3 scripts/install_worker_user.py install` once so the launcher knows `--claude-token`. The app
+  hands that one variable to each worker turn through a per-turn 0600 file (like the login above; never argv, logs,
+  task records or the UI), the copied login is then skipped, and a rejected token fails the turn naming
+  `CLAUDE_CODE_OAUTH_TOKEN`. `doctor` prints "Worker login: long-lived token" or "copied login (expires ...)".
 - **Install, check, remove.** `sudo python3 scripts/install_worker_user.py install` (once per machine, by the owner or
   the host agent; `--dry-run` prints the plan, re-running is idempotent and refreshes the launcher copies after
   updates). `status` prints a read-only report, including a probe of what the worker user can reach.

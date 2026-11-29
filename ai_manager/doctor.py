@@ -233,6 +233,7 @@ class Doctor:
                     'repair timer enabled and active',
                     'run python3 scripts/install_repair.py install; check systemctl --user status linko-bot-manager-repair.timer')
         self.worker_isolation(data)
+        self.worker_login(env)
         return int(self.failed)
 
     def code_view(self, name, adapter=None):
@@ -252,6 +253,14 @@ class Doctor:
                         '; '.join(report.problems))
         for note in report.notes:
             self.report(False, f'instance {name} code view migrated', note, warning=True)
+
+    def worker_login(self, env):
+        """Which Claude login workers use: the long-lived token from `claude setup-token` (env file) or the copied login."""
+        token = bool((env.get('CLAUDE_CODE_OAUTH_TOKEN') or '').strip())
+        self.report(token, 'Worker login: long-lived token' if token else
+                    'Worker login: copied login (expires; run claude setup-token and set CLAUDE_CODE_OAUTH_TOKEN)',
+                    'add CLAUDE_CODE_OAUTH_TOKEN=... to ~/.config/linko-bot-manager.env and restart (README "Provider logins")',
+                    warning=True)
 
     def worker_isolation(self, data):
         """Worker user present and actually isolated; only the repair launcher reaches root; no blanket NOPASSWD."""

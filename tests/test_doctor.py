@@ -207,3 +207,15 @@ def test_health_uses_expected_path_and_no_proxy(monkeypatch):
         server.server_close()
         thread.join(timeout=3)
     assert seen == [('/api/auth-status', 'localhost', None)]
+
+
+def test_worker_login_line_names_the_login_type(installation):
+    check, env, *_ = installation
+    check.run()
+    assert any(l.startswith('WARN Worker login: copied login (expires; run claude setup-token') for l in check.output.__self__)
+    token = 'sk-ant-oat01-' + 'Q' * 40
+    env.write_text(env.read_text() + f'CLAUDE_CODE_OAUTH_TOKEN={token}\n')
+    check.output.__self__.clear()
+    check.run()
+    lines = check.output.__self__
+    assert 'PASS Worker login: long-lived token' in lines and token not in '\n'.join(lines)

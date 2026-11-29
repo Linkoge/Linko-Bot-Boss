@@ -4,10 +4,13 @@
 scripts/install_worker_user.py installs a root-owned copy at /usr/local/lib/linko/worker-launcher.py; the sudoers
 drop-in lets the service user run only that copy as the worker user. See README.md ("How work runs").
 
-  run --tag T [--cwd DIR] [--claude-login FILE] PROGRAM -- ARGS
+  run --tag T [--cwd DIR] [--claude-login FILE | --claude-token FILE] PROGRAM -- ARGS
                                             exec the configured codex or claude binary with a clean environment;
                                             FILE (the service user's current Claude login, staged for this run)
-                                            first replaces ~/.claude/.credentials.json unless that one is newer
+                                            first replaces ~/.claude/.credentials.json unless that one is newer;
+                                            FILE of --claude-token holds a long-lived `claude setup-token` token, which
+                                            becomes CLAUDE_CODE_OAUTH_TOKEN (the only variable passed through) and
+                                            replaces the login copy
   kill --tag T --signal N                   signal every worker-user process started with that run tag
   probe [--read PATH]... [--write DIR]...   report which paths this user can read or write (isolation check)
 """
@@ -22,6 +25,7 @@ from pathlib import Path
 CONFIG = Path('/etc/linko/worker.json')
 TAG = re.compile(r'[A-Za-z0-9_.-]{1,80}')
 VARIABLE = 'LINKO_WORKER_TAG'
+TOKEN_VARIABLE = 'CLAUDE_CODE_OAUTH_TOKEN'
 KEEP = ('LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ')
 DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin'
 
@@ -42,12 +46,23 @@ def options(argv, *flags):
     return found
 
 
-def environment(config, tag, user=None):
-    """No inherited secrets: only locale, the worker's own home and the installed PATH, plus the run tag."""
+def read_token(path):
+    """The token in a staged file (one line), or '' when unreadable or empty. Never printed."""
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ''
+
+
+def environment(config, tag, user=None, token=''):
+    """No inherited secrets: only locale, the worker's own home and the installed PATH, plus the run tag and, when
+    given, the one long-lived Claude token."""
     user = user or pwd.getpwuid(os.getuid())
     env = {key: os.environ[key] for key in KEEP if key in os.environ}
     env.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name, PATH=config.get('path') or DEFAULT_PATH)
     env[VARIABLE] = tag
+    if token:
+        env[TOKEN_VARIABLE] = token
     env.update(scratch(config, tag, user))
     return env
 
@@ -114,7 +129,7 @@ def run(config, argv):
     if not head:
         raise ValueError('run needs PROGRAM')
     program = head.pop()
-    found = options(head, '--tag', '--cwd', '--claude-login')
+    found = options(head, '--tag', '--cwd', '--claude-login', '--claude-token')
     tag = found.get('--tag', [''])[-1]
     if not TAG.fullmatch(tag):
         raise ValueError('invalid tag')
@@ -122,13 +137,16 @@ def run(config, argv):
     if not binary:
         raise ValueError('program is not configured: ' + program)
     user = pwd.getpwuid(os.getuid())
-    if program == 'claude' and found.get('--claude-login'):
+    token = read_token(found['--claude-token'][-1]) if program == 'claude' and found.get('--claude-token') else ''
+    if found.get('--claude-token') and program == 'claude' and not token:
+        print('worker-launcher: the Claude token file is empty or unreadable', file=sys.stderr)
+    if program == 'claude' and found.get('--claude-login') and not token:
         try:
             adopt_login(found['--claude-login'][-1], Path(user.pw_dir) / '.claude' / '.credentials.json')
         except OSError as error:  # the run goes on with the worker's own login; the reason names no secret
             print(f'worker-launcher: could not refresh the Claude login ({error.__class__.__name__})', file=sys.stderr)
     os.chdir(found.get('--cwd', [user.pw_dir])[-1])
-    os.execve(binary, [binary, *args], environment(config, tag, user))
+    os.execve(binary, [binary, *args], environment(config, tag, user, token))
 
 
 def tagged(tag, proc=Path('/proc'), uid=None):
