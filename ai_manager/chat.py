@@ -92,6 +92,7 @@ class Chat:
         self.restricted = False
         self.autopilot = None  # autopilot.Locks, set by create_app: the tool/context extension needs the config lock
         self.attachments = None
+        self.remote_note = dict  # set by create_app on Main: remote.manager_note (reachable VMs), else nothing
         self.workspace = db.path.parent / "chat-workspace"
         self.workspace.mkdir(exist_ok=True, mode=0o700)
         self.compactor = Compactor(self)
@@ -440,7 +441,7 @@ class Chat:
                     for p in sorted(self.registry.list(), key=lambda p: p["id"])
                 ],
                 "instructions": self.db.setting("global_instructions", ""),
-                **self.chat_memory(None),
+                **self.chat_memory(None), **self.remote_note(),
             }
         from .project_memory import ProjectMemory
         p = self.registry.get(project_id)
@@ -451,7 +452,7 @@ class Chat:
             "memory_reference": memory["active"],
         }
         self.fit_context(context)
-        return {**context, **self.chat_memory(project_id), "instructions": self.db.setting("global_instructions", "")}
+        return {**context, **self.chat_memory(project_id), **self.remote_note(), "instructions": self.db.setting("global_instructions", "")}
 
     def chat_memory(self, project_id):
         """Only active chat memory goes to the manager; archived items stay retrievable with read_memory."""

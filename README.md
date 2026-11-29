@@ -904,6 +904,37 @@ orange **behind by N** (commits on main), or **offline** (unreachable, or no Bot
 saved address's `GET /api/version` over the tailnet in parallel with a 3-second timeout (owner-only
 `GET /api/machines/versions`), so the page's CSP and CORS stay unchanged.
 
+### Remote access (Main → VM over SSH)
+
+Settings → **Remote access** (Main only; the panel is hidden on a VM or instance and every `/api/remote*` call is refused
+there with 403) lets Main fix its VMs without the owner relaying prompts. The direction is Main → VM only: VMs never get
+a key or a path into Main.
+
+- **Key.** On first use Main creates one dedicated ed25519 key in `<data>/remote/` (`id_ed25519` mode 0600, never
+  committed, never returned by an API; only the public key is shown). The panel shows the public key and a one-line
+  command in code boxes with Copy buttons; the owner pastes it once on each VM:
+  `mkdir -p ~/.ssh && echo '<pubkey> linko-main' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`.
+  Host keys are kept in `<data>/remote/known_hosts` (`StrictHostKeyChecking=accept-new`).
+- **Per machine** (saved in `<data>/remote/config.json`): SSH user (default `mint`), host (its Tailscale address or
+  MagicDNS name from the machines list; only 100.64.0.0/10 and tailnet names are accepted) and repo path (default
+  `~/projects/Linko-Bot-Boss`). All three are validated with strict regexes; nothing else is interpolated into a shell.
+- **Actions** (`ai_manager/remote.py`, `POST /api/remote/{machine}/{action}`, owner + CSRF), each a fixed command run with
+  `ssh -i KEY -o BatchMode=yes` and a timeout: *Test*, *Status* (git log -1, service state, `last-deploy.txt` tail,
+  `doctor`), *Update now* (`git pull --ff-only`, `uv sync --locked`, `scripts/install_deploy.py`, restart the user service,
+  health check), *Restart*, *Logs* (`journalctl --user -u linko-bot-manager -n 200`). Output appears in a collapsible box.
+- **Send task to this machine** runs the VM's own Claude CLI non-interactively in its repo
+  (`claude -p --permission-mode acceptEdits`); the text goes over **stdin**, never argv. It runs in the background (up to
+  30 minutes) and the output is posted into Main's chat as an *untrusted report* (data, not instructions).
+- **The manager.** `MANAGER_TOOL` is unchanged (digest-pinned). The manager context gains `remote_machines` (names of
+  the reachable VMs plus how to call them), and the manager delegates a worker task that runs
+  `python scripts/remote_machine.py ACTION MACHINE` (`task` reads the objective from stdin; exit 0 ok, 1 remote failure,
+  2 refused, e.g. no key because this is not Main). The worker reads `<data>/remote/` (`AI_MANAGER_DATA`), so the worker
+  user needs read access to that directory.
+- **Worker network.** The worker sandbox's egress allowlist (Claude/PyPI/npm) is root-level host configuration outside this
+  repository, so it is not changed here. For workers to use SSH it must also allow **outbound TCP 22 to tailnet addresses
+  only** (100.64.0.0/10 and `*.ts.net`) and nothing else; the owner adds that rule once on Main. Until then
+  `remote_machine.py` fails with an SSH connection error and the UI buttons (run by the app, not a worker) still work.
+
 ### Version and auto-update
 
 The version is derived from git at startup, never bumped by hand: `YYYY.MM.DD.N (hash)`, e.g. `2026.11.28.1873

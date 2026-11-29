@@ -319,6 +319,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     pipeline.self_update = updater
     discovery = Discovery(updater.main, settings.port)
     pipeline.discovery = discovery
+    if not restricted:
+        from . import remote as remote_access
+        chat.remote_note = lambda: remote_access.manager_note(settings.data_dir) if updater.main() else {}
     # The access switch (access.py) applies to instances only; Main ignores the flag.
     gate = access.Gate(db, access.TTL) if restricted else None
     stopped = set()
@@ -1034,6 +1037,69 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             return {'machines': mark_self(saved, await asyncio.to_thread(discovery.identity), request.headers.get('host', ''), settings.port)}
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
+
+    def remote_main():
+        if restricted or not updater.main():
+            raise HTTPException(403, 'Remote access is available on Main only; a VM never connects to Main')
+
+    async def remote_rows(overrides=None):
+        from . import machines as machine_list, remote
+        listed = machine_list.mark_self(machine_list.read(db), await asyncio.to_thread(discovery.identity), '', settings.port)
+        return await asyncio.to_thread(remote.sync, settings.data_dir, listed, overrides)
+
+    remote_jobs = {}
+
+    @app.get('/api/remote', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def read_remote():
+        """Main only: the PUBLIC key, the one-line authorize command and each machine's ssh settings. Never the private key."""
+        from . import remote
+        remote_main()
+        pub = await asyncio.to_thread(remote.public_key, settings.data_dir)
+        return {'public_key': pub, 'authorize': remote.authorize_command(pub), 'actions': list(remote.ACTIONS),
+                'machines': await remote_rows(), 'jobs': remote_jobs}
+
+    @app.put('/api/remote/{machine_id}', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def save_remote(machine_id: str, body: dict):
+        from . import remote
+        remote_main()
+        mine = {k: body.get(k) for k in ('user', 'host', 'path') if isinstance(body.get(k), str) and body.get(k).strip()}
+        rows = await remote_rows({machine_id: mine})
+        row = next((r for r in rows if r['id'] == machine_id), None)
+        if not row:
+            raise HTTPException(404, 'Unknown machine')
+        if row.get('error'):
+            raise HTTPException(422, row['error'])
+        return {'machine': row}
+
+    @app.post('/api/remote/{machine_id}/{action}', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def run_remote(machine_id: str, action: str, body: dict):
+        """Main only: one fixed SSH action. A task runs in the background and posts its output to the chat as an untrusted report."""
+        from . import remote
+        remote_main()
+        if action not in remote.ACTIONS:
+            raise HTTPException(404, 'Unknown remote action')
+        await remote_rows()
+        entry = remote.find(settings.data_dir, machine_id)
+        if action != 'task':
+            return await asyncio.to_thread(remote.run, settings.data_dir, entry, action)
+        text = str(body.get('text') or '')
+        project_id = scope(body.get('project_id') or None)
+        if remote_jobs.get(machine_id, {}).get('running'):
+            raise HTTPException(409, f"A remote task is already running on {entry['name']}")
+        if not text.strip() or len(text.strip()) > remote.TASK_LIMIT:
+            raise HTTPException(422, f'A remote task needs text of 1-{remote.TASK_LIMIT} characters')
+        remote_jobs[machine_id] = {'running': True, 'started': time.time()}
+
+        def work():
+            try:
+                result = remote.run(settings.data_dir, entry, 'task', text)
+            except Exception as error:  # the owner sees the reason in the chat
+                result = {'ok': False, 'code': 1, 'output': str(error), 'seconds': 0}
+            from . import harness
+            harness.notice(db, chat.conversation(project_id)['id'], remote.report(entry['name'], result, text))
+            remote_jobs[machine_id] = {'running': False, 'ok': result['ok'], 'finished': time.time()}
+        asyncio.get_running_loop().run_in_executor(None, work)
+        return {'started': True, 'machine': entry['name']}
 
     @app.get('/api/instance-model-settings', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def read_instance_models(name: str):
