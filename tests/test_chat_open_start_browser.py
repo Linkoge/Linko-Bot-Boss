@@ -182,6 +182,9 @@ def test_started_todo_moves_to_in_progress_then_archive_and_restore(page, browse
     project = Registry(db, (root / 'projects',)).add(project_path)['id']
     with db.transaction() as conn:
         conn.execute("UPDATE projects SET status='paused' WHERE id=?", (project,))
+    page.evaluate('()=>refresh()')
+    page.wait_for_function("p=>state.portfolio?.projects.some(x=>x.id===p)", arg=project)
+    page.evaluate('p=>selectProject(p)', project)  # list this project, not an earlier test's
     todo = page.evaluate("p=>api('/api/todos',{method:'POST',body:JSON.stringify({project_id:p,title:'Lifecycle',details:'x'})})", project)
     page.evaluate('()=>refresh()')
     page.locator('[data-view=todo]').click()
