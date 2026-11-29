@@ -17,6 +17,12 @@ os.environ.setdefault('AI_MANAGER_TEST_WEAK_PASSWORD_HASH', '1')
 # extend every test's manager tool and reach root. tests/test_host_helper.py points these at its own fake server.
 os.environ['AI_MANAGER_HOST_HELPER_SOCKET'] = '/nonexistent/linko-host-helper/helper.sock'
 os.environ['AI_MANAGER_HOST_HELPER_DIR'] = '/nonexistent/linko-host-helper'
+# Playwright looks for browsers under $HOME/.cache/ms-playwright; a test that changes HOME must not hide them from
+# later tests on the same xdist worker. Pin the real cache once, before any test runs.
+_REAL_CACHE = os.path.join(os.path.expanduser('~'), '.cache', 'ms-playwright')
+if 'PLAYWRIGHT_BROWSERS_PATH' not in os.environ and os.path.isdir(_REAL_CACHE):
+    os.environ['PLAYWRIGHT_BROWSERS_PATH'] = _REAL_CACHE
+REAL_HOME = os.environ.get('HOME')
 # The wall-clock budget guards the real smoke gate. A test that runs the gate as a nested step of something else (the
 # deploy-flow test) sets this to 0: what it verifies is the pipeline, and the nested run's 180s timeout still applies.
 BUDGET_ENV = 'LINKO_SMOKE_BUDGET_SECONDS'
