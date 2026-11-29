@@ -89,3 +89,9 @@ When: you position something in the chat composer (`.composer-footer`, `.compose
 Symptom: your own layout test passes, but `tests/test_audio_continuity.py` fails (`assert 6.0 <= 1`, "`.composer-input` intercepts pointer events"), in the deploy's full suite if you did not run that file.
 Cause: the recording row `.composer-audio .audio-panel` is `position:absolute` against `.composer`; any positioned closer ancestor captures it.
 Do: lay the new element out in flow (negative margins/`left`, see `#send-parallel`); never make a composer ancestor positioned; run `pytest -q tests/test_audio_continuity.py`.
+
+### Fixed sleep after `core.launch` hides a not-yet-started worker   (2026-11-29, task 27d9af)
+When: a test launches a worker (`world.core.launch(...)`) and then `asyncio.sleep(n)`s before acting on "mid-turn" state (restart, cancel, rounds).
+Symptom: passes on a fast host, fails on a slow/loaded one (e.g. the VM's light gate): no `continuation` in the last turn, empty `native_thread`.
+Cause: the worker had not reached its turn within the sleep, so the test acted on a task that was not mid-turn yet.
+Do: poll for the state (`world.lab.turns` non-empty and `native_thread` set) with a generous bound, as in `test_restart_mid_task_resumes_...`.

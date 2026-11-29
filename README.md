@@ -920,7 +920,9 @@ other role value is a non-Main machine. **VMs and every other non-Main machine m
 Main behaviour for safety, so Update only checks, and the page says so (`This machine counts as Main (role not set)…`; `doctor.py`
 warns). The Update line also shows `Testing…` with its start time while a deploy runs and `Update failed: <reason>` from the last
 failed deploy. **Light gate:** on a non-Main machine whose deployed commit equals `refs/remotes/origin/main` (already verified on
-Main) the deploy runs the smoke suite, health check and automatic rollback instead of the full suite; Main, an unset role or an
+Main) the deploy runs **no tests**: only an import check (`import ai_manager.web` with the deploy venv, after `uv sync --locked` when the
+dependencies changed), then backup, restart, health check and automatic rollback (a failed import or health check leaves or
+restores the old release and the Update line shows the short reason); Main, an unset role or an
 unverified commit run the full suite. Node-based tests skip when `node` is not on `PATH`. Restricted instances never update (they share Main's checkout). Every 30 minutes
 (first check 2 minutes after start) it fetches `origin`'s main (any remote URL, e.g. an SSH deploy key
 `git@github.com:...`; 60-second timeout, no prompts) into `refs/remotes/origin/main`. When main moved ahead, the

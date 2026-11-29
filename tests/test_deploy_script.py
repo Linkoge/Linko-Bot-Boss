@@ -592,3 +592,35 @@ def test_light_gate_flag_makes_over_budget_smoke_a_warning(tmp_path):
     assert strict.returncode == 1 and 'exceeded its 1s budget' in strict.stdout
     light = _smoke_budget(tmp_path, {'LINKO_SMOKE_BUDGET_WARN': '1'})
     assert light.returncode == 0 and 'smoke over time budget' in light.stdout
+
+
+def _light(runtime, monkeypatch):
+    """Make the runtime a non-Main machine whose next commit is already on origin/main; a test command that would fail
+    proves the light gate runs no tests."""
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'vm')
+    runtime.config['test_cmd'] = [sys.executable, '-c', 'raise SystemExit(1)']
+    runtime.start()
+
+    def verified(commit_id):
+        git(runtime.repo, 'update-ref', 'refs/remotes/origin/main', commit_id)
+    return verified
+
+
+def test_light_gate_runs_no_tests_only_import_check_then_deploys(runtime, monkeypatch):
+    verified = _light(runtime, monkeypatch)
+    new = commit(runtime.repo, 'docs', **{'README.md': ('# Linko Bot Boss', '# Linko Bot Boss light')})
+    verified(new)
+    runtime.request()
+    result = runtime.run()
+    assert result['status'] == 'success' and runtime.running() == new
+
+
+def test_light_gate_import_failure_stops_before_restart_with_reason(runtime, monkeypatch):
+    verified = _light(runtime, monkeypatch)
+    bad = commit(runtime.repo, 'broken', **{'ai_manager/web.py': ('"scheduler_running"', 'raise RuntimeError("boom-import")\n"scheduler_running"')})
+    verified(bad)
+    pid = (runtime.state / 'pid').read_text()
+    runtime.request()
+    result = runtime.run()
+    assert result['status'] == 'failed' and 'import check failed' in result['reason'] and 'SyntaxError' in result['reason']
+    assert (runtime.state / 'pid').read_text() == pid and runtime.running() == runtime.base

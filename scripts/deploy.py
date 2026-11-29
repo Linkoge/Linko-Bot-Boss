@@ -54,6 +54,7 @@ def test_command(saved):
 
 ROLE_ENV = 'AI_MANAGER_MACHINE_ROLE'
 SMOKE = ['-m', 'pytest', '-q', '-m', 'smoke']
+IMPORT_CHECK = 'import ai_manager.web'
 
 
 def machine_role(config=None, environ=None):
@@ -73,7 +74,7 @@ def machine_role(config=None, environ=None):
 
 
 def gate_kind(role, target, origin_main):
-    """'light' (smoke + health check + rollback) for a non-Main machine (role set, not main) deploying exactly the
+    """'light' (import check + backup + restart + health check + rollback, no tests) for a non-Main machine (role set, not main) deploying exactly the
     commit origin/main already holds, i.e. verified on Main; 'full' (the whole suite) for Main, an unset role or any
     commit not known to be origin/main."""
     return 'light' if role and role != 'main' and target and target == origin_main else 'full'
@@ -482,6 +483,14 @@ class Deploy:
         if self.config.get('uv'):
             run([self.config['uv'], 'sync', '--locked'], cwd=self.repo, timeout=900)
 
+    def import_check(self, python):
+        """Light gate: the checked-out code must at least import with the deploy venv (no tests run)."""
+        result = run([python, '-c', IMPORT_CHECK], cwd=self.repo, timeout=120, check=False)
+        if result.returncode:
+            lines = [line.strip() for line in (result.stderr or result.stdout).splitlines() if line.strip()]
+            raise Stop('failed', 'import check failed: ' + (lines[-1] if lines else f'exit {result.returncode}')[:300],
+                       repairable=True)
+
     def deps_changed(self, old, new):
         return bool(old and self.git('diff', '--name-only', old, new, '--', 'pyproject.toml', 'uv.lock', check=False))
 
@@ -551,14 +560,11 @@ class Deploy:
             if tests and not request.get('skip_tests') and gate_kind(
                     machine_role(self.config), target, self.git('rev-parse', '-q', '--verify', 'refs/remotes/origin/main',
                                                                 check=False)) == 'light':
-                self.log('light gate: commit equals origin/main (verified on Main); running smoke only')
-                result = run([tests[0], *SMOKE], cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False,
-                             env={**os.environ, 'LINKO_SMOKE_BUDGET_WARN': '1'})
-                output = result.stdout + result.stderr
-                if result.returncode:
-                    raise Stop('failed', 'smoke suite failed: ' + smoke_reason(output), repairable=True)
-                if 'smoke over time budget' in output:
-                    self.log('light gate: smoke ran over its time budget (warning only on this machine)')
+                self.log('light gate: commit equals origin/main (verified on Main); import check only, no tests')
+                if previous and self.deps_changed(previous, target):
+                    self.sync()
+                    synced = True
+                self.import_check(tests[0])
             elif tests and not request.get('skip_tests'):
                 env = {**os.environ, flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target}
                 result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env)

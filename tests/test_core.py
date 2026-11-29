@@ -900,7 +900,11 @@ async def test_restart_mid_task_resumes_without_penalty_and_keeps_the_round_coun
     task = world.tasks.add(world.project["id"], "survives a restart")
     world.lab.release = asyncio.Event()
     world.core.launch(world.tasks.claim())
-    await asyncio.sleep(0.05)
+    for _ in range(600):  # wait for the worker to be mid-turn and its thread saved; a fixed sleep fails on a slow host
+        if world.lab.turns and world.tasks.get(task["id"])["native_thread"]:
+            break
+        await asyncio.sleep(0.05)
+    assert world.lab.turns, "the worker never reached its turn"
     world.db.run("UPDATE tasks SET rounds=2 WHERE id=?", (task["id"],))
     thread = world.tasks.get(task["id"])["native_thread"]
     await world.core.close()  # the service stops with the worker mid-turn
