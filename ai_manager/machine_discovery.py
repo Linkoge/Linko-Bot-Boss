@@ -10,12 +10,14 @@ import json
 import logging
 import os
 import shutil
+import socket
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from . import machines
-from .self_update import fetch_peer
 
 log = logging.getLogger('ai_manager.machine_discovery')
 PORTS_ENV = 'AI_MANAGER_DISCOVERY_PORTS'
@@ -32,18 +34,31 @@ def tailscale_bin():
     return shutil.which('tailscale') or next((p for p in CANDIDATES if os.access(p, os.X_OK)), None)
 
 
-def run_status():
-    """Parsed `tailscale status --json`, or None when tailscale is missing or fails."""
+def status_detail():
+    """(parsed `tailscale status --json`, None) or (None, plain reason) when tailscale is missing or fails."""
     binary = tailscale_bin()
     if not binary:
-        return None
+        return None, 'the tailscale command was not found for the service user (not on its PATH, /usr/bin, /usr/local/bin or /snap/bin)'
     try:
         done = subprocess.run([binary, 'status', '--json'], capture_output=True, text=True, timeout=STATUS_SECONDS,
                               stdin=subprocess.DEVNULL)
-        value = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    return value if isinstance(value, dict) else None
+    except subprocess.TimeoutExpired:
+        return None, f'`tailscale status` timed out after {STATUS_SECONDS}s'
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, f'`tailscale status` could not run: {error}'
+    if done.returncode:
+        text = ' '.join((done.stderr or done.stdout or '').split())[:160]
+        return None, f'`tailscale status` failed for the service user (exit {done.returncode}){": " + text if text else ""}'
+    try:
+        value = json.loads(done.stdout)
+    except ValueError:
+        value = None
+    return (value, None) if isinstance(value, dict) else (None, '`tailscale status --json` did not return JSON')
+
+
+def run_status():
+    """Parsed `tailscale status --json`, or None when tailscale is missing or fails."""
+    return status_detail()[0]
 
 
 def _ips(node):
@@ -85,9 +100,63 @@ def bot_boss(answer) -> bool:
     return isinstance(answer, dict) and isinstance(answer.get('commit_count'), int) and 'version' in answer
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+MARKERS = ('bot boss', 'linko-bot', 'ai_manager')
+
+
+def probe_url(url, timeout=PROBE_SECONDS):
+    """(found, result) for GET <url>/api/version. A 401/403, a redirect to a login page or any answer with a Bot Boss
+    marker counts as found (the endpoint may require login); everything else is a short reason."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url.rstrip('/') + '/api/version', headers={'Accept': 'application/json'})
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            status, body, location = response.status, response.read(4096), ''
+    except urllib.error.HTTPError as error:
+        status, location = error.code, error.headers.get('Location', '') if error.headers else ''
+        try:
+            body = error.read(4096)
+        except OSError:
+            body = b''
+    except (urllib.error.URLError, OSError) as error:
+        reason = getattr(error, 'reason', error)
+        if isinstance(reason, (TimeoutError, socket.timeout)) or 'timed out' in str(reason):
+            return False, 'timeout'
+        if isinstance(reason, ConnectionRefusedError):
+            return False, 'connection refused'
+        return False, f'unreachable ({str(reason)[:60]})'
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = None
+    text = body.decode('utf-8', 'replace').lower()
+    if bot_boss(answer):
+        return True, 'Bot Boss found'
+    if status in (401, 403):
+        return True, f'Bot Boss found (HTTP {status}, login required)'
+    if 300 <= status < 400 and 'login' in location.lower():
+        return True, f'Bot Boss found (HTTP {status}, redirect to login)'
+    if any(m in text for m in MARKERS):
+        return True, f'Bot Boss found (HTTP {status}, marker in response)'
+    return False, f'not Bot Boss (HTTP {status})'
+
+
+def tally(peers_seen, online, rows, added):
+    """One short line for the UI."""
+    probed = sum(len(r['results']) for r in rows)
+    found = sum(1 for r in rows if any(x['found'] for x in r['results']))
+    line = f'{peers_seen} peer(s) seen, {len(online)} online, {probed} address(es) tried, {found} with Bot Boss'
+    return line + (f'; added {len(added)}' if added else '; nothing new added')
+
+
 class Discovery:
-    def __init__(self, main, port, *, status=run_status, probe=fetch_peer, path=None, clock=time.time):
+    def __init__(self, main, port, *, status=run_status, probe=probe_url, path=None, problem=None, clock=time.time):
         self.main, self.port, self.status, self.probe, self.path, self.clock = main, port, status, probe, path, clock
+        self.problem = problem
         self.due = clock() + FIRST_SECONDS
         self.job = None
         self._identity = (0, set())
@@ -111,29 +180,60 @@ class Discovery:
             raise ValueError('Only Main finds machines; this machine reads the shared list')
         status = self.status()
         if status is None:
-            raise ValueError('Tailscale is not available on this machine; nothing to find')
+            why = (self.problem or (lambda: status_detail()[1]))() or 'it returned nothing'
+            raise ValueError('Tailscale is not available on this machine; nothing to find: ' + why)
         own, ports = self_hosts(status), self.ports()
-        targets = [(peer, port) for peer in online_peers(status) if peer['ip'] not in own for port in ports]
+        online = [p for p in online_peers(status) if p['ip'] not in own]
+        peers = status.get('Peer')
+        peers_seen = len(peers) if isinstance(peers, dict) else 0
+        # One group per peer and endpoint: the IP first, then the MagicDNS name; https on 443 (tailscale serve) by name.
+        groups = []
+        for peer in online:
+            for port in ports:
+                urls = [f"http://{peer['ip']}:{port}"] + ([f"http://{peer['hostname']}:{port}"] if peer['hostname'] else [])
+                groups.append((peer, urls))
+            if peer['hostname']:
+                groups.append((peer, [f"https://{peer['hostname']}"]))
+
+        def run_group(group):
+            results = []
+            for url in group[1]:
+                found, text = self.probe(url, PROBE_SECONDS)
+                results.append({'url': url, 'found': found, 'result': text})
+                if found:
+                    break
+            return results
         with ThreadPoolExecutor(max_workers=8) as pool:
-            answers = list(pool.map(lambda t: self.probe(f"http://{t[0]['ip']}:{t[1]}", PROBE_SECONDS) if t else None, targets))
+            outcomes = list(pool.map(run_group, groups))
         known = machines.read_shared(self.path)
         added = []
-        for (peer, port), answer in zip(targets, answers):
-            if not bot_boss(answer):
-                continue
-            entry = {'name': peer['name'] if port == machines.DEFAULT_PORT else f"{peer['name']}:{port}",
-                     'url': f"http://{peer['ip']}:{port}", **({'hostname': peer['hostname']} if peer['hostname'] else {})}
-            if any(machines.same(entry, k) for k in known) or len(known) >= machines.MAX_MACHINES:
-                continue
-            if any(k['name'].lower() == entry['name'].lower() for k in known):
-                entry['name'] = f"{entry['name']} ({peer['ip']})"
-            known.append(entry)
-            added.append(entry)
+        rows = []
+        for peer in online:
+            mine = [(g, o) for g, o in zip(groups, outcomes) if g[0] is peer]
+            rows.append({'peer': peer['name'], 'ip': peer['ip'], 'results': [x for _, o in mine for x in o]})
+            for (_, urls), results in mine:
+                hit = next((r for r in results if r['found']), None)
+                if not hit or any(a['peer'] == peer['name'] for a in added) and hit['url'].startswith('https'):
+                    continue
+                url = hit['url']
+                port = url.rsplit(':', 1)[1] if url.count(':') == 2 else '443'
+                entry = {'name': peer['name'] if port == str(machines.DEFAULT_PORT) or port == '443' else f"{peer['name']}:{port}",
+                         'url': url, **({'hostname': peer['hostname']} if peer['hostname'] else {})}
+                if any(machines.same(entry, k) for k in known) or len(known) >= machines.MAX_MACHINES:
+                    continue
+                if any(k['name'].lower() == entry['name'].lower() for k in known):
+                    entry['name'] = f"{entry['name']} ({peer['ip']})"
+                known.append(entry)
+                added.append({**entry, 'peer': peer['name']})
         if added:
             machines.write_shared(known, self.path)
             log.info('machine discovery added %d machine(s): %s', len(added), ', '.join(a['name'] for a in added))
-        self.last = {'at': self.clock(), 'probed': len(targets), 'added': [a['name'] for a in added]}
-        return {**self.last, 'added': added}
+        details = [f"{row['peer']} ({row['ip']}): " + '; '.join(f"{x['url']} → {x['result']}" for x in row['results'])
+                   for row in rows] or ['No online peers to probe']
+        summary = tally(peers_seen, online, rows, added)
+        self.last = {'at': self.clock(), 'probed': sum(len(r['results']) for r in rows), 'added': [a['name'] for a in added]}
+        return {**self.last, 'added': [{k: v for k, v in a.items() if k != 'peer'} for a in added],
+                'peers_seen': peers_seen, 'online': len(online), 'summary': summary, 'details': details, 'report': rows}
 
     def tick(self):
         """From the runner loop: Main only, about hourly, in a worker thread. Failures are logged, never raised."""

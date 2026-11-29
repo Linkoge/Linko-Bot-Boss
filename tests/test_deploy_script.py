@@ -7,6 +7,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -552,3 +553,42 @@ def test_machine_role_reads_environment_then_service_env_file(tmp_path):
     assert deploy_script.machine_role({'env_file': str(env_file)}, {}) == 'vm'
     assert deploy_script.machine_role({'env_file': str(env_file)}, {'AI_MANAGER_MACHINE_ROLE': 'main'}) == 'main'
     assert deploy_script.machine_role({'env_file': str(tmp_path / 'none')}, {}) == ''
+
+
+WARNINGS = (
+    '/home/mint/projects/Linko-Bot-Boss/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: '
+    'StarletteDeprecationWarning: Using `httpx` for TestClient is deprecated\n  from starlette.testclient import TestClient\n'
+    '-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n')
+
+
+def test_smoke_reason_is_the_failing_tests_not_a_warning():
+    out = ('.....F\n' + WARNINGS + '=== short test summary info ===\n'
+           'FAILED tests/test_web.py::test_a - assert 1 == 2\nFAILED tests/test_b.py::test_c - KeyError: x\n'
+           '2 failed, 40 passed, 3 warnings in 12.00s\n')
+    reason = deploy_script.smoke_reason(out)
+    assert reason == 'FAILED tests/test_web.py::test_a - assert 1 == 2; FAILED tests/test_b.py::test_c - KeyError: x'
+    assert 'Deprecation' not in reason
+
+
+def test_smoke_reason_names_the_time_budget():
+    out = WARNINGS + '40 passed in 60.00s\nSmoke suite exceeded its 45s budget (60.3s); keep it fast.\n'
+    assert deploy_script.smoke_reason(out) == 'smoke over time budget (60.3s > 45s)'
+
+
+def test_smoke_reason_without_summary_skips_warnings():
+    assert 'Deprecation' not in deploy_script.smoke_reason(WARNINGS + 'collection error: boom\n')
+
+
+def _smoke_budget(tmp_path, env):
+    (tmp_path / 'test_slow.py').write_text('import time, pytest\n@pytest.mark.smoke\ndef test_slow():\n    time.sleep(1.2)\n')
+    shutil.copy(Path(__file__).with_name('conftest.py'), tmp_path / 'conftest.py')
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n')
+    return subprocess.run([sys.executable, '-m', 'pytest', '-q', '-m', 'smoke', '-p', 'no:cacheprovider'], cwd=tmp_path,
+                          capture_output=True, text=True, env={**os.environ, 'LINKO_SMOKE_BUDGET_SECONDS': '1', **env})
+
+
+def test_light_gate_flag_makes_over_budget_smoke_a_warning(tmp_path):
+    strict = _smoke_budget(tmp_path, {})
+    assert strict.returncode == 1 and 'exceeded its 1s budget' in strict.stdout
+    light = _smoke_budget(tmp_path, {'LINKO_SMOKE_BUDGET_WARN': '1'})
+    assert light.returncode == 0 and 'smoke over time budget' in light.stdout

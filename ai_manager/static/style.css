@@ -335,6 +335,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 .project-menu-machine-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto auto;gap:6px;padding:6px 4px}
 .project-menu-machine-form input{min-width:0}
 .project-menu-machine-note{padding:4px 10px;font-size:12px;color:var(--muted,inherit)}
+.project-menu-machine-details{margin:0;padding:0 10px 4px 24px;font-size:11px;color:var(--muted,inherit);overflow-wrap:anywhere}
 @media(max-width:600px){.project-menu-machine-form{grid-template-columns:1fr}}
 #compaction-notice{display:flex;align-items:center;gap:8px;margin:0 0 10px;padding:6px 10px;border:1px solid #67553a;border-radius:8px;background:#2e281e;color:#e4c58b;font-size:12px}#compaction-notice span{flex:1;overflow-wrap:anywhere}#compaction-notice button{min-height:30px;padding:2px 9px}
 .navigation.harness-menu-open{z-index:65}

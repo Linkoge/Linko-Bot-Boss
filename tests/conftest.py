@@ -27,6 +27,8 @@ REAL_HOME = os.environ.get('HOME')
 # The wall-clock budget guards the real smoke gate. A test that runs the gate as a nested step of something else (the
 # deploy-flow test) sets this to 0: what it verifies is the pipeline, and the nested run's 180s timeout still applies.
 BUDGET_ENV = 'LINKO_SMOKE_BUDGET_SECONDS'
+# The light deploy gate (non-Main machines) sets this: a slower machine is not a code problem, so over-budget is only a warning.
+BUDGET_WARN_ENV = 'LINKO_SMOKE_BUDGET_WARN'
 
 
 def pytest_configure(config):
@@ -45,6 +47,9 @@ def pytest_sessionfinish(session, exitstatus):
     elapsed = time.monotonic() - config.smoke_started
     budget = float(os.environ.get(BUDGET_ENV, SMOKE_BUDGET_SECONDS))
     if budget and elapsed > budget:
+        if os.environ.get(BUDGET_WARN_ENV):
+            print(f'\nWARNING: smoke over time budget ({elapsed:.1f}s > {budget:g}s); not failing on this machine.')
+            return
         print(f'\nSmoke suite exceeded its {budget:g}s budget ({elapsed:.1f}s); keep it fast.')
         session.exitstatus = 1
 

@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -76,6 +77,21 @@ def gate_kind(role, target, origin_main):
     commit origin/main already holds, i.e. verified on Main; 'full' (the whole suite) for Main, an unset role or any
     commit not known to be origin/main."""
     return 'light' if role and role != 'main' and target and target == origin_main else 'full'
+
+
+def smoke_reason(output, limit=600):
+    """Short reason for a failed smoke run: the pytest summary's failing node ids with their error line, or the time
+    budget; never a warning line."""
+    budget = re.search(r'Smoke suite exceeded its (\S+)s budget \((\S+)s\)', output)
+    lines = [line.strip() for line in output.splitlines()]
+    failed = [line for line in lines if re.match(r'(FAILED|ERROR) \S+', line)]
+    if failed:
+        return '; '.join(failed)[:limit]
+    if budget:
+        return f'smoke over time budget ({budget.group(2)}s > {float(budget.group(1)):g}s)'
+    tail = [line for line in lines if line and not re.search(r'warning|^\s*(from|import|return)\b|^-- Docs:', line, re.I)
+            and not line.startswith(('/', 'tests/', '  '))]
+    return (tail[-1] if tail else 'no pytest summary in the output')[:limit]
 
 
 def suite_report(output, limit=1400):
@@ -536,9 +552,13 @@ class Deploy:
                     machine_role(self.config), target, self.git('rev-parse', '-q', '--verify', 'refs/remotes/origin/main',
                                                                 check=False)) == 'light':
                 self.log('light gate: commit equals origin/main (verified on Main); running smoke only')
-                result = run([tests[0], *SMOKE], cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False)
+                result = run([tests[0], *SMOKE], cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False,
+                             env={**os.environ, 'LINKO_SMOKE_BUDGET_WARN': '1'})
+                output = result.stdout + result.stderr
                 if result.returncode:
-                    raise Stop('failed', 'smoke suite failed: ' + (result.stdout + result.stderr).strip()[-600:], repairable=True)
+                    raise Stop('failed', 'smoke suite failed: ' + smoke_reason(output), repairable=True)
+                if 'smoke over time budget' in output:
+                    self.log('light gate: smoke ran over its time budget (warning only on this machine)')
             elif tests and not request.get('skip_tests'):
                 env = {**os.environ, flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target}
                 result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env)

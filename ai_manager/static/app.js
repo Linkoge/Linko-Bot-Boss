@@ -227,8 +227,8 @@ async function saveMachines(list){
   state.machines=r.machines;state.machineForm=false;state.machineDraft=null;state.machineNote='';renderProjectMenu();if(typeof loadMachineVersions==='function')loadMachineVersions(true);return true;
 }
 async function findMachines(){
-  try{const r=await api('/api/machines/discover',{method:'POST',body:'{}'});state.machines=r.machines;state.machineNote=r.added.length?`Found ${r.added.length} new: ${r.added.map(a=>a.name).join(', ')}`:`No new machines (${r.probed} probed)`;if(typeof loadMachineVersions==='function')loadMachineVersions(true);}
-  catch(error){state.machineNote=error.message;}
+  try{const r=await api('/api/machines/discover',{method:'POST',body:'{}'});state.machines=r.machines;state.machineNote=(r.added.length?`Found ${r.added.length} new: ${r.added.map(a=>a.name).join(', ')}. `:'')+(r.summary||`No new machines (${r.probed} probed)`);state.machineDetails=r.details||[];if(typeof loadMachineVersions==='function')loadMachineVersions(true);}
+  catch(error){state.machineNote=error.message;state.machineDetails=[];}
   renderProjectMenu();
 }
 function renderMachines(section){
@@ -244,6 +244,7 @@ function renderMachines(section){
     row.append(edit,del);section.append(row);
   }
   if(state.machineNote)section.append(element('div',state.machineNote,'project-menu-machine-note'));
+  if(state.machineDetails?.length){const list=element('ul',undefined,'project-menu-machine-details');for(const line of state.machineDetails)list.append(element('li',line));section.append(list);}
   if(!state.machineForm){
     const open=element('button','Add machine');open.type='button';open.dataset.project='add-machine';open.onclick=()=>{state.machineForm=true;state.machineDraft=null;state.machineNote='';renderProjectMenu();menu_focus_machine();};section.append(open);
     if(versionState?.data?.main){const find=element('button','Find machines');find.type='button';find.dataset.project='find-machines';find.onclick=action(findMachines);section.append(find);}

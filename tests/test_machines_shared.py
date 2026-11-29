@@ -1,6 +1,9 @@
 """Shared machine list (ai_manager/machines.json), tailnet-only filtering, Main-only discovery, merge and "this machine"."""
+import http.server
 import json
 import logging
+import socket
+import threading
 
 import pytest
 from test_web import client, sign_in  # noqa: F401  (the app fixture)
@@ -133,7 +136,8 @@ def discovery(path, *, main=True, status=STATUS, answers=None):
 
     def probe(url, timeout):
         probed.append((url, timeout))
-        return (answers or {}).get(url)
+        answer = (answers or {}).get(url)
+        return (True, 'Bot Boss found') if md.bot_boss(answer) else (False, 'not Bot Boss (HTTP 200)')
     found = md.Discovery(lambda: main, 8787, status=lambda: status, probe=probe, path=path)
     found.probed = probed
     return found
@@ -144,7 +148,10 @@ def test_discovery_adds_responding_bot_boss_peers_to_the_shared_file(shared):
     found = discovery(shared, answers={'http://100.64.0.2:8787': VERSION, 'http://100.64.0.4:8787': {'hello': 'printer'}})
     result = found.find()
     assert [a['name'] for a in result['added']] == ['vm-one']
-    assert {url for url, _ in found.probed} == {'http://100.64.0.2:8787', 'http://100.64.0.4:8787'}  # offline, outside and self are not probed
+    urls = {url for url, _ in found.probed}
+    assert {'http://100.64.0.2:8787', 'http://100.64.0.4:8787'} <= urls  # offline, outside and self are not probed
+    assert not any('100.64.0.1' in u or '100.64.0.3' in u or '100.64.0.9' in u for u in urls)
+    assert 'https://vm-one.tail1234.ts.net' in urls and 'http://vm-one.tail1234.ts.net:8787' not in urls  # name only after the IP failed
     assert all(timeout <= 3 for _, timeout in found.probed)
     assert json.loads(shared.read_text())['machines'] == [
         {'name': 'Old', 'url': 'http://100.64.0.9:8787'},
@@ -195,7 +202,7 @@ def test_api_merges_marks_self_and_discovery_is_main_only(client, shared):
     write(shared, [{'name': 'Shared VM', 'url': 'http://100.64.0.2:8787'}, {'name': 'Outside', 'url': 'http://example.com'}])
     found = app.state.machine_discovery
     found.status = lambda: STATUS
-    found.probe = lambda url, timeout: VERSION if url == 'http://100.64.0.2:8787' or url == 'http://100.64.0.4:8787' else None
+    found.probe = lambda url, timeout: (url in ('http://100.64.0.2:8787', 'http://100.64.0.4:8787'), 'x')
     found.path = shared
     got = browser.get('/api/machines').json()['machines']
     assert [m['name'] for m in got] == ['Shared VM'] and got[0]['shared']
@@ -209,6 +216,77 @@ def test_api_merges_marks_self_and_discovery_is_main_only(client, shared):
     assert [m['name'] for m in machines.read_shared(shared)] == ['Shared VM']  # a VM wrote nothing
     found.main = lambda: True
     result = browser.post('/api/machines/discover').json()
-    assert [a['name'] for a in result['added']] == ['printer']
+    assert [a['name'] for a in result['added']] == ['printer'] and result['summary'] and result['details']
     assert {m['name'] for m in result['machines']} == {'Shared VM', 'Me', 'printer'}
     assert json.loads(shared.read_text())['machines'][-1]['name'] == 'printer'
+
+
+def test_per_peer_report_and_one_line_summary_when_nothing_is_found(shared):
+    result = discovery(shared).find()
+    assert result['added'] == [] and result['peers_seen'] == len(STATUS['Peer'])
+    assert result['summary'].startswith(f"{result['peers_seen']} peer(s) seen, 2 online") and 'nothing new' in result['summary']
+    lines = result['details']
+    assert len(lines) == 2 and lines[0].startswith('vm-one (100.64.0.2): http://100.64.0.2:8787 → not Bot Boss (HTTP 200)')
+    assert 'http://vm-one.tail1234.ts.net:8787' in lines[0] and 'https://vm-one.tail1234.ts.net' in lines[0]
+
+
+def test_dns_name_and_https_are_tried_when_the_ip_fails(shared):
+    found = discovery(shared, answers={'https://vm-one.tail1234.ts.net': VERSION})
+    result = found.find()
+    assert [a['url'] for a in result['added']] == ['https://vm-one.tail1234.ts.net']
+    other = shared.with_name('other.json')
+    named = discovery(other, answers={'http://vm-one.tail1234.ts.net:8787': VERSION}).find()
+    assert [a['url'] for a in named['added']] == ['http://vm-one.tail1234.ts.net:8787']
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        code = {'/401': 401, '/403': 403, '/login': 302, '/plain': 200, '/marker': 200, '/refused': 200}[self.server.mode]
+        self.send_response(code)
+        if code == 302:
+            self.send_header('Location', '/login')
+        body = b'<h1>Bot Boss</h1>' if self.server.mode == '/marker' else b'{}' if code != 302 else b''
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.mark.parametrize('mode,found,text', [('/401', True, 'login required'), ('/403', True, 'login required'),
+                                              ('/login', True, 'redirect to login'), ('/marker', True, 'marker'),
+                                              ('/plain', False, 'not Bot Boss (HTTP 200)')])
+def test_probe_treats_login_walls_and_markers_as_bot_boss(mode, found, text):
+    server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+    server.mode = mode
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        got = md.probe_url(f'http://127.0.0.1:{server.server_port}', 2)
+        assert got[0] is found and text in got[1]
+    finally:
+        server.shutdown()
+
+
+def test_probe_reports_connection_refused():
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    assert md.probe_url(f'http://127.0.0.1:{port}', 2) == (False, 'connection refused')
+
+
+def test_missing_tailscale_is_said_plainly(shared, monkeypatch):
+    monkeypatch.setattr(md, 'tailscale_bin', lambda: None)
+    assert 'not found for the service user' in md.status_detail()[1]
+    with pytest.raises(ValueError, match='tailscale command was not found'):
+        md.Discovery(lambda: True, 8787, path=shared).find()
+
+
+def test_failing_tailscale_reports_its_error(tmp_path, monkeypatch):
+    fake = tmp_path / 'tailscale'
+    fake.write_text('#!/bin/sh\necho "access denied: not operator" >&2\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(md, 'tailscale_bin', lambda: str(fake))
+    status, why = md.status_detail()
+    assert status is None and 'exit 1' in why and 'not operator' in why

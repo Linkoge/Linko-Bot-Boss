@@ -190,6 +190,11 @@ class Doctor:
             self.report(False, 'AI_MANAGER_MACHINE_ROLE not set (a checkout registered as a project counts as Main)',
                         'set AI_MANAGER_MACHINE_ROLE=main on Main or =vm on other machines in the service env file '
                         '(scripts/install_service.py --role vm); restart', warning=True)
+        if env.get('AI_MANAGER_MACHINE_ROLE', '').strip().lower() == 'main':
+            from .machine_discovery import status_detail
+            status, why = status_detail()
+            self.report(status is not None, 'tailscale usable by the service user (Find machines)',
+                        (why or '') + '; install/start tailscale or fix its PATH/permissions for the service user', warning=True)
         data = Path(env.get('AI_MANAGER_DATA', str(self.home / '.local/share/linko-bot-manager'))).expanduser()
         instances = {}
         try:
