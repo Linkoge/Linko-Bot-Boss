@@ -43,6 +43,11 @@ def usage_counts(usage):
             'reasoningOutputTokens': thinking, 'totalTokens': fresh + cached + created + output}
 
 
+STALE_LOGIN = "Worker Claude login is stale on this machine; re-sync failed"
+STALE_MARKERS = ('oauth', 'could not be refreshed', 'session expired', 'token has expired', 'invalid_grant',
+                 'authentication_error', 'failed to authenticate', 'invalid api key', '/login')
+
+
 def failure(result):
     """Map a Claude result to the error details the recovery classifier understands."""
     text = str(result.get('result') or result.get('subtype') or 'Claude turn failed')
@@ -52,11 +57,24 @@ def failure(result):
         info = 'usageLimitExceeded'
     elif status in (500, 502, 503, 504, 529) or 'overloaded' in lower:
         info = 'serverOverloaded'
-    elif status in (401, 403) or 'login' in lower or 'authenticat' in lower:
+    elif status in (401, 403) or 'login' in lower or 'authenticat' in lower or any(m in lower for m in STALE_MARKERS):
         info = 'unauthorized'
     else:
         info = 'other'
     return {'message': text[:2000], 'codexErrorInfo': info, **({'httpStatusCode': status} if status else {})}
+
+
+def stale_login(error):
+    """True for a failed turn that is a Claude login problem (expired OAuth session, refresh refused, HTTP 401)."""
+    if not error or error.get('codexErrorInfo') != 'unauthorized':
+        return False
+    lower = str(error.get('message', '')).lower()
+    return error.get('httpStatusCode') == 401 or '401' in lower or any(m in lower for m in STALE_MARKERS)
+
+
+def owner_login():
+    """The service user's live Claude login file (the one its own `claude` refreshes)."""
+    return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / '.credentials.json'
 
 
 USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
@@ -74,8 +92,7 @@ def fetch_usage(token):
 
 def stored_token():
     """The CLI's OAuth access token, or None when absent or expired (this host never refreshes it)."""
-    config = os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude'
-    oauth = json.loads((Path(config) / '.credentials.json').read_text())['claudeAiOauth']
+    oauth = json.loads(owner_login().read_text())['claudeAiOauth']
     expires = oauth.get('expiresAt')
     if isinstance(expires, (int, float)) and expires / 1000 <= time.time():
         return None
@@ -127,6 +144,47 @@ class Host:
         self.serial = 0
         self.write_lock = asyncio.Lock()
         self.limits_file = Path(data) / 'claude-rate-limits.json'
+        self.login_dir = Path(data) / 'worker-login'
+        self.login_ready = False
+
+    # Worker login hand-off ---------------------------------------------------------------
+    def launcher_syncs_login(self):
+        """Only a launcher installed from this version understands --claude-login (older copies reject it)."""
+        try:
+            return b'--claude-login' in Path(self.worker_prefix[-1]).read_bytes()
+        except (OSError, IndexError, TypeError):
+            return False
+
+    def setfacl(self, *args):
+        subprocess.run(['setfacl', *args], check=True, capture_output=True, timeout=60)
+
+    def stage_login(self, name):
+        """Copy the service user's current Claude login to a per-turn file only the worker user may also read; the
+        root-owned launcher installs it in the worker's home before `claude` starts (newest login wins). Claude rotates
+        refresh tokens, so a worker login copied once goes stale as soon as the owner's login refreshes. Returns the
+        file, or None (same-user mode, no owner login, an old launcher, ACLs unavailable). Never logs the contents."""
+        if not self.worker_prefix or not self.launcher_syncs_login():
+            return None
+        user = self.worker_prefix[self.worker_prefix.index('-u') + 1]
+        try:
+            text = owner_login().read_text()
+            if not self.login_ready:
+                self.login_dir.mkdir(mode=0o700, exist_ok=True)
+                self.setfacl('-m', f'u:{user}:--x', str(self.login_dir))
+                self.login_ready = True
+            target = self.login_dir / f'{name}.json'
+            fd, temporary = tempfile.mkstemp(dir=self.login_dir, prefix='.staging-')
+            try:
+                with os.fdopen(fd, 'w') as stream:
+                    stream.write(text)
+                self.setfacl('-m', f'u:{user}:r--', temporary)
+                os.replace(temporary, target)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
+            return target
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
 
     # Persistence -------------------------------------------------------------------------
     def load(self, thread_id):
@@ -185,10 +243,11 @@ class Host:
                 if state['process'].returncode is None:
                     self.stop(state['process'], signal.SIGKILL)
 
-    def command(self, args, cwd):
+    def command(self, args, cwd, login=None):
         if not self.worker_prefix:
             return args
-        return [*self.worker_prefix, 'run', '--tag', self.worker_tag, '--cwd', cwd, 'claude', '--', *args[1:]]
+        return [*self.worker_prefix, 'run', '--tag', self.worker_tag, '--cwd', cwd,
+                *(['--claude-login', str(login)] if login else []), 'claude', '--', *args[1:]]
 
     def stop(self, process, sig):
         """Signal a turn. A worker-user turn cannot be signalled by this user; the launcher signals it by run tag."""
@@ -283,6 +342,10 @@ class Host:
         thread['turns'].append(turn)
         thread['turns'] = thread['turns'][-50:]
         self.save(thread)
+        await self.launch(thread['id'], turn['id'], text, params)
+        return {'turn': {'id': turn['id']}}
+
+    def turn_args(self, thread, params):
         args = [self.claude, '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
                 '--model', params.get('model') or thread['model'], '--strict-mcp-config']
         if params.get('effort'):
@@ -301,14 +364,25 @@ class Host:
             config = {'mcpServers': {MCP_SERVER: {'command': sys.executable, 'args': [
                 '-I', str(bridge), str(self.socket), thread['id']]}}}
             args += ['--mcp-config', json.dumps(config)]
-        process = await asyncio.create_subprocess_exec(
-            *self.command(args, thread['cwd']), cwd=thread['cwd'], stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024)
+        return args
+
+    async def launch(self, thread_id, turn_id, text, params, retried=False):
+        """Start one `claude -p` process for the turn (again, once, after a stale login: see pump)."""
+        thread = self.load(thread_id)
+        login = self.stage_login(f'{self.worker_tag}-{turn_id}') if self.worker_prefix else None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *self.command(self.turn_args(thread, params), thread['cwd'], login), cwd=thread['cwd'],
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                limit=64 * 1024 * 1024)
+        except BaseException:
+            if login:
+                login.unlink(missing_ok=True)
+            raise
         process.stdin.write(text.encode())
         process.stdin.close()
-        self.running[thread['id']] = {'turn': turn['id'], 'process': process, 'interrupted': False}
-        asyncio.create_task(self.pump(thread['id'], turn['id'], process))
-        return {'turn': {'id': turn['id']}}
+        self.running[thread_id] = {'turn': turn_id, 'process': process, 'interrupted': False}
+        asyncio.create_task(self.pump(thread_id, turn_id, process, login, (text, params, retried)))
 
     async def rpc_turn_interrupt(self, params):
         state = self.running.get(params['threadId'])
@@ -324,7 +398,7 @@ class Host:
         return {}
 
     # Turn translation --------------------------------------------------------------------
-    async def pump(self, thread_id, turn_id, process):
+    async def pump(self, thread_id, turn_id, process, login=None, again=None):
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
         totals = {}
@@ -374,12 +448,23 @@ class Host:
             state = self.running.pop(thread_id, {})
             if process.returncode is None:
                 self.stop(process, signal.SIGKILL)
+            if login:
+                login.unlink(missing_ok=True)
         if state.get('interrupted'):
             status, error = 'interrupted', None
         elif result and not result.get('is_error'):
             status, error = 'completed', None
         elif result:
             status, error = 'failed', failure(result)
+            if self.native and again and stale_login(error):
+                text, params, retried = again
+                if not retried:  # a worker turn: re-sync the login from the owner's live file and run it once more
+                    try:
+                        await self.launch(thread_id, turn_id, text, params, retried=True)
+                        return
+                    except Exception:
+                        pass
+                error = {**error, 'message': STALE_LOGIN}
         else:
             status, error = 'failed', {'message': f'The Claude process exited ({process.returncode}) without a result',
                                        'codexErrorInfo': 'transportLost'}

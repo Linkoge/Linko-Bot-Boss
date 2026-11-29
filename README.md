@@ -188,16 +188,26 @@ error output); injected instructions must not reach root, keys or the host agent
   (read/write, for commits on its branch), the toolchain directories the installer opened (provider CLIs, node, uv
   Pythons, the manager checkout used by the self-check command), its own home with its own provider logins and uv
   cache, and the network (installs and downloads keep working). It cannot read `~/.config/linko-bot-manager*.env`,
-  `~/.ssh`, the provider logins of the service user, the database, the repair spool, deploy files, backups or other
+  `~/.ssh`, the service user's provider login files (its current Claude login is handed over per turn, see below), the database, the repair spool, deploy files, backups or other
   projects' checkouts. The app opens a task's workspace and project checkout with ACLs on its own files when the run
   starts (`setfacl`; no root needed) and closes them (`u:linko-worker:---`) when it ends. Default ACLs keep files
   created by either user usable by both, so checks and merges as the service user work unchanged. Attached images of
   a task are made readable to the worker individually.
-- **Provider logins for workers.** The worker user has its own Claude and Codex logins in its own home
-  (`/var/lib/linko-worker`); the service user's logins are never shared. Log in, or log in again after expiry, as an
-  administrator:
-  `sudo -u linko-worker -H codex login --device-auth` and `sudo -u linko-worker -H claude` (then `/login`). Use the
-  executables listed in `/etc/linko/worker.json` if they are not on root's PATH. Never commit or copy credential files.
+- **Provider logins for workers.** The worker user keeps its provider logins in its own home (`/var/lib/linko-worker`)
+  and cannot read the service user's files. Claude rotates OAuth refresh tokens, so a copy of the service user's Claude
+  login (as the secrets restore places it) goes stale the first time the original refreshes ("OAuth session expired /
+  could not be refreshed"). So before every worker `claude` turn the Claude host copies the service user's current
+  `~/.claude/.credentials.json` to a per-turn file in `DATA/worker-login/` (0600, readable only by the worker user
+  through an ACL, deleted when the turn ends) and passes it with `--claude-login`; the launcher, as the worker user,
+  installs it atomically (0600) in the worker's home unless the login there expires later (newest `expiresAt` wins,
+  so a login the worker refreshed itself is kept). Nothing the worker writes ever reaches the service user's file, and
+  no token is logged. A worker turn that still fails with a stale login (expired OAuth session, refresh refused, HTTP
+  401) is re-synced and run once more; then the task fails with "Worker Claude login is stale on this machine; re-sync
+  failed" (no repair round is used). Log in again as the service user (`claude`, then `/login`) and the next turn picks
+  it up. Codex logins are not synced: log in, or again after expiry, as an administrator:
+  `sudo -u linko-worker -H codex login --device-auth`. Use the executables listed in `/etc/linko/worker.json` if they
+  are not on root's PATH. Never commit credential files. A launcher installed before this sync existed ignores it
+  (doctor reports the launcher as stale): re-run `sudo python3 scripts/install_worker_user.py install` once.
 - **Install, check, remove.** `sudo python3 scripts/install_worker_user.py install` (once per machine, by the owner or
   the host agent; `--dry-run` prints the plan, re-running is idempotent and refreshes the launcher copies after
   updates). `status` prints a read-only report, including a probe of what the worker user can reach.

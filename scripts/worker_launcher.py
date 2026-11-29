@@ -4,7 +4,10 @@
 scripts/install_worker_user.py installs a root-owned copy at /usr/local/lib/linko/worker-launcher.py; the sudoers
 drop-in lets the service user run only that copy as the worker user. See README.md ("How work runs").
 
-  run --tag T [--cwd DIR] PROGRAM -- ARGS   exec the configured codex or claude binary with a clean environment
+  run --tag T [--cwd DIR] [--claude-login FILE] PROGRAM -- ARGS
+                                            exec the configured codex or claude binary with a clean environment;
+                                            FILE (the service user's current Claude login, staged for this run)
+                                            first replaces ~/.claude/.credentials.json unless that one is newer
   kill --tag T --signal N                   signal every worker-user process started with that run tag
   probe [--read PATH]... [--write DIR]...   report which paths this user can read or write (isolation check)
 """
@@ -60,6 +63,49 @@ def scratch(config, tag, user):
     return {key: folder for key in ('TMPDIR', 'TMP', 'TEMP', 'CLAUDE_CODE_TMPDIR')}
 
 
+def expires_at(text):
+    """claudeAiOauth.expiresAt (ms) of a Claude credentials file's text, or None when it is not a usable login."""
+    try:
+        oauth = json.loads(text)['claudeAiOauth']
+        expires = oauth['expiresAt']
+        usable = isinstance(oauth.get('accessToken'), str) and oauth['accessToken']
+    except (ValueError, KeyError, TypeError):
+        return None
+    return expires if usable and isinstance(expires, (int, float)) and not isinstance(expires, bool) else None
+
+
+def adopt_login(source, target):
+    """Newest login wins: replace target with source unless target already holds a login expiring no earlier (for
+    example one this worker refreshed itself). Atomic, 0600. Returns True when target was replaced; never prints
+    either file's contents. Claude rotates refresh tokens, so a copy that never follows the owner's login goes stale."""
+    try:
+        text = Path(source).read_text()
+    except OSError:
+        return False
+    incoming = expires_at(text)
+    if incoming is None:
+        return False
+    target = Path(target)
+    try:
+        current = expires_at(target.read_text())
+    except OSError:
+        current = None
+    if current is not None and current >= incoming:
+        return False
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix='.credentials-')
+    try:
+        with os.fdopen(fd, 'w') as stream:  # mkstemp creates it 0600, owned by this (the worker) user
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, target)
+    except OSError:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return True
+
+
 def run(config, argv):
     if '--' not in argv:
         raise ValueError('run needs PROGRAM -- ARGS')
@@ -68,7 +114,7 @@ def run(config, argv):
     if not head:
         raise ValueError('run needs PROGRAM')
     program = head.pop()
-    found = options(head, '--tag', '--cwd')
+    found = options(head, '--tag', '--cwd', '--claude-login')
     tag = found.get('--tag', [''])[-1]
     if not TAG.fullmatch(tag):
         raise ValueError('invalid tag')
@@ -76,6 +122,11 @@ def run(config, argv):
     if not binary:
         raise ValueError('program is not configured: ' + program)
     user = pwd.getpwuid(os.getuid())
+    if program == 'claude' and found.get('--claude-login'):
+        try:
+            adopt_login(found['--claude-login'][-1], Path(user.pw_dir) / '.claude' / '.credentials.json')
+        except OSError as error:  # the run goes on with the worker's own login; the reason names no secret
+            print(f'worker-launcher: could not refresh the Claude login ({error.__class__.__name__})', file=sys.stderr)
     os.chdir(found.get('--cwd', [user.pw_dir])[-1])
     os.execve(binary, [binary, *args], environment(config, tag, user))
 

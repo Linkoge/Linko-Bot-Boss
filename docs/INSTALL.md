@@ -84,8 +84,10 @@ the human exactly what it says and re-run the helper afterwards (it is idempoten
    sudo python3 scripts/install_worker_user.py install
    sudo python3 scripts/install_worker_user.py status
    ```
-   Verify: `status` reports the worker user installed. If a login could not be restored there
-   (`sudo -u linko-worker -H claude`, then /login; `sudo -H claude` for root) it is a HUMAN STEP. Details: section 5.
+   Verify: `status` reports the worker user installed. The worker's Claude login needs no step of its own: before
+   every worker turn the app hands the worker this user's current Claude login (a restored copy alone goes stale
+   once this user's login refreshes; README "How work runs"). If the Codex login could not be restored there
+   (`sudo -u linko-worker -H codex login --device-auth`; `sudo -H claude` for root) it is a HUMAN STEP. Details: section 5.
 9. **Repair agent** (needs `CHAT_ID` from step 7; not optional - it restores the app after an outage):
    ```bash
    python3 scripts/install_repair.py install --conversation CHAT_ID --auto-detect

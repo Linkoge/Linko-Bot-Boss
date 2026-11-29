@@ -449,7 +449,7 @@ def test_apply_plan_unmounts_a_leak_and_never_targets_other_host_paths(tmp_path)
     assert not [s for s in clean if s.argv and s.argv[0] in ("umount", "mount")]
 
 
-def test_adapter_mounts_are_private_and_never_target_the_host_checkout(tmp_path, fake):
+def test_adapter_mounts_are_private_and_never_target_the_host_checkout(tmp_path, fake, monkeypatch):
     repo = checkout(tmp_path)
     (repo / ".data").mkdir()
     config = instance_adapter.Config(name="work", user=ME, owner=ME, checkout=str(repo), code=str(tmp_path / "code"),
@@ -457,7 +457,7 @@ def test_adapter_mounts_are_private_and_never_target_the_host_checkout(tmp_path,
     source = rendered(config, fake.bin)
     namespace = {}
     exec(compile(source.split("\nif __name__ == '__main__':")[0], "adapter", "exec"), namespace)
-    os.environ["HOME"] = str(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))  # restored after the test: a leaked HOME hides Playwright's browsers
     namespace["pre"]()
     calls = fake()
     mounts = [c for c in calls if c[0] == "mount"]

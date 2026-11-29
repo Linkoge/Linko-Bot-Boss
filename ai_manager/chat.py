@@ -486,7 +486,7 @@ class Chat:
             context['chat_files'] = {'note': 'Files the owner sent in this chat. Read a file (text_path for DOCX, '
                                      'path otherwise) only when the question needs it.', 'files': files}
         saved = self.db.setting("manager_context:" + conversation["id"], {})
-        source = self.db.one("SELECT e.*,t.state AS task_status,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
+        source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
         from .auto_mode import AutoMode
         auto = AutoMode(self.db)
         context['auto_mode'] = {k: v for k, v in auto.state().items() if k != 'used_24h'}
@@ -501,7 +501,7 @@ class Chat:
                 context['autopilot'] = {**context.get('autopilot', {}), **note}
         prompt = {"message": "Internal worker completion; retrieve evidence before deciding next steps." if source else content}
         if source:
-            prompt["worker_result"] = self.result_notice(source)
+            prompt["worker_result"] = self.result_notice(source, self.repeated_failures(source))
         elif owner_authored(self.db, execution_id) and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
         if prior and saved.get("thread_id") == thread_id:
@@ -963,8 +963,18 @@ class Chat:
             )
             self.db.event(conn, "chat.finished", {"status": status, "error": error}, execution_id=execution_id)
 
+    def repeated_failures(self, result):
+        """How many runs of this task (or of a task with the same description in its project) failed with exactly this
+        result's reason; 0 unless this result is a failure."""
+        if result.get("status") != "failed" or not result.get("error"):
+            return 0
+        return self.db.one(
+            """SELECT COUNT(*) AS n FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.status='failed' AND e.error=?
+            AND (e.task_id=? OR (t.project_id=? AND t.description=?))""",
+            (result["error"], result["task_id"], result["project_id"], result.get("description") or ""))["n"]
+
     @staticmethod
-    def result_notice(result):
+    def result_notice(result, repeated=0):
         merge = json.loads(result["merge"]) if result.get("merge") else None
         if merge and merge.get("state") == "delivered":  # file names and sizes; the files themselves are attached
             merge = {k: merge[k] for k in ("state", "count", "summary", "deployment") if k in merge} | {
@@ -979,6 +989,9 @@ class Chat:
             "evidence_action": "read_result",
             "deployment": ("none: a files-delivery task never merges or deploys; its files are attached to your reply"
                            if merge and merge.get("state") == "delivered" else "unverified; consult deployment_status"),
+            **({"repeated_failure": f"This task has now failed {repeated} times with this same reason. Do not queue, "
+                "retry or rephrase it again; tell the owner the reason in plain words and what they must fix first."}
+               if repeated >= 2 else {}),
         }
 
     async def deliver_results(self):
@@ -1008,7 +1021,7 @@ class Chat:
                 (conversation["id"],),
             ):
                 continue
-            content = json.dumps(self.result_notice(result), ensure_ascii=False)
+            content = json.dumps(self.result_notice(result, self.repeated_failures(result)), ensure_ascii=False)
             try:
                 await self.submit(conversation["project_id"], content, conversation["id"], result["id"])
             except ValueError:
