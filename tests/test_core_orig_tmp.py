@@ -54,7 +54,7 @@ class Lab:
         (Path(root) / name).write_text("work\n")
         git(root, "add", "-A")
         git(root, "commit", "-qm", "worker change " + name)
-        return "Done."
+        return "Added the requested change."
 
 
 class ScriptedServer(FakeServer):
@@ -478,7 +478,7 @@ async def test_merge_copy_chat_posts_once_and_recovers_after_merge_before_post(w
         git(root, 'add', '-A')
         git(root, 'commit', '-qm', 'AI document')
         (world.app / name).write_bytes(b'user document\x00\xfe')
-        return 'done'
+        return "Added the requested change."
 
     # Git may succeed before the message transaction can run. The retry recovers the commit's report.
     post = world.pipeline.report_merge_copies
@@ -693,7 +693,7 @@ async def test_merge_conflict_preserves_both_versions_without_worker_repair(worl
         (world.app / "shared.txt").write_text("line one\nMAIN\nline three\n")
         if not local_edit:
             git(world.app, "commit", "-qam", "main edit")
-        return "edited"
+        return "Edited shared.txt as asked."
 
     world.lab.actions = [edit]
     done = await run_next(world)

@@ -410,8 +410,8 @@ async def test_large_result_and_concurrent_delivery_claims(system):
     assert len(chat.server.prompts) == 1
     prompt = json.loads(chat.server.prompts[0])
     assert prompt["worker_result"]["output_characters"] == 100012
-    assert len(json.dumps(prompt["worker_result"])) < 1000
-    assert "Final result" not in json.dumps(prompt)
+    assert len(json.dumps(prompt["worker_result"])) < 4000
+    assert prompt["worker_result"]["summary"].endswith("Final result")
     assert len(db.all("SELECT id FROM messages WHERE role='worker'")) == 1
 
 

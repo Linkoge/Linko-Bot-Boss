@@ -1015,6 +1015,8 @@ class Chat:
             "reason": result["blocker"][:600], "reason_truncated": len(result["blocker"]) > 600,
             "repair_rounds": result.get("rounds"), "merge": merge,
             "output_characters": len(result["output"]),
+            "summary": (result["output"].strip()[-500:] if result["output"].strip() else "")
+                       or (result["blocker"] or "The worker left no summary.")[:500],
             "evidence_action": "read_result",
             "deployment": ("none: a files-delivery task never merges or deploys; its files are attached to your reply"
                            if merge and merge.get("state") == "delivered" else "unverified; consult deployment_status"),

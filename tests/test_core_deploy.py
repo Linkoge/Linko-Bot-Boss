@@ -45,7 +45,7 @@ class Flow:
             edit(root)
             git_(root, "add", "-A")
             git_(root, "commit", "-qm", objective)
-            return "done"
+            return "Added the requested change."
 
         self.lab.actions.append(action)
         task = self.core.tasks.add(self.project["id"], objective)

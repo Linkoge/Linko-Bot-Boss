@@ -92,7 +92,7 @@ async def test_parallel_merges_one_at_a_time_and_a_conflict_is_redone_on_main(la
         path.write_text(f"line one\nline two: {label}\nline three\n")
         git(root, "add", "-A")
         git(root, "commit", "-qm", label)
-        return "Done."
+        return "Added the requested change."
 
     lab.lab.default = work
     first, flagged = lab.tasks.add(pid, "first edit"), lab.tasks.add(pid, "parallel edit", parallel=True)

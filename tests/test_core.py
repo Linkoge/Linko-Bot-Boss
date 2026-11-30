@@ -54,7 +54,7 @@ class Lab:
         (Path(root) / name).write_text("work\n")
         git(root, "add", "-A")
         git(root, "commit", "-qm", "worker change " + name)
-        return "Done."
+        return "Added a change file for the task."
 
 
 class ScriptedServer(FakeServer):
@@ -478,7 +478,7 @@ async def test_merge_copy_chat_posts_once_and_recovers_after_merge_before_post(w
         git(root, 'add', '-A')
         git(root, 'commit', '-qm', 'AI document')
         (world.app / name).write_bytes(b'user document\x00\xfe')
-        return 'done'
+        return 'Replaced the document.'
 
     # Git may succeed before the message transaction can run. The retry recovers the commit's report.
     post = world.pipeline.report_merge_copies
@@ -693,7 +693,7 @@ async def test_merge_conflict_preserves_both_versions_without_worker_repair(worl
         (world.app / "shared.txt").write_text("line one\nMAIN\nline three\n")
         if not local_edit:
             git(world.app, "commit", "-qam", "main edit")
-        return "edited"
+        return "Edited shared.txt as asked."
 
     world.lab.actions = [edit]
     done = await run_next(world)
@@ -1174,3 +1174,46 @@ def test_check_reports_the_unreadable_file_by_name_without_running_the_gate(worl
     world.core.gate = lambda r, b: pytest.fail("the gate must not run")
     result = world.core.check(root, base)
     assert not result["ok"] and result["checks"] == ["permissions"] and "locked.txt" in result["failures"][0]
+
+
+async def commit_only(root, prompt):
+    (Path(root) / "quiet.txt").write_text("x\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "Add quiet file")
+    return "  \n"
+
+
+@pytest.mark.asyncio
+async def test_empty_report_gets_one_summary_turn_and_its_answer_is_stored(world):
+    world.tasks.add(world.project["id"], "quiet work")
+    world.lab.actions = [commit_only, lambda root, prompt: _say("Added quiet.txt so the feature has a file.")]
+    done = await run_next(world)
+    assert done["state"] == "done" and len(world.lab.turns) == 2
+    assert "plain summary" in world.lab.turns[1]["instruction"]
+    out = world.db.one("SELECT output FROM executions WHERE task_id=?", (done["id"],))["output"]
+    assert out == "Added quiet.txt so the feature has a file."
+
+
+@pytest.mark.asyncio
+async def test_still_empty_report_gets_an_auto_generated_summary_from_commits_and_files(world):
+    world.tasks.add(world.project["id"], "quiet work")
+    world.lab.actions = [commit_only, lambda root, prompt: _say("ok")]
+    done = await run_next(world)
+    assert len(world.lab.turns) == 2  # exactly one extra turn
+    out = world.db.one("SELECT output FROM executions WHERE task_id=?", (done["id"],))["output"]
+    assert out.startswith("[auto-generated summary]") and "Add quiet file" in out and "quiet.txt" in out
+    from ai_manager.chat import Chat
+    row = world.db.one("SELECT e.*,t.blocker,t.rounds,t.merge,t.state AS task_status FROM executions e "
+                       "JOIN tasks t ON t.id=e.task_id WHERE e.task_id=?", (done["id"],))
+    assert "quiet.txt" in Chat.result_notice(dict(row))["summary"]
+
+
+def test_result_notice_always_has_a_summary():
+    from ai_manager.chat import Chat
+    base = {"task_id": "t", "id": "e", "project_id": "p", "task_status": "failed", "blocker": "boom", "output": ""}
+    assert Chat.result_notice(base)["summary"] == "boom"
+    assert Chat.result_notice(base | {"blocker": ""})["summary"]
+
+
+async def _say(text):
+    return text

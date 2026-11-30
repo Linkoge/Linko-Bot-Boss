@@ -144,13 +144,13 @@ async def test_a_changed_original_is_a_repair_round_and_the_original_stays_untou
 
     async def overwrite(root, prompt):
         (Path(root) / "docs" / "Book.md").write_text("humanized in place\n")
-        return "Done."
+        return "Added the requested change."
 
     async def fixed(root, prompt):
         assert prompt["repair"]["failed_checks"] == ["files"]
         git(root, "checkout", "--", "docs/Book.md")
         (Path(root) / "docs" / "Book humanized.md").write_text("humanized copy\n")
-        return "Done."
+        return "Added the requested change."
 
     world.tasks.add(world.project["id"], "humanize", harness="humanizer")
     world.lab.actions = [overwrite, fixed]

@@ -92,7 +92,7 @@ def test_limit_switch_is_visible_in_the_chat_result(tmp_path, monkeypatch):
         calls.append(row['provider'])
         if len(calls) == 1:
             raise ProviderFailure('usage limit', True, limit=True)
-        return 'done'
+        return "Added the requested change."
     repair.run(provider)
     repair.run(provider)
     row = repair.records()[0]

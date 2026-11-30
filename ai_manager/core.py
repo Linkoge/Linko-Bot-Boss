@@ -397,6 +397,32 @@ class Tasks:
 
 
 # ---- the worker -------------------------------------------------------------------------------------------------
+BOILERPLATE = {"done", "ok", "okay", "finished", "complete", "completed", "all done", "task complete", "task completed",
+               "no changes", "n/a", "none", "success", "the task is done"}
+AUTO_MARK = "[auto-generated summary] "
+
+
+def thin(text):
+    """True for a report that says nothing: empty, whitespace, punctuation or a one-word boilerplate."""
+    plain_text = re.sub(r"[\W_]+", " ", text or "").strip().lower()
+    return len(plain_text) < 8 or plain_text in BOILERPLATE
+
+
+def fallback_summary(root, base):
+    """What the branch did, built from its commit subjects and changed files (the worker gave no usable report)."""
+    try:
+        subjects = git(root, "log", "--format=%s", f"{base}..HEAD").splitlines()[:10]
+        files = git(root, "diff", "--name-only", f"{base}..HEAD").splitlines()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        subjects, files = [], []
+    parts = []
+    if subjects:
+        parts.append("Commits: " + "; ".join(subjects))
+    if files:
+        parts.append(f"Changed files ({len(files)}): " + ", ".join(files[:20]) + (", ..." if len(files) > 20 else ""))
+    return AUTO_MARK + (" ".join(parts) or "the worker reported nothing and the branch has no commits or file changes.")
+
+
 class Core:
     def __init__(self, db, registry, settings, pipeline, server_factory=AppServer, gate=run_gate, stall=1800):
         self.db, self.registry, self.settings, self.pipeline = db, registry, settings, pipeline
@@ -497,16 +523,17 @@ class Core:
                     (server.process.pid, process_start(server.process.pid), route["model"], route["effort"], thread_id, eid))
         self.db.run("UPDATE tasks SET native_thread=? WHERE id=?", (thread_id, task["id"]))
         isolated = bool(self.tasks.get(task["id"])["workspace"])
-        text = ""
+        text, ran = "", False
         while True:
             task = self.tasks.get(task["id"])
             if task["stage"] == "work" or harness.delivers_files:  # a files task never reaches the merge stage
                 kind = "repair" if task["history"] and not task["history"][-1].get("ok") else "work"
                 prompt = self.prompt(task, project, root, kind)
-                text = await self.turn(eid, server, thread_id, queue, prompt, route, task)
+                text, ran = await self.turn(eid, server, thread_id, queue, prompt, route, task), True
                 if mark := re.search(r"^\W*RESULT:\s*FAILED\s*-?\s*(.*)$", text, re.I | re.M):
                     return self.end(eid, "failed", "Worker could not finish: " + (mark.group(1).strip() or "no reason given")[:400], text)
                 if not isolated:
+                    text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                     return self.end(eid, "done", "", text)  # no Git isolation or checks for this project
                 if harness.delivers_files:  # documents, not code: file checks, then deliver; never merge or deploy
                     self.event(task, eid, "task.check_started", {"round": task["rounds"], "delivery": "files"})
@@ -519,6 +546,7 @@ class Core:
                     done = await asyncio.to_thread(delivery.deliver, self.db, self.registry, task, project, root)
                     self.event(task, eid, "task.delivered", {"count": done["count"],
                                                              "files": [f["path"] for f in done["files"]][:20]})
+                    text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                     return self.end(eid, "done", done["summary"], text, done)
                 self.event(task, eid, "task.check_started", {"round": task["rounds"]})
                 result = await asyncio.to_thread(self.check, root, task["workspace_base"])
@@ -531,12 +559,31 @@ class Core:
             task = self.tasks.get(task["id"])
             done = await self.deliver(task, project, root, eid)
             if "reason" in done:
+                if ran:  # a merge-only retry ran no turn: nothing to ask, the earlier report stays
+                    text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                 if isinstance(done.get("merge"), dict) and (
                         shots := await asyncio.to_thread(delivery.collect_evidence, self.db, task, root)):
                     done["merge"]["evidence"] = shots  # Visual worker screenshots: shown in the chat with the result
                 return self.end(eid, "done", done["reason"], text or None, done.get("merge"))
             if stop := self.next_round(task["id"], done["outcome"]):  # checks failed after syncing main
                 return self.end(eid, "failed", stop, text)
+
+    async def ensure_summary(self, task, eid, server, thread_id, queue, route, root, text):
+        """A finished job never records an empty report: ask once for a plain summary, else build one from the branch."""
+        if not thin(text):
+            return text
+        self.event(task, eid, "task.summary_requested", {})
+        try:
+            asked = await self.turn(eid, server, thread_id, queue, {
+                "task_id": task["id"], "instruction": "Your last report was empty. Reply with a short plain summary "
+                "(2-5 sentences) of what you changed and why. Do not change any files."}, route, task)
+        except (CodexError, asyncio.TimeoutError, OSError) as error:
+            log.warning("task %s: summary request failed: %s", task["id"], error)
+            asked = ""
+        if not thin(asked):
+            return asked
+        self.event(task, eid, "task.summary_fallback", {})
+        return fallback_summary(root, task["workspace_base"]) if task["workspace_base"] else AUTO_MARK + "the worker reported nothing."
 
     def workspace(self, task, project):
         """The assignment's isolated Git worktree (created once), or the project directory when it is not a Git repo."""
