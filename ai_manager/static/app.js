@@ -1164,7 +1164,7 @@ function renderTodos(force=false){
       checkbox.setAttribute('aria-label','Select '+entry.title);
       checkbox.onchange=()=>{if(checkbox.checked)state.todoSelection.add(entry.id);else state.todoSelection.delete(entry.id);renderTodos();};
       label.append(checkbox,element('strong',entry.title),element('span',kind==='idea'?'Idea':'Ready','todo-kind todo-kind-'+kind));row.append(label,element('small',projectName(entry.project_id)),element('p',entry.details,'todo-details'));
-      if(entry.note)row.append(element('small',entry.note,'todo-note'));
+      if(entry.note){const n=element('small',entry.note+' ','todo-note');if(entry.last_task_id){const a=element('a','job');a.href='/api/tasks/'+encodeURIComponent(entry.last_task_id)+'/execution-records';a.target='_blank';a.dataset.todoJob=entry.last_task_id;n.append(a);}row.append(n);}
       if(entry.source_task_id)row.append(element('small','Linked recording assignment: '+entry.source_task_id));
       const edit=element('button','Edit');edit.dataset.todo=entry.id;edit.type='button';edit.onclick=()=>editTodo(entry);row.append(edit);
       if(kind==='idea')row.append(element('small','Not startable: refine it with the manager in chat, then it becomes Ready.','todo-idea-note'));
@@ -1185,7 +1185,7 @@ function renderTodoExtra(){
   if(box.dataset.signature===signature)return;
   const open=box.querySelector('details')?.open;
   box.replaceChildren();box.dataset.signature=signature;
-  if(extra.progress.length){const p=element('p','In progress: '+extra.progress.map(t=>t.title).join(' · '),'todo-progress');box.append(p);}
+  if(extra.progress.length){const p=element('p','Running: '+extra.progress.map(t=>t.title).join(' · '),'todo-progress');box.append(p);}
   if(!extra.archived.length)return;
   const details=element('details'),summary=element('summary','Archive ('+extra.archived.length+')');details.open=!!open;details.append(summary);
   for(const entry of extra.archived){

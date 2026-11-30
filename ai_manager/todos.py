@@ -63,7 +63,8 @@ def migrate_lifecycle(conn):
     """Schema 19: a started To-Do keeps its row (task_id set, hidden); `note` is the short "last try failed" line;
     `auto` is 1 for an auto-created To-Do the manager has not been told about yet, 2 once announced."""
     have = {r[1] for r in conn.execute("PRAGMA table_info(todos)")}
-    for name, definition in (("task_id", "TEXT"), ("note", "TEXT NOT NULL DEFAULT ''"), ("auto", "INTEGER NOT NULL DEFAULT 0")):
+    for name, definition in (("task_id", "TEXT"), ("note", "TEXT NOT NULL DEFAULT ''"), ("auto", "INTEGER NOT NULL DEFAULT 0"),
+                                  ("last_task_id", "TEXT")):
         if name not in have:
             conn.execute(f"ALTER TABLE todos ADD COLUMN {name} {definition}")
 
@@ -110,22 +111,36 @@ class Todos:
     def reconcile(self):
         """Follow the linked tasks: done -> archive the To-Do; failed/cancelled -> back to the active list with a note."""
         changed = []
+        request = {}
+        try:
+            request = json.loads((self.db.path.parent / "deploy" / "request.json").read_text())
+        except (OSError, ValueError, AttributeError):
+            pass
         for row in self.db.all("""SELECT t.id,t.project_id,t.task_id,k.state,k.blocker FROM todos t
                 JOIN tasks k ON k.id=t.task_id WHERE t.archived_at IS NULL AND k.state IN ('done','failed')"""):
             now = time.time()
+            deploy = None
+            if row["state"] == "done":
+                if request.get("task_id") == row["task_id"]:
+                    continue  # its deploy is still running: stay "running"
+                for event in self.db.all("SELECT payload FROM events WHERE kind='deployment.result' AND task_id=? "
+                                         "ORDER BY seq DESC LIMIT 1", (row["task_id"],)):
+                    status = json.loads(event["payload"]).get("status")
+                    deploy = None if status == "success" else status
             with self.db.transaction() as conn:
-                if row["state"] == "done":
+                if row["state"] == "done" and not deploy:
                     conn.execute("UPDATE todos SET archived_at=?,updated_at=?,note='' WHERE id=? AND task_id=?",
                                  (now, now, row["id"], row["task_id"]))
                 else:
-                    reason = " ".join((row["blocker"] or "").split())[:120]
-                    conn.execute("UPDATE todos SET task_id=NULL,note=?,updated_at=? WHERE id=? AND task_id=?",
-                                 ("Last try failed" + (": " + reason if reason else ""), now, row["id"], row["task_id"]))
+                    reason = " ".join(((row["blocker"] or "") if not deploy else "deploy " + deploy).split())[:120]
+                    conn.execute("UPDATE todos SET task_id=NULL,note=?,updated_at=?,last_task_id=? WHERE id=? AND task_id=?",
+                                 ("Last try failed" + (": " + reason if reason else ""), now, row["task_id"],
+                                  row["id"], row["task_id"]))
                     conn.execute("DELETE FROM settings WHERE key=?", ("todo_handoff:" + row["id"],))
                     tries = conn.execute("SELECT value FROM settings WHERE key=?", ("todo_tries:" + row["id"],)).fetchone()
                     conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
                                  ("todo_tries:" + row["id"], json.dumps((json.loads(tries["value"]) if tries else 0) + 1)))
-                self.db.event(conn, "todo.finished" if row["state"] == "done" else "todo.returned",
+                self.db.event(conn, "todo.finished" if row["state"] == "done" and not deploy else "todo.returned",
                               {"todo_id": row["id"], "task_id": row["task_id"]}, row["project_id"], row["task_id"])
             changed.append(row["id"])
         return changed

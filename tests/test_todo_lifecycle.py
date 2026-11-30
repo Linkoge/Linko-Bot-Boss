@@ -98,3 +98,20 @@ def test_new_auto_todos_are_in_the_manager_prompt_once(client):
     prompt = app.state.chat.prompt(conversation, 'hello', 'exec', 'thread', None)
     assert 'Fix flaky test t.py::solo' in str(prompt)
     assert 'Fix flaky test t.py::solo' not in str(app.state.chat.prompt(conversation, 'hello', 'exec', 'thread', None))
+
+
+def test_done_task_with_pending_or_failed_deploy_keeps_the_todo_open(client):
+    import json
+    browser, app, project, todo, task_id = started(client)
+    deploy = app.state.db.path.parent / 'deploy'
+    deploy.mkdir(exist_ok=True)
+    (deploy / 'request.json').write_text(json.dumps({'task_id': task_id, 'project_id': project}))
+    finish(app, task_id, 'done')
+    data = browser.get('/api/todos').json()
+    assert [t['id'] for t in data['in_progress']] == [todo['id']] and data['archived'] == []
+    (deploy / 'request.json').unlink()
+    with app.state.db.transaction() as conn:
+        app.state.db.event(conn, 'deployment.result', {'status': 'failed'}, project, task_id)
+    Todos(app.state.db).reconcile()
+    [entry] = browser.get('/api/todos').json()['entries']
+    assert entry['last_task_id'] == task_id and 'deploy failed' in entry['note']

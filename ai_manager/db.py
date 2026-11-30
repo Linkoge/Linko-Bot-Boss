@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS todos(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
  details TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'ready',
  source_task_id TEXT UNIQUE REFERENCES tasks(id), created_at REAL NOT NULL, updated_at REAL NOT NULL,
- archived_at REAL, task_id TEXT, note TEXT NOT NULL DEFAULT '', auto INTEGER NOT NULL DEFAULT 0);
+ archived_at REAL, task_id TEXT, note TEXT NOT NULL DEFAULT '', auto INTEGER NOT NULL DEFAULT 0, last_task_id TEXT);
 CREATE INDEX IF NOT EXISTS todos_project ON todos(project_id,archived_at);
 CREATE TABLE IF NOT EXISTS project_ideas(
  id TEXT PRIMARY KEY, title TEXT NOT NULL, details TEXT NOT NULL,
