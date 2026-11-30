@@ -39,7 +39,7 @@ def usage_counts(usage):
     fresh = usage.get('input_tokens', 0) or 0
     output = usage.get('output_tokens', 0) or 0
     thinking = (usage.get('output_tokens_details') or {}).get('thinking_tokens', 0) or 0
-    return {'inputTokens': fresh + cached + created, 'cachedInputTokens': cached, 'outputTokens': output,
+    return {'inputTokens': fresh + cached + created, 'cachedInputTokens': cached, 'cacheCreationInputTokens': created, 'outputTokens': output,
             'reasoningOutputTokens': thinking, 'totalTokens': fresh + cached + created + output}
 
 

@@ -314,7 +314,7 @@ function renderProjectMenu(){
     const local=element('button','Create offline project');local.dataset.project='offline-create';local.title='Local-only: git repository on main, never uploaded anywhere';local.onclick=action(async()=>{closeProjectMenu();createOfflineProject();});actions.append(local);
     const settings=element('button','Settings');settings.dataset.project='github-settings';settings.onclick=openGithubSettings;group('Settings').append(settings);
   }
-  if(!state.restricted){const auto=state.portfolio.auto_mode||{};content.append(element('p',auto.enabled?`Auto mode: on (${auto.used_24h||0}/${auto.daily_limit||10} today)`:'Auto mode: off','muted project-menu-auto-mode'));}
+  if(!state.restricted){const auto=state.portfolio.auto_mode||{};content.append(element('p',auto.enabled?`Auto mode: on (${auto.used_24h||0}/${auto.daily_limit||10} today)`:'Auto mode: off','muted project-menu-auto-mode'));const day=auto.usage_24h||{};content.append(element('p',`Tokens today: ${day.estimated?'~':''}${(day.tokens||0).toLocaleString('en-US')}`,'muted project-menu-usage'));}
   renderProjectAvailability();
   if(focusKey!==undefined){const target=menu.querySelector(`[data-visibility="${focusKey}"]`);(target?.closest('details:not([open])')?.querySelector('summary')||target)?.focus({preventScroll:true});}
   else if(focused!==undefined)menu.querySelector(`[data-project="${focused}"]`)?.focus({preventScroll:true});
@@ -442,7 +442,7 @@ function renderTasks(){
     if(t.harness)row.append(element('small',`Harness: ${t.harness}`,'task-harness'));
     if(t.rounds)row.append(element('small',`Repair rounds ${t.rounds} of ${t.repair_limit}`));
     const controls=element('div',undefined,'task-controls');controls.append(timestamp('Created',t.created_at));appendTaskControls(controls,t);
-    if(t.result_summary)row.append(element('p',t.result_summary,'result-summary'));
+    if(t.result_summary)row.append(element('p',t.result_summary,'result-summary'));if(t.usage_line)row.append(element('p','Tokens: '+t.usage_line,'muted task-usage'));
     const records=element('button','History');records.onclick=action(()=>readHistory('task',t.id));
     controls.append(records);row.append(controls);$('task-list').append(row);
   }

@@ -23,6 +23,7 @@ from .account_usage import AccountUsage
 from .attachments import Attachments
 from .audio import Audio
 from .auth import Auth
+from . import usage_cost
 from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
@@ -1313,7 +1314,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 (project_id,) if project_id else (),
             ),
             "capacity": 1,
-            "auto_mode": AutoMode(db).state(),
+            "auto_mode": AutoMode(db).state() | {"usage_24h": usage_cost.day_total(db)},
             "queue_error": scheduler.error,
             "storage_free": shutil.disk_usage(settings.data_dir).free,
         }

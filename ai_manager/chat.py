@@ -10,6 +10,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
 from . import admin_api, harness as harnesses, host_helper
+from . import usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
@@ -1015,6 +1016,7 @@ class Chat:
             "reason": result["blocker"][:600], "reason_truncated": len(result["blocker"]) > 600,
             "repair_rounds": result.get("rounds"), "merge": merge,
             "output_characters": len(result["output"]),
+            "usage": usage_cost.line(usage_cost.summarize(result)),
             "summary": (result["output"].strip()[-500:] if result["output"].strip() else "")
                        or (result["blocker"] or "The worker left no summary.")[:500],
             "evidence_action": "read_result",
