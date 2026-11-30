@@ -3,7 +3,8 @@
 Gate runs (and tests started by deploy) get no DISPLAY/WAYLAND_DISPLAY/DBUS_SESSION_BUS_ADDRESS/XDG_RUNTIME_DIR, a
 throwaway HOME and XDG dirs, and, only when a test needs one, a private Xvfb display. Deploy never runs a project
 installer against a live desktop session on its own: `live_session` detects one and `installer_skip` explains the skip.
-AI_MANAGER_* variables (the suite's speed switches) are kept.
+AI_MANAGER_* variables (the suite's speed switches) are kept, and PLAYWRIGHT_BROWSERS_PATH points at the real
+browser cache (installed browsers only; no session state), else every browser test fails under the throwaway HOME.
 """
 import contextlib
 import os
@@ -20,6 +21,10 @@ def isolated(environ, home):
     """A copy of `environ` without the owner's session variables, living in the throwaway directory `home`."""
     home = Path(home)
     env = {k: v for k, v in environ.items() if k not in SESSION_VARS}
+    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        cache = environ.get("XDG_CACHE_HOME") or (environ.get("HOME") and os.path.join(environ["HOME"], ".cache"))
+        if cache and os.path.isdir(os.path.join(cache, "ms-playwright")):
+            env["PLAYWRIGHT_BROWSERS_PATH"] = os.path.join(cache, "ms-playwright")
     dirs = {"HOME": home, "XDG_CONFIG_HOME": home / ".config", "XDG_DATA_HOME": home / ".local" / "share",
             "XDG_CACHE_HOME": home / ".cache"}
     for path in dirs.values():
