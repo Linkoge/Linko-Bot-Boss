@@ -125,7 +125,12 @@ def find_window(args, env, which=shutil.which):
 
 
 def capture(args, which=shutil.which):
-    env = {**os.environ, **({"DISPLAY": args.display} if args.display else {})}
+    # Never the owner's session: only an explicit --display (a private Xvfb, see `display`) is used.
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
+    if args.display:
+        env["DISPLAY"] = args.display
+    elif not args.dry_run:
+        raise Stop("STOP: no --display given; start a private one with `visual.py display` (never the owner's screen)")
     tools = available(which)
     if not tools["grabbers"]:
         raise Stop("STOP: no screenshot tool installed (need one of import, maim, scrot)")
@@ -183,10 +188,27 @@ def evidence_add(files, folder=None):
     return evidence_files(folder)
 
 
+def start_display(which=shutil.which, size="1280x800x24"):
+    """Start a private headless X display (Xvfb) that outlives this command; returns ':N'. Never the owner's screen."""
+    xvfb = which("Xvfb")
+    if not xvfb:
+        raise Stop("STOP: no private display: Xvfb is not installed (skip display screenshots and say so)")
+    read, write = os.pipe()
+    subprocess.Popen([xvfb, "-displayfd", str(write), "-screen", "0", size, "-nolisten", "tcp"], pass_fds=(write,),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    os.close(write)
+    with os.fdopen(read) as pipe:
+        number = pipe.readline().strip()
+    if not number.isdigit():
+        raise Stop("STOP: Xvfb did not start a private display")
+    return ":" + number
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("tools")
+    sub.add_parser("display", help="start a private headless display and print its name, e.g. :99")
     cap = sub.add_parser("capture")
     cap.add_argument("--out", required=True)
     cap.add_argument("--display")
@@ -202,6 +224,8 @@ def main(argv=None):
         if args.command == "tools":
             found = available()
             print(f"finders: {', '.join(found['finders']) or 'none'}; grabbers: {', '.join(found['grabbers']) or 'none'}")
+        elif args.command == "display":
+            print(start_display())
         elif args.command == "capture":
             capture(args)
         else:

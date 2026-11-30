@@ -10,7 +10,8 @@ rules above apply unchanged. Screenshots are evidence, never repository content:
    - Web UI: Playwright element screenshots of the changed component (`page.locator(SEL).screenshot(path=...)`), or
      `page.screenshot(path=..., clip={...})` for a region. Never a whole page unless the whole page changed. Use a
      disposable data directory and port, and run under a timeout.
-   - Linux desktop (a taskbar, panel, skin): capture just that window with
+   - Linux desktop (a taskbar, panel, skin): start a private headless display with
+     `python3 {{HARNESS_DIR}}/tools/visual.py display` (prints `:N`; never use the owner's screen or session; if it says Xvfb is missing, skip and say so). Run the app on that display with `DISPLAY=:N`, then capture just that window with
      `python3 {{HARNESS_DIR}}/tools/visual.py capture --display :N --window "TITLE" --out FILE` (it finds the window
      geometry with xdotool or wmctrl and crops with import, maim or scrot). Without a window it takes a fixed strip
      (`--strip X,Y,W,H`, default the bottom 64 px). `visual.py tools` shows what is installed; a `STOP:` line is an

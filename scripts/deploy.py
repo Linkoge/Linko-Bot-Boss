@@ -24,7 +24,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ai_manager import code_view, fence, flaky  # noqa: E402
+from ai_manager import code_view, fence, flaky, session_env  # noqa: E402
 from ai_manager.deploy_setup import validate_setup  # noqa: E402
 
 IDLE = {
@@ -556,6 +556,11 @@ class Deploy:
             if previous == target and not request.get('emergency') and self.instances_current(target):
                 self.wait_health(target)
                 raise Stop('success', f'{target[:10]} is already live; nothing to deploy')
+            if self.setup:
+                for hook in ('deploy_command', 'backup_command', 'rollback_command'):
+                    skip = session_env.installer_skip(self.setup.get(hook) or [])
+                    if skip:  # nothing has changed yet; the owner must ask for a desktop install explicitly
+                        raise Stop('failed', f'{hook} {skip}')
             tests = None if self.setup else test_command(self.config.get('test_cmd'))
             if tests and not request.get('skip_tests') and gate_kind(
                     machine_role(self.config), target, self.git('rev-parse', '-q', '--verify', 'refs/remotes/origin/main',
@@ -566,7 +571,7 @@ class Deploy:
                     synced = True
                 self.import_check(tests[0])
             elif tests and not request.get('skip_tests'):
-                env = {**os.environ, flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target}
+                env = {**{k: v for k, v in os.environ.items() if k not in session_env.SESSION_VARS}, flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target}
                 result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env)
                 report = suite_report(result.stdout + result.stderr)
                 if result.returncode:

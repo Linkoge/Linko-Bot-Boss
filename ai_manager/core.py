@@ -24,7 +24,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import delivery, fence, isolation, permissions, scratch, writing
+from . import delivery, fence, isolation, permissions, scratch, session_env, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -138,6 +138,7 @@ def run_gate(root, base):
     scratch_base = scratch.prepare(environ=env) if scratch.env(environ=env) else None
     with tempfile.TemporaryDirectory(prefix="linko-gate-", dir=scratch_base) as data:
         env.update(scratch.env(Path(data).name, env) if scratch_base else {})
+        env = session_env.isolated(env, Path(data) / "home")  # no owner session, throwaway HOME/XDG
         env["AI_MANAGER_DATA"] = data  # disposable runtime data; the real database is never reachable
         base_argv = [interpreter(root), "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider"]
         if (root / "tests").is_dir() or (root / "test").is_dir():
