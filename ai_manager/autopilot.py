@@ -6,6 +6,8 @@ Two locks, both local to the machine and both outside this application's reach:
 - OS lock: passwordless sudo for this user from a sudoers drop-in the owner installs. Detected with `sudo -n true`.
 Both are set by scripts/autopilot_setup.sh, which the owner runs once with sudo; the app only shows its command line.
 On top, a per-machine soft switch (the PAUSED setting, local DB, never synced) can stop Autopilot; it cannot start it.
+The owner sets it with the harness menu's one Autonomy select: Full = not paused (autonomy_level.py, which also
+refuses Full on Main). Full's per-machine jobs/tokens per 24 hours limits hold new steps back (Engine.plan).
 Level: full = both, partial = exactly one, off = neither. A restricted instance is always off and never probes sudo.
 Only full runs the loop. Goals may be saved while the config lock is set (partial or full).
 
@@ -617,11 +619,15 @@ class Engine:
         self.screenshot = screenshot or (lambda path: desktop_screenshot(settings, path, run))
         self.workspace = workspace or settings.data_dir / "autopilot-workspace"
         self.jobs = {}
+        self.level = None  # autonomy_level.Level, set by create_app: Full on and its limits
+
+    LIMIT_WAIT = 3600
 
     # scheduling
 
     def runs(self):
-        return self.locks.config() and self.locks.level() == "full" and not self.db.setting(PAUSED)
+        return (self.locks.config() and self.locks.level() == "full" and not self.db.setting(PAUSED)
+                and (self.level is None or self.level.full()))
 
     def due(self, now):
         return self.db.all("""SELECT g.id FROM autopilot_goals g LEFT JOIN tasks t ON t.id=g.task_id
@@ -752,6 +758,13 @@ class Engine:
         if reason := over_budget(goal, loop, now):
             self.save(goal, loop, (goal["rounds"], "budget", "Paused: " + reason, "Progress saved", goal["score"], None),
                       status="paused", reason=reason)
+            return
+        if self.level and (reason := await asyncio.to_thread(self.level.over)):
+            # The owner's per-machine limit (Autonomy: Full): no new step until the 24-hour window frees one up.
+            await asyncio.to_thread(self.level.limit_reached, reason)
+            with self.db.transaction() as conn:
+                conn.execute("UPDATE autopilot_goals SET next_wake=?,updated_at=? WHERE id=?",
+                             (now + self.LIMIT_WAIT, now, goal["id"]))
             return
         notes = []
         if not loop.started:

@@ -145,11 +145,25 @@ async def test_same_failure_cause_as_the_previous_follow_up_is_rejected(world):
     with pytest.raises(ValueError, match="same|repeat"):
         await world.follow(again)
     assert len(world.chat_lines()) == 1
+    # The same failure twice in a row stops the whole chain (autonomy loop stop): a different cause is refused too.
     other = world.fail(follow["id"], blocker="Health check failed: connection refused")
-    assert (await world.follow(other))["chain_root"] == "owner-turn-1"  # a different cause is a fresh attempt
-    back = world.fail(follow["id"], blocker="Health check failed: connection refused")
+    with pytest.raises(ValueError, match="stopped"):
+        await world.follow(other)
+    stops = world.db.all("SELECT content FROM messages WHERE id LIKE 'loop-stop-%'")
+    assert len(stops) == 1 and "tests/a.py::t" in stops[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_different_failures_keep_following_up_until_one_repeats(world):
+    task = world.owner_task(blocker="Checks failed: FAILED tests/test_a.py::test_one - boom")
+    follow = await world.follow(task)
+    other = world.fail(follow["id"], blocker="Health check failed: connection refused after 3 tries")
+    second = await world.follow(other)  # a different failure is a fresh attempt
+    assert second["chain_root"] == "owner-turn-1"
+    back = world.fail(second["id"], blocker="Health check failed: connection refused after 9 tries")
     with pytest.raises(ValueError, match="repeat"):
         await world.follow(back, "continue")
+    assert world.db.one("SELECT count(*) AS n FROM events WHERE kind='autonomy.loop_stopped'")["n"] == 1
 
 
 @pytest.mark.asyncio

@@ -132,7 +132,7 @@ def test_zero_worker_is_a_light_prompt_but_keeps_the_worker_flow():
     (manager_manifest(actions=["delegate", "deploy"]), "needs rules 'all'"),
     (manager_manifest(actions=["emergency_repair"]), "needs rules 'all'"),
     (manager_manifest(actions="all"), "needs rules 'all'"),
-    (manager_manifest(autonomy="rounds"), "not yet available"),
+    (manager_manifest(autonomy="full"), "chosen per machine"),
     (manager_manifest(autonomy="yolo"), "autonomy must be"),
     ("{not json", "not valid JSON"),
 ])
@@ -174,8 +174,8 @@ def test_selection_is_per_project_persists_and_reports_the_next_turn(tmp_path):
     text = harness.save(world.db, world.project, {"manager": "zero"})
     assert text == "Manager harness: Zero (autonomy: Ask). It applies from the next manager turn."
     assert harness.save(world.db, world.project, {"autonomy": "finish_request"}).startswith("Manager harness: Zero")
-    with pytest.raises(ValueError, match="not yet available"):
-        harness.save(world.db, world.project, {"autonomy": "rounds"})
+    with pytest.raises(ValueError, match="whole machine, only on a dedicated VM"):
+        harness.save(world.db, world.project, {"autonomy": "full"})  # Full is the machine's (autonomy_level.py)
     with pytest.raises(ValueError, match="Unknown manager harness 'nope'"):
         harness.save(world.db, world.project, {"manager": "nope"})
     with pytest.raises(ValueError, match="Unknown worker harness 'zero'"):
@@ -191,7 +191,8 @@ def test_selection_is_per_project_persists_and_reports_the_next_turn(tmp_path):
     assert state["manager"]["id"] == "zero" and state["worker"]["id"] == "docs" and state["autonomy"] == "finish_request"
     assert [o["id"] for o in state["options"]["worker"]] == ["coding", "zero-worker", "office", "humanizer", "visual", "docs"]
     assert {level["id"]: level["available"] for level in state["autonomy_levels"]} == {
-        "ask": True, "finish_request": True, "rounds": False}
+        "ask": True, "finish_request": True, "full": False}  # no machine view: another instance never offers Full
+    assert state["autonomy_levels"][2]["reason"] == "VM only"
     # Switching manager harness again resets autonomy to the new harness's own default.
     harness.save(world.db, world.project, {"manager": "linko"})
     assert harness.manager_turn(world.db, world.project)[1] == "finish_request"

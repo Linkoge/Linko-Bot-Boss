@@ -313,6 +313,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     chat.autonomy = core.autonomy = autonomy_switch
     scheduler.autopilot = autopilot.Engine(db, registry, settings, chat.server, pipeline, core, autopilot_locks,
                                            workspace=chat.compactor.workspace)
+    # The one Autonomy select (autonomy_level.py): Full (VM only) and the per-machine job/token limits.
+    from .autonomy_level import Level
+    autonomy_level = Level(db, settings, autopilot_locks, autonomy_switch)
+    autonomy_switch.level = scheduler.autopilot.level = scheduler.level = chat.autonomy_level = autonomy_level
+    scheduler.followups.auto.level = autonomy_level
     github = GitHubProjects(db, registry, settings, pipeline, fetch=github_fetch)
     onboarding = Onboarding(db, settings, settings.onboarding_config)
     pipeline.backups.credentials = github.push_credentials
@@ -526,6 +531,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "autopilot": (autopilot_locks.level() if session else None),
             "autopilot_on": (autopilot.on(db) if session and not restricted else None),
             "autonomy": (autonomy_switch.state() if session and not restricted else None),
+            "autonomy_full": (autonomy_level.full() if session and not restricted else None),
         }
 
     @app.get("/api/flaky", dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1021,7 +1027,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         project_id = scope(project_id) or None
         if project_id:
             registry.get(project_id)
-        return harness.state(db, project_id)
+        return harness_view(project_id)
+
+    def harness_view(project_id):
+        from . import harness
+        machine = autonomy_level.view() | {"access": autonomy_switch.state()}
+        return harness.state(db, project_id, machine)
 
     @app.put("/api/harnesses", dependencies=[Depends(require_owner)])
     def save_harnesses(body: dict, project_id: str | None = None):
@@ -1029,10 +1040,28 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         project_id = scope(project_id) or None
         if project_id:
             registry.get(project_id)
-        text = harness.save(db, project_id, body)
+        body = dict(body) if isinstance(body, dict) else body
+        full_before = autonomy_level.full()
+        level_text = None
+        if isinstance(body, dict) and "autonomy" in body:
+            wanted = body["autonomy"] == "full"
+            if wanted or full_before:
+                autonomy_level.set_full(wanted)  # Full is the machine's; Ask/Finish request leave it
+            if wanted:
+                body.pop("autonomy")
+            if wanted != full_before:
+                level_text = ("Autonomy: Full on this machine (goals, own bug fixes, machine access), within its "
+                              "limits." if wanted else "Autonomy: Full is off on this machine.")
+        text = harness.save(db, project_id, body) if body else None
+        text = " ".join(t for t in (level_text, text) if t) or None
         if text:  # applies from the next manager turn; say so in that chat
             harness.notice(db, chat.conversation(project_id)["id"], text)
-        return {**harness.state(db, project_id), "notice": text}
+        return {**harness_view(project_id), "notice": text}
+
+    @app.put("/api/autonomy/limits", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def save_autonomy_limits(body: dict):
+        """The owner's per-machine limits (never the manager's: no action changes them)."""
+        return autonomy_level.set_limits(body)
 
     @app.put('/api/machines', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def save_machines(body: dict, request: Request):
@@ -1314,7 +1343,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 (project_id,) if project_id else (),
             ),
             "capacity": 1,
-            "auto_mode": AutoMode(db).state() | {"usage_24h": usage_cost.day_total(db)},
+            "auto_mode": AutoMode(db, level=autonomy_level).state() | {"usage_24h": usage_cost.day_total(db)},
             "queue_error": scheduler.error,
             "storage_free": shutil.disk_usage(settings.data_dir).free,
         }
@@ -1547,7 +1576,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def autopilot_switch(body: AutopilotSwitch):
         if body.on and autopilot_locks.level() != "full":
             raise ValueError("Autopilot is not set up on this machine: run the setup command in Settings > Autopilot")
-        db.set_setting(autopilot.PAUSED, not body.on)
+        if autonomy_level.available()[0]:
+            autonomy_level.set_full(body.on)  # the same switch as Autonomy: Full
+        else:
+            db.set_setting(autopilot.PAUSED, not body.on)
         return autopilot_view()
 
     @app.post("/api/autonomy", dependencies=autopilot_only)

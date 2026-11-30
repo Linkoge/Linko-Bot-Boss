@@ -31,8 +31,10 @@ def summarize(row):
     """{'input','output','cache_read','cache_write','estimated','model'} for one executions row."""
     found = counts(row.get("usage"))
     estimated = found is None
-    if estimated:
-        found = (len(row.get("input") or "") // 4, len(row.get("output") or "") // 4, 0, 0)
+    if estimated:  # *_chars: lengths computed in SQL, so archived (compressed) text is never inflated for an estimate
+        chars = [row.get(k + "_chars") if row.get(k + "_chars") is not None else len(row.get(k) or "")
+                 for k in ("input", "output")]
+        found = (chars[0] // 4, chars[1] // 4, 0, 0)
     return dict(zip(("input", "output", "cache_read", "cache_write"), found)) | {
         "estimated": estimated, "model": row.get("model") or ""}
 
@@ -54,7 +56,8 @@ def line(summary):
 
 def task_line(db, task_id):
     """Combined line for every execution of a task ('' when it has none)."""
-    rows = db.all("SELECT usage,input,output,model FROM executions WHERE task_id=?", (task_id,))
+    rows = db.all("SELECT usage,length(input) AS input_chars,length(output) AS output_chars,model FROM executions "
+                  "WHERE task_id=?", (task_id,))
     return combined(rows)
 
 

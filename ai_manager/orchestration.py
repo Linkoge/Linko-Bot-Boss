@@ -100,6 +100,7 @@ class Scheduler:
         self.restricted = settings.restricted
         self.followups = Followups(db, registry, self.pipeline)
         self.autopilot = None  # autopilot.Engine, set by create_app; its tick is a no-op without the config lock
+        self.level = None  # autonomy_level.Level (Full, limits, daily report), set by create_app
 
     async def manager_action(self, selected_project, params):
         args = params["arguments"]
@@ -115,6 +116,8 @@ class Scheduler:
             harness, autonomy = harnesses.get(self.db, "manager", params["harness"]), params.get("autonomy")
         else:
             harness, autonomy = harnesses.manager_turn(self.db, selected_project)
+        if (level := getattr(self, "level", None)) and level.full():
+            autonomy = harnesses.FULL  # the machine's Full level overrides every scope's Ask / Finish request
         if action in MANAGER_ACTIONS and action not in harnesses.enabled_actions(harness, self.restricted):
             raise ValueError(f"{action} is not enabled by the {harness.name} harness")
         execution = self.db.one(
@@ -262,6 +265,8 @@ class Scheduler:
                 self.registry.get(project_id)
             page = self.tasks.page(project_id, limit=5, offset=offset, query=args.get('query', ''),
                                    status=args.get('status'))
+            for row in page['tasks']:
+                row.pop('usage_line', None)  # the task cards' line; the manager reads usage per result instead
             return {'assignments': page['tasks'], 'next_offset': page['next_offset']}
         project_id = args.get("project_id") or selected_project
         if action in {"read_memory", "list_memory"} and not project_id:
@@ -455,12 +460,15 @@ class Scheduler:
                 await asyncio.to_thread(self.core.repair_deploy, receipt)
             await self.core.runner.tick()  # first: no chat state can keep queued work from starting
             self.followups.auto.check_pause()
+            await asyncio.to_thread(self.followups.check_loops)  # same failure twice in a row: stop that chain
             await self.observer.observe({key: self.chat.server for key in self.chat.jobs})
             await self.chat.recover()
             await self.chat.deliver_results()
             self.chat.compactor.check()  # between turns only; at most one automatic attempt per threshold crossing
             if self.autopilot:
                 await self.autopilot.tick()  # returns at once unless this machine's config lock is set
+            if self.level:
+                await asyncio.to_thread(self.level.report_tick)  # the daily autonomy report (once a minute check)
 
     async def run(self):
         while True:

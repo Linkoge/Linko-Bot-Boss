@@ -96,7 +96,9 @@ default autonomy. Built-ins live in `harnesses/`; the owner can add more in `AI_
   autonomy by default.
 - **Worker harness**: **Coding** (the only one so far): worktree, permanent checks, repair rounds, then merge and deploy
   by the application. Each task records its harness once, when it is created.
-- **Autonomy**: `ask` (report and wait) or `finish_request` (bounded follow-ups plus auto mode).
+- **Autonomy**: `ask` (report and wait) or `finish_request` (bounded follow-ups plus auto mode, jobs/day limit) per
+  scope; `full` for the whole machine, VM only (Autopilot loop, own bug fixes, machine access, jobs/tokens per day;
+  `ai_manager/autonomy_level.py`).
 
 No harness can change what the code enforces (checks, merge/deploy by the application, restricted-instance
 rejections). Details: README [Harnesses](../README.md#harnesses). Code: `ai_manager/harness.py`,

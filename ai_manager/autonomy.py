@@ -10,7 +10,9 @@ On, the grant depends on this machine, decided once at server startup from env a
 - read ("Read-only on Main"): every other machine (unset role counts as Main). No shell ever: list, find, read and
   view image in-process behind a hard denylist (deny(), checked as written and after resolving symlinks), plus a fixed
   allowlist of read-only commands (machine_command) whose arguments are validated, never executed.
-Turning it off kills every running shell command at once; the tools disappear from the next turn and every call
+In the harness menu it is a sub-option of the one Autonomy select: on a full-grant machine it shows (and works) only
+while Autonomy is Full (autonomy_level.py; choosing Full turns it on, leaving Full turns it off); on Main it stays the
+same read-only switch as before. Turning it off kills every running shell command at once; the tools disappear from the next turn and every call
 re-checks the switch, so a call made mid-turn is refused. Tools are separate dynamic tools: MANAGER_TOOL is unchanged.
 """
 import asyncio
@@ -299,13 +301,18 @@ class Autonomy:
         self.db, self.settings, self.grant = db, settings, grant
         self.shell = Shell()
         self.deny = make_deny(settings)
+        self.level = None  # autonomy_level.Level: full control needs Autonomy Full on this machine
+
+    def full_level(self):
+        return self.level is None or self.level.full()
 
     @classmethod
     def for_machine(cls, db, settings, locks):
         return cls(db, settings, machine_grant(settings, locks))
 
     def on(self):
-        return bool(self.grant) and bool((self.db.setting(SETTING) or {}).get("on"))
+        return (bool(self.grant) and bool((self.db.setting(SETTING) or {}).get("on"))
+                and (self.grant != FULL or self.full_level()))
 
     def full(self):
         return self.grant == FULL and self.on()
@@ -318,6 +325,8 @@ class Autonomy:
             raise ValueError("on must be true or false")
         if not self.grant:
             raise ValueError("Autonomy is not available on an instance")
+        if on and self.grant == FULL and not self.full_level():
+            raise ValueError("Machine access with full control is part of Autonomy: Full; choose Full first")
         with self.db.transaction() as conn:
             conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (SETTING, json.dumps({"on": on, "changed_at": time.time()})))
