@@ -1138,3 +1138,39 @@ def test_deployment_fence_preserves_concurrently_created_queued_work(world):
     claimed = world.tasks.claim()
     assert claimed and claimed['id'] in {task['id'] for task in tasks}
     assert len(world.tasks.list()) == 4 and world.tasks.claim() is None
+
+
+# ---- file permissions before the checks ------------------------------------------------------------------------
+def permission_result():
+    return {"ok": False, "checks": ["permissions"], "failures": ["permissions: x.txt is not readable"], "count": 1,
+            "output": "x", "free": True}
+
+
+@pytest.mark.asyncio
+async def test_unreadable_file_preflight_names_the_file_and_costs_no_round(world):
+    task = world.tasks.add(world.project["id"], "permission trouble")
+    stops = [world.core.next_round(task["id"], permission_result()) for _ in range(3)]
+    assert stops == [None] * 3 and world.tasks.get(task["id"])["rounds"] == 0
+    assert world.core.next_round(task["id"], permission_result()) is None  # the fourth is charged, so it cannot loop
+    assert world.tasks.get(task["id"])["rounds"] == 1
+
+
+def test_check_makes_restrictive_files_readable_before_the_gate(world, tmp_path):
+    seen = {}
+    root = world.app
+    (root / "tool.py").write_text("x")
+    (root / "tool.py").chmod(0o600)
+    base = git(root, "rev-parse", "HEAD")
+    world.core.gate = lambda r, b: seen.update(mode=(root / "tool.py").stat().st_mode & 0o044) or outcome([])
+    assert world.core.check(root, base)["ok"] and seen["mode"] == 0o044
+
+
+def test_check_reports_the_unreadable_file_by_name_without_running_the_gate(world, monkeypatch):
+    from ai_manager import permissions
+    root = world.app
+    (root / "locked.txt").write_text("x")
+    base = git(root, "rev-parse", "HEAD")
+    monkeypatch.setattr(permissions, "unreadable", lambda r, b: ["locked.txt"])
+    world.core.gate = lambda r, b: pytest.fail("the gate must not run")
+    result = world.core.check(root, base)
+    assert not result["ok"] and result["checks"] == ["permissions"] and "locked.txt" in result["failures"][0]

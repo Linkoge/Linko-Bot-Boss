@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import fence
+from . import fence, permissions
 from .deploy_auto import SETUP_FILE, read_proposal
 from .deploy_setup import validate_setup
 from .fence import Busy, main_branch
@@ -43,7 +43,7 @@ def read(path):
 
 
 def git(root, *args, check=True, env=None, input=None):
-    result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=120,
+    result = subprocess.run(['git', '-C', str(root), '-c', 'core.sharedRepository=group', *args], capture_output=True, text=True, timeout=120,
                             env={**os.environ, 'LC_ALL': 'C', **(env or {})}, input=input)
     if check and result.returncode:
         raise ValueError('git ' + args[0] + ' failed: ' + (result.stderr or result.stdout).strip()[:300])
@@ -416,7 +416,9 @@ class Pipeline:
             if self.pending():
                 raise Busy('a deploy is pending')
             commit = git(project_path, 'rev-parse', '--verify', commit + '^{commit}')
-            head, changed, copies = merge_into_main(project_path, commit, fast_forward)
+            with permissions.git_lock(project_path):  # also against other processes writing the same .git
+                head, changed, copies = merge_into_main(project_path, commit, fast_forward)
+                permissions.normalize(project_path)
             self.report_merge_copies(commit, copies, deploy)
             project = self.db.one('SELECT id FROM projects WHERE path=?', (str(project_path),))
             note = None

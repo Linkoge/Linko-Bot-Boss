@@ -24,7 +24,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import delivery, fence, isolation, scratch, writing
+from . import delivery, fence, isolation, permissions, scratch, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -685,7 +685,11 @@ class Core:
             history = (json.loads(task["gate_history"]) + [{**{k: result[k] for k in ("ok", "checks", "failures", "count")},
                                                            "output": result["output"][-2500:], "round": task["rounds"]}])[-8:]
             rounds, stop = task["rounds"], None
-            if rounds >= REPAIR_ROUNDS:
+            free = result.get("checks") == ["permissions"] and sum(
+                1 for h in json.loads(task["gate_history"]) if h.get("checks") == ["permissions"]) < permissions.FREE_LIMIT
+            if free:  # unreadable files cost no repair round (a few times, so it can never loop forever)
+                pass
+            elif rounds >= REPAIR_ROUNDS:
                 stop = f"Stopped after {REPAIR_ROUNDS} repair rounds; still failing: {result['failures'][:1] or result['checks']}"
             else:
                 rounds += 1
@@ -747,13 +751,17 @@ class Core:
         return True
 
     def check(self, root, base):
+        permissions.normalize(root, base)  # modes the service can fix: before the gate reads anything
+        if blocked := permissions.preflight(root, base):  # a named file, not a confusing test failure
+            return outcome([blocked])
         return unresolved(root) or self.gate(root, base)
 
     def passed(self, task_id, root):
         """Checks passed: commit whatever the worker left, record the pass in the history, move to the merge stage."""
-        if git(root, "status", "--porcelain"):
-            git(root, "add", "-A")
-            git(root, *IDENTITY, "commit", "-q", "-m", "Task " + task_id[:8])
+        with permissions.git_lock(root):
+            if git(root, "status", "--porcelain"):
+                git(root, "add", "-A")
+                git(root, *IDENTITY, "commit", "-q", "-m", "Task " + task_id[:8])
         with self.db.transaction() as conn:
             task = conn.execute("SELECT gate_history FROM tasks WHERE id=?", (task_id,)).fetchone()
             history = (json.loads(task["gate_history"]) + [{"ok": True}])[-8:]

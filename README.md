@@ -70,6 +70,10 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
    exit status. Tests include modified and untracked test files. It does not commit, merge or modify queue
    state. This self-check is informational; the application's own checks still decide delivery and run again after
    syncing main if needed.
+   **File permissions** (`ai_manager/permissions.py`): before the checks the application makes every file it owns in the
+   worktree (and the git objects/refs it wrote) readable by the gate, never chowns or uses sudo, and names any changed
+   file still unreadable (a `permissions` failure that costs no repair round, at most 3 times per task). Merges also hold
+   a `linko-write.lock` in the shared `.git`, and git runs with `core.sharedRepository=group`.
 3. **Repair rounds** (a counter on the task row, never reset by retry, restart or continue). A failing check goes back to
    the same worker as a repair round, at most 5 times; the task then stops with a plain reason and the manager reports it.
    The same counter covers deploy failures: when the deploy of a task's own merge (request with `task_id`) ends `failed` or
