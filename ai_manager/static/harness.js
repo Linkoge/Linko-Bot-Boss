@@ -67,16 +67,18 @@ function renderHarnessMenu(){
   const error=harnessMenu.env&&harnessMenu.error;
   for(const id of ['harness-manager','harness-autonomy'])$(id).disabled=!!error;
   if(error){$('harness-scope').textContent=`${harnessMenu.env} is unreachable`;$('harness-worker-group').hidden=true;$('harness-invalid').hidden=true;
-    for(const id of ['harness-manager','harness-autonomy'])$(id).replaceChildren();$('harness-manager-description').textContent=error;$('harness-autonomy-description').textContent='';return;}
+    for(const id of ['harness-manager','harness-autonomy'])$(id).replaceChildren();$('harness-manager-description').textContent=error;$('harness-autonomy-description').textContent='';if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();return;}
   const data=harnessMenu.data;if(!data)return;
   const manager=data.manager,worker=data.worker,levels=data.autonomy_levels;
   $('harness-scope').textContent=harnessMenu.env?`${harnessMenu.env} · applies from its next manager turn`:`${projectName(data.project_id)} · applies from the next manager turn`;
   harnessOptions($('harness-manager'),data.options.manager,manager);
   $('harness-manager-description').textContent=manager.error||manager.description||'';
   const autonomy=levels.find(level=>level.id===data.autonomy);
-  harnessOptions($('harness-autonomy'),levels,autonomy||null,level=>level.available?level.label:`${level.label} (not yet available)`);
+  harnessOptions($('harness-autonomy'),levels,autonomy||null,level=>level.available?level.label:`${level.label} (${level.reason||'not available'})`);
   $('harness-autonomy').disabled=!!manager.error;
   $('harness-autonomy-description').textContent=autonomy?`${autonomy.description}${data.autonomy===manager.autonomy?' Harness default.':''}`:'';
+  if(data.machine&&!harnessMenu.env){state.autonomy=data.machine.access;state.autonomyFull=!!data.machine.full;}
+  if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();
   const showWorker=!!worker&&(!!data.project_id||!!harnessMenu.env);
   $('harness-worker-group').hidden=!showWorker;
   if(showWorker){harnessOptions($('harness-worker'),data.options.worker,worker);$('harness-worker-description').textContent=worker.error||worker.description||'';}

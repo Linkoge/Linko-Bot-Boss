@@ -163,7 +163,8 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
    default. The owner types "auto mode on/off" and the manager calls `set_auto_mode` (`enabled`), which the application
    accepts only in owner-typed turns. While on, a notice turn may `delegate` a NEW normal task with `followup_trigger`
    `auto` and a `reason`, in any active, online project the turn's context allows (a project chat stays in its project).
-   Hardcoded limits: at most 10 auto tasks per rolling 24 hours across all projects; never two for the same normalized
+   Limits: at most the owner's jobs/day per rolling 24 hours across all projects (the Autonomy select's field, per
+   machine, default 10; see Autonomy below); never two for the same normalized
    cause (the `reason`, normalized like follow-up causes); after 3 auto tasks in a row (since it was last turned on) end
    failed, the scheduler switches auto mode off (`paused`) and posts one plain message to the owner. `continue`, To-Do
    Start and every action listed above stay rejected in notice turns. Auto tasks are ordinary queued tasks without an
@@ -171,6 +172,10 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
    `task.auto_started` event and a chat line `Auto task started: ...`. Morning summary: the first owner-typed turn after
    auto activity carries `auto_summary` (each auto task, its reason and outcome; finished ones are then marked reported,
    running ones are listed again next time) and the manager opens its reply with it; `auto_summary` reads it any time.
+   **Loop stop** (always on): each follow-up and auto task records the failure signature it was started to fix (the
+   failing test ids, else the normalized error line; `followups.failure_signature`). When it fails again the same way,
+   automatic follow-ups for the whole task chain stop (`autonomy.loop_stopped`), the chat gets one plain line, and every
+   later follow-up or auto task from that chain is refused until the owner types.
 
 **Workers run as a separate unprivileged Linux user** (`ai_manager/isolation.py`), so "workers have no system rights"
 is enforced by Linux, not only by the rules. Workers read untrusted text (dependencies, install scripts, web pages,
@@ -401,10 +406,21 @@ pair. A task from before harnesses records its project's default at its first di
 invalid, the task fails with the reason. A broken manager choice also fails the turn with the reason. Neither ever
 switches silently.
 
-**Autonomy** (manager harnesses): `ask` means notice turns cannot start follow-ups or auto tasks; they report and wait
-for the owner. `finish_request` keeps today's bounded follow-ups (at most 3 per owner request) plus auto mode when on.
-`rounds` (worker, inspector review, fix) is shown disabled as “not yet available”. The owner can override a harness's
-default autonomy per chat scope. The existing follow-up limits and auto-mode bounds in code apply to every choice.
+**Autonomy** (one select in the harness menu): `ask` means notice turns cannot start follow-ups or auto tasks; they
+report and wait for the owner. `finish_request` keeps today's bounded follow-ups (at most 3 per owner request) plus auto
+mode when on, with an editable **Jobs/day** field right under the select (auto tasks per 24 hours, default 10, a number
+only). Both are per chat scope; the owner can override a harness's default. **Full** is for the whole machine and only
+on a dedicated VM (`ai_manager/autonomy_level.py`): `AI_MANAGER_MACHINE_ROLE` is not `main` and both Autopilot locks
+hold; elsewhere it is disabled as “Full (VM only)” or “Full (not set up)” with a Set up link. Full runs the Autopilot
+goal loop, lets notice turns start auto tasks for bugs found on their own (without the auto-mode switch) and turns
+Machine access (full control) on as its sub-option; its fields are Jobs/day and Tokens/day, each a number or
+“no limit” (stored per machine in `autonomy_limits`, never synced; on Main every limit must be a number). A job is an
+auto task or an Autopilot step; tokens are those jobs' worker usage (`usage_cost`). While Full is on every scope shows
+it; choosing Ask or Finish request turns it off for the machine. Only the owner changes limits (`PUT
+/api/autonomy/limits`); the manager has no action for them and Autopilot's never-list keeps them for the owner.
+**Autonomy report**: once a day (from 07:00 local) and at once when autonomous work stops (a limit reached, a loop
+stopped, auto mode paused, Full turned off, a goal paused/stopped/done), each project chat with autonomous activity since
+its last report gets one short plain message: the jobs done on its own, tokens spent, and what is left or blocked.
 
 **Extra harnesses.** Put folders in `AI_MANAGER_HARNESS_DIR` (default `<data>/harnesses`). Each folder needs
 `harness.json` with `id` (lowercase, unique, not a built-in id), `name`, `role` (`manager` or `worker`), `description`
@@ -1122,7 +1138,8 @@ Autonomous, goal-driven manager mode for a dedicated machine (a VM), **off by de
 local locks that the owner sets once with `sudo bash scripts/autopilot_setup.sh` on that machine (Settings > Autopilot
 shows the exact command; `--remove` undoes it): `AI_MANAGER_AUTOPILOT=full` in its own env file (never a setting, never
 synced, untouched by deploys) and passwordless sudo from `/etc/sudoers.d/linko-autopilot` (detected with `sudo -n true`,
-never created by the app). Then an on/off switch in the harness menu (☼) pauses or resumes it per machine; restricted
+never created by the app). Then the Autonomy select's **Full** level in the harness menu (☼) runs or stops it per
+machine, within Full's jobs/tokens per day; restricted
 instances are always off. Goals (title, description, reference images, a "done when" checklist, optional daily token
 budget and deadline) are created in chat; the loop plans one step, delegates it to a worker,
 verifies it (desktop screenshot vs. reference images with a vision model), scores the checklist and journals until 90%
@@ -1131,8 +1148,10 @@ probe keeps idle checks token-free. Setup, commands and rules: **[docs/AUTOPILOT
 
 ## Autonomy (Machine access)
 
-The **Machine access** switch in the harness menu (☼; owner only, local to the machine, off by default, never on an
-instance) turns the manager's machine tools on. Off is exactly the normal manager: only `manager_action`. What on grants
+The **Machine access** switch under the Autonomy select in the harness menu (☼; owner only, local to the machine, off by
+default, never on an instance) turns the manager's machine tools on. On a full-control machine it is Full's sub-option:
+shown and effective only while Autonomy is Full (choosing Full turns it on, leaving Full turns it off and kills its
+shells); on Main it is the same read-only switch as before. Off is exactly the normal manager: only `manager_action`. What on grants
 is fixed at server startup from env and host (`ai_manager/autonomy.py`) and shown next to the switch:
 
 - **Full control** only when all three hold: `AI_MANAGER_MACHINE_ROLE` is set and not `main`, the Autopilot env line
@@ -1150,7 +1169,7 @@ is fixed at server startup from env and host (`ai_manager/autonomy.py`) and show
   checked as written and after resolving symlinks.
 
 Turning it off kills running shell commands at once; the tools are gone from the next turn and every call re-checks the
-switch. The harness icon is green while Machine access or Autopilot is on.
+switch. The harness icon is green while Machine access or Autonomy Full is on.
 
 ## Emergency host repair
 

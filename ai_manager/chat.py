@@ -94,6 +94,7 @@ class Chat:
         self.restricted = False
         self.autopilot = None  # autopilot.Locks, set by create_app: the tool/context extension needs the config lock
         self.autonomy = None  # autonomy.Autonomy, set by create_app: extra machine tools only while the switch is on
+        self.autonomy_level = None  # autonomy_level.Level, set by create_app: Full and the per-machine limits
         self.attachments = None
         self.remote_note = dict  # set by create_app on Main: remote.manager_note (reachable VMs), else nothing
         self.workspace = db.path.parent / "chat-workspace"
@@ -493,6 +494,8 @@ class Chat:
                 "note": "These To-Dos were created automatically (flaky tests). Tell the owner about them briefly, once.",
                 "entries": [{"id": r["id"], "title": r["title"]} for r in fresh][:10]}
         context['harness'] = harnesses.context(self.db, conversation['project_id'])  # counted in the context ceiling
+        if self.autonomy_level and not self.restricted and self.autonomy_level.full():
+            context['harness']['autonomy'] = harnesses.FULL  # the machine's level overrides the scope's
         if conversation['project_id']:
             self.fit_context(context)
         if self.restricted and (files := self.office.files(conversation['id'])):
@@ -502,7 +505,7 @@ class Chat:
         saved = self.db.setting("manager_context:" + conversation["id"], {})
         source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
         from .auto_mode import AutoMode
-        auto = AutoMode(self.db)
+        auto = AutoMode(self.db, level=self.autonomy_level)
         context['auto_mode'] = {k: v for k, v in auto.state().items() if k != 'used_24h'}
         if self.autopilot and self.autopilot.config():  # absent everywhere Autopilot is not configured
             from .autopilot import Goals, context as autopilot_context

@@ -224,7 +224,11 @@ def test_settings_panel_is_tiny_with_one_copy_command():
     assert len(text.split()) < 30, text  # the long explanations live in docs/AUTOPILOT.md
     assert "autopilot-badge" not in html and '/static/autopilot.js' in html
     menu = re.search(r'<div id="harness-menu".*?<button id="chat-menu-button"', html).group(0)
-    assert 'id="autopilot-toggle" type="checkbox" role="switch" disabled' in menu and "Not set up" in menu
+    # One Autonomy select: no separate Autopilot switch; Full's limits and the setup link sit right under it.
+    assert "autopilot-toggle" not in html and "autopilot-group" not in html
+    select = menu.index('id="harness-autonomy"')
+    assert select < menu.index('id="autonomy-jobs"') < menu.index('id="autonomy-tokens"') < menu.index(
+        'id="autonomy-toggle"') < menu.index("Full needs setup") < menu.index('id="harness-worker-group"')
 
 
 def test_chat_set_up_autopilot_gets_the_one_command(served, monkeypatch):

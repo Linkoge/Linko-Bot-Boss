@@ -5,6 +5,11 @@ owner's ORIGINAL request with `delegate` or `continue` (a normal queued task), a
 request (the chain root), never twice for the same failure cause in a row, never for paused or offline projects.
 Every other action is rejected here, by the application, whatever the manager model says. With the owner's auto
 mode on (auto_mode.py), a notice turn may also `delegate` a NEW task with followup_trigger 'auto', within its limits.
+
+Loop stop: every follow-up and auto task records the failure signature it was started to fix (failure_signature: the
+failing test ids, else the normalized error line). When that task fails again with the same signature (two in a row),
+automatic follow-ups for the whole task chain (every task linked by chain_parent) stop: an `autonomy.loop_stopped`
+event, one plain line in the chat, and every later follow-up or auto task from that chain is refused.
 """
 
 import hashlib
@@ -22,6 +27,9 @@ NOTICE_READS = {"deployment_status", "repair_status", "list_todos", "read_docume
                 "list_tasks", "read_history", "auto_summary"}
 REFUSED = "; a worker result notice is not explicit owner authorization, so the owner decides what happens next"
 KIND = "task.auto_followup"
+STOPPED = "autonomy.loop_stopped"
+FAILED_TEST = re.compile(r"\b((?:[\w.-]+/)*test_[\w.-]*\.py::[\w\[\]./:-]+)")
+ERROR_LINE = re.compile(r"\b\w*(error|exception|failed|failure|traceback|assert)\w*\b", re.I)
 
 
 def refuse(why):
@@ -35,11 +43,101 @@ def cause_key(trigger, text):
     return trigger + ":" + re.sub(r"\s+", " ", text).strip()[:240]
 
 
+def failure_signature(text):
+    """What makes two failures 'the same': the failing test ids when the text names any, else the first error line
+    with ids, hashes and numbers normalized. None for an empty text."""
+    text = text or ""
+    tests = sorted({t.rstrip(":.") for t in FAILED_TEST.findall(text)})
+    if tests:
+        return "tests:" + ",".join(tests[:20])
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    line = next((x for x in lines if ERROR_LINE.search(x)), lines[0])
+    return cause_key("error", line)
+
+
 class Followups:
-    def __init__(self, db, registry, pipeline):
+    def __init__(self, db, registry, pipeline, level=None):
         from .auto_mode import AutoMode
         self.db, self.registry, self.pipeline = db, registry, pipeline
-        self.auto = AutoMode(db, registry)
+        self.auto = AutoMode(db, registry, level)
+        self.checked = {}  # task id -> updated_at already looked at by check_loops
+        self.loops_at = float("-inf")
+
+    # Loop stop ---------------------------------------------------------------------------------------------------------
+
+    def chain_of(self, task_id):
+        """The first task of the chain (followed through chain_parent)."""
+        seen = []
+        while task_id and task_id not in seen and len(seen) < 100:
+            seen.append(task_id)
+            row = self.db.one("SELECT chain_parent FROM tasks WHERE id=?", (task_id,))
+            task_id = row and row["chain_parent"]
+        return seen[-1] if seen else None
+
+    def stopped(self, task_id):
+        chain = self.chain_of(task_id)
+        return bool(chain and self.db.one("SELECT 1 FROM events WHERE kind=? AND json_extract(history_text(payload),"
+                                          "'$.chain')=?", (STOPPED, chain)))
+
+    def made_for(self, task_id):
+        """The failure signature the latest follow-up or auto task that started (or continued) this task was meant to
+        fix, or None."""
+        row = self.db.one("SELECT payload FROM events WHERE kind IN (?,?) AND task_id=? ORDER BY seq DESC LIMIT 1",
+                          (KIND, "task.auto_started", task_id))
+        return row and json.loads(row["payload"]).get("failure")
+
+    def stop(self, task_id, signature, conversation=None):
+        """Stop automatic follow-ups for the task's chain, once, and say so in the chat."""
+        chain = self.chain_of(task_id)
+        if not chain or self.stopped(task_id):
+            return False
+        task = self.db.one("SELECT project_id,origin_conversation FROM tasks WHERE id=?", (task_id,))
+        shown = signature.split(":", 1)[-1][:160]
+        text = (f"Stopped automatic follow-ups: the same failure came back twice in a row ({shown}). "
+                "I will not start another fix for it on my own; tell me how to continue.")
+        with self.db.transaction() as conn:
+            self.db.event(conn, STOPPED, {"chain": chain, "task": task_id, "signature": signature},
+                          task and task["project_id"], task_id)
+            for candidate in (conversation, task and task["origin_conversation"]):
+                if candidate and conn.execute("SELECT 1 FROM conversations WHERE id=?", (candidate,)).fetchone():
+                    key = hashlib.sha256(chain.encode()).hexdigest()[:24]
+                    conn.execute("INSERT OR IGNORE INTO messages(id,conversation_id,role,content,status,created_at) "
+                                 "VALUES(?,?,'assistant',?,'completed',?)", ("loop-stop-" + key, candidate, text,
+                                                                               time.time()))
+                    break
+        return True
+
+    def guard_loop(self, source, signature, conversation=None):
+        """Refuse a follow-up from a stopped chain, or stop the chain when the source failed the same way again."""
+        if self.stopped(source["task_id"]):
+            raise refuse("automatic follow-ups for this task chain were stopped after the same failure repeated; "
+                         "tell the owner what is still open")
+        if signature and self.made_for(source["task_id"]) == signature:
+            self.stop(source["task_id"], signature, conversation)
+            raise refuse("the same failure repeated twice in a row, so automatic follow-ups for this task chain "
+                         "stop here; tell the owner what failed")
+
+    def check_loops(self, days=2, every=30):
+        """From the scheduler (at most every `every` seconds): stop chains whose follow-up just failed with the
+        failure it was started to fix."""
+        if time.monotonic() - self.loops_at < every:
+            return []
+        self.loops_at = time.monotonic()
+        rows = self.db.all(
+            """SELECT e.task_id,e.payload,t.blocker,t.updated_at FROM events e JOIN tasks t ON t.id=e.task_id
+            WHERE e.kind IN (?,?) AND t.state='failed' AND e.created_at>? ORDER BY e.seq""",
+            (KIND, "task.auto_started", time.time() - days * 86400))
+        stopped = []
+        for row in rows:
+            if self.checked.get(row["task_id"]) == row["updated_at"]:
+                continue
+            self.checked[row["task_id"]] = row["updated_at"]
+            signature = failure_signature(row["blocker"])
+            if signature and self.made_for(row["task_id"]) == signature and self.stop(row["task_id"], signature):
+                stopped.append(row["task_id"])
+        return stopped
 
     def source(self, execution_id):
         """The worker result a notice turn reports (the application's own delivery link), or None."""
@@ -71,7 +169,9 @@ class Followups:
             raise refuse("starting To-Dos needs an owner-typed message")
         source = self.source(params.get("manager_execution_id"))
         if args.get("followup_trigger") == "auto":
-            return self.auto.authorize(action, args, selected_project, source)
+            plan = self.auto.authorize(action, args, selected_project, source)
+            self.guard_loop(source, plan.get("failure"), params.get("conversation_id"))
+            return plan
         if not source:
             raise refuse("there is no worker result to follow up")
         if not source["chain_root"]:
@@ -109,8 +209,10 @@ class Followups:
             text = args.get("reason", "").strip()
             if source["state"] != "done" or not text:
                 raise refuse("incomplete needs a finished task and a reason naming what is not done")
+        signature = failure_signature(text) if trigger != "incomplete" else None
+        self.guard_loop(source, signature, params.get("conversation_id"))
         return {"root": source["chain_root"], "parent": source["task_id"], "trigger": trigger,
-                "cause": cause_key(trigger, text), "action": action}
+                "cause": cause_key(trigger, text), "action": action, "failure": signature}
 
     def reserve(self, conn, plan, task_id, params, summary):
         """Count this follow-up against its chain (limit, loop guard), record it and tell the originating chat.
@@ -125,7 +227,8 @@ class Followups:
         number = len(previous) + 1
         task = conn.execute("SELECT project_id FROM tasks WHERE id=?", (task_id,)).fetchone()
         self.db.event(conn, KIND, {"root": plan["root"], "number": number, "cause": plan["cause"], "trigger": plan["trigger"],
-                                   "action": plan["action"], "source_task": plan["parent"]},
+                                   "action": plan["action"], "source_task": plan["parent"],
+                                   "failure": plan.get("failure")},
                       task["project_id"], task_id, params.get("manager_execution_id"))
         line = " ".join((summary or "").split())[:120] or "continuing the original request"
         conversation = params.get("conversation_id")
