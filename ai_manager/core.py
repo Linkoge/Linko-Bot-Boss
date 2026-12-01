@@ -12,6 +12,7 @@ and a project without one gets a Create deploy setup task (deploy_auto.py). A ta
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -46,6 +47,12 @@ MAX_PARALLEL = 3
 # A To-Do can contain a 200-character title, a separator and 24000 characters of details.
 MAX_OBJECTIVE_CHARS = 24202
 SMOKE_SECONDS, SUITE_SECONDS, PROBE_SECONDS = 180, 600, 60
+FULL_SECONDS = 1800
+# Per-project check policy (setting "check_policy:<project id>"): "light" (default) runs smoke + related tests on every
+# worker turn and the project's full suite once right before merge; "full" runs the full suite every turn;
+# "light-only" never runs the full suite (the project's own deploy does).
+CHECK_POLICIES = ("light", "full", "light-only")
+DEFAULT_POLICY = "light"
 WORKER_INSTRUCTIONS = builtin("coding").instructions()  # the default worker harness: harnesses/coding/prompt.md
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 log = logging.getLogger(__name__)
@@ -131,8 +138,22 @@ def interpreter(root):
         return sys.executable
 
 
-def run_gate(root, base):
-    """Fixed smoke suite plus the branch's own test files. Returns {ok, checks, failures, count, output}."""
+def related_tests(root, base):
+    """Tests worth running for the changed files: the branch's own test files plus tests named for a changed module."""
+    root = Path(root)
+    tests = set(changed_tests(root, base))
+    changed = set(git(root, "diff", "--name-only", base).splitlines())
+    stems = {Path(p).stem for p in changed if p.endswith(".py") and not TEST_FILE.search(p)}
+    for directory in ("tests", "test"):
+        for path in (root / directory).glob("test_*.py") if (root / directory).is_dir() else ():
+            if any(path.stem == f"test_{s}" or path.stem.startswith(f"test_{s}_") for s in stems):
+                tests.add(path.relative_to(root).as_posix())
+    return sorted(tests)
+
+
+def run_gate(root, base, tier="light"):
+    """Fixed smoke suite plus related tests (tier "light") or the project's whole suite (tier "full").
+    Returns {ok, checks, failures, count, output}."""
     root = Path(root)
     env = {**os.environ, "PYTHONPATH": str(root), "AI_MANAGER_SECURE_COOKIE": "0"}
     failed = [secret_check(root, base)]
@@ -144,9 +165,16 @@ def run_gate(root, base):
         base_argv = [interpreter(root), "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider"]
         if (root / "tests").is_dir() or (root / "test").is_dir():
             failed.append(suite("smoke", [*base_argv, "-m", "smoke"], root, env, SMOKE_SECONDS))
-        tests = changed_tests(root, base)
-        if tests:
-            failed.append(suite("targeted", [*base_argv, *tests], root, env, SUITE_SECONDS))
+        if tier == "full":
+            # The project's own full-suite script keeps its flaky-test rerun/journal behaviour; otherwise plain pytest.
+            script = root / "scripts" / "full_suite.py"
+            argv = [interpreter(root), str(script)] if script.is_file() else base_argv
+            if (root / "tests").is_dir() or (root / "test").is_dir() or script.is_file():
+                failed.append(suite("full", argv, root, env, FULL_SECONDS))
+        else:
+            tests = related_tests(root, base)
+            if tests:
+                failed.append(suite("targeted", [*base_argv, *tests], root, env, SUITE_SECONDS))
     return outcome([f for f in failed if f])
 
 
@@ -552,7 +580,8 @@ class Core:
                     text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                     return self.end(eid, "done", done["summary"], text, done)
                 self.event(task, eid, "task.check_started", {"round": task["rounds"]})
-                result = await asyncio.to_thread(self.check, root, task["workspace_base"])
+                turn_tier = "full" if self.check_policy(task["project_id"]) == "full" else "light"
+                result = await asyncio.to_thread(self.check, root, task["workspace_base"], turn_tier)
                 self.event(task, eid, "task.check", {k: result[k] for k in ("ok", "checks", "count", "failures")})
                 if not result["ok"]:
                     if stop := self.next_round(task["id"], result):
@@ -800,11 +829,23 @@ class Core:
                              (now, base, now, task["id"]))
         return True
 
-    def check(self, root, base):
+    def check_policy(self, project_id):
+        value = self.db.setting("check_policy:" + project_id, DEFAULT_POLICY)
+        return value if value in CHECK_POLICIES else DEFAULT_POLICY
+
+    def run_tier(self, root, base, tier):
+        if tier == "light":
+            return self.gate(root, base)
+        params = inspect.signature(self.gate).parameters
+        if "tier" in params or any(p.kind is p.VAR_KEYWORD for p in params.values()):
+            return self.gate(root, base, tier=tier)
+        return self.gate(root, base)  # an injected gate that only knows the light tier
+
+    def check(self, root, base, tier="light"):
         permissions.normalize(root, base)  # modes the service can fix: before the gate reads anything
         if blocked := permissions.preflight(root, base):  # a named file, not a confusing test failure
             return outcome([blocked])
-        return unresolved(root) or self.gate(root, base)
+        return unresolved(root) or self.run_tier(root, base, tier)
 
     def passed(self, task_id, root):
         """Checks passed: commit whatever the worker left, record the pass in the history, move to the merge stage."""
@@ -831,6 +872,10 @@ class Core:
         # fast-forward only (merges stay one at a time under the checkout fence), and a conflict goes back to its
         # worker to redo the change on top of main instead of saving duplicate "(AI version)" copies.
         strict = self.overlapped(task)
+        # The full suite runs once, on the exact combination about to merge. A manager checkout (or copy) is skipped:
+        # its deploy runs scripts/full_suite.py on every merge.
+        full_due = (self.check_policy(task["project_id"]) == "light"
+                    and not (Path(shared) / "scripts" / "deploy.py").is_file())
         for _ in range(MAX_PARALLEL * 2):
             branch = git(shared, "rev-parse", main_branch(shared))
             before = head = git(root, "rev-parse", "HEAD")
@@ -848,8 +893,9 @@ class Core:
                 if sync.returncode:
                     raise ValueError("Could not bring main into the task branch: " + (sync.stderr or sync.stdout).strip()[:300])
             head = git(root, "rev-parse", "HEAD")
-            if head != before:  # main brought changes: the combined result must pass too
-                result = await asyncio.to_thread(self.check, root, task["workspace_base"])
+            if head != before or full_due:  # main brought changes (or the pre-merge full run): the result must pass
+                result = await asyncio.to_thread(self.check, root, task["workspace_base"], "full" if full_due else "light")
+                full_due = False
                 if not result["ok"]:
                     return {"outcome": result}
             try:
