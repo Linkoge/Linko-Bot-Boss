@@ -48,6 +48,20 @@ STALE_MARKERS = ('oauth', 'could not be refreshed', 'session expired', 'token ha
                  'authentication_error', 'failed to authenticate', 'invalid api key', '/login')
 
 
+EXPLORER_PROMPT = ('You are a cheap, read-only helper for a coding worker. Do exactly the lookup you are asked: search the '
+                   'code, read files, or run the given test command with its output sent to a file, then answer with the '
+                   'facts only (paths, line numbers, short excerpts, failing test names and their error lines). Never edit '
+                   'files, never commit, never browse; keep the answer under 40 lines.')
+
+
+def explorer(model):
+    """The sub-agent definition for `claude --agents`: Haiku (Sonnet for untrusted work, RULES.md rule 13)."""
+    return {'description': 'Cheap helper for code search, reading and summarising files, and running targeted tests to '
+                           'report only the failures. Use it instead of reading many files or long output yourself.',
+            'prompt': EXPLORER_PROMPT, 'model': model if model in ('haiku', 'sonnet') else 'haiku',
+            'tools': ['Read', 'Grep', 'Glob', 'Bash']}
+
+
 def sum_counts(items):
     total = {}
     for item in items:
@@ -422,6 +436,12 @@ class Host:
             args += ['--append-system-prompt', thread['instructions']]
         if thread['native']:
             args += ['--permission-mode', 'bypassPermissions']
+            # Workers pause for minutes during test runs: a 1-hour prompt cache outlives the pause (the 5-minute one
+            # would rewrite the whole context at the write price), and a cheap read-only sub-agent keeps the main
+            # context small. Both ride on arguments because the worker launcher drops the environment.
+            args += ['--disable-slash-commands']  # no worker prompt uses skills; their listing was ~6k tokens per step
+            args += ['--settings', json.dumps({'env': {'ENABLE_PROMPT_CACHING_1H': '1'}}),
+                     '--agents', json.dumps({'explorer': explorer(params.get('explorerModel'))})]
         else:
             # Manager: Read for repository files/attachments, plus read/search application actions; no execution/editing.
             allowed = ['Read'] + [f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']]

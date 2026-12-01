@@ -307,6 +307,24 @@ shell and patch tools disabled; Claude exposes only Read (also used for attachme
 The project brief and repository path travel together. The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
 
+## Worker token economy
+
+- **Counting.** A Claude worker's usage is the CLI's own run total (`result` event: every step and sub-agent, from
+  `modelUsage`), replacing the per-message sum that streamed in (each message once, by id). A task's result notice and
+  the usage line sum every run of the task; a merge-only retry (after "Waiting to merge") runs no turn, so it keeps the
+  earlier run's report instead of recording an empty one (`Core.earlier_report`).
+- **Lean prompt.** `harnesses/coding/prompt.md` tells the Coding worker to batch reads, skip progress narration, run only
+  targeted tests and `scripts/worker_check.py` (never the whole suite), send long output to a file and read the tail, and
+  never wait idle.
+- **Claude worker launch** (`claude_host.Host.turn_args`, native workers only): `--agents` defines an `explorer`
+  sub-agent (Haiku, Sonnet for untrusted or outside-content work; read-only tools plus Bash) the worker uses for code
+  search and test runs; `--settings` sets `ENABLE_PROMPT_CACHING_1H=1` so the cache outlives long test runs;
+  `--disable-slash-commands` drops the skills listing (about 6k tokens a step). The manager never gets these.
+- **Automatic model picks** (`model_settings.job_size`, `size_order`): when the worker pool is Automatic and the manager
+  names no model, small routine edits start on the lowest Claude tier (Haiku, low effort), normal work on Sonnet and
+  large or safety-critical work on Opus (high effort), inside the saved pool. Haiku is never picked for untrusted or
+  outside-content work (rule 13). Permanent coverage: `tests/test_model_routing.py`, `tests/test_usage_accounting.py`.
+
 ## Harnesses
 
 A harness decides which prompt a manager or worker runs with, which manager actions it may use and the manager's

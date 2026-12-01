@@ -64,8 +64,11 @@ def test_default_harnesses_are_byte_for_byte_todays_prompts_and_tools():
     assert digest("\n" + prompt + "\n") == LINKO_BODY  # moved, not rewritten
     assert MANAGER_INSTRUCTIONS == RULES + "\n" + prompt + "\n" + ARCHITECTURE_GUIDE == linko.instructions()
     assert RESTRICTED_INSTRUCTIONS == MANAGER_INSTRUCTIONS + RESTRICTED_NOTE == linko.instructions(restricted=True)
-    assert WORKER_INSTRUCTIONS == WORKER_RULES + (
-        "\nYou are a worker. The application runs the permanent checks and merges; you implement.\n")
+    prompt_text = (ROOT / "harnesses/coding/prompt.md").read_text()  # lean-worker lines follow the pinned first line
+    assert prompt_text.startswith("You are a worker. The application runs the permanent checks and merges; you implement.\n")
+    assert WORKER_INSTRUCTIONS == WORKER_RULES + "\n" + prompt_text
+    for lean in ("Never run the whole test suite", "tail -30", "never sleep or wait idle", "`explorer` sub-agent"):
+        assert lean in WORKER_INSTRUCTIONS
     assert coding.instructions() == WORKER_INSTRUCTIONS
     assert harness.manager_tool(linko) is MANAGER_TOOL and harness.manager_tool(linko, True) is RESTRICTED_TOOL
     assert digest(without_harness_field(MANAGER_TOOL)) == TOOL_BEFORE

@@ -85,6 +85,7 @@ def test_absolute_command_reuses_gate_for_other_project(tmp_path, monkeypatch, f
     assert result["checks"] == tests["checks"]
     assert result["count"] == tests["count"]
     assert result["ok"] == tests["ok"]
+    assert "failed checks only" in result["note"]  # an empty `checks` list means all passed, not that nothing ran
     assert result["stale_pitfalls"] == [{"entry": stale_entry, "missing_paths": ["scripts/removed.py", "MISSING.md"]}]
     if failure == "tests":
         assert result["checks"] == ["smoke", "targeted"]

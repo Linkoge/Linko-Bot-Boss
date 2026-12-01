@@ -261,3 +261,22 @@ def test_host_socket_stays_short_when_tmpdir_is_long(tmp_path, monkeypatch):
         assert len(os.fsencode(host.socket)) <= 107
     finally:
         host.socket.parent.rmdir()
+
+
+def test_native_workers_get_the_one_hour_cache_and_a_cheap_explorer_but_the_manager_does_not(tmp_path):
+    from ai_manager.claude_host import Host
+    thread = {'model': 'claude-opus-5-5', 'session': False, 'id': 'a-b', 'instructions': '', 'tools': [], 'native': True}
+    host = Host.__new__(Host)
+    host.claude, host.socket = 'claude', tmp_path / 's'
+
+    def agents(params, native=True):
+        args = host.turn_args({**thread, 'native': native}, params)
+        return args, (json.loads(args[args.index('--agents') + 1])['explorer'] if '--agents' in args else None)
+
+    args, agent = agents({'explorerModel': 'sonnet'})
+    assert json.loads(args[args.index('--settings') + 1]) == {'env': {'ENABLE_PROMPT_CACHING_1H': '1'}}
+    assert '--disable-slash-commands' in args
+    assert agent['model'] == 'sonnet' and not {'Edit', 'Write'} & set(agent['tools'])
+    assert agents({})[1]['model'] == 'haiku' and agents({'explorerModel': 'opus'})[1]['model'] == 'haiku'
+    args, agent = agents({}, native=False)
+    assert agent is None and '--settings' not in args and '--disable-slash-commands' not in args

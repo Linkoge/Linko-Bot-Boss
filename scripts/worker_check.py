@@ -50,6 +50,9 @@ def main():
     root = args.root.resolve()
     result = run_gate(root, args.base)
     result["stale_pitfalls"] = stale_pitfalls(root)
+    # `checks` and `count` list only the FAILED checks and their lines: [] and 0 mean the secrets scan, the smoke suite
+    # and the tests related to your change all ran and passed.
+    result["note"] = "checks lists failed checks only; an empty list means the secrets, smoke and related-test checks passed"
     print(json.dumps(result, indent=2))
     return 0 if result["ok"] else 1
 

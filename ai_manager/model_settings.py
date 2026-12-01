@@ -290,8 +290,51 @@ def manager_route(db, project_id=None):
     return saved(db, project_id)['manager']
 
 
-def delegation(db, server, model=None, effort=None, project_id=None):
-    """Validate explicit picks; deterministically fill omissions from the saved pool only."""
+LARGE_WORDS = re.compile(r"\b(security|secur\w*|credential\w*|password\w*|auth\w*|permission\w*|migrat\w*|schema|database|"
+                         r"deploy\w*|rollback|architecture|refactor\w*|rewrite|redesign|concurren\w*|race condition|"
+                         r"injection|encrypt\w*|privacy|data loss|backup\w*)\b", re.I)
+SMALL_WORDS = re.compile(r"\b(typo|rename|reconcil\w*|merge conflict|conflict markers|bump|version bump|comment|wording|"
+                         r"docs?|readme|copy change|label|spelling|whitespace|format\w*|lint)\b", re.I)
+LARGE_CHARS, SMALL_CHARS = 2500, 500
+TIERS = {'haiku': 0, 'sonnet': 1, 'opus': 2}
+
+
+def job_size(objective, acceptance=''):
+    """'small' | 'normal' | 'large' from the brief alone: long or safety-critical text is large, a short routine edit small."""
+    text = f'{objective or ""}\n{acceptance or ""}'
+    if len(text) > LARGE_CHARS or len(LARGE_WORDS.findall(text)) >= 2 or (
+            LARGE_WORDS.search(text) and len(text) > SMALL_CHARS):
+        return 'large'
+    if len(text) <= SMALL_CHARS and SMALL_WORDS.search(text) and not LARGE_WORDS.search(text):
+        return 'small'
+    return 'normal'
+
+
+def tier(model):
+    name = str(model or '').lower()
+    return next((rank for word, rank in TIERS.items() if word in name), None)
+
+
+def size_order(models, efforts, size, haiku_ok=True):
+    """(models, efforts) of the pool reordered so the first choice fits the job size. Only Claude tiers are ranked;
+    a pool without them keeps its saved order. Haiku is dropped for untrusted work (RULES.md rule 13)."""
+    ranked = [m for m in models if tier(m) is not None and (haiku_ok or tier(m) != 0)]
+    if not ranked:
+        return models, efforts
+    want = {'small': 0 if haiku_ok else 1, 'normal': 1, 'large': 2}[size]
+    # Nearest tier to the wish; a tie goes up (never silently under-power a big job).
+    ranked.sort(key=lambda m: (abs(tier(m) - want), -tier(m)))
+    others = [m for m in models if m not in ranked and tier(m) is None]
+    order = {'small': ('low', 'medium', 'high'), 'normal': ('medium', 'low', 'high'), 'large': ('high', 'medium', 'low')}[size]
+    levels = sorted(efforts, key=lambda e: order.index(e) if e in order else len(order))
+    return ranked + others, levels
+
+
+def delegation(db, server, model=None, effort=None, project_id=None, brief=None):
+    """Validate explicit picks; deterministically fill omissions from the saved pool only.
+
+    `brief` ({'objective','acceptance','haiku_ok'}) sizes an Automatic pick: small edits go to the cheapest Claude tier,
+    normal work to Sonnet, large or safety-critical work to Opus (inside the pool; explicit picks always win)."""
     worker = current(db, server, project_id)['worker']
     if not automatic(worker):
         return server.route(worker.get('model'), worker['effort'])
@@ -303,6 +346,10 @@ def delegation(db, server, model=None, effort=None, project_id=None):
         raise ValueError(f"{model} is not in the automatic worker pool: {pool}")
     if effort is not None and effort not in efforts:
         raise ValueError(f"{effort} is not in the automatic worker pool: {pool}")
+    if brief and model is None:
+        models, efforts_ordered = size_order(models, efforts, job_size(brief.get('objective'), brief.get('acceptance')),
+                                             brief.get('haiku_ok', True))
+        efforts = efforts_ordered if effort is None else efforts
     for candidate in ([model] if model is not None else models):
         for level in ([effort] if effort is not None else efforts):
             try:

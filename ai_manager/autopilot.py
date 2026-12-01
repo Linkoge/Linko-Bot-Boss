@@ -899,7 +899,8 @@ class Engine:
         route = None
         if self.server is not None:
             await self.server.start()
-            route = delegation(self.db, self.server, project_id=goal["project_id"])
+            route = delegation(self.db, self.server, project_id=goal["project_id"],
+                               brief={"objective": step, "acceptance": acceptance})
         objective = f"Autopilot goal: {goal['title']}\n\nThis step: {step}"
         task = await asyncio.to_thread(
             Tasks(self.db).add, goal["project_id"], objective[:8000], None, request_key, acceptance=acceptance[:12000],

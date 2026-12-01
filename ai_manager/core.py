@@ -740,6 +740,10 @@ class Core:
         while not queue.empty():
             queue.get_nowait()
         usage, output, fresh = TurnUsage(), "", True
+        # The cheap read-only sub-agent is Haiku, except for untrusted or outside-content work (RULES.md rule 13).
+        if str(route.get("model", "")).startswith("claude-"):  # a Claude launch option; Codex turns never see it
+            route = {**route, "explorerModel": "sonnet" if taint.needs_upgrade(
+                self.db, task["id"], (harnesses.task_choice(self.db, task["id"]) or {}).get("id"), "haiku") else "haiku"}
         started = await server.request("turn/start", {
             "threadId": thread_id, "clientUserMessageId": f"linko:{eid}:{new_id()}",
             "input": [{"type": "text", "text": json.dumps(prompt)}, *images], **route, "serviceTierForTurn": "default"})

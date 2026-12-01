@@ -162,6 +162,11 @@ def refusal(db, action, params):
 FAMILY_ORDER = ("sonnet", "opus")  # cheapest first; Codex families are never Haiku
 
 
+def haiku_ok(objective, harness_id=None, selected=None):
+    """False when a new task is already known to be untrusted or reads outside content (rule 13): never pick Haiku."""
+    return harness_id not in EXTERNAL_HARNESSES and not at_creation(objective, harness_id, selected)
+
+
 def haiku(model):
     return "haiku" in str(model or "").lower()
 
