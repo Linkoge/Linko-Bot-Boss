@@ -1291,6 +1291,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if older not in (None, 'tasks', 'executions'):
             raise ValueError('Unknown older listing')
         task_page = tasks.page(project_id, through=task_through, older=older == 'tasks')
+        for card in task_page['tasks']:
+            card['usage_line'] = usage_cost.task_line(db, card['id'])
         return {
             "scope_project_id": project_id,
             "projects": [{**p, "github_sync": pipeline.sync.status(p["id"])} for p in registry.list()],
