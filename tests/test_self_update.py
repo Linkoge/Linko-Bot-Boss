@@ -133,7 +133,9 @@ def peers():
         server.server_close()
 
 
-def test_machines_list_labels_latest_behind_offline_with_fake_servers(client, peers):
+def test_machines_list_labels_latest_behind_offline_with_fake_servers(client, peers, monkeypatch, tmp_path):
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')  # only Main edits the list
+    monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path / 'machines.json'))
     browser, app, settings = client
     sign_in(browser, settings)
     mine = app.state.core.pipeline.self_update.version
