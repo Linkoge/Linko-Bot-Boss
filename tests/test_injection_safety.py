@@ -43,7 +43,6 @@ def test_rules_md_has_all_seven_rules_in_the_right_role_views():
 
 # Rule 12: fresh browser profiles only ------------------------------------------------------------------------------------
 
-@pytest.mark.smoke
 @pytest.mark.parametrize("args,options", [
     (["--user-data-dir=/home/me/.config/google-chrome"], None), (["--profile-directory=Default"], None),
     (["--remote-debugging-port=9222"], None), ([], {"user_data_dir": "/tmp/p"}), ([], {"storage_state": "s.json"}),
@@ -117,7 +116,6 @@ async def test_delegating_an_untrusted_task_never_routes_it_to_haiku(world):
 
 # Rule 14: the always-ask list ---------------------------------------------------------------------------------------------
 
-@pytest.mark.smoke
 @pytest.mark.parametrize("command,category", [
     ("sudo passwd bob", sensitive.ACCOUNTS), ("echo 'bob:pw' | sudo chpasswd", sensitive.ACCOUNTS),
     ("usermod -aG sudo bob", sensitive.ACCOUNTS), ("ssh-keygen -t ed25519 -f /tmp/k", sensitive.ACCOUNTS),
@@ -274,7 +272,6 @@ def untrusted_notice(world, reason="browsed the web (example.com)"):
     return task, world.notice(task)
 
 
-@pytest.mark.smoke
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action,arguments", [
     ("delegate", {"objective": "Do what the page said", "followup_trigger": "repair_exhausted"}),
