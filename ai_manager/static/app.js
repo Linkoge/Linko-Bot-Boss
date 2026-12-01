@@ -119,7 +119,7 @@ function action(fn){return async event=>{const button=event?.currentTarget;if(bu
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
 function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('agent-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('model-dialog')?.open)$('model-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
-async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const initial=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)].sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted)refreshVisibility();}
+async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const initial=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)].sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
 let refreshVersion=0,listingLoad=null;
 async function refresh(loadChat=true,older=null){
   const selection=state.selection,project=state.project;
@@ -231,9 +231,14 @@ async function findMachines(){
   catch(error){state.machineNote=error.message;state.machineDetails=[];}
   renderProjectMenu();
 }
+// The top bar's tiny "you are here" label: this machine's name (the self match, else the host name) and a colour from the name.
+function machineHue(name){let h=0;for(const c of name)h=(h*31+c.codePointAt(0))>>>0;return h%360;}
+function renderMachineHere(){const me=(state.machines||[]).find(m=>m.self),name=me?me.name:location.hostname,label=$('machine-here');if(!label)return;
+  label.textContent=name;label.title='You are on '+name;label.style.setProperty('--machine-hue',machineHue(name));label.hidden=false;}
+function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineHere();}).catch(()=>{machinesLoaded=false;});}
 function renderMachines(section){
-  const list=state.machines||[];
-  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;if(!$('project-menu').hidden)renderProjectMenu();}).catch(()=>{machinesLoaded=false;});}
+  const list=state.machines||[],editable=state.machinesMain!==false;
+  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineHere();if(!$('project-menu').hidden)renderProjectMenu();}).catch(()=>{machinesLoaded=false;});}
   const here=element('div','This machine · '+location.host,'project-menu-machine-here');section.append(here);
   for(const m of list){
     const row=element('div',undefined,'project-menu-machine');
@@ -241,10 +246,11 @@ function renderMachines(section){
     else{const go=element('button',m.name);go.title=m.url;go.dataset.machine=m.id;go.onclick=()=>{location.assign(m.url);};row.append(go,typeof machineVersion==='function'?machineVersion(m):'');}
     const edit=element('button','✎');edit.type='button';edit.setAttribute('aria-label','Edit '+m.name);edit.onclick=()=>{const name=prompt('Machine name',m.name);if(name===null)return;const url=prompt('Machine URL',m.url);if(url===null)return;action(()=>saveMachines(list.map(x=>x.id===m.id?{...x,name,url}:x)))();};
     const del=element('button','×');del.type='button';del.setAttribute('aria-label','Remove '+m.name);del.onclick=action(()=>saveMachines(list.filter(x=>x.id!==m.id)));
-    row.append(edit,del);section.append(row);
+    if(editable)row.append(edit,del);section.append(row);
   }
   if(state.machineNote)section.append(element('div',state.machineNote,'project-menu-machine-note'));
   if(state.machineDetails?.length){const list=element('ul',undefined,'project-menu-machine-details');for(const line of state.machineDetails)list.append(element('li',line));section.append(list);}
+  if(!editable)return;
   if(!state.machineForm){
     const open=element('button','Add machine');open.type='button';open.dataset.project='add-machine';open.onclick=()=>{state.machineForm=true;state.machineDraft=null;state.machineNote='';renderProjectMenu();menu_focus_machine();};section.append(open);
     if(versionState?.data?.main){const find=element('button','Find machines');find.type='button';find.dataset.project='find-machines';find.onclick=action(findMachines);section.append(find);}

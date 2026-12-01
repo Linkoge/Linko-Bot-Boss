@@ -2,8 +2,8 @@
 
 `tailscale status --json` lists the peers; each online peer is probed for Bot Boss's public /api/version on the known
 ports with a short timeout, and responders are added to the shared file (never removed: the owner or a repo change
-removes entries). Only Main writes. There is no app-initiated commit path, so the file is only written in the Main
-checkout; the next normal merge/deploy carries it (the "save local changes" step commits it). VMs refuse.
+removes entries). Only Main writes, and commits the file with the bot identity (machines.commit_shared); the normal
+backup after a deploy pushes it and VMs get it with their update. VMs refuse.
 """
 import asyncio
 import json
@@ -226,7 +226,8 @@ class Discovery:
                 known.append(entry)
                 added.append({**entry, 'peer': peer['name']})
         if added:
-            machines.write_shared(known, self.path)
+            if machines.write_shared(known, self.path):
+                machines.commit_shared(self.path or None)
             log.info('machine discovery added %d machine(s): %s', len(added), ', '.join(a['name'] for a in added))
         details = [f"{row['peer']} ({row['ip']}): " + '; '.join(f"{x['url']} → {x['result']}" for x in row['results'])
                    for row in rows] or ['No online peers to probe']

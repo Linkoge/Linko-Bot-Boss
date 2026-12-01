@@ -3,6 +3,7 @@ import http.server
 import json
 import logging
 import socket
+import subprocess
 import threading
 
 import pytest
@@ -196,7 +197,8 @@ def test_write_shared_keeps_only_allowed_keys(shared):
     assert not machines.write_shared([{'name': 'A', 'url': 'http://100.64.0.2'}], shared)
 
 
-def test_api_merges_marks_self_and_discovery_is_main_only(client, shared):
+def test_api_merges_marks_self_and_discovery_is_main_only(client, shared, monkeypatch):
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
     browser, app, settings = client
     sign_in(browser, app, settings)
     write(shared, [{'name': 'Shared VM', 'url': 'http://100.64.0.2:8787'}, {'name': 'Outside', 'url': 'http://example.com'}])
@@ -210,10 +212,11 @@ def test_api_merges_marks_self_and_discovery_is_main_only(client, shared):
     assert [(m['name'], bool(m.get('self'))) for m in saved] == [('Shared VM', False), ('Me', True)]
     rejected = browser.put('/api/machines', json={'machines': [*saved, {'name': 'Bad', 'url': 'javascript:alert(1)'}]})
     assert rejected.status_code == 422 and 'valid http' in rejected.json()['detail']
+    assert json.loads(shared.read_text())['machines'][-1]['name'] == 'Me'
     found.main = lambda: False
     refused = browser.post('/api/machines/discover')
     assert refused.status_code == 409 and 'Only Main' in refused.json()['detail']
-    assert [m['name'] for m in machines.read_shared(shared)] == ['Shared VM']  # a VM wrote nothing
+    assert [m['name'] for m in machines.read_shared(shared)] == ['Shared VM', 'Me']  # discovery on a VM wrote nothing
     found.main = lambda: True
     result = browser.post('/api/machines/discover').json()
     assert [a['name'] for a in result['added']] == ['printer'] and result['summary'] and result['details']
@@ -290,3 +293,28 @@ def test_failing_tailscale_reports_its_error(tmp_path, monkeypatch):
     monkeypatch.setattr(md, 'tailscale_bin', lambda: str(fake))
     status, why = md.status_detail()
     assert status is None and 'exit 1' in why and 'not operator' in why
+
+
+def test_non_main_is_read_only_ignores_local_rows_and_main_commits_the_file(client, shared, monkeypatch, tmp_path):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'vm')
+    write(shared, [{'name': 'Shared VM', 'url': 'http://100.64.0.2:8787'}])
+    app.state.db.set_setting(machines.KEY, [{'id': 'aaaaaaaaaaaa', 'name': 'Mine', 'url': 'http://localhost:9999'}])
+    got = browser.get('/api/machines').json()
+    assert got['main'] is False and [m['name'] for m in got['machines']] == ['Shared VM']
+    refused = browser.put('/api/machines', json={'machines': []})
+    assert refused.status_code == 403 and refused.json()['detail'] == 'Add machines on Main'
+    assert app.state.db.setting(machines.KEY)  # kept, not deleted
+    # Main: the edit is committed with the bot identity, only that file, and holds name/url/hostname only.
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    for args in (['init', '-q'], ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '--allow-empty', '-m', 'base']):
+        subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True)
+    path = repo / 'machines.json'
+    (repo / 'other.txt').write_text('x')
+    subprocess.run(['git', '-C', str(repo), 'add', 'other.txt'], check=True)
+    out = machines.save_main(app.state.db, [{'name': 'VM', 'url': 'http://100.64.0.2:8787', 'password': 'p'}], path)
+    assert [m['name'] for m in out] == ['VM'] and json.loads(path.read_text()) == {'machines': [{'name': 'VM', 'url': 'http://100.64.0.2:8787'}]}
+    log = subprocess.run(['git', '-C', str(repo), 'log', '-1', '--name-only', '--format=%an|%s'], capture_output=True, text=True).stdout
+    assert log.split() [0].startswith('Linko') and 'machines.json' in log and 'other.txt' not in log

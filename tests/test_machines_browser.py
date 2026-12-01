@@ -77,6 +77,7 @@ def test_machine_list_shared_local_self_errors_and_find(tmp_path):
             texts = page.evaluate('()=>[...document.querySelectorAll("#project-menu .project-menu-machine")].map(r=>r.firstElementChild.textContent)')
             assert texts == ['Main PC · This machine', 'VM One']  # outside entry dropped, own tailscale IP marked
             assert page.locator(rows + '.current').count() == 1
+            page.wait_for_function('()=>document.getElementById("machine-here").textContent==="Main PC"')
 
             # A rejected save keeps the form open and says why in one short line.
             page.locator('[data-project=add-machine]').click()
@@ -92,12 +93,12 @@ def test_machine_list_shared_local_self_errors_and_find(tmp_path):
             page.wait_for_function('()=>document.querySelectorAll("#project-menu .project-menu-machine").length===3')
             assert page.locator('.project-menu-machine-form').count() == 0
             assert page.evaluate('()=>state.machines.at(-1).url') == 'http://100.64.0.9:8787'
-            assert json.loads(shared.read_text())['machines'][-1]['name'] == 'Outside'  # saving never writes the shared file
+            assert json.loads(shared.read_text())['machines'][-1]['name'] == 'Bad'  # Main's hand edit is written to the shared file (no password or other field)
 
             # Removing a shared entry hides it here only.
             page.locator('[aria-label="Remove VM One"]').click()
             page.wait_for_function('()=>document.querySelectorAll("#project-menu .project-menu-machine").length===2')
-            assert 'VM One' in shared.read_text()
+            assert 'VM One' not in shared.read_text()  # removing on Main removes it from the shared list
 
             # Find machines: Main only; the fake tailscale has no peers.
             page.locator('[data-project=find-machines]').click()

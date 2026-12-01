@@ -215,11 +215,13 @@ def test_history_endpoint_latest_older_and_since_cursor(client):
     assert empty['messages'] == [] and empty['cursor'] == last
 
 
-def test_machines_api_validates_persists_and_is_owner_only(client):
+def test_machines_api_validates_persists_and_is_owner_only(client, tmp_path, monkeypatch):
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
+    monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path / 'machines.json'))
     browser, app, settings = client
     assert browser.get('/api/machines').status_code == 401
     sign_in(browser, app, settings)
-    assert browser.get('/api/machines').json() == {'machines': []}
+    assert browser.get('/api/machines').json() == {'main': True, 'machines': []}
     good = [{'name': ' Main  PC ', 'url': 'https://main.tail.ts.net/'}, {'name': 'VM', 'url': 'http://100.1.2.3:8787'}]
     saved = browser.put('/api/machines', json={'machines': good}).json()['machines']
     assert [(m['name'], m['url']) for m in saved] == [('Main PC', 'https://main.tail.ts.net'), ('VM', 'http://100.1.2.3:8787')]

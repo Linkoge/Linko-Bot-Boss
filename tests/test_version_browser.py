@@ -56,7 +56,8 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
     port = free_port()
     env = {**os.environ, 'AI_MANAGER_DATA': str(tmp_path / 'data'), 'AI_MANAGER_PORT': str(port),
            'AI_MANAGER_PROJECT_ROOTS': str(tmp_path / 'projects'), 'AI_MANAGER_SECURE_COOKIE': '0',
-           'AI_MANAGER_RESTRICTED': '0', 'AI_MANAGER_PROJECT': '', 'AI_MANAGER_MACHINE_ROLE': '', 'PYTHONPATH': str(ROOT)}
+           'AI_MANAGER_RESTRICTED': '0', 'AI_MANAGER_PROJECT': '', 'AI_MANAGER_MACHINE_ROLE': '', 'PYTHONPATH': str(ROOT),
+           'AI_MANAGER_MACHINES_FILE': str(tmp_path / 'machines.json')}
     process = subprocess.Popen([sys.executable, '-c', PROGRAM], env=env, cwd=ROOT)
     url, servers = f'http://127.0.0.1:{port}', []
     try:
@@ -76,9 +77,10 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
             server.answer = answer
             threading.Thread(target=server.serve_forever, daemon=True).start()
             servers.append(server)
-        machines = [{'name': 'Twin', 'url': f'http://127.0.0.1:{servers[0].server_port}'},
-                    {'name': 'Old', 'url': f'http://127.0.0.1:{servers[1].server_port}'},
-                    {'name': 'Gone', 'url': f'http://127.0.0.1:{free_port()}'}]
+        machines = [{'name': 'Twin', 'url': f'http://localhost:{servers[0].server_port}'},
+                    {'name': 'Old', 'url': f'http://localhost:{servers[1].server_port}'},
+                    {'name': 'Gone', 'url': f'http://localhost:{free_port()}'}]
+        (tmp_path / 'machines.json').write_text(json.dumps({'machines': machines}))  # a VM reads the shared list
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             page = browser.new_page(viewport={'width': 1200, 'height': 900})
@@ -89,7 +91,6 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
             page.locator('#setup-token').fill((tmp_path / 'data/setup-token').read_text())
             page.locator('#login-button').click()
             page.wait_for_function('()=>state.ready&&!!state.history')
-            page.evaluate('m=>api("/api/machines",{method:"PUT",body:JSON.stringify({machines:m})})', machines)
             label = f"{mine['version']} ({mine['commit']})"
             page.locator('#project-menu-button').click()
             page.wait_for_function('()=>document.querySelectorAll("#project-menu .machine-version[data-version-state]").length===3')

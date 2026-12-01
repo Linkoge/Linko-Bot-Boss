@@ -566,7 +566,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.get('/api/machines/versions', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def machine_versions():
         from .machines import read
-        return {'version': updater.version, 'machines': await asyncio.to_thread(self_update.peers, updater.version, read(db))}
+        return {'version': updater.version, 'machines': await asyncio.to_thread(self_update.peers, updater.version, read(db, main=updater.main()))}
 
     # Root host helper (scripts/host_helper.py): checks run at once; an action is only a card until the owner approves.
     @app.get('/api/host-helper', dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1016,7 +1016,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def read_machines(request: Request):
         from .machines import mark_self, read
         identity = await asyncio.to_thread(discovery.identity)
-        return {'machines': mark_self(read(db), identity, request.headers.get('host', ''), settings.port)}
+        return {'main': updater.main(), 'machines': mark_self(read(db, main=updater.main()), identity, request.headers.get('host', ''), settings.port)}
 
     @app.post('/api/machines/discover', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def discover_machines(request: Request):
@@ -1027,7 +1027,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         except ValueError as error:
             raise HTTPException(409, str(error)) from None
         identity = await asyncio.to_thread(discovery.identity)
-        return {**found, 'machines': mark_self(read(db), identity, request.headers.get('host', ''), settings.port)}
+        return {**found, 'machines': mark_self(read(db, main=True), identity, request.headers.get('host', ''), settings.port)}
 
     @app.get("/api/harnesses", dependencies=[Depends(require_owner)])
     def read_harnesses(project_id: str | None = None):
@@ -1073,10 +1073,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.put('/api/machines', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def save_machines(body: dict, request: Request):
-        from .machines import save
+        from .machines import mark_self, save_main
+        if not updater.main():
+            raise HTTPException(403, 'Add machines on Main')
         try:
-            from .machines import mark_self
-            saved = save(db, body.get('machines'))
+            saved = await asyncio.to_thread(save_main, db, body.get('machines'))
             return {'machines': mark_self(saved, await asyncio.to_thread(discovery.identity), request.headers.get('host', ''), settings.port)}
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
@@ -1087,7 +1088,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     async def remote_rows(overrides=None):
         from . import machines as machine_list, remote
-        listed = machine_list.mark_self(machine_list.read(db), await asyncio.to_thread(discovery.identity), '', settings.port)
+        listed = machine_list.mark_self(machine_list.read(db, main=updater.main()), await asyncio.to_thread(discovery.identity), '', settings.port)
         return await asyncio.to_thread(remote.sync, settings.data_dir, listed, overrides)
 
     remote_jobs = {}

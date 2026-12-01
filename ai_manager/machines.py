@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -174,9 +175,12 @@ def read_local(db) -> list[dict]:
     return db.setting(KEY, [])
 
 
-def read(db, shared=None) -> list[dict]:
-    """What this machine shows: shared entries (minus hidden, local overrides replacing them) then local entries."""
+def read(db, shared=None, main=True) -> list[dict]:
+    """What this machine shows: shared entries (minus hidden, local overrides replacing them) then local entries.
+    A machine that is not Main shows the shared list only: its old local/hidden rows stay stored but are ignored."""
     shared = read_shared() if shared is None else shared
+    if not main:
+        return [{'id': shared_id(e['url']), **e, 'shared': True} for e in shared]
     local, hidden = read_local(db), db.setting(HIDDEN_KEY, [])
     out, used = [], []
     for entry in shared:
@@ -228,3 +232,48 @@ def save(db, items, shared=None) -> list[dict]:
     db.set_setting(KEY, local)
     db.set_setting(HIDDEN_KEY, hidden)
     return read(db, shared)
+
+
+IDENTITY = ['-c', 'user.name=Linko Bot Boss', '-c', 'user.email=bot-boss@linko.invalid']
+
+
+def save_main(db, items, path=None) -> list[dict]:
+    """Main: the hand-edited list becomes the shared file (tailnet entries: name, url, hostname only); anything else
+    (a non-tailnet URL) stays a local row on Main. Returns what Main now shows."""
+    path = Path(path) if path else shared_path()
+    cleaned = clean(items)
+    old = read_shared(path)
+    shared, local = [], []
+    for m in cleaned:
+        if tailnet_host(host_of(m['url'])):
+            known = next((o for o in old if same(o, m)), None)
+            shared.append({'name': m['name'], 'url': m['url'],
+                           **({'hostname': known['hostname']} if known and known.get('hostname') and known['url'].lower() == m['url'].lower() else {})})
+        else:
+            local.append(m)
+    if write_shared(shared, path):
+        commit_shared(path)
+    db.set_setting(KEY, local)
+    db.set_setting(HIDDEN_KEY, [])
+    return read(db, read_shared(path))
+
+
+def commit_shared(path=None) -> bool:
+    """Commit only the shared file in its git checkout with the bot identity (Main pushes it with the normal backup).
+    False, never raising, when it is not in a checkout or git refuses."""
+    path = Path(path) if path else shared_path()
+    try:
+        top = subprocess.run(['git', '-C', str(path.parent), 'rev-parse', '--show-toplevel'], capture_output=True,
+                             text=True, timeout=30)
+        if top.returncode or Path(top.stdout.strip()).resolve() not in (path.resolve().parent, *path.resolve().parents):
+            return False
+        root = top.stdout.strip()
+        subprocess.run(['git', '-C', root, 'add', '--', str(path)], capture_output=True, timeout=30, check=True)
+        done = subprocess.run(['git', '-C', root, *IDENTITY, 'commit', '--quiet', '--only', '-m',
+                               'Update the shared machine list', '--', str(path)], capture_output=True, text=True, timeout=60)
+        if done.returncode:
+            log.info('shared machine list not committed: %.200s', (done.stdout + done.stderr).strip())
+        return done.returncode == 0
+    except (OSError, subprocess.SubprocessError) as error:
+        log.warning('shared machine list commit failed: %s', error)
+        return False
