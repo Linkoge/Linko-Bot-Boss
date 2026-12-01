@@ -1022,7 +1022,7 @@ def test_gate_reports_unresolved_merge_conflicts_and_projects_without_tests_pass
     git(repo, "checkout", "-q", "main")
     (repo / "f.txt").write_text("main\n")
     git(repo, "commit", "-qam", "main")
-    subprocess.run(["git", "-C", str(repo), "merge", "side"], capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "side"], capture_output=True)
     result = unresolved(repo)
     assert not result["ok"] and result["checks"] == ["merge"] and "f.txt" in result["failures"][0]
     bare = tmp_path / "plain"

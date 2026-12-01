@@ -101,3 +101,9 @@ When: you add a label, switch or focusable control to `#harness-menu` (`ai_manag
 Symptom: `tests/test_harness_browser.py` fails on the exact visible-label list or the Shift+Tab focus order; `tests/test_autopilot_browser.py` on the group's height bound.
 Cause: those tests pin every visible label, the focus order and the Autopilot group's size; the menu already has an "Autonomy" select, so reuse of that word is ambiguous.
 Do: update the label list, focus steps and height bound in the same commit; run both browser files.
+
+### Editing an old test file makes it a targeted gate suite   (2026-12-01, task bad695)
+When: you touch a large existing test file (e.g. `tests/test_core.py`) to adjust one test.
+Symptom: the self-check fails on an unrelated old test there (`'NoneType' object is not subscriptable` after `git merge`), though it passes alone and in the shared checkout.
+Cause: the gate runs changed test files with a throwaway HOME, so a bare `git merge` in a test repo has no committer identity and does not leave the conflict.
+Do: give such git calls `-c user.name=... -c user.email=...` (done for `test_gate_reports_unresolved_merge_conflicts...`); run `worker_check.py`, not only pytest. A new default autonomy of Finish request also means worker-failure tests that expect `failed` must set `harness_selection:<project>` to `{"autonomy": "ask"}` when they cover an interruption.

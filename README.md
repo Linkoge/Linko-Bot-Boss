@@ -142,6 +142,20 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
    (not held, project active, retry time passed, no deploy pending) that nothing has started for 5 minutes gets a
    `queue.stalled` event and a visible reason on the task (for example a deploy or merge holding the live checkout), once per
    stall. Held, paused, retry-waiting and deploy-waiting work is never a stall. Nothing stays blocked without a visible reason.
+5b. **Interrupted tasks resume on their own** (`ai_manager/resume.py`; the manager tool text is untouched). An
+   interruption is not a failed job: the worker connection was lost, or the worker process crashed or stalled without a
+   result (`transportLost`; a second dead-worker finding by the watchdog). A provider usage limit never fails a task: it
+   stays queued and is retried as above. With the scope's Autonomy on Finish request, or the machine on Full (never Ask;
+   Main too, it only continues requested work), the same task goes back in the queue after about 3 minutes and continues in
+   its workspace and thread; the worker is told to inspect the workspace and git log first, run tests in the foreground and
+   not wait idle on background jobs. Free pre-checks (no model call) gate every resume: the provider endpoint accepts a TCP
+   connect, the worker login exists, no known usage-limit reset time is ahead. A failing pre-check counts nothing: the task
+   shows "Waiting for connection" / "Waiting for worker login" / "Waiting for usage limit reset" and is checked again every
+   5, 10, then 15 minutes for up to 24 hours, then one plain line goes to the chat and the task fails. Only an attempt whose
+   worker began a turn counts: at most 2 resumes per task (state in setting `resume:<task id>`, one `task.auto_resumed` event
+   each, which counts toward the autonomy jobs per 24 hours; when that limit is reached nothing resumes and the owner is
+   told), and the same interruption twice in a row from started attempts stops with one chat line. The result notice carries
+   `interruption` (interrupted, auto-resumed N times, or why not).
 6. **Automatic follow-ups** (`ai_manager/followups.py`; enforced by the application, not only the prompt). A worker
    result notice normally grants nothing. The one bounded exception: when a notice shows the owner's ORIGINAL request is
    unfinished, the manager's turn may `delegate` (or `continue` a task of the same request) with `followup_trigger`:
