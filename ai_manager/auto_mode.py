@@ -50,8 +50,8 @@ class AutoMode:
 
     def state(self):
         saved = self.stored()
-        used = self.db.one("SELECT count(*) AS n FROM events WHERE kind=? AND created_at>?",
-                           (KIND, time.time() - WINDOW))["n"]
+        used = self.db.one("SELECT count(*) AS n FROM events WHERE kind IN (?,?) AND created_at>?",
+                           (KIND, autonomy_level.RESUME_EVENT, time.time() - WINDOW))["n"]
         value = {"enabled": bool(saved.get("enabled")), "paused": saved.get("paused", ""),
                  "used_24h": used, "daily_limit": self.daily_limit()}
         if self.full():  # Full autonomy on this machine: auto tasks are allowed without the switch
@@ -107,7 +107,8 @@ class AutoMode:
                 raise refuse(reason + "; tell the owner what is open")
         else:
             limit = self.daily_limit()
-            used = one("SELECT count(*) AS n FROM events WHERE kind=? AND created_at>?", (KIND, time.time() - WINDOW))
+            used = one("SELECT count(*) AS n FROM events WHERE kind IN (?,?) AND created_at>?",
+                       (KIND, autonomy_level.RESUME_EVENT, time.time() - WINDOW))
             if used["n"] >= limit:
                 raise refuse(f"the limit of {limit} auto tasks per 24 hours is reached; tell the owner what is open")
         if one("SELECT 1 FROM events WHERE kind=? AND json_extract(history_text(payload),'$.cause')=?",

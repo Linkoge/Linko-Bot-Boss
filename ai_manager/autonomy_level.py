@@ -35,6 +35,7 @@ STOP_EVENTS = ("autonomy.loop_stopped", "autonomy.limit_reached", "auto_mode.pau
 STEP_KEY = "autopilot:%"  # tasks.request_key of Autopilot steps (autopilot.KEY_PREFIX)
 JOB_EVENT = "task.auto_started"  # auto_mode.KIND
 FOLLOWUP_EVENT = "task.auto_followup"  # followups.KIND
+RESUME_EVENT = "task.auto_resumed"  # resume.EVENT: each automatic resume of an interrupted task is a job
 
 
 def parse(value, field, allow_none):
@@ -67,6 +68,9 @@ def used(db, now=None, conn=None):
         return conn.execute(sql, params).fetchall() if conn else db.all(sql, params)
     jobs = {r["task_id"] for r in rows("SELECT task_id FROM events WHERE kind=? AND created_at>?", (JOB_EVENT, since))}
     jobs |= {r["id"] for r in rows("SELECT id FROM tasks WHERE request_key LIKE ? AND created_at>?", (STEP_KEY, since))}
+    resumes = rows("SELECT task_id FROM events WHERE kind=? AND created_at>?", (RESUME_EVENT, since))
+    count = len(jobs) + len(resumes)  # every automatic resume is one more job on top of the task's own
+    jobs |= {r["task_id"] for r in resumes}  # and its tokens count
     tokens, estimated = 0, False
     if jobs:
         marks = ",".join("?" * len(jobs))
@@ -75,7 +79,7 @@ def used(db, now=None, conn=None):
             part = usage_cost.summarize(dict(row))
             tokens += part["input"] + part["output"]
             estimated = estimated or part["estimated"]
-    return {"jobs": len(jobs), "tokens": tokens, "estimated": estimated}
+    return {"jobs": count, "tokens": tokens, "estimated": estimated}
 
 
 class Level:

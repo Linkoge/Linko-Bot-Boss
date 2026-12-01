@@ -10,7 +10,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
 from . import admin_api, harness as harnesses, host_helper
-from . import usage_cost
+from . import resume, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
@@ -522,7 +522,7 @@ class Chat:
                 context['autopilot'] = {**context.get('autopilot', {}), **note}
         prompt = {"message": "Internal worker completion; retrieve evidence before deciding next steps." if source else content}
         if source:
-            prompt["worker_result"] = self.result_notice(source, self.repeated_failures(source))
+            prompt["worker_result"] = self.result_notice(source, self.repeated_failures(source), resume.note(self.db, source["task_id"]))
         elif owner_authored(self.db, execution_id) and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
         if prior and saved.get("thread_id") == thread_id:
@@ -1007,7 +1007,7 @@ class Chat:
             (result["error"], result["task_id"], result["project_id"], result.get("description") or ""))["n"]
 
     @staticmethod
-    def result_notice(result, repeated=0):
+    def result_notice(result, repeated=0, interruption=None):
         merge = json.loads(result["merge"]) if result.get("merge") else None
         if merge and merge.get("state") == "delivered":  # file names and sizes; the files themselves are attached
             merge = {k: merge[k] for k in ("state", "count", "summary", "deployment") if k in merge} | {
@@ -1025,6 +1025,7 @@ class Chat:
             "evidence_action": "read_result",
             "deployment": ("none: a files-delivery task never merges or deploys; its files are attached to your reply"
                            if merge and merge.get("state") == "delivered" else "unverified; consult deployment_status"),
+            **({"interruption": interruption} if interruption else {}),
             **({"repeated_failure": f"This task has now failed {repeated} times with this same reason. Do not queue, "
                 "retry or rephrase it again; tell the owner the reason in plain words and what they must fix first."}
                if repeated >= 2 else {}),
@@ -1057,7 +1058,8 @@ class Chat:
                 (conversation["id"],),
             ):
                 continue
-            content = json.dumps(self.result_notice(result, self.repeated_failures(result)), ensure_ascii=False)
+            content = json.dumps(self.result_notice(result, self.repeated_failures(result), resume.note(self.db, result["task_id"])),
+                                 ensure_ascii=False)
             try:
                 await self.submit(conversation["project_id"], content, conversation["id"], result["id"])
             except ValueError:

@@ -16,7 +16,7 @@ import logging
 import time
 from datetime import datetime, timezone
 
-from . import fence
+from . import fence, resume
 from .codex import CodexError
 from .recovery import RETRY_SECONDS, classify, connection_delay, owned_alive, reap_orphan, usage_limit
 
@@ -43,6 +43,7 @@ class Runner:
             self.watchdog_at = time.monotonic() + WATCHDOG_SECONDS
             await self.watchdog()
         # Parallel send is Main's only: an instance runs one task per project whatever a row says.
+        await core.resume.gate()  # a task waiting to resume starts only after the free pre-checks pass
         parallel = not getattr(core.settings, "restricted", False)
         while not core.pipeline.pending() and (task := core.tasks.claim(core.pipeline.sync.ready, parallel)):
             core.pipeline.sync.consumed(task["project_id"])
@@ -92,11 +93,14 @@ class Runner:
         elif task["requeues"] < 1:
             core.requeue(eid, why + "; requeued once", None, requeues=task["requeues"] + 1)
         else:
-            core.end(eid, "failed", why + " a second time; stopped")
+            core.resume.interrupt(task, eid, "crash", why + " a second time; stopped")
 
     def failed(self, task, eid, error):
         """A run ended with an error: a usage limit or lost connection waits in the queue, anything else fails plainly."""
         limit = usage_limit(error)
+        if (kind := resume.kind_of(error)) and not limit:
+            log.warning("task %s interrupted (%s): %s", task["id"], kind, error)
+            return self.core.resume.interrupt(task, eid, kind, plain(error))
         if not (limit or classify(error)):
             log.warning("task %s failed: %s", task["id"], error)
             return self.core.end(eid, "failed", plain(error))

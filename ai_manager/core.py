@@ -37,6 +37,7 @@ from .model_settings import RouteBlocked, assignment_route
 from .pipeline import IDENTITY, MainMoved, git, merge_tree
 from .push_diagnosis import precheck
 from .recovery import turn_error
+from .resume import Resume
 from .runner import Runner, plain
 
 REPAIR_ROUNDS = 5
@@ -430,6 +431,7 @@ class Core:
         self.tasks, self.factory, self.gate, self.stall = Tasks(db), server_factory, gate, stall
         self.jobs, self.servers, self.cancelling = {}, {}, set()
         self.gates = {}  # execution id -> directories opened to the isolated worker user, closed when the run ends
+        self.resume = Resume(self)  # automatic resume of interrupted tasks: ai_manager/resume.py
         self.runner = Runner(self, stall)  # starts, resumes and unsticks work: ai_manager/runner.py
         self.autonomy = None  # autonomy.Autonomy, set by create_app: on a full-control VM it widens the worker's grant
 
@@ -640,6 +642,8 @@ class Core:
                                "instruction": ("Merge conflicts: resolve every conflict marker keeping both sides' intent, "
                                                "git add, and commit the merge." if "merge" in last["checks"] else
                                                "Fix the cause. Do not weaken, skip or delete tests to make them pass.")}
+            if resumed := self.resume.continuation(task):
+                value["continuation"] = resumed
             value["repair"]["instruction"] += (
                 " When the fix reveals a reusable pitfall, add or update its Known pitfalls entry "
                 "(or fix it in code) in the same commit.")
@@ -656,8 +660,9 @@ class Core:
         if self.autonomy and (grant := self.autonomy.worker_grant()):
             value["machine_access"] = grant
         if task["native_thread"]:
-            value["continuation"] = ("This task already has work in the workspace. Inspect it and the git log first; "
-                                     "do not repeat finished work or replay uncertain operations.")
+            value["continuation"] = self.resume.continuation(task) or (
+                "This task already has work in the workspace. Inspect it and the git log first; "
+                "do not repeat finished work or replay uncertain operations.")
         return {k: v for k, v in value.items() if v}
 
     async def turn(self, eid, server, thread_id, queue, prompt, route, task):
@@ -678,6 +683,7 @@ class Core:
         turn_id = started["turn"]["id"]
         self.db.run("UPDATE executions SET turn_id=?,status='running',input=? WHERE id=?", (turn_id, json.dumps(prompt), eid))
         self.event(task, eid, "worker.started", {"thread_id": thread_id, "turn_id": turn_id})
+        self.resume.started(task, eid)
         while True:
             event = await queue.get()
             method, params = event["method"], event.get("params", {})

@@ -317,7 +317,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     from .autonomy_level import Level
     autonomy_level = Level(db, settings, autopilot_locks, autonomy_switch)
     autonomy_switch.level = scheduler.autopilot.level = scheduler.level = chat.autonomy_level = autonomy_level
-    scheduler.followups.auto.level = autonomy_level
+    scheduler.followups.auto.level = core.resume.level = autonomy_level
     github = GitHubProjects(db, registry, settings, pipeline, fetch=github_fetch)
     onboarding = Onboarding(db, settings, settings.onboarding_config)
     pipeline.backups.credentials = github.push_credentials

@@ -711,6 +711,7 @@ async def test_merge_conflict_preserves_both_versions_without_worker_repair(worl
 @pytest.mark.smoke
 @pytest.mark.asyncio
 async def test_watchdog_requeues_a_dead_worker_once_then_fails_with_a_reason(world):
+    world.db.set_setting("harness_selection:" + world.project["id"], {"autonomy": "ask"})  # Ask: nothing resumes (resume.py)
     task = world.tasks.add(world.project["id"], "worker will vanish")
     claimed = world.tasks.claim()  # running, but no live worker (service crashed)
     await world.core.runner.watchdog()
@@ -822,6 +823,7 @@ async def test_connection_loss_backs_off_from_2s_to_30s_forever_and_resumes_the_
 
 @pytest.mark.asyncio
 async def test_a_crashed_cli_fails_the_task_instead_of_waiting_for_the_connection(world):
+    world.db.set_setting("harness_selection:" + world.project["id"], {"autonomy": "ask"})  # Ask: nothing resumes (resume.py)
     task = world.tasks.add(world.project["id"], "cli crash")
     world.lab.actions = [limited_by({"codexErrorInfo": "transportLost", "message": "The Codex process stopped unexpectedly"})]
     failed = await run_next(world)
