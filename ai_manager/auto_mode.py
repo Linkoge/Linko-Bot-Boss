@@ -2,9 +2,11 @@
 
 One global switch, stored once in the `auto_mode` setting (what the UI shows is what is saved and what the gate reads).
 Off by default. Only an owner-typed turn may switch it (`set_auto_mode`); followups.py rejects it in notice turns.
-While on, a notice turn may `delegate` with followup_trigger 'auto' and a reason. Limits (constants, not settings):
-at most DAILY_LIMIT auto tasks per rolling 24 hours across all projects, never two for the same normalized cause, and
-after FAILURE_STREAK auto tasks in a row end failed the mode pauses itself and tells the owner once. Every auto task
+While on (or while the machine's Autonomy is Full, autonomy_level.py), a notice turn may `delegate` with
+followup_trigger 'auto' and a reason. Limits: the owner's per-machine jobs per 24 hours (autonomy_level.limits:
+Finish request default DAILY_LIMIT; Full also tokens per 24 hours, or no limit on a VM) across all projects, never two
+for the same normalized cause, and after FAILURE_STREAK auto tasks in a row end failed the mode pauses itself and
+tells the owner once. Every auto task
 is a `task.auto_started` event; the morning summary lists them for the owner. See README.md, Automatic follow-ups.
 """
 
@@ -12,10 +14,11 @@ import hashlib
 import json
 import time
 
-from .followups import cause_key, refuse
+from . import autonomy_level
+from .followups import cause_key, failure_signature, refuse
 
 TRIGGER = "auto"
-DAILY_LIMIT = 10
+DAILY_LIMIT = autonomy_level.DEFAULTS["finish_request"]["jobs"]  # the default; the owner edits it per machine
 WINDOW = 24 * 3600
 FAILURE_STREAK = 3
 KIND = "task.auto_started"
@@ -28,8 +31,19 @@ def one_line(text, limit=160):
 
 
 class AutoMode:
-    def __init__(self, db, registry=None):
-        self.db, self.registry = db, registry
+    def __init__(self, db, registry=None, level=None):
+        self.db, self.registry, self.level = db, registry, level  # level: autonomy_level.Level (None: never Full)
+
+    def full(self):
+        return bool(self.level and self.level.full())
+
+    def enabled(self, stored=None):
+        return bool((stored or self.stored()).get("enabled")) or self.full()
+
+    def daily_limit(self):
+        if self.level:
+            return self.level.active()[1]["jobs"]
+        return autonomy_level.limits(self.db)["finish_request"]["jobs"]
 
     def stored(self):
         return self.db.setting(SETTING) or {"enabled": False}
@@ -38,8 +52,11 @@ class AutoMode:
         saved = self.stored()
         used = self.db.one("SELECT count(*) AS n FROM events WHERE kind=? AND created_at>?",
                            (KIND, time.time() - WINDOW))["n"]
-        return {"enabled": bool(saved.get("enabled")), "paused": saved.get("paused", ""),
-                "used_24h": used, "daily_limit": DAILY_LIMIT}
+        value = {"enabled": bool(saved.get("enabled")), "paused": saved.get("paused", ""),
+                 "used_24h": used, "daily_limit": self.daily_limit()}
+        if self.full():  # Full autonomy on this machine: auto tasks are allowed without the switch
+            value["full"] = True
+        return value
 
     def set(self, enabled):
         """Owner-typed turns only (the caller enforces it). Turning on starts a fresh failure streak."""
@@ -54,7 +71,7 @@ class AutoMode:
 
     def authorize(self, action, args, selected_project, source):
         """Plan for an auto task from a notice turn, or a refusal. The cap and cause are re-checked in reserve()."""
-        if not self.stored().get("enabled"):
+        if not self.enabled():
             raise refuse("auto mode is off; only the owner can turn it on")
         if not source:
             raise refuse("there is no worker result in this turn")
@@ -72,29 +89,41 @@ class AutoMode:
         if project.get("github_tier") == "offline":
             raise refuse("the project is offline")
         plan = {"auto": True, "trigger": TRIGGER, "cause": cause_key(TRIGGER, reason), "reason": reason,
-                "action": action, "parent": source["task_id"], "root": None}
-        self.check_limits(None, plan)
+                "action": action, "parent": source["task_id"], "root": None,
+                "failure": failure_signature(source["blocker"]) if source["state"] == "failed" else None}
+        try:
+            self.check_limits(None, plan)
+        except ValueError as error:
+            if self.level and "limit of" in str(error):
+                self.level.limit_reached(str(error).split(": ", 1)[-1].split(";")[0])
+            raise
         return plan
 
     def check_limits(self, conn, plan):
         def one(sql, params):
             return conn.execute(sql, params).fetchone() if conn else self.db.one(sql, params)
-        used = one("SELECT count(*) AS n FROM events WHERE kind=? AND created_at>?", (KIND, time.time() - WINDOW))
-        if used["n"] >= DAILY_LIMIT:
-            raise refuse(f"the limit of {DAILY_LIMIT} auto tasks per 24 hours is reached; tell the owner what is open")
+        if self.level:
+            if reason := self.level.over(conn):
+                raise refuse(reason + "; tell the owner what is open")
+        else:
+            limit = self.daily_limit()
+            used = one("SELECT count(*) AS n FROM events WHERE kind=? AND created_at>?", (KIND, time.time() - WINDOW))
+            if used["n"] >= limit:
+                raise refuse(f"the limit of {limit} auto tasks per 24 hours is reached; tell the owner what is open")
         if one("SELECT 1 FROM events WHERE kind=? AND json_extract(history_text(payload),'$.cause')=?",
                (KIND, plan["cause"])):
             raise refuse("an auto task for the same cause already exists; tell the owner instead")
 
     def reserve(self, conn, plan, task_id, params, objective):
         """Inside the task's own transaction: re-check, record the event and tell the originating chat."""
-        if not json.loads((conn.execute("SELECT value FROM settings WHERE key=?", (SETTING,)).fetchone()
-                           or {"value": "{}"})["value"]).get("enabled"):
+        if not self.enabled(json.loads((conn.execute("SELECT value FROM settings WHERE key=?", (SETTING,)).fetchone()
+                                         or {"value": "{}"})["value"])):
             raise refuse("auto mode is off; only the owner can turn it on")
         self.check_limits(conn, plan)
         task = conn.execute("SELECT project_id FROM tasks WHERE id=?", (task_id,)).fetchone()
         self.db.event(conn, KIND, {"cause": plan["cause"], "reason": plan["reason"], "trigger": TRIGGER,
-                                   "source_task": plan["parent"], "objective": one_line(objective)},
+                                   "source_task": plan["parent"], "objective": one_line(objective),
+                                   "failure": plan.get("failure")},
                       task["project_id"], task_id, params.get("manager_execution_id"))
         conversation = params.get("conversation_id")
         if conversation and conn.execute("SELECT 1 FROM conversations WHERE id=?", (conversation,)).fetchone():

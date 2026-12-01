@@ -38,9 +38,11 @@ AUTONOMY = {
     "ask": ("Ask", "Report each worker result and wait for the owner; no automatic follow-ups or auto tasks."),
     "finish_request": ("Finish request", "Bounded automatic follow-ups that only finish the owner's request "
                        "(at most 3), plus auto-mode tasks while auto mode is on."),
-    "rounds": ("Rounds", "Worker, inspector review, fix, up to a round limit. Not yet available."),
+    "full": ("Full", "Whole machine: goals, own bug fixes, machine access; within these limits."),
 }
+# Per chat scope (and as a harness default). Full is the machine's own level (autonomy_level.py), chosen in the menu.
 AVAILABLE_AUTONOMY = ("ask", "finish_request")
+FULL = "full"
 # Actions that operate deploys or the host: a harness enabling them must carry the whole RULES.md.
 PRIVILEGED = frozenset({"deploy", "save_deploy_setup", "emergency_repair"})
 KEYS = {
@@ -187,7 +189,7 @@ def load(folder, source="external"):
         if autonomy not in AUTONOMY:
             raise ValueError(f"autonomy must be one of {', '.join(AUTONOMY)}")
         if autonomy not in AVAILABLE_AUTONOMY:
-            raise ValueError(f"autonomy '{autonomy}' is not yet available")
+            raise ValueError(f"autonomy '{autonomy}' is chosen per machine in the Autonomy menu, not by a harness")
         guide = data.get("architecture_guide", False)
         if not isinstance(guide, bool):
             raise ValueError("architecture_guide must be true or false")
@@ -307,15 +309,24 @@ def context(db, project_id):
     return value
 
 
-def state(db, project_id):
-    """The picker: current choices, every option, the invalid harnesses and the autonomy levels."""
+def state(db, project_id, machine=None):
+    """The picker: current choices, every option, the invalid harnesses and the autonomy levels.
+
+    machine: autonomy_level.Level.view() (+ "access") of THIS machine; None for another instance's database, where
+    Full is never offered. While Full is on it is the autonomy every scope shows."""
     found, invalid = catalog(db)
     choice = saved(db, project_id)
+    full_ok = bool(machine and machine.get("available"))
+    reason = (machine or {}).get("reason") or "VM only"
     value = {"project_id": project_id, "directory": str(external_dir(db)), "invalid": invalid,
              "options": {role: [h.public() for h in found.values() if h.role == role and usable_here(h)]
                          for role in KEYS},
-             "autonomy_levels": [{"id": key, "label": label, "description": text, "available": key in AVAILABLE_AUTONOMY}
+             "autonomy_levels": [{"id": key, "label": label, "description": text,
+                                  "available": key in AVAILABLE_AUTONOMY or (key == FULL and full_ok),
+                                  **({"reason": reason} if key == FULL and not full_ok else {})}
                                  for key, (label, text) in AUTONOMY.items()]}
+    if machine:
+        value["machine"] = machine
     for role in ("manager", "worker") if project_id else ("manager",):
         harness_id = choice.get(role) or DEFAULTS[role]
         try:
@@ -324,6 +335,8 @@ def state(db, project_id):
             value[role] = {"id": harness_id, "name": harness_id, "error": str(error)}
     if "error" not in value["manager"]:
         value["autonomy"] = choice.get("autonomy") or value["manager"]["autonomy"]
+        if machine and machine.get("full"):
+            value["autonomy"] = FULL
     return value
 
 
@@ -351,7 +364,8 @@ def save(db, project_id, body):
         elif autonomy not in AUTONOMY:
             raise ValueError("Unknown autonomy")
         elif autonomy not in AVAILABLE_AUTONOMY:
-            raise ValueError(f"Autonomy '{AUTONOMY[autonomy][0]}' is not yet available")
+            raise ValueError(f"Autonomy '{AUTONOMY[autonomy][0]}' is set for the whole machine, only on a "
+                             "dedicated VM")
         else:
             choice["autonomy"] = autonomy
     db.set_setting(SELECTION + (project_id or "global"), choice)

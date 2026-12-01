@@ -22,6 +22,18 @@ def test_isolated_env_drops_session_and_uses_temp_home(tmp_path):
     assert env["AI_MANAGER_SQLITE_SYNCHRONOUS"] == "OFF"
 
 
+def test_isolated_env_keeps_the_installed_browsers_reachable(tmp_path):
+    """The throwaway HOME must not hide Playwright's installed browsers, or every browser test fails in the gate."""
+    owner = tmp_path / "owner"
+    (owner / ".cache" / "ms-playwright").mkdir(parents=True)
+    env = session_env.isolated({**OWNER, "HOME": str(owner)}, tmp_path / "h")
+    assert env["PLAYWRIGHT_BROWSERS_PATH"] == str(owner / ".cache" / "ms-playwright")
+    assert env["HOME"] == str(tmp_path / "h")
+    kept = session_env.isolated({**OWNER, "PLAYWRIGHT_BROWSERS_PATH": "/opt/pw"}, tmp_path / "h2")
+    assert kept["PLAYWRIGHT_BROWSERS_PATH"] == "/opt/pw"
+    assert "PLAYWRIGHT_BROWSERS_PATH" not in session_env.isolated(OWNER, tmp_path / "h3")  # nothing installed
+
+
 def test_gate_subprocess_env_is_isolated(tmp_path, monkeypatch):
     for key, value in OWNER.items():
         monkeypatch.setenv(key, value)

@@ -186,9 +186,10 @@ class Database:
                 from .model_settings import migrate_stray_models
                 migrate_stray_models(conn)
                 conn.execute("INSERT INTO schema_version VALUES(18)")
+            # Idempotent (checks table_info first), so it also adds columns to databases already at 19.
+            from .todos import migrate_lifecycle
+            migrate_lifecycle(conn)
             if not conn.execute("SELECT 1 FROM schema_version WHERE version=19").fetchone():
-                from .todos import migrate_lifecycle
-                migrate_lifecycle(conn)
                 conn.execute("INSERT INTO schema_version VALUES(19)")
             conn.commit()
         private(self.path, 0o600)  # keeps Main's named ACL entry on an instance database (fsmode.py)

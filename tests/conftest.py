@@ -20,8 +20,19 @@ os.environ['AI_MANAGER_HOST_HELPER_SOCKET'] = '/nonexistent/linko-host-helper/he
 os.environ['AI_MANAGER_HOST_HELPER_DIR'] = '/nonexistent/linko-host-helper'
 # Playwright looks for browsers under $HOME/.cache/ms-playwright; a test that changes HOME must not hide them from
 # later tests on the same xdist worker. Pin the real cache once, before any test runs.
-_REAL_CACHE = os.path.join(os.path.expanduser('~'), '.cache', 'ms-playwright')
-if 'PLAYWRIGHT_BROWSERS_PATH' not in os.environ and os.path.isdir(_REAL_CACHE):
+# The gate runs with a throwaway HOME (ai_manager/session_env.py), so also try the account's real home from pwd.
+def _browser_cache():
+    import pwd
+    homes = [os.path.expanduser('~')]
+    try:
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        pass
+    return next((c for c in (os.path.join(h, '.cache', 'ms-playwright') for h in homes) if os.path.isdir(c)), None)
+
+
+_REAL_CACHE = _browser_cache()
+if 'PLAYWRIGHT_BROWSERS_PATH' not in os.environ and _REAL_CACHE:
     os.environ['PLAYWRIGHT_BROWSERS_PATH'] = _REAL_CACHE
 REAL_HOME = os.environ.get('HOME')
 # The wall-clock budget guards the real smoke gate. A test that runs the gate as a nested step of something else (the

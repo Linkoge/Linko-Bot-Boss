@@ -27,7 +27,6 @@ from pathlib import Path
 
 from . import delivery, fence, isolation, permissions, scratch, session_env, writing
 from .attachments import native_image
-from . import usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
 from .deploy_auto import ACCEPTANCE, OBJECTIVE, SETUP_FILE, TITLE
@@ -241,7 +240,6 @@ class Tasks:
                                through=through, older=older,
                                active_order="CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,queued_at,id")
         for row in page['rows']:
-            row['usage_line'] = usage_cost.task_line(self.db, row['id'])
             row['repair_limit'] = REPAIR_ROUNDS
             row['title'] = row['description'].strip().split('\n', 1)[0][:100]
         return {'tasks': page.pop('rows'), **page}

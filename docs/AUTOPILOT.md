@@ -4,8 +4,8 @@ Autopilot is an autonomous, goal-driven manager mode for a **dedicated machine**
 You give it a goal with a "done when" checklist; it works toward it step by step, on its own, with root rights inside
 that machine. The software is the same everywhere and Autopilot is **off by default**. Code: `ai_manager/autopilot.py`,
 `scripts/autopilot_setup.sh`; tests: `tests/test_autopilot.py`, `tests/test_autopilot_setup.py`,
-`tests/test_autopilot_browser.py`. The UI is deliberately small: an **Autopilot** switch in the harness menu (☼, a green
-dot on that button while it is on) and **Settings > Autopilot** (status, the setup command, goals). This page has the
+`tests/test_autopilot_browser.py`. The UI is deliberately small: the **Full** level of the one Autonomy select in the harness menu
+(☼, the button green while it is on; jobs/day and tokens/day fields right under it, `ai_manager/autonomy_level.py`) and **Settings > Autopilot** (status, the setup command, goals). This page has the
 details; the panel's **Details** link opens it.
 
 ## Set up (once per machine)
@@ -51,10 +51,13 @@ Both locks are local to the machine and outside the app's reach:
 
 - **full** = both locks ("set up"): the loop runs and workers may use sudo. **partial** = one lock: goals can be saved
   (with the config lock) but nothing runs; Settings says "Set up: partly", run the script again. **off** = neither.
-- **The switch** (harness menu): on a machine that is set up it turns Autopilot on or off at once; off stops every goal
-  (a running step finishes; nothing new starts). It is stored in this machine's local database (`autopilot_paused`),
-  is never synced from Main (`instance_sync.py` pushes only its own key list) and can only stop work: it never creates
-  a lock. Until setup it is disabled with "Not set up · Set up" (the link opens Settings > Autopilot).
+- **Autonomy: Full** (harness menu): on a machine that is set up (and whose `AI_MANAGER_MACHINE_ROLE` is not `main`)
+  choosing Full runs Autopilot, choosing Ask or Finish request stops it at once; off stops every goal (a running step
+  finishes; nothing new starts). It is stored in this machine's local database (`autopilot_paused`), is never synced
+  from Main (`instance_sync.py` pushes only its own key list) and can only stop work: it never creates a lock. Until
+  setup Full is disabled as "Full (not set up)" with "Full needs setup · Set up" (the link opens Settings > Autopilot);
+  on Main as "Full (VM only)". When Full's jobs/day or tokens/day limit is reached, no new step starts; the goal waits an
+  hour and tries again (the daily autonomy report says so).
 - The config lock is never a database setting. No route, setting, chat action or manager action sets it; deploys never
   edit env files. When `scripts/install_machine.py --secrets` restores an env file from a backup it drops the
   Autopilot lines (`AI_MANAGER_AUTOPILOT`, `AI_MANAGER_SNAPSHOT_CMD`, `AI_MANAGER_SCREENSHOT_CMD`,
@@ -88,7 +91,7 @@ appended as its last argument.
 
 ### Turn it off
 
-- **Switch** in the harness menu: off at once (see above).
+- **Autonomy** select in the harness menu: Ask or Finish request stops it at once (see above).
 - For good: `sudo bash .../scripts/autopilot_setup.sh --remove`.
 
 ## Goals

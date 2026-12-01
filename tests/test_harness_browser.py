@@ -58,8 +58,12 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert page.locator('#harness-manager').input_value() == 'linko'
     assert page.locator('#harness-worker').input_value() == 'coding'
     assert page.locator('#harness-autonomy').input_value() == 'finish_request'
-    assert page.locator('#harness-autonomy option[value=rounds]').is_disabled()
-    assert 'not yet available' in page.locator('#harness-autonomy option[value=rounds]').inner_text()
+    # One Autonomy select: Full is the machine's level, disabled with a short reason where the VM locks are missing.
+    assert page.locator('#harness-autonomy option').all_inner_texts() == ['Ask', 'Finish request', 'Full (not set up)']
+    assert page.locator('#harness-autonomy option[value=full]').is_disabled()
+    assert page.locator('#autonomy-jobs').input_value() == '10'  # Finish request's own jobs/day limit
+    assert page.locator('#autonomy-tokens').is_hidden() and page.locator('#autopilot-setup-hint').is_visible()
+    assert page.locator('#autopilot-toggle').count() == 0  # no separate Autopilot switch any more
     assert 'full manager' in page.locator('#harness-manager-description').inner_text() or \
         'by the book' in page.locator('#harness-manager-description').inner_text()
     invalid = page.locator('#harness-invalid').inner_text()
@@ -69,17 +73,23 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert menu['x'] >= 0 and menu['x'] + menu['width'] <= 390.5
     page.keyboard.press('Tab')
     assert page.evaluate('document.activeElement.id') == 'harness-autonomy'
+    page.keyboard.press('Tab')  # the options sit right under the select: jobs/day, Machine access, "Set up"
+    assert page.evaluate('document.activeElement.id') == 'autonomy-jobs'
     page.keyboard.press('Shift+Tab')
-    page.keyboard.press('Shift+Tab')  # wraps inside the menu, to its last control: Autopilot's "Set up" link
-    assert page.evaluate('document.activeElement.id') == 'autopilot-setup-link'  # the suite is never set up
-    page.keyboard.press('Shift+Tab')  # the disabled Autopilot switch is skipped
-    assert page.evaluate('document.activeElement.id') == 'autonomy-toggle'  # Machine access (autonomy.py)
     page.keyboard.press('Shift+Tab')
+    page.keyboard.press('Shift+Tab')  # wraps inside the menu, to its last control: the default worker harness
     assert page.evaluate('document.activeElement.id') == 'harness-worker'
+    page.keyboard.press('Shift+Tab')
+    assert page.evaluate('document.activeElement.id') == 'autopilot-setup-link'  # the suite is never set up
+    page.keyboard.press('Shift+Tab')
+    assert page.evaluate('document.activeElement.id') == 'autonomy-toggle'  # Machine access (autonomy.py), Main
+    page.keyboard.press('Shift+Tab')
+    assert page.evaluate('document.activeElement.id') == 'autonomy-jobs'
 
     page.locator('#harness-manager').select_option('zero')
     page.wait_for_function("()=>document.getElementById('harness-status').textContent.includes('next manager turn')")
     assert page.locator('#harness-autonomy').input_value() == 'ask'  # Zero's own default
+    page.wait_for_function("()=>document.getElementById('autonomy-limits').hidden")  # Ask: no limits to set
     page.locator('#harness-worker').select_option('docs-writer')
     page.wait_for_function("()=>document.getElementById('harness-status').textContent==='Saved.'")
     page.keyboard.press('Escape')
@@ -131,9 +141,13 @@ def test_environment_picker_sets_another_instance_and_shows_unreachable(page, br
         assert page.locator('#harness-environment').input_value() == ''  # Main is the default
         assert page.locator('#harness-model-group').count() == 0  # models are chosen only in the model picker
         main_labels = page.locator('#harness-menu label:visible').all_inner_texts()
-        assert main_labels[-1] == 'Autopilot'  # this machine's own switch: only while Main is the environment
-        main_labels.remove('Autopilot')
-        main_labels.remove('Machine access Read-only on Main')  # this machine's own switch too
+        # This machine's own options under Autonomy: only while Main is the environment.
+        # (Jobs/day only while the scope's level is not Ask: the earlier test may leave Zero's Ask behind.)
+        level = page.locator('#harness-autonomy').input_value()
+        own = [*(['Jobs/day'] if level != 'ask' else []), 'Machine access Read-only on Main']
+        start = main_labels.index('Autonomy') + 1
+        assert main_labels[start:start + len(own)] == own
+        del main_labels[start:start + len(own)]
 
         page.locator('#harness-environment').select_option('kaxa')
         page.wait_for_function("()=>harnessMenu.data&&harnessMenu.env==='kaxa'&&"
