@@ -436,7 +436,7 @@ class Tasks:
 # ---- the worker -------------------------------------------------------------------------------------------------
 BOILERPLATE = {"done", "ok", "okay", "finished", "complete", "completed", "all done", "task complete", "task completed",
                "no changes", "n/a", "none", "success", "the task is done"}
-AUTO_MARK = "[auto-generated summary] "
+AUTO_MARK = delivery.AUTO_MARK
 
 
 def thin(text):
@@ -529,12 +529,27 @@ class Core:
     def isolate(self, task, eid, server):
         """Run this worker as the unprivileged worker user when installed; otherwise say plainly that it is not."""
         found = isolation.detect()
+        if found and self.real_display(task):
+            # A Visual task on a VM with Full control checks on the owner's real screen, which the worker user cannot
+            # reach: it runs as the service user (the owner's account), exactly as Machine access does. Never on Main.
+            self.event(task, eid, "worker.isolation", {"user": "owner", "real_display": True})
+            return
         if found and hasattr(server, "isolate"):
             server.isolate(found, eid)
             self.event(task, eid, "worker.isolation", {"user": found.user})
         else:
             log.warning("task %s: %s", task["id"], isolation.WARNING)
             self.event(task, eid, "worker.isolation", {"warning": isolation.WARNING})
+
+    def real_display(self, task):
+        """True for a Visual-harness task on a machine whose Machine access has Full control (a locked VM)."""
+        if not (self.autonomy and self.autonomy.full()):
+            return False
+        try:
+            chosen = harnesses.task_harness(self.db, task)
+        except ValueError:
+            return False
+        return chosen.id == "visual" and chosen.source == "builtin"
 
     async def open_workspace(self, eid, server, root, project):
         if not isinstance(found := getattr(server, "isolation", None), isolation.Isolation):
@@ -598,14 +613,24 @@ class Core:
                     continue
                 self.passed(task["id"], root)
                 await asyncio.to_thread(self.record_dependencies, task, eid, root)
+                if harness.id == "visual" and harness.source == "builtin" and (
+                        missing := delivery.visual_proof_missing(root, text)):
+                    self.event(task, eid, "task.visual_proof_missing", {"round": task["rounds"]})
+                    proof = {"ok": False, "checks": ["visual"], "failures": [missing], "count": 1, "output": missing}
+                    if stop := self.next_round(task["id"], proof):  # counts like any repair round
+                        return self.end(eid, "failed", stop, text + "\n\n" + missing)
+                    continue
             task = self.tasks.get(task["id"])
             done = await self.deliver(task, project, root, eid)
             if "reason" in done:
                 if ran:
                     text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                 elif thin(text):  # a merge-only retry ran no turn: carry the earlier run's report, never record an empty one
-                    text = self.earlier_report(task, eid) or (
-                        fallback_summary(root, task["workspace_base"]) if task["workspace_base"] else AUTO_MARK + "the worker reported nothing.")
+                    text = self.earlier_report(task, eid)
+                    if not text:
+                        self.event(task, eid, "task.summary_fallback", {})
+                        text = (fallback_summary(root, task["workspace_base"]) if task["workspace_base"]
+                                else AUTO_MARK + "the worker reported nothing.")
                 if isinstance(done.get("merge"), dict) and (
                         shots := await asyncio.to_thread(delivery.collect_evidence, self.db, task, root)):
                     done["merge"]["evidence"] = shots  # Visual worker screenshots: shown in the chat with the result
@@ -704,6 +729,8 @@ class Core:
                                "output_tail": last.get("output", "")[-2500:],
                                "instruction": ("Merge conflicts: resolve every conflict marker keeping both sides' intent, "
                                                "git add, and commit the merge." if "merge" in last["checks"] else
+                                               "Take the screenshots now (see failures), then finish with your summary."
+                                               if last["checks"] == ["visual"] else
                                                "Fix the cause. Do not weaken, skip or delete tests to make them pass.")}
             if resumed := self.resume.continuation(task):
                 value["continuation"] = resumed
@@ -722,6 +749,9 @@ class Core:
             value["writing_style"] = writing.prompt(self.db)  # the owner's samples and punctuation habits
         if self.autonomy and (grant := self.autonomy.worker_grant()):
             value["machine_access"] = grant
+        if self.real_display(task):
+            value["real_display"] = ("This machine is a VM with Full control and you run as the owner's user: check "
+                                     "the change on the REAL screen (visual.py real-capture), not a private display.")
         if task["native_thread"]:
             value["continuation"] = self.resume.continuation(task) or (
                 "This task already has work in the workspace. Inspect it and the git log first; "

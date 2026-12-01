@@ -372,7 +372,26 @@ autonomy. Each harness is a folder with `harness.json` and a prompt file. Built-
   references, at most 2 visual fix rounds. The final shots are put in the git-ignored `.linko-work/evidence/`
   (`visual.py evidence add`); after the merge `delivery.collect_evidence` stores them as chat attachments in the task's
   merge record (`evidence`), and `delivery.references` shows them on the result reply. Never committed.
-  Permanent coverage: `tests/test_visual_harness.py`.
+  Only for jobs that change how something looks (its description tells the manager to use Coding or Zero worker for
+  tests, scripts and server work).
+  **Real screen on a VM, private display on Main.** On a machine with both Autopilot locks and a machine role other
+  than `main` (`autopilot.vm_locks`, the test Machine access uses for Full control) and Machine access on at Full
+  control, a Visual task runs as the service user (the owner's account, never the worker user; `Core.real_display`)
+  and checks on the real display: `visual.py real-capture` (STOP on Main), the project's own install script for
+  desktop work and its revert script if it breaks. Main keeps the private Xvfb and fresh-profile browser.
+  `visual.py shrink IN OUT` makes a PNG copy with the long side at most 1200 px (Pillow only if already installed,
+  else ImageMagick `convert`/`magick`, else a "skipped" note) for the model to look at; the original goes to evidence.
+  `visual.py pair REF SHOT OUT` puts the reference left and the screenshot right at the same height.
+  **Proof is enforced** (`delivery.visual_proof_missing`): before the merge the task needs an image in
+  `.linko-work/evidence/` or a final-summary line `Visual check: none needed - reason`; otherwise the worker gets
+  one more turn (a repair round, same limit).
+  Permanent coverage: `tests/test_visual_harness.py`, `tests/test_visual_gate.py`.
+- **Every job writes a report**: a worker with an empty final summary gets one short follow-up turn
+  (`Core.ensure_summary`); still empty, the result is recorded as `[auto-generated summary]`, and the result notice
+  (`finished_without_report`) and task card show "Finished without a report" instead of a plain done.
+- **Cost estimate**: the result notice (`cost_estimate`) and task card show one line "Estimated cost ~$X
+  (API-equivalent)" from the counted usage (`usage_cost.PRICES`: Opus 5.5 confirmed; Sonnet and Haiku rows are editable
+  defaults; cache writes priced at the 1-hour rate the workers use). Models without a price add nothing.
 - **Admin** (`admin`, manager, **Main only**): manages the owner's Tailscale ACLs, GitHub repository access and
   Cloudflare rules. See "Admin harness" below.
 

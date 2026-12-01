@@ -91,6 +91,15 @@ def sudo_works(run=subprocess.run):
         return False
 
 
+def vm_locks(env=None, run=subprocess.run):
+    """True only on a machine that counts as a VM: a machine role that is not main AND both Autopilot locks (the config
+    lock env line and the sudo rule). Anything else, an unset role included, counts as Main. The same test Machine access
+    uses for Full control (autonomy.machine_grant); the Visual harness's real-display tool calls it."""
+    env = os.environ if env is None else env
+    role = env.get(ROLE_ENV, "").strip().lower()
+    return bool(role and role != "main" and env.get(ENV) == ENV_VALUE and sudo_works(run))
+
+
 def no_new_privileges():
     try:
         return bool(re.search(r"^NoNewPrivs:\s*1$", Path("/proc/self/status").read_text(), re.M))

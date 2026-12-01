@@ -438,11 +438,11 @@ function renderTasks(){
   for(const t of tasks){
     const row=element('article',undefined,'panel');row.dataset.taskId=t.id;
     const title=element('h3',t.title);if(t.parallel){const badge=element('span','parallel','parallel-badge');badge.title='May run in parallel with the project\'s other tasks';title.append(' ',badge);}
-    row.append(title,element('small',`${taskStateLabel(t.status)} · ${projectName(t.project_id)}`),element('p',t.description),element('p',t.blocker));
+    row.append(title,element('small',`${t.no_report?'Finished without a report':taskStateLabel(t.status)} · ${projectName(t.project_id)}`),element('p',t.description),element('p',t.blocker));
     if(t.harness)row.append(element('small',`Harness: ${t.harness}`,'task-harness'));
     if(t.rounds)row.append(element('small',`Repair rounds ${t.rounds} of ${t.repair_limit}`));
     const controls=element('div',undefined,'task-controls');controls.append(timestamp('Created',t.created_at));appendTaskControls(controls,t);
-    if(t.result_summary)row.append(element('p',t.result_summary,'result-summary'));if(t.usage_line)row.append(element('p','Tokens: '+t.usage_line,'muted task-usage'));
+    if(t.result_summary)row.append(element('p',t.result_summary,'result-summary'));if(t.usage_line)row.append(element('p','Tokens: '+t.usage_line+(t.cost_line?' · '+t.cost_line:''),'muted task-usage'));
     const records=element('button','History');records.onclick=action(()=>readHistory('task',t.id));
     controls.append(records);row.append(controls);$('task-list').append(row);
   }

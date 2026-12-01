@@ -1330,6 +1330,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         task_page = tasks.page(project_id, through=task_through, older=older == 'tasks')
         for card in task_page['tasks']:
             card['usage_line'] = usage_cost.task_line(db, card['id'])
+            card['cost_line'] = usage_cost.task_cost(db, card['id'])
+            card['no_report'] = card['status'] == 'done' and bool(db.one(
+                "SELECT 1 FROM events WHERE task_id=? AND kind='task.summary_fallback' LIMIT 1", (card['id'],)))
         return {
             "scope_project_id": project_id,
             "projects": [{**p, "github_sync": pipeline.sync.status(p["id"])} for p in registry.list()],

@@ -2,7 +2,7 @@
   "id": "visual",
   "name": "Visual",
   "role": "worker",
-  "description": "For UI, websites and desktop skins: works like Coding, but takes screenshots of what it changed, checks and fixes how it looks, and shows them in chat.",
+  "description": "Only for jobs that change how something looks (UI, sites, desktop skins): like Coding plus screenshots shown in chat. Tests, scripts and server work: Coding or Zero worker.",
   "prompt": "prompt.md",
   "rules": "all"
 }

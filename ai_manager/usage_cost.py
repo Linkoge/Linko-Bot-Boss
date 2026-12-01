@@ -8,6 +8,16 @@ import time
 
 WINDOW = 24 * 3600
 
+# Estimated API-equivalent prices in US dollars per 1M tokens, by model family (matched by name, e.g. claude-opus-5-5).
+# EDIT HERE when prices change. Opus 5.5 is the confirmed table; the Sonnet and Haiku rows are only editable defaults.
+# Columns: input, output, cache write (5 minute), cache write (1 hour), cache read.
+PRICES = {
+    "opus": {"input": 4.0, "output": 20.0, "cache_write_5m": 5.0, "cache_write_1h": 8.0, "cache_read": 0.20},
+    "sonnet": {"input": 3.0, "output": 15.0, "cache_write_5m": 3.75, "cache_write_1h": 6.0, "cache_read": 0.30},  # default, check
+    "haiku": {"input": 1.0, "output": 5.0, "cache_write_5m": 1.25, "cache_write_1h": 2.0, "cache_read": 0.10},  # default, check
+}
+CACHE_WRITE = "cache_write_1h"  # workers run with the 1-hour prompt cache (ENABLE_PROMPT_CACHING_1H)
+
 
 def _num(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
@@ -79,3 +89,41 @@ def day_total(db, now=None):
     parts = [summarize(r) for r in rows]
     return {"tokens": sum(p["input"] + p["output"] for p in parts), "executions": len(parts),
             "estimated": any(p["estimated"] for p in parts)}
+
+
+def price_for(model):
+    """The PRICES row of a model name, or None for a model without a price (for example a Codex model)."""
+    name = (model or "").lower()
+    return next((row for family, row in PRICES.items() if family in name), None)
+
+
+def cost(summary):
+    """Estimated dollars for one summarize() result, or None when its model has no price. `input` includes the cached
+    tokens (the provider's total), so the fresh input is what is left after the cache read and write counts."""
+    row = price_for(summary["model"])
+    if not row:
+        return None
+    fresh = max(0, summary["input"] - summary["cache_read"] - summary["cache_write"])
+    return (fresh * row["input"] + summary["output"] * row["output"] + summary["cache_write"] * row[CACHE_WRITE]
+            + summary["cache_read"] * row["cache_read"]) / 1_000_000
+
+
+def money(amount):
+    return "<$0.01" if amount < 0.01 else f"${amount:.2f}"
+
+
+def cost_line(rows):
+    """One short line for executions rows ('' when no model has a price): an estimate, never a bill."""
+    parts = [summarize(r) for r in rows]
+    parts = [p for p in parts if not (p["estimated"] and not (p["input"] or p["output"]))]  # a run with no model turn
+    priced = [(cost(p), p["estimated"]) for p in parts if price_for(p["model"])]
+    if not priced:
+        return ""
+    partial = "+" if len(priced) < len(parts) else ""
+    guess = " from estimated tokens" if any(e for _, e in priced) else ""
+    return f"Estimated cost ~{money(sum(c for c, _ in priced))}{partial} (API-equivalent{guess})"
+
+
+def task_cost(db, task_id):
+    return cost_line(db.all("SELECT usage,length(input) AS input_chars,length(output) AS output_chars,model FROM executions "
+                            "WHERE task_id=?", (task_id,)))

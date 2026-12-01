@@ -6,6 +6,10 @@
   visual.py evidence add FILE [FILE...]    copy screenshots into .linko-work/evidence/ (git-ignored; max 12)
   visual.py evidence list
   visual.py web --url URL --out FILE [--selector SEL] [--size WxH]   Playwright screenshot in a FRESH profile
+  visual.py real-capture --out FILE [--window NAME | --id WID | --strip X,Y,W,H] [--display :0] [--dry-run]
+                                           the machine's REAL screen; only on a VM (both Autopilot locks), else STOP
+  visual.py shrink IN OUT                  copy of an image with the long side at most 1200 px (PNG, never upscaled)
+  visual.py pair REF SHOT OUT              reference (left) and screenshot (right) in one image at the same height
 
 web is for public pages and our own apps only: it always starts a new, empty browser profile. A persistent profile,
 user-data directory, saved cookies or storage state are refused (RULES.md rule 12); logged-in sites, email, forms and
@@ -24,6 +28,7 @@ import sys
 from pathlib import Path
 
 MAX_EVIDENCE = 12
+SHRINK_LONG_SIDE = 1200  # the model never needs more; the ORIGINAL goes into evidence
 EVIDENCE_TYPES = (".png", ".jpg", ".jpeg", ".webp")
 GRABBERS = ("import", "maim", "scrot")
 DEFAULT_STRIP = 64
@@ -174,13 +179,49 @@ def find_window(args, env, which=shutil.which):
     raise Stop("STOP: no window finder installed (xdotool or wmctrl); use --strip X,Y,W,H")
 
 
-def capture(args, which=shutil.which):
-    # Never the owner's session: only an explicit --display (a private Xvfb, see `display`) is used.
-    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
-    if args.display:
-        env["DISPLAY"] = args.display
-    elif not args.dry_run:
-        raise Stop("STOP: no --display given; start a private one with `visual.py display` (never the owner's screen)")
+REAL_REFUSED = ("STOP: the real screen is only for a VM (machine role set and both Autopilot locks present). This machine "
+                "counts as Main: use the private display (`visual.py display`) and a fresh-profile browser instead.")
+
+
+def vm_machine(env=None, run=subprocess.run):
+    """True only when this machine counts as a VM: the same detection Autopilot and Machine access use
+    (ai_manager.autopilot.vm_locks). Anything unknown, missing or unreadable counts as Main."""
+    root = str(Path(__file__).resolve().parents[3])
+    if root not in sys.path:
+        sys.path.append(root)
+    try:
+        from ai_manager.autopilot import vm_locks
+        return bool(vm_locks(os.environ if env is None else env, run))
+    except Exception:
+        return False
+
+
+def real_env(args, base=None):
+    """The environment for the owner's real X screen (DISPLAY from --display, the session or :0)."""
+    env = dict(os.environ if base is None else base)
+    env["DISPLAY"] = args.display or env.get("DISPLAY") or ":0"
+    home = env.get("HOME")
+    if not env.get("XAUTHORITY") and home and (Path(home) / ".Xauthority").is_file():
+        env["XAUTHORITY"] = str(Path(home) / ".Xauthority")
+    return env
+
+
+def real_capture(args, which=shutil.which, vm=vm_machine):
+    """capture on the REAL display. Refuses on Main before it looks at anything."""
+    if not vm():
+        raise Stop(REAL_REFUSED)
+    return capture(args, which, env=real_env(args))
+
+
+def capture(args, which=shutil.which, env=None):
+    # Never the owner's session unless real_capture passes its environment: otherwise only an explicit --display
+    # (a private Xvfb, see `display`) is used.
+    if env is None:
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
+        if args.display:
+            env["DISPLAY"] = args.display
+        elif not args.dry_run:
+            raise Stop("STOP: no --display given; start a private one with `visual.py display` (never the owner's screen)")
     tools = available(which)
     if not tools["grabbers"]:
         raise Stop("STOP: no screenshot tool installed (need one of import, maim, scrot)")
@@ -238,6 +279,112 @@ def evidence_add(files, folder=None):
     return evidence_files(folder)
 
 
+def _tool(which, *names):
+    return next((n for n in names if which(n)), None)
+
+
+def png_size(path):
+    """(width, height) of a PNG from its header, else None."""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(24)
+    except OSError:
+        return None
+    if head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def image_size(path, which=shutil.which, run=run):
+    """(width, height) of an image: PNG header, else Pillow if installed, else ImageMagick identify."""
+    if size := png_size(path):
+        return size
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            return image.size
+    except Exception:
+        pass
+    ident = _tool(which, "identify")
+    if ident:
+        match = re.match(r"(\d+)x(\d+)", run([ident, "-format", "%wx%h", str(path) + "[0]"], os.environ).strip())
+        if match:
+            return int(match.group(1)), int(match.group(2))
+    raise Stop(f"STOP: cannot read the size of {path} (need a PNG, Pillow or ImageMagick identify)")
+
+
+def shrunk_size(size, limit=SHRINK_LONG_SIDE):
+    """The size with the long side at most `limit`; never upscaled (a smaller original is unchanged)."""
+    width, height = size
+    long_side = max(width, height)
+    if long_side <= limit:
+        return width, height
+    scale = limit / long_side
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def magick_prefix(which):
+    tool = _tool(which, "magick", "convert")
+    return [tool] if tool == "convert" else [tool, "convert"] if tool else None
+
+
+def shrink_command(prefix, source, out, size):
+    return [*prefix, str(source), "-resize", f"{size[0]}x{size[1]}!", "PNG:" + str(out)]
+
+
+def pair_command(prefix, ref, shot, out, height):
+    return [*prefix, str(ref), "-resize", f"x{height}", str(shot), "-resize", f"x{height}", "+append", "PNG:" + str(out)]
+
+
+def shrink(source, out, which=shutil.which, run=run):
+    """A PNG copy of `source` with the long side at most SHRINK_LONG_SIDE. Returns a note ('' when done)."""
+    if not Path(source).is_file():
+        raise Stop(f"STOP: {source} is not a file")
+    size = image_size(source, which, run)
+    target = shrunk_size(size)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    if target == tuple(size) and png_size(source):
+        shutil.copyfile(source, out)  # already small enough: the same pixels
+        return ""
+    try:
+        from PIL import Image  # only when already installed: never a dependency of this tool
+        with Image.open(source) as image:
+            image.convert("RGBA" if "A" in image.getbands() else "RGB").resize(target).save(out, "PNG")
+        return ""
+    except ImportError:
+        pass
+    prefix = magick_prefix(which)
+    if not prefix:
+        return "skipped: no Pillow or ImageMagick (convert/magick) here; look at the original instead"
+    run(shrink_command(prefix, source, out, target), os.environ)
+    return ""
+
+
+def pair(ref, shot, out, which=shutil.which, run=run):
+    """Reference (left) and screenshot (right) in one PNG at the same height. Returns a note ('' when done)."""
+    for name in (ref, shot):
+        if not Path(name).is_file():
+            raise Stop(f"STOP: {name} is not a file")
+    height = min(image_size(ref, which, run)[1], image_size(shot, which, run)[1])  # never upscale either
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from PIL import Image
+        with Image.open(ref) as left, Image.open(shot) as right:
+            left, right = (i.convert("RGB").resize((max(1, round(i.width * height / i.height)), height)) for i in (left, right))
+            sheet = Image.new("RGB", (left.width + right.width, height))
+            sheet.paste(left, (0, 0))
+            sheet.paste(right, (left.width, 0))
+            sheet.save(out, "PNG")
+        return ""
+    except ImportError:
+        pass
+    prefix = magick_prefix(which)
+    if not prefix:
+        return "skipped: no Pillow or ImageMagick (convert/magick) here; look at both images one after the other"
+    run(pair_command(prefix, ref, shot, out, height), os.environ)
+    return ""
+
+
 def start_display(which=shutil.which, size="1280x800x24"):
     """Start a private headless X display (Xvfb) that outlives this command; returns ':N'. Never the owner's screen."""
     xvfb = which("Xvfb")
@@ -274,6 +421,20 @@ def main(argv=None):
     shot.add_argument("--browser-arg", action="append", default=[], help="extra Chromium switch (profiles refused)")
     shot.add_argument("--user-data-dir", help=argparse.SUPPRESS)  # accepted only to refuse it plainly
     shot.add_argument("--storage-state", help=argparse.SUPPRESS)
+    real = sub.add_parser("real-capture", help="capture the machine's REAL screen (a VM only; refuses on Main)")
+    real.add_argument("--out", required=True)
+    real.add_argument("--display", help="default: $DISPLAY or :0")
+    real.add_argument("--window", help="part of the window title")
+    real.add_argument("--id", help="window id (xdotool decimal or wmctrl 0x...)")
+    real.add_argument("--strip", help="X,Y,W,H fixed rectangle (used when no window is given)")
+    real.add_argument("--dry-run", action="store_true", help="print the capture command instead of running it")
+    small = sub.add_parser("shrink", help="PNG copy with the long side at most 1200 px (look at this; keep the original)")
+    small.add_argument("source")
+    small.add_argument("out")
+    both = sub.add_parser("pair", help="reference (left) and screenshot (right) in one image at the same height")
+    both.add_argument("ref")
+    both.add_argument("shot")
+    both.add_argument("out")
     ev = sub.add_parser("evidence")
     ev.add_argument("action", choices=("add", "list"))
     ev.add_argument("files", nargs="*")
@@ -286,6 +447,12 @@ def main(argv=None):
             print(start_display())
         elif args.command == "capture":
             capture(args)
+        elif args.command == "real-capture":
+            real_capture(args)
+        elif args.command == "shrink":
+            print(shrink(args.source, args.out) or args.out)
+        elif args.command == "pair":
+            print(pair(args.ref, args.shot, args.out) or args.out)
         elif args.command == "web":
             web(args)
         else:

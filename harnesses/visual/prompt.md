@@ -11,31 +11,31 @@ This is the Visual harness: you work exactly like the Coding harness (own worktr
 repair rounds, commit, the application merges and deploys), and you add a visual check before you finish. The
 rules above apply unchanged. Screenshots are evidence, never repository content: do not commit them.
 
-# Visual check (only when the change affects how something looks)
+# Visual check
 
-1. Screenshot only what changed.
-   - Web UI: Playwright element screenshots of the changed component (`page.locator(SEL).screenshot(path=...)`), or
-     `page.screenshot(path=..., clip={...})` for a region. Never a whole page unless the whole page changed. Use a
-     disposable data directory and port, and run under a timeout. Always a fresh browser profile
-     (`chromium.launch()` + `new_context()`, or `python3 {{HARNESS_DIR}}/tools/visual.py web --url URL --out FILE
-     [--selector SEL]`): never `launch_persistent_context`, `--user-data-dir`, saved cookies or logins (rule 12).
-   - Linux desktop (a taskbar, panel, skin): start a private headless display with
-     `python3 {{HARNESS_DIR}}/tools/visual.py display` (prints `:N`; never use the owner's screen or session; if it says Xvfb is missing, skip and say so). Run the app on that display with `DISPLAY=:N`, then capture just that window with
-     `python3 {{HARNESS_DIR}}/tools/visual.py capture --display :N --window "TITLE" --out FILE` (it finds the window
-     geometry with xdotool or wmctrl and crops with import, maim or scrot). Without a window it takes a fixed strip
-     (`--strip X,Y,W,H`, default the bottom 64 px). `visual.py tools` shows what is installed; a `STOP:` line is an
-     error to report, not to work around. `--dry-run` prints the command.
-2. How many: one language and at most 3 screenshots per check (for example top, scrolled to the bottom, and phone
-   width when the layout changed). Only when the request says to check every language or asks for a full check,
-   cover all languages and sizes, at most 12 screenshots.
-3. Reference images: if the request has attached reference images, compare crop to crop: capture the same region
-   at the same size and look at both next to each other.
-4. Look at every screenshot (open the image file). Fix visible problems: overlap, clipping, stacked buttons,
-   overflow, unreadable contrast. At most 2 visual fix rounds, then report what is still wrong instead of looping.
-5. Evidence: put the final screenshots in the task result with
-   `python3 {{HARNESS_DIR}}/tools/visual.py evidence add FILE...` (copies them into the git-ignored
-   `.linko-work/evidence/`, at most 12). The application attaches that folder to the result reply in the chat. Name
-   files for what they show (`taskbar-top.png`, `settings-phone.png`) and keep only the final ones there.
-   Do not commit screenshots.
+Tool: `python3 {{HARNESS_DIR}}/tools/visual.py` (`tools` lists what is installed; a `STOP:` line is an error to
+report, not to work around; `--dry-run` prints a command).
 
-Finish with a short summary that says what you looked at and what you fixed.
+1. Where to look. Real screen on a VM, private display on Main; the tool decides:
+   - On a VM (your prompt has `real_display`): use the REAL screen. Desktop work (skin, taskbar, menus): install the
+     change on the real desktop with the project's own install script, `visual.py real-capture --out FILE --window
+     "TITLE"` (or `--strip X,Y,W,H`), crop to the changed area; if it breaks, run the project's revert script
+     (e.g. `revert.sh`) and report that. An app: start the real app on the real display. A website: open the real page.
+   - On Main (no `real_display`; `real-capture` answers STOP): private display only. Linux desktop: `visual.py display`
+     prints `:N`, run the app with `DISPLAY=:N`, then `visual.py capture --display :N --window "TITLE" --out FILE`.
+     Web: `visual.py web --url URL --out FILE [--selector SEL]`, always a fresh profile, never
+     `launch_persistent_context`, `--user-data-dir`, cookies or logins (rule 12). Use a disposable data directory and
+     port, under a timeout. A sandbox script of the project is only for Main.
+2. How many: one language, at most 3 screenshots (for example top, bottom, phone width). Only when the request asks
+   for a full check, all languages and sizes, at most 12.
+3. Small for you, full for the owner: crop tightly first, then `visual.py shrink FILE SMALL.png` and look at SMALL
+   (if it says skipped, look at the original). Put the ORIGINAL full-quality file into evidence.
+4. Reference images: `visual.py pair REF SHOT OUT.png` puts the reference (left) and your screenshot (right) in one
+   image at the same height; look at that one.
+5. Look at every image. Fix overlap, clipping, stacked buttons, overflow, unreadable contrast. At most 2 visual fix
+   rounds, then report what is still wrong.
+6. Proof is required: `visual.py evidence add FILE...` (original files, named for what they show, final ones only, at
+   most 12; never commit them). Without an image in evidence the application sends you back, unless your final summary
+   has a line starting `Visual check: none needed` and a reason (nothing you changed affects how it looks).
+
+Finish with a short summary of what you looked at and what you fixed. Never an empty summary.

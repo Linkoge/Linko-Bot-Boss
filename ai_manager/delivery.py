@@ -18,6 +18,7 @@ copy instead of making new ones.
 import hashlib
 import mimetypes
 import os
+import re
 import subprocess
 import time
 import zipfile
@@ -184,6 +185,34 @@ EVIDENCE_DIR = ".linko-work/evidence"  # screenshots a Visual worker leaves for 
 EVIDENCE_TYPES = (".png", ".jpg", ".jpeg", ".webp")
 MAX_EVIDENCE = 12
 MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
+
+
+AUTO_MARK = "[auto-generated summary] "  # core.fallback_summary: the worker gave no report, the app built one
+NO_REPORT = "Finished without a report"
+NONE_NEEDED = re.compile(r"^[\s>*_#`-]*Visual check:\s*none needed\b[\s*_`:;,.()\u2013\u2014-]*(?P<reason>\S[^\n]{2,})$", re.I | re.M)
+
+
+def no_report(output):
+    """True when a finished task's recorded report is the application's own stand-in for an empty one."""
+    return (output or "").lstrip().startswith(AUTO_MARK)
+
+
+def evidence_images(root):
+    folder = Path(root) / EVIDENCE_DIR
+    if folder.is_symlink() or not folder.is_dir():
+        return []
+    return [p for p in sorted(folder.iterdir()) if p.suffix.lower() in EVIDENCE_TYPES and p.is_file() and not p.is_symlink()]
+
+
+def visual_proof_missing(root, summary):
+    """'' when a Visual task has its proof (an image in .linko-work/evidence/ or a `Visual check: none needed - reason`
+    line in the final summary), else the plain instruction to send back to the worker."""
+    if evidence_images(root) or NONE_NEEDED.search(summary or ""):
+        return ""
+    return ("Visual proof is missing: there is no image in .linko-work/evidence/ and your final summary has no line "
+            "starting 'Visual check: none needed' with a reason. Take the screenshots and add them with "
+            "`visual.py evidence add FILE...` (the tool from your prompt), or end your summary with that line and the reason "
+            "(only when nothing you changed affects how something looks).")
 
 
 def collect_evidence(db, task, root):
