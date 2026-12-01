@@ -52,7 +52,7 @@ from .registry import Registry, release_head
 from . import deploy_install, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, flaky, host_helper
+from . import admin_api, flaky, host_helper, sensitive
 from .todos import Todos
 
 
@@ -585,6 +585,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.post('/api/host-helper/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def host_helper_decide(card_id: str, body: dict):
         return await asyncio.to_thread(host_helper.HostHelper(db).decide, card_id, body.get('approve'))
+
+    # Machine access on the always-ask list (ai_manager/sensitive.py, RULES.md rule 14): a card until Approve.
+    @app.post('/api/machine-actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def machine_action_decide(card_id: str, body: dict):
+        try:
+            return await autonomy_switch.decide(card_id, body.get('approve'))
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
 
     # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change is only a card until Approve.
     def admin_call(function, *args):
@@ -1337,6 +1345,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                     "SELECT 1 FROM conversations WHERE id=?", (r["conversation_id"],)))}
                 for r in host_requests(settings.data_dir)],
             "host_actions": [] if restricted else host_helper.HostHelper(db).list()[-20:],
+            "machine_actions": [] if restricted else sensitive.MachineActions(db).list()[-20:],
             "host_helper": None if restricted else host_helper.status(),
             "admin_actions": admin_api.cards(db, restricted),
             "questions": db.all(

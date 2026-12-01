@@ -25,7 +25,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import delivery, fence, isolation, permissions, scratch, session_env, writing
+from . import delivery, dependencies, fence, isolation, permissions, scratch, session_env, taint, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -294,6 +294,8 @@ class Tasks:
             if model_route:
                 self.db.event(conn, "task.model_selected", model_route, project_id, task_id)
             harnesses.record_task(self.db, conn, project_id, task_id, worker_harness)
+            for reason in taint.at_creation(description, worker_harness.id, selected):  # RULES.md rule 15
+                taint.mark(self.db, conn, project_id, task_id, reason)
             if selected:
                 self.db.event(conn, "task.context", selected, project_id, task_id)
             if todos:
@@ -339,6 +341,8 @@ class Tasks:
                 if len(text) > MAX_OBJECTIVE_CHARS or len(extra) > 12000:
                     raise ValueError("Added instructions exceed task limits; prior requirements remain intact")
                 fields = {"description": text, "acceptance": extra, "held": 0}
+                for reason in taint.at_creation(additions):  # new outside content makes the task untrusted too
+                    taint.mark(self.db, conn, task["project_id"], task_id, reason)
                 if state in {"done", "failed"}:  # counters stay: repair rounds are never reset
                     merge_retry = task["stage"] == "merge"
                     fields |= {"state": "queued", "queued_at": now, "blocker": "",
@@ -550,6 +554,7 @@ class Core:
             harness = harnesses.task_harness(self.db, task)  # recorded once: every round runs the same harness
         except ValueError as error:
             raise RouteBlocked(str(error)) from error
+        route = await self.safe_route(task, eid, server, harness, route)
         thread_id = await server.thread(root, harness.instructions(), task["native_thread"], route["model"])
         queue = server.queues[thread_id] = asyncio.Queue()
         server.question_handlers[thread_id] = lambda method, params: self.question(eid, method, params)
@@ -563,6 +568,7 @@ class Core:
             if task["stage"] == "work" or harness.delivers_files:  # a files task never reaches the merge stage
                 kind = "repair" if task["history"] and not task["history"][-1].get("ok") else "work"
                 prompt = self.prompt(task, project, root, kind)
+                route = await self.safe_route(task, eid, server, harness, route)
                 text, ran = await self.turn(eid, server, thread_id, queue, prompt, route, task), True
                 if mark := re.search(r"^\W*RESULT:\s*FAILED\s*-?\s*(.*)$", text, re.I | re.M):
                     return self.end(eid, "failed", "Worker could not finish: " + (mark.group(1).strip() or "no reason given")[:400], text)
@@ -591,6 +597,7 @@ class Core:
                         return self.end(eid, "failed", stop, text + "\n\nChecks failed:\n" + result["output"])
                     continue
                 self.passed(task["id"], root)
+                await asyncio.to_thread(self.record_dependencies, task, eid, root)
             task = self.tasks.get(task["id"])
             done = await self.deliver(task, project, root, eid)
             if "reason" in done:
@@ -602,6 +609,19 @@ class Core:
                 return self.end(eid, "done", done["reason"], text or None, done.get("merge"))
             if stop := self.next_round(task["id"], done["outcome"]):  # checks failed after syncing main
                 return self.end(eid, "failed", stop, text)
+
+    async def safe_route(self, task, eid, server, harness, route):
+        """RULES.md rule 13: an untrusted task, or one whose harness reads outside content, never runs on Haiku."""
+        if not taint.haiku(route.get("model")):
+            return route  # the common case costs nothing: no query, no thread hop
+        try:
+            safe = await asyncio.to_thread(taint.safe_route, self.db, server, task, harness.id, route)
+        except ValueError as error:
+            raise RouteBlocked(str(error)) from error
+        if safe["model"] != route["model"]:
+            self.db.run("UPDATE executions SET model=?,effort=? WHERE id=?", (safe["model"], safe["effort"], eid))
+            self.event(task, eid, "worker.model_upgraded", {"from": route["model"], "to": safe["model"]})
+        return safe
 
     async def ensure_summary(self, task, eid, server, thread_id, queue, route, root, text):
         """A finished job never records an empty report: ask once for a plain summary, else build one from the branch."""
@@ -730,6 +750,8 @@ class Core:
                 if method == "thread/tokenUsage/updated":
                     conn.execute("UPDATE executions SET usage=? WHERE id=?", (json.dumps(usage.record(params.get("tokenUsage", {}))), eid))
                 self.db.event(conn, method, params, task["project_id"], task["id"], eid)
+                if reason := taint.detect(method, params):  # outside content seen: the task is untrusted (rule 15)
+                    taint.mark(self.db, conn, task["project_id"], task["id"], reason)
             if method == "turn/completed":
                 turn = params["turn"]
                 if turn["status"] == "completed":
@@ -864,6 +886,17 @@ class Core:
             task = conn.execute("SELECT gate_history FROM tasks WHERE id=?", (task_id,)).fetchone()
             history = (json.loads(task["gate_history"]) + [{"ok": True}])[-8:]
             conn.execute("UPDATE tasks SET stage='merge',gate_history=? WHERE id=?", (json.dumps(history), task_id))
+
+    def record_dependencies(self, task, eid, root):
+        """RULES.md rule 17: the dependencies this branch adds, for the result notice (never blocks the task)."""
+        if not task["workspace_base"]:
+            return
+        try:
+            found = dependencies.added(root, task["workspace_base"])
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            log.warning("task %s: dependency listing failed: %s", task["id"], error)
+            return
+        self.event(task, eid, dependencies.EVENT, {"added": found})
 
     # -- merge and deploy ------------------------------------------------------------------------------------------
     async def deliver(self, task, project, root, eid):

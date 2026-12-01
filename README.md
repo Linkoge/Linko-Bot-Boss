@@ -1190,6 +1190,32 @@ is fixed at server startup from env and host (`ai_manager/autonomy.py`) and show
 Turning it off kills running shell commands at once; the tools are gone from the next turn and every call re-checks the
 switch. The harness icon is green while Machine access or Autonomy Full is on.
 
+## Prompt-injection safety
+
+RULES.md rules 12-18 hold even if a model is tricked, because the application enforces them in code:
+
+- **Fresh browser profiles** (`ai_manager/browser_policy.py`): the manager's screenshot tool and the Visual harness's
+  `visual.py web` refuse persistent contexts, user-data directories, saved cookies or storage state. Logged-in sites,
+  email, forms and payments go through the owner's Chrome extension.
+- **Untrusted tasks** (`ai_manager/taint.py`): a task whose objective names an outside URL or repository or asks to
+  read email, an Office / Humanizer task with uploaded files, and a worker that searches or fetches the web, clones an
+  outside repository or runs a mail client get a `task.untrusted` event. Their result notice says `trust: UNTRUSTED`
+  and puts the worker's words under `untrusted_data`; the notice turn cannot delegate, continue, hold, cancel, use
+  host_helper, admin, autopilot_goal, deploy, deploy setup, emergency repair or auto mode. The owner decides.
+- **Never Haiku** for an untrusted task or the Office harness: delegate and every worker turn move it to the cheapest
+  allowed non-Haiku model (`task.model_upgraded`, shown as `model_note`).
+- **Always ask** (`ai_manager/sensitive.py`): paying/buying/booking, sending email or messages as the owner, submitting
+  personal data, and changing passwords, accounts, access rules or keys. A matching `machine_shell` command or
+  `machine_write_file` path becomes an Approve / No card in the chat (runs only on Approve, through the same switch);
+  a matching automatic follow-up or auto task is refused, and a matching Autopilot step waits for approval.
+  Commands that hide what they run (eval, decoded scripts) also ask.
+- **New dependencies** (`ai_manager/dependencies.py`): when a task's checks pass, the packages its branch adds to
+  pyproject.toml, requirements*.txt, package.json, lockfiles, go.mod, Cargo or Gemfile are recorded and listed in the
+  result notice as `new_dependencies`.
+- **No tokens where browsing happens** (`ai_manager/safe_env.py`): worker provider processes and the screenshot browser
+  start without API tokens or keys (`*_TOKEN`, `*_API_KEY`, `GITHUB_TOKEN`, `CLOUDFLARE_*`, `TAILSCALE_*`, `AWS_*`, ...).
+  `CLAUDE_CODE_OAUTH_TOKEN` and the non-secret `AI_MANAGER_*` switches stay.
+
 ## Emergency host repair
 
 This is the owner's host agent. It does whatever host work the owner explicitly asks for in their own chat message:

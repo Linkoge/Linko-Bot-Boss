@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import browser_policy, safe_env
 from .tool_content import ImageResult
 
 MAX_TILES = 8
@@ -70,7 +71,7 @@ async def capture(config):
     process = await asyncio.create_subprocess_exec(
         sys.executable, '-m', 'ai_manager.screenshots', cwd=Path(__file__).resolve().parents[1],
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        start_new_session=True)
+        start_new_session=True, env=safe_env.scrub())  # no tokens where browsing happens (RULES.md rule 18)
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(json.dumps(config).encode()), CAPTURE_TIMEOUT)
         if process.returncode:
@@ -279,8 +280,11 @@ def run_capture(config):
     if not legacy:
         validate_request(config['url'], config.get('device', 'desktop'), config.get('tiles', ''), config.get('selector', ''))
     executable = config.get('chromeBinary') or os.environ.get('LINKO_PANEL_CHROME')
+    # A fresh profile only (RULES.md rule 12): extra switches or profile options from the config are refused.
+    args = browser_policy.check(['--disable-dev-shm-usage', *config.get('chromeArgs', [])],
+                                {k: config.get(k) for k in ('user_data_dir', 'storage_state', 'cookies', 'persistent')})
     with sync_playwright() as playwright:
-        with playwright.chromium.launch(executable_path=executable or None, args=['--disable-dev-shm-usage']) as browser:
+        with playwright.chromium.launch(executable_path=executable or None, args=args) as browser:
             if legacy:
                 groups = []
                 for device in config['devices']:

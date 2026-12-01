@@ -36,6 +36,7 @@ import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
+from . import sensitive
 from .db import new_id
 
 ENV, ENV_VALUE = "AI_MANAGER_AUTOPILOT", "full"
@@ -776,6 +777,9 @@ class Engine:
             facts["instruction"] = loop.note
         plan, model, effort = await self.call(loop, "plan", effort, facts)
         step = str(plan.get("step") or "").strip()
+        if not plan.get("needs_owner") and (categories := sensitive.classify_text(
+                step + "\n" + str(plan.get("acceptance") or ""))):
+            plan["needs_owner"] = "this step " + sensitive.describe(categories) + " (always ask, RULES.md rule 14)"
         if plan.get("needs_owner"):
             self.save(goal, loop, (goal["rounds"], "approval", step or "Planned step", str(plan["needs_owner"]),
                                    goal["score"], None, "", model, effort), status="waiting",

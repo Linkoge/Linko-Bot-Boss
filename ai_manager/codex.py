@@ -9,7 +9,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from . import scratch
+from . import safe_env, scratch
 from .config import Settings
 from .tool_content import ImageResult
 
@@ -137,6 +137,11 @@ class AppServer:
         self.rate_limits = {}
         self.isolation, self.worker_tag = None, None
 
+    def environment(self):
+        """A worker (native) process never inherits API tokens or keys (RULES.md rule 18, safe_env.scrub)."""
+        base = safe_env.scrub() if self.native else dict(os.environ)
+        return {**base, **scratch.env(getattr(self, "scratch", None))}
+
     async def start(self):
         async with self.start_lock:
             if self.process and self.process.returncode is None and self.reader and not self.reader.done():
@@ -149,7 +154,7 @@ class AppServer:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env={**os.environ, **scratch.env(getattr(self, "scratch", None))},
+                env=self.environment(),
                 start_new_session=True,
                 limit=8 * 1024 * 1024,
             )

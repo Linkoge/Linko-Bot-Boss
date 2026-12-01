@@ -5,6 +5,11 @@
   visual.py capture --out FILE [--display :0] [--window NAME | --id WID] [--strip X,Y,W,H] [--dry-run]
   visual.py evidence add FILE [FILE...]    copy screenshots into .linko-work/evidence/ (git-ignored; max 12)
   visual.py evidence list
+  visual.py web --url URL --out FILE [--selector SEL] [--size WxH]   Playwright screenshot in a FRESH profile
+
+web is for public pages and our own apps only: it always starts a new, empty browser profile. A persistent profile,
+user-data directory, saved cookies or storage state are refused (RULES.md rule 12); logged-in sites, email, forms and
+payments go through the owner's Chrome extension, never through a headless browser.
 
 capture crops to ONE window (found with xdotool or wmctrl); with no window it takes a fixed strip (default: the
 bottom 64 px of the screen). The application attaches the files of .linko-work/evidence/ to the task result in chat.
@@ -26,6 +31,51 @@ DEFAULT_STRIP = 64
 
 class Stop(Exception):
     pass
+
+
+# The same rule as ai_manager/browser_policy.py (this tool is self-contained; tests keep the two equal).
+PROFILE_ARG = re.compile(r"^--(user-data-dir|profile-directory|load-extension|disable-extensions-except|"
+                         r"remote-debugging-(port|pipe|address)|restore-last-session)\b", re.I)
+PROFILE_REFUSED = ("STOP: headless browsing runs only in a fresh profile (no persistent context, user-data directory, "
+                   "saved cookies or logins). Use the owner's Chrome extension for logged-in sites.")
+
+
+def profile_refusal(browser_args=(), user_data_dir=None, storage_state=None):
+    """None for a fresh profile, else the STOP line refusing a persistent or saved one."""
+    for arg in browser_args or ():
+        if PROFILE_ARG.match(str(arg)):
+            return f"{PROFILE_REFUSED} ({str(arg).split('=', 1)[0]})"
+    if user_data_dir:
+        return f"{PROFILE_REFUSED} (--user-data-dir)"
+    if storage_state:
+        return f"{PROFILE_REFUSED} (--storage-state)"
+    return None
+
+
+def web(args):
+    """One Playwright screenshot of a public page or our own app, in a new empty profile (never persistent)."""
+    if reason := profile_refusal(args.browser_arg, args.user_data_dir, args.storage_state):
+        raise Stop(reason)
+    width, _, height = (args.size or "1280x800").partition("x")
+    if not (width.isdigit() and height.isdigit()):
+        raise Stop("STOP: --size is WIDTHxHEIGHT, e.g. 1280x800")
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        raise Stop("STOP: Playwright is not installed here (skip web screenshots and say so)") from None
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(args=list(args.browser_arg or []))  # never launch_persistent_context
+        try:
+            context = browser.new_context(viewport={"width": int(width), "height": int(height)})
+            page = context.new_page()
+            page.goto(args.url, timeout=45000)
+            if args.selector:
+                page.locator(args.selector).first.screenshot(path=args.out, timeout=15000)
+            else:
+                page.screenshot(path=args.out)
+        finally:
+            browser.close()
+    print(args.out)
 
 
 def available(which=shutil.which):
@@ -216,6 +266,14 @@ def main(argv=None):
     cap.add_argument("--id", help="window id (xdotool decimal or wmctrl 0x...)")
     cap.add_argument("--strip", help="X,Y,W,H fixed rectangle (used when no window is given)")
     cap.add_argument("--dry-run", action="store_true", help="print the capture command instead of running it")
+    shot = sub.add_parser("web", help="Playwright screenshot of a public page or our own app (fresh profile only)")
+    shot.add_argument("--url", required=True)
+    shot.add_argument("--out", required=True)
+    shot.add_argument("--selector")
+    shot.add_argument("--size", help="WIDTHxHEIGHT, default 1280x800")
+    shot.add_argument("--browser-arg", action="append", default=[], help="extra Chromium switch (profiles refused)")
+    shot.add_argument("--user-data-dir", help=argparse.SUPPRESS)  # accepted only to refuse it plainly
+    shot.add_argument("--storage-state", help=argparse.SUPPRESS)
     ev = sub.add_parser("evidence")
     ev.add_argument("action", choices=("add", "list"))
     ev.add_argument("files", nargs="*")
@@ -228,6 +286,8 @@ def main(argv=None):
             print(start_display())
         elif args.command == "capture":
             capture(args)
+        elif args.command == "web":
+            web(args)
         else:
             files = evidence_add(args.files) if args.action == "add" else evidence_files(evidence_dir())
             print("\n".join(f"{p.name} ({p.stat().st_size} bytes)" for p in files) or "no evidence yet")

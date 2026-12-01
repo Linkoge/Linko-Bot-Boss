@@ -26,7 +26,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import autonomy_fs
+from . import autonomy_fs, sensitive
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, redact
 from .tool_content import ImageResult
 
@@ -368,6 +368,15 @@ class Autonomy:
         allowed = {t["name"] for t in self.tools()}
         if name not in allowed:
             raise ValueError("Autonomy is off on this machine" if not self.on() else f"{name} is not granted here")
+        # The always-ask list (sensitive.py, RULES.md rule 14): never run automatically, even on Full control.
+        categories = (sensitive.classify_command(args.get("command")) if name == SHELL_TOOL["name"]
+                      else sensitive.classify_path(args.get("path")) if name == WRITE_TOOL["name"] else [])
+        if categories:
+            card = sensitive.MachineActions(self.db).propose(name, args, categories, ctx.get("conversation_id"))
+            self._log("autonomy.asked", {"tool": name, "card": card["id"], "categories": categories}, ctx)
+            return {"status": "waiting_for_owner", "ran": False, "card_id": card["id"],
+                    "note": "Not run: " + sensitive.refusal(categories) + ". It is shown to the owner as an Approve "
+                            "card and runs only if they approve."}
         if name == SHELL_TOOL["name"]:
             result = await self.shell.run(args.get("command"), args.get("timeout"), args.get("cwd"))
             self._log("autonomy.shell", result, ctx)
@@ -395,3 +404,28 @@ class Autonomy:
             return ImageResult({"path": result["path"], "mime": result["mime"], "bytes": result["bytes"]},
                                [base64.b64decode(result["data"])], result["mime"])
         return result
+
+    async def decide(self, card_id, approve):
+        """The owner's Approve / No on a machine-access card (sensitive.MachineActions). Approve runs it now, through
+        the same switch: with Machine access off (or no longer full control) it is refused and nothing runs."""
+        actions = sensitive.MachineActions(self.db)
+        card = next((c for c in actions.list() if c["id"] == card_id), None)
+        if card and approve is True and card["tool"] not in {t["name"] for t in self.tools()}:
+            raise ValueError("Machine access is off on this machine; turn it on before approving")
+        card = actions.claim(card_id, approve)
+        if not approve:
+            return card
+        args, ctx = card["args"], {"conversation_id": card["conversation_id"]}
+        try:
+            if card["tool"] == SHELL_TOOL["name"]:
+                result = await self.shell.run(args.get("command"), args.get("timeout"), args.get("cwd"))
+                self._log("autonomy.shell", {**result, "approved": card["id"]}, ctx)
+                return actions.finish(card, result["status"] == "exited" and result["exit_code"] == 0,
+                                      {k: result[k] for k in ("exit_code", "status", "output")},
+                                      "" if result["exit_code"] == 0 else result["output"][-1000:])
+            result = await self._fs(card["tool"].removeprefix("machine_"), args)
+            self._log("autonomy.tool", {"tool": card["tool"], "args": {"path": args.get("path")}, "ok": True,
+                                        "approved": card["id"]}, ctx)
+            return actions.finish(card, True, result)
+        except (ValueError, PermissionError, OSError) as error:
+            return actions.finish(card, False, None, str(error))

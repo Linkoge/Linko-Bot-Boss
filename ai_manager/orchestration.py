@@ -10,7 +10,7 @@ import time
 
 from pathlib import Path
 
-from . import admin_api, chat_memory, flaky, host_helper, scratch
+from . import admin_api, chat_memory, flaky, host_helper, scratch, taint
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -126,6 +126,9 @@ class Scheduler:
         if execution and (execution["stop_requested"] or execution["finished_at"] is not None):
             raise ValueError("This manager execution has stopped")
         internal = params.get('internal', False)
+        # RULES.md rule 15: a turn started by an untrusted result notice only reads; the owner decides what is next.
+        if reason := taint.refusal(self.db, action, params):
+            raise ValueError(reason)
         if action == "autopilot_goal":  # offered only where the config lock is set (autopilot.extend_tool)
             from .autopilot import chat_action
             if self.restricted or not self.autopilot:
@@ -312,6 +315,14 @@ class Scheduler:
                 on_create=followup and (lambda conn, task_id: self.followups.reserve(
                     conn, followup, task_id, params, args["objective"])),
             )
+            # RULES.md rule 13: an untrusted / outside-content task never runs on Haiku; upgrade now and say so.
+            chosen = harnesses.task_choice(self.db, task["id"]) or {}
+            try:
+                safe = route if not taint.haiku(route.get("model")) else await asyncio.to_thread(taint.safe_route, self.db, self.chat.server, task, chosen.get("id"), route)
+            except ValueError as error:  # the task waits (RouteBlocked at dispatch) until a non-Haiku model exists
+                return {**self.tasks.context(task), "model_note": str(error)}
+            if safe["model"] != route["model"]:
+                return {**self.tasks.context(task), "model_note": taint.upgrade_note(self.db, task["id"])}
             return self.tasks.context(task)
         if action in {"hold", "release", "cancel", "continue"}:
             task = self.tasks.get(args["task_id"])

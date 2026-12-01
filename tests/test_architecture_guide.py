@@ -21,9 +21,11 @@ def test_rule_sections_have_one_source_and_reach_only_the_intended_role():
     source = (Path(__file__).resolve().parents[1] / 'RULES.md').read_text()
     shared, rest = source.split('<!-- worker-only:start -->')
     worker_only, tail = rest.split('<!-- worker-only:end -->')
-    before, rest = (shared + tail).split('<!-- manager-only:start -->')
-    manager_only, after = rest.split('<!-- manager-only:end -->')
-    assert RULES == before + manager_only + after
+    # RULES.md may hold several manager-only blocks (e.g. rule 16 inside the prompt-injection rules).
+    blocks = re.findall(r'(?s)<!-- manager-only:start -->(.*?)<!-- manager-only:end -->', shared + tail)
+    assert len(blocks) >= 1
+    manager_only = '\n\n'.join(blocks)
+    assert RULES == re.sub(r'<!-- manager-only:(start|end) -->', '', shared + tail)
     assert MANAGER_INSTRUCTIONS.startswith(RULES)
     assert WORKER_RULES == re.sub(r'(?s)<!-- manager-only:start -->.*?<!-- manager-only:end -->', '', source).replace(
         '<!-- worker-only:start -->', '').replace('<!-- worker-only:end -->', '')
@@ -45,9 +47,10 @@ def test_rule_sections_have_one_source_and_reach_only_the_intended_role():
     assert 'Managers read/search' in manager_only
     assert "8. The owner's host agent" in manager_only
     assert '9. A restricted work instance' in manager_only
-    for number in (*range(1, 8), 10):
+    assert '16. The main manager and the Admin harness never browse' in manager_only
+    for number in (*range(1, 8), 10, 12, 13, 14, 15, 17, 18):
         rule = re.search(rf'(?m)^{number}\. .*', source).group()
-        assert rule in WORKER_RULES
+        assert rule in WORKER_RULES and rule in RULES
 
 
 @pytest.mark.smoke

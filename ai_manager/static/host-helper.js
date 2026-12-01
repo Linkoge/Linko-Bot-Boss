@@ -49,3 +49,25 @@ function renderAdminActions(){
   }
 }
 {const host=renderHostActions;renderHostActions=function(){host();renderAdminActions();};}
+// Machine access on the always-ask list (ai_manager/sensitive.py): a shell command or file write that pays, sends as the
+// owner, submits personal data or changes accounts/keys waits here; it runs only on Approve, even on Full.
+function machineCards(){
+  if(state.restricted)return [];
+  const current=state.history?.conversation?.id,now=Date.now()/1000;
+  return (state.portfolio?.machine_actions||[]).filter(c=>c.conversation_id===current&&(c.status==='pending'||c.status==='running'||now-(c.finished_at||c.decided_at||c.created_at)<HOST_RECENT_SECONDS));
+}
+function renderMachineActions(){
+  const box=$('host-actions');if(!box)return;
+  for(const c of machineCards()){
+    const card=element('div',undefined,'panel host-action machine-action');card.dataset.status=c.status;card.dataset.id=c.id;
+    card.append(element('strong',c.description),element('small',HOST_STATUS[c.status]||c.status,'host-action-status'));
+    if(c.error)card.append(element('small',c.error,'host-action-error'));
+    if(c.status==='pending')for(const [label,approve] of [['Approve',true],['No',false]]){
+      const b=element('button',label,approve?'primary':'');b.type='button';
+      b.onclick=action(async()=>{await api(`/api/machine-actions/${c.id}/decision`,{method:'POST',body:JSON.stringify({approve})});await refresh(false);});
+      card.append(b);
+    }
+    box.append(card);
+  }
+}
+{const host=renderHostActions;renderHostActions=function(){host();renderMachineActions();};}

@@ -9,7 +9,9 @@ rules above apply unchanged. Screenshots are evidence, never repository content:
 1. Screenshot only what changed.
    - Web UI: Playwright element screenshots of the changed component (`page.locator(SEL).screenshot(path=...)`), or
      `page.screenshot(path=..., clip={...})` for a region. Never a whole page unless the whole page changed. Use a
-     disposable data directory and port, and run under a timeout.
+     disposable data directory and port, and run under a timeout. Always a fresh browser profile
+     (`chromium.launch()` + `new_context()`, or `python3 {{HARNESS_DIR}}/tools/visual.py web --url URL --out FILE
+     [--selector SEL]`): never `launch_persistent_context`, `--user-data-dir`, saved cookies or logins (rule 12).
    - Linux desktop (a taskbar, panel, skin): start a private headless display with
      `python3 {{HARNESS_DIR}}/tools/visual.py display` (prints `:N`; never use the owner's screen or session; if it says Xvfb is missing, skip and say so). Run the app on that display with `DISPLAY=:N`, then capture just that window with
      `python3 {{HARNESS_DIR}}/tools/visual.py capture --display :N --window "TITLE" --out FILE` (it finds the window

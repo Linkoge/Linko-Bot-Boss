@@ -17,6 +17,7 @@ import json
 import re
 import time
 
+from . import sensitive
 from .core import REPAIR_ROUNDS
 
 LIMIT = 3
@@ -167,6 +168,10 @@ class Followups:
             raise refuse(f"{action} always needs an owner-typed message")
         if args.get("todos"):
             raise refuse("starting To-Dos needs an owner-typed message")
+        # The always-ask list (sensitive.py, RULES.md rule 14) holds even on Full: the owner decides these.
+        intended = "\n".join(str(args.get(k) or "") for k in ("objective", "details", "acceptance", "reason"))
+        if categories := sensitive.classify_text(intended):
+            raise refuse(sensitive.refusal(categories))
         source = self.source(params.get("manager_execution_id"))
         if args.get("followup_trigger") == "auto":
             plan = self.auto.authorize(action, args, selected_project, source)
