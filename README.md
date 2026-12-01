@@ -48,7 +48,12 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
    entries graduate out. Workers create it only when needed, without invented entries. Lessons travel with the repo,
    versioned in Git and merged only with passing work; managers do not write them. Failed/cancelled tasks add no lessons.
 2. **Checks.** After every worker turn the application runs the permanent checks: the one fixed smoke suite
-   (`python -m pytest -q -m smoke`, 180 s) plus the test files the branch added or changed (600 s). Only permanent
+   (`python -m pytest -q -m smoke`, 180 s) plus the test files the branch added or changed and tests named `test_<module>*` for each changed module (600 s).
+   Check policy, per project (setting `check_policy:<project id>`): `light` (default) runs only that fast tier per turn and
+   the project's full suite once, on the exact combination about to merge (1800 s; `scripts/full_suite.py` when the
+   project has one, keeping its flaky rerun/journal, else plain pytest); a failure goes back as a normal repair round.
+   `full` runs the full suite every turn; `light-only` never does. A manager checkout (one with `scripts/deploy.py`) skips the pre-merge run
+   because its deploy runs the full suite on every merge. Only permanent
    repository suites can block delivery; one-off probes are informational. Probes run under a 60 s timeout. Checks run
    with disposable `AI_MANAGER_DATA`, `PYTHONPATH` set to the worktree and `AI_MANAGER_SECURE_COOKIE=0`, using
    the project shared checkout's `.venv/bin/python` when available. The test suite's disposable databases skip the
