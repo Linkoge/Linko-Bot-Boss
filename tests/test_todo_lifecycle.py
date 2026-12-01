@@ -115,3 +115,27 @@ def test_done_task_with_pending_or_failed_deploy_keeps_the_todo_open(client):
     Todos(app.state.db).reconcile()
     [entry] = browser.get('/api/todos').json()['entries']
     assert entry['last_task_id'] == task_id and 'deploy failed' in entry['note']
+
+
+def test_schema19_database_without_last_task_id_gets_the_column_and_failure_path_works(tmp_path):
+    import sqlite3
+
+    from ai_manager.db import Database
+
+    path = tmp_path / 'manager.sqlite3'
+    Database(path)
+    # A live database already at schema 19 that predates last_task_id: the version guard must not hide the column.
+    with sqlite3.connect(path) as conn:
+        conn.execute('ALTER TABLE todos DROP COLUMN last_task_id')
+        assert 19 in {r[0] for r in conn.execute('SELECT version FROM schema_version')}
+    db = Database(path)
+    assert 'last_task_id' in {r['name'] for r in db.all('PRAGMA table_info(todos)')}
+    with db.transaction() as conn:
+        conn.execute("INSERT INTO projects(id,name,path,agent_id,created_at,updated_at) VALUES('p','p','/p','a',1,1)")
+        conn.execute("INSERT INTO tasks(id,project_id,description,state,blocker,created_at,updated_at)"
+                     " VALUES('t','p','work','failed','tests broke',1,1)")
+        conn.execute("INSERT INTO todos(id,project_id,title,created_at,updated_at,task_id) VALUES('d','p','Idea',1,1,'t')")
+    assert Todos(db).reconcile() == ['d']
+    row = db.one("SELECT task_id,note,last_task_id FROM todos WHERE id='d'")
+    assert row['task_id'] is None and row['last_task_id'] == 't'
+    assert row['note'].startswith('Last try failed') and 'tests broke' in row['note']
