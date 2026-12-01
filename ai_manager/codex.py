@@ -45,6 +45,10 @@ class TurnUsage:
         self.turn = {}
 
     def record(self, usage):
+        if usage.get("final"):  # the provider's authoritative total for this run replaces the running sum
+            self.turn = {k: v for k, v in usage.get("last", {}).items() if isinstance(v, int)}
+            self.seen.add(json.dumps(usage.get("total", {}), sort_keys=True))
+            return {**usage, "turn": self.turn.copy(), "usageReports": len(self.seen)}
         signature = json.dumps(usage.get("total", {}), sort_keys=True)
         if signature not in self.seen:
             self.seen.add(signature)

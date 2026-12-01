@@ -522,6 +522,7 @@ class Chat:
                 context['autopilot'] = {**context.get('autopilot', {}), **note}
         prompt = {"message": "Internal worker completion; retrieve evidence before deciding next steps." if source else content}
         if source:
+            source = {**source, "task_usage": usage_cost.task_line(self.db, source["task_id"])}
             prompt["worker_result"] = self.result_notice(source, self.repeated_failures(source), resume.note(self.db, source["task_id"]),
                                                          self.safety(source["task_id"]))
         elif owner_authored(self.db, execution_id) and (morning := auto.morning(execution_id)):
@@ -1045,7 +1046,8 @@ class Chat:
             "reason": result["blocker"][:600], "reason_truncated": len(result["blocker"]) > 600,
             "repair_rounds": result.get("rounds"), "merge": merge,
             "output_characters": len(result["output"]),
-            "usage": usage_cost.line(usage_cost.summarize(result)),
+            # Every run of the task (a merge-wait retry runs no turn of its own), not only the last execution.
+            "usage": result.get("task_usage") or usage_cost.line(usage_cost.summarize(result)),
             "summary": (result["output"].strip()[-500:] if result["output"].strip() else "")
                        or (result["blocker"] or "The worker left no summary.")[:500],
             "evidence_action": "read_result",
@@ -1084,6 +1086,7 @@ class Chat:
                 (conversation["id"],),
             ):
                 continue
+            result = {**result, "task_usage": usage_cost.task_line(self.db, result["task_id"])}
             content = json.dumps(self.result_notice(result, self.repeated_failures(result), resume.note(self.db, result["task_id"]),
                                                     self.safety(result["task_id"])), ensure_ascii=False)
             try:

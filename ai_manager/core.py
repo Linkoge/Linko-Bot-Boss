@@ -601,8 +601,11 @@ class Core:
             task = self.tasks.get(task["id"])
             done = await self.deliver(task, project, root, eid)
             if "reason" in done:
-                if ran:  # a merge-only retry ran no turn: nothing to ask, the earlier report stays
+                if ran:
                     text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
+                elif thin(text):  # a merge-only retry ran no turn: carry the earlier run's report, never record an empty one
+                    text = self.earlier_report(task, eid) or (
+                        fallback_summary(root, task["workspace_base"]) if task["workspace_base"] else AUTO_MARK + "the worker reported nothing.")
                 if isinstance(done.get("merge"), dict) and (
                         shots := await asyncio.to_thread(delivery.collect_evidence, self.db, task, root)):
                     done["merge"]["evidence"] = shots  # Visual worker screenshots: shown in the chat with the result
@@ -639,6 +642,14 @@ class Core:
             return asked
         self.event(task, eid, "task.summary_fallback", {})
         return fallback_summary(root, task["workspace_base"]) if task["workspace_base"] else AUTO_MARK + "the worker reported nothing."
+
+    def earlier_report(self, task, eid):
+        """The latest real report of this task's earlier runs (before a merge-wait requeue), or ''."""
+        for row in self.db.all("SELECT output FROM executions WHERE task_id=? AND id!=? AND agent_id!='manager' "
+                               "ORDER BY started_at DESC", (task["id"], eid)):
+            if not thin(row["output"]):
+                return row["output"]
+        return ""
 
     def workspace(self, task, project):
         """The assignment's isolated Git worktree (created once), or the project directory when it is not a Git repo."""

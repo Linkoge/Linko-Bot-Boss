@@ -48,6 +48,31 @@ STALE_MARKERS = ('oauth', 'could not be refreshed', 'session expired', 'token ha
                  'authentication_error', 'failed to authenticate', 'invalid api key', '/login')
 
 
+def sum_counts(items):
+    total = {}
+    for item in items:
+        for key, value in item.items():
+            total[key] = total.get(key, 0) + value
+    return total
+
+
+def result_usage(result):
+    """Counts for the whole run from a stream-json `result` event: modelUsage (all models, sub-agents included) when
+    present, else its summed `usage`; None when it reports nothing."""
+    models = result.get('modelUsage')
+    if isinstance(models, dict) and models:
+        parts = [usage_counts({
+            'input_tokens': m.get('inputTokens'), 'output_tokens': m.get('outputTokens'),
+            'cache_read_input_tokens': m.get('cacheReadInputTokens'),
+            'cache_creation_input_tokens': m.get('cacheCreationInputTokens')}) for m in models.values() if isinstance(m, dict)]
+        found = sum_counts(parts)
+    elif isinstance(result.get('usage'), dict):
+        found = usage_counts(result['usage'])
+    else:
+        return None
+    return found if found.get('totalTokens') else None
+
+
 def failure(result):
     """Map a Claude result to the error details the recovery classifier understands."""
     text = str(result.get('result') or result.get('subtype') or 'Claude turn failed')
@@ -446,7 +471,7 @@ class Host:
     async def pump(self, thread_id, turn_id, process, login=None, again=None):
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
-        totals = {}
+        per_message, final = {}, None
         try:
             async for line in process.stdout:
                 try:
@@ -480,15 +505,24 @@ class Host:
                     message = event.get('message') or {}
                     texts += [c['text'] for c in message.get('content', []) if c.get('type') == 'text' and c.get('text')]
                     if message.get('usage'):
+                        # One API message arrives as several events (one per content block) repeating its usage:
+                        # count each message id once, keeping the largest figures seen for it.
                         last = usage_counts(message['usage'])
-                        totals = {k: totals.get(k, 0) + v for k, v in last.items()}
+                        key = message.get('id') or f'event-{len(per_message)}'
+                        old = per_message.get(key, {})
+                        per_message[key] = {k: max(v, old.get(k, 0)) for k, v in last.items()}
+                        totals = sum_counts(per_message.values())
                         await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                             'total': totals, 'last': last, 'modelContextWindow': None}})
                 elif kind == 'rate_limit_event':
                     await self.limits(event.get('rate_limit_info') or {})
                 elif kind == 'result':
                     result = event
+                    final = result_usage(event)
             await process.wait()
+            if final:  # the CLI's own run total (every step and sub-agent) replaces the per-message sum
+                await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
+                    'total': final, 'last': final, 'final': True, 'modelContextWindow': None}})
         finally:
             state = self.running.pop(thread_id, {})
             if process.returncode is None:

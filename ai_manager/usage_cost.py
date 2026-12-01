@@ -65,6 +65,9 @@ def combined(rows):
     if not rows:
         return ""
     parts = [summarize(r) for r in rows]
+    # A run that made no model turn (a merge-wait retry) reports nothing: it must not mark the exact figures estimated.
+    real = [p for p in parts if not (p["estimated"] and not (p["input"] or p["output"]))]
+    parts = real or parts
     total = {k: sum(p[k] for p in parts) for k in ("input", "output", "cache_read", "cache_write")}
     models = list(dict.fromkeys(p["model"] for p in parts if p["model"]))
     return line(total | {"estimated": any(p["estimated"] for p in parts), "model": ", ".join(models)})
