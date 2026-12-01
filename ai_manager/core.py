@@ -141,7 +141,10 @@ def related_tests(root, base):
     """Tests worth running for the changed files: the branch's own test files plus tests named for a changed module."""
     root = Path(root)
     tests = set(changed_tests(root, base))
-    changed = set(git(root, "diff", "--name-only", base).splitlines())
+    try:
+        changed = set(git(root, "diff", "--name-only", base).splitlines())
+    except ValueError:  # not a repository or unknown base: only the branch's own tests can be named
+        changed = set()
     stems = {Path(p).stem for p in changed if p.endswith(".py") and not TEST_FILE.search(p)}
     for directory in ("tests", "test"):
         for path in (root / directory).glob("test_*.py") if (root / directory).is_dir() else ():
