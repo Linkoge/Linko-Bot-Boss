@@ -32,8 +32,8 @@ def summarize(row):
     found = counts(row.get("usage"))
     estimated = found is None
     if estimated:  # *_chars: lengths computed in SQL, so archived (compressed) text is never inflated for an estimate
-        chars = [row.get(k + "_chars") if row.get(k + "_chars") is not None else len(row.get(k) or "")
-                 for k in ("input", "output")]
+        chars = [next((row[n] for n in (k + "_chars", k + "_len") if row.get(n) is not None), None) for k in ("input", "output")]
+        chars = [c if c is not None else len(row.get(k) or "") for c, k in zip(chars, ("input", "output"))]
         found = (chars[0] // 4, chars[1] // 4, 0, 0)
     return dict(zip(("input", "output", "cache_read", "cache_write"), found)) | {
         "estimated": estimated, "model": row.get("model") or ""}
