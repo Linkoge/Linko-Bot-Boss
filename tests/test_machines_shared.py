@@ -341,3 +341,21 @@ def test_sync_main_keeps_a_renamed_main(shared, tmp_path):
     machines.sync_main(db, {'100.64.0.1'}, 8787)
     assert [m['name'] for m in machines.read_shared()] == ['Home PC']
     assert machines.sync_main(db, {'100.64.0.1'}, 8787) is False
+
+
+def test_sync_main_commits_only_after_the_startup_grace(tmp_path, monkeypatch):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    git = ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t.invalid']
+    subprocess.run([*git, 'init', '-q'], check=True)
+    path = repo / 'machines.json'
+    path.write_text('{"machines": []}\n')
+    subprocess.run([*git, 'add', '.'], check=True)
+    subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
+    db = Database(tmp_path / 'db.sqlite')
+    count = lambda: int(subprocess.run([*git, 'rev-list', '--count', 'HEAD'], capture_output=True, text=True).stdout)
+    assert machines.sync_main(db, {'100.64.0.1'}, 8787, path) is True
+    assert count() == 1 and machines.uncommitted(path)  # written, not committed: HEAD must not move right after startup
+    monkeypatch.setattr(machines, 'STARTED', machines.time.monotonic() - machines.COMMIT_GRACE - 1)
+    assert machines.sync_main(db, {'100.64.0.1'}, 8787, path) is False
+    assert count() == 2 and not machines.uncommitted(path)

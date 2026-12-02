@@ -113,3 +113,9 @@ When: a test edits or syncs the machine list (`PUT /api/machines`, `save_main`, 
 Symptom: 403 "Add machines on Main", or the test rewrites/commits the real `ai_manager/machines.json`.
 Cause: only Main writes the shared file, and `GET /api/machines` on Main also syncs it (local entries and Main itself are added).
 Do: set `AI_MANAGER_MACHINE_ROLE=main` (unset counts as Main only if the checkout is a registered project) and point `AI_MANAGER_MACHINES_FILE` at a temp file (`shared` fixture in `tests/test_machines_shared.py`).
+
+### A commit made by the running app fails the deploy health check   (2026-12-02, task 1c684a)
+When: app code at runtime commits in its own checkout (like `machines.commit_shared` from `sync_main`).
+Symptom: deploy rolls back: "service runs X, expected Y" (X is the app's own commit).
+Cause: `release_commit` is HEAD at startup; the deploy compares it with the merged commit, and an early commit moves HEAD.
+Do: never commit within minutes of startup (`COMMIT_GRACE` in `ai_manager/machines.py`); tests that expect a sync commit set `machines.STARTED` back.

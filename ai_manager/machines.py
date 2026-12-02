@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -235,6 +236,19 @@ def save(db, items, shared=None) -> list[dict]:
     return read(db, shared)
 
 
+STARTED = time.monotonic()
+COMMIT_GRACE = 600  # seconds after process start before sync_main may commit (deploy compares HEAD with the running release)
+
+
+def uncommitted(path) -> bool:
+    try:
+        out = subprocess.run(['git', '-C', str(Path(path).parent), 'status', '--porcelain', '--', str(path)],
+                             capture_output=True, text=True, timeout=30)
+        return out.returncode == 0 and bool(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 IDENTITY = ['-c', 'user.name=Linko Bot Boss', '-c', 'user.email=bot-boss@linko.invalid']
 
 
@@ -288,8 +302,8 @@ def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
     if mine and not any(same(s, mine) for s in shared):
         shared.insert(0, mine)
     changed = write_shared(shared[:MAX_MACHINES], path)
-    if changed:
-        commit_shared(path)
+    if time.monotonic() - STARTED >= COMMIT_GRACE and (changed or uncommitted(path)):
+        commit_shared(path)  # never right after startup: a new HEAD there makes the deploy health check fail
     if moved:
         db.set_setting(KEY, [m for m in local if m not in moved])
     return changed
