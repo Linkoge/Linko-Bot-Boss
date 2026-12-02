@@ -53,9 +53,9 @@ Symptom: `tests/test_audio_continuity.py` fails (`.composer-input` intercepts po
 Do: lay the element out in flow (see `#send-parallel`); never make a composer ancestor positioned.
 
 ### Fixed sleep after core.launch hides a not-yet-started worker (last helped 2026-11-29)
-When: a test launches a worker (`world.core.launch`) then `asyncio.sleep(n)`s before acting on "mid-turn" state.
+When: a test launches a worker (`core.launch()`) then `asyncio.sleep(n)`s before acting on "mid-turn" state.
 Symptom: fails on a slow host: no `continuation` in the last turn, empty `native_thread`.
-Do: poll for `world.lab.turns` non-empty and `native_thread` set, as in `test_restart_mid_task_resumes_...`.
+Do: poll until the fake lab has recorded a turn and `native_thread` set, as in `test_restart_mid_task_resumes_...`.
 
 ### New harness-menu control breaks pinned labels and tab order (last helped 2026-11-30)
 When: you add a label, switch or focusable control to `#harness-menu` (`ai_manager/static/index.html`).
