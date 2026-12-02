@@ -176,7 +176,6 @@ input,textarea,select{accent-color:var(--accent-solid)}
 /* Manual chat viewport: content changes must never anchor or follow the bottom. */
 .messages,.messages *{overflow-anchor:none;scroll-behavior:auto}
 .chat-layout .composer-area{position:static}
-#machine-here{flex:none;max-width:30vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:1.4;padding:0 6px;border-radius:8px;color:hsl(var(--machine-hue,0) 70% 75%);background:hsl(var(--machine-hue,0) 45% 25%)}
 #model-settings-button{width:44px;height:44px;min-height:44px;flex:none;padding:4px;font-size:20px}
 #model-dialog{max-width:420px;padding:12px 14px;max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto}
 #model-dialog h2{margin:0;color:var(--muted);font-size:13px;font-weight:600;letter-spacing:0;user-select:none}

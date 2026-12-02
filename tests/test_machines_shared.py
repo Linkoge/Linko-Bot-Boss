@@ -207,17 +207,18 @@ def test_api_merges_marks_self_and_discovery_is_main_only(client, shared, monkey
     found.probe = lambda url, timeout: (url in ('http://100.64.0.2:8787', 'http://100.64.0.4:8787'), 'x')
     found.path = shared
     got = browser.get('/api/machines').json()['machines']
-    assert [m['name'] for m in got] == ['Shared VM'] and got[0]['shared']
-    saved = browser.put('/api/machines', json={'machines': [*got, {'name': 'Me', 'url': f'100.64.0.1:{settings.port}'}]}).json()['machines']
-    assert [(m['name'], bool(m.get('self'))) for m in saved] == [('Shared VM', False), ('Me', True)]
+    assert [m['name'] for m in got] == ['Main', 'Shared VM'] and got[1]['shared']  # Main lists itself
+    assert got[0]['url'] == f'http://100.64.0.1:{settings.port}'
+    saved = browser.put('/api/machines', json={'machines': [{**got[0], 'name': 'Me'}, got[1]]}).json()['machines']
+    assert [(m['name'], bool(m.get('self'))) for m in saved] == [('Me', True), ('Shared VM', False)]
     rejected = browser.put('/api/machines', json={'machines': [*saved, {'name': 'Bad', 'url': 'javascript:alert(1)'}]})
     assert rejected.status_code == 422 and 'valid http' in rejected.json()['detail']
-    assert json.loads(shared.read_text())['machines'][-1]['name'] == 'Me'
+    assert json.loads(shared.read_text())['machines'][-1]['name'] == 'Shared VM'
     found.main = lambda: False
     refused = browser.post('/api/machines/discover')
     assert refused.status_code == 409 and 'Only Main' in refused.json()['detail']
-    assert [m['name'] for m in machines.read_shared(shared)] == ['Shared VM', 'Me']  # discovery on a VM wrote nothing
-    found.main = lambda: True
+    assert [m['name'] for m in machines.read_shared(shared)] == ['Me', 'Shared VM']  # discovery on a VM wrote nothing
+    found.main = lambda: True  # noqa
     result = browser.post('/api/machines/discover').json()
     assert [a['name'] for a in result['added']] == ['printer'] and result['summary'] and result['details']
     assert {m['name'] for m in result['machines']} == {'Shared VM', 'Me', 'printer'}
@@ -295,14 +296,14 @@ def test_failing_tailscale_reports_its_error(tmp_path, monkeypatch):
     assert status is None and 'exit 1' in why and 'not operator' in why
 
 
-def test_non_main_is_read_only_ignores_local_rows_and_main_commits_the_file(client, shared, monkeypatch, tmp_path):
+def test_non_main_is_read_only_shows_shared_plus_local_rows_and_main_commits_the_file(client, shared, monkeypatch, tmp_path):
     browser, app, settings = client
     sign_in(browser, app, settings)
     monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'vm')
     write(shared, [{'name': 'Shared VM', 'url': 'http://100.64.0.2:8787'}])
     app.state.db.set_setting(machines.KEY, [{'id': 'aaaaaaaaaaaa', 'name': 'Mine', 'url': 'http://localhost:9999'}])
     got = browser.get('/api/machines').json()
-    assert got['main'] is False and [m['name'] for m in got['machines']] == ['Shared VM']
+    assert got['main'] is False and [m['name'] for m in got['machines']] == ['Shared VM', 'Mine']
     refused = browser.put('/api/machines', json={'machines': []})
     assert refused.status_code == 403 and refused.json()['detail'] == 'Add machines on Main'
     assert app.state.db.setting(machines.KEY)  # kept, not deleted
@@ -318,3 +319,25 @@ def test_non_main_is_read_only_ignores_local_rows_and_main_commits_the_file(clie
     assert [m['name'] for m in out] == ['VM'] and json.loads(path.read_text()) == {'machines': [{'name': 'VM', 'url': 'http://100.64.0.2:8787'}]}
     log = subprocess.run(['git', '-C', str(repo), 'log', '-1', '--name-only', '--format=%an|%s'], capture_output=True, text=True).stdout
     assert log.split() [0].startswith('Linko') and 'machines.json' in log and 'other.txt' not in log
+
+
+def test_sync_main_moves_local_entries_adds_main_and_is_idempotent(shared, tmp_path):
+    db = Database(tmp_path / 'db.sqlite')
+    db.set_setting(machines.KEY, [{'id': 'aaaaaaaaaaaa', 'name': 'mint-10', 'url': 'http://100.64.0.5:8787'},
+                                  {'id': 'bbbbbbbbbbbb', 'name': 'lan', 'url': 'http://example.com'}])
+    identity = {'100.64.0.1', 'fd7a::1', 'mainpc.tail1234.ts.net', 'mainpc'}
+    assert machines.sync_main(db, identity, 8787) is True
+    assert json.loads(shared.read_text())['machines'] == [
+        {'name': 'Main', 'url': 'http://100.64.0.1:8787', 'hostname': 'mainpc.tail1234.ts.net'},
+        {'name': 'mint-10', 'url': 'http://100.64.0.5:8787'}]
+    assert [m['name'] for m in db.setting(machines.KEY)] == ['lan']  # non-tailnet stays local
+    assert machines.sync_main(db, identity, 8787) is False
+    assert len(machines.read_shared()) == 2
+
+
+def test_sync_main_keeps_a_renamed_main(shared, tmp_path):
+    db = Database(tmp_path / 'db.sqlite')
+    write(shared, [{'name': 'Home PC', 'url': 'http://100.64.0.1:8787'}])
+    machines.sync_main(db, {'100.64.0.1'}, 8787)
+    assert [m['name'] for m in machines.read_shared()] == ['Home PC']
+    assert machines.sync_main(db, {'100.64.0.1'}, 8787) is False

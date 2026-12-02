@@ -1014,8 +1014,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.get('/api/machines', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def read_machines(request: Request):
-        from .machines import mark_self, read
+        from .machines import mark_self, read, sync_main
         identity = await asyncio.to_thread(discovery.identity)
+        if updater.main():
+            await asyncio.to_thread(sync_main, db, identity, settings.port)
         return {'main': updater.main(), 'machines': mark_self(read(db, main=updater.main()), identity, request.headers.get('host', ''), settings.port)}
 
     @app.post('/api/machines/discover', dependencies=[Depends(require_owner), Depends(unrestricted)])

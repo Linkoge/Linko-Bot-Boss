@@ -107,3 +107,9 @@ When: you touch a large existing test file (e.g. `tests/test_core.py`) to adjust
 Symptom: the self-check fails on an unrelated old test there (`'NoneType' object is not subscriptable` after `git merge`), though it passes alone and in the shared checkout.
 Cause: the gate runs changed test files with a throwaway HOME, so a bare `git merge` in a test repo has no committer identity and does not leave the conflict.
 Do: give such git calls `-c user.name=... -c user.email=...` (done for `test_gate_reports_unresolved_merge_conflicts...`); run `scripts/worker_check.py`, not only pytest. A new default autonomy of Finish request also means worker-failure tests that expect `failed` must set `harness_selection:<project>` to `{"autonomy": "ask"}` when they cover an interruption.
+
+### Machine-list tests need Main role and a temp shared file   (2026-12-02, task 1c684a)
+When: a test edits or syncs the machine list (`PUT /api/machines`, `save_main`, `sync_main`) or reads `/api/machines` as Main.
+Symptom: 403 "Add machines on Main", or the test rewrites/commits the real `ai_manager/machines.json`.
+Cause: only Main writes the shared file, and `GET /api/machines` on Main also syncs it (local entries and Main itself are added).
+Do: set `AI_MANAGER_MACHINE_ROLE=main` (unset counts as Main only if the checkout is a registered project) and point `AI_MANAGER_MACHINES_FILE` at a temp file (`shared` fixture in `tests/test_machines_shared.py`).

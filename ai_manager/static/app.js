@@ -231,18 +231,13 @@ async function findMachines(){
   catch(error){state.machineNote=error.message;state.machineDetails=[];}
   renderProjectMenu();
 }
-// The top bar's tiny "you are here" label: this machine's name (the self match, else the host name) and a colour from the name.
-function machineHue(name){let h=0;for(const c of name)h=(h*31+c.codePointAt(0))>>>0;return h%360;}
-function renderMachineHere(){const me=(state.machines||[]).find(m=>m.self),name=me?me.name:location.hostname,label=$('machine-here');if(!label)return;
-  label.textContent=name;label.title='You are on '+name;label.style.setProperty('--machine-hue',machineHue(name));label.hidden=false;}
-function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineHere();}).catch(()=>{machinesLoaded=false;});}
+function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;}).catch(()=>{machinesLoaded=false;});}
 function renderMachines(section){
   const list=state.machines||[],editable=state.machinesMain!==false;
-  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineHere();if(!$('project-menu').hidden)renderProjectMenu();}).catch(()=>{machinesLoaded=false;});}
-  const here=element('div','This machine · '+location.host,'project-menu-machine-here');section.append(here);
+  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;if(!$('project-menu').hidden)renderProjectMenu();}).catch(()=>{machinesLoaded=false;});}
   for(const m of list){
     const row=element('div',undefined,'project-menu-machine');
-    if(m.self||sameOrigin(m.url)){row.append(element('span',m.name+' · This machine',undefined),element('span'));row.classList.add('current');}
+    if(m.self||sameOrigin(m.url)){row.append(element('span','✓ '+m.name,undefined),typeof machineVersion==='function'?machineVersion(m):'');row.classList.add('current');}
     else{const go=element('button',m.name);go.title=m.url;go.dataset.machine=m.id;go.onclick=()=>{location.assign(m.url);};row.append(go,typeof machineVersion==='function'?machineVersion(m):'');}
     const edit=element('button','✎');edit.type='button';edit.setAttribute('aria-label','Edit '+m.name);edit.onclick=()=>{const name=prompt('Machine name',m.name);if(name===null)return;const url=prompt('Machine URL',m.url);if(url===null)return;action(()=>saveMachines(list.map(x=>x.id===m.id?{...x,name,url}:x)))();};
     const del=element('button','×');del.type='button';del.setAttribute('aria-label','Remove '+m.name);del.onclick=action(()=>saveMachines(list.filter(x=>x.id!==m.id)));

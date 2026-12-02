@@ -219,6 +219,7 @@ def test_machines_api_validates_persists_and_is_owner_only(client, tmp_path, mon
     monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
     monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path / 'machines.json'))
     browser, app, settings = client
+    app.state.machine_discovery.identity = lambda: set()  # no tailscale: Main adds no entry of its own
     assert browser.get('/api/machines').status_code == 401
     sign_in(browser, app, settings)
     assert browser.get('/api/machines').json() == {'main': True, 'machines': []}

@@ -75,9 +75,11 @@ def test_machine_list_shared_local_self_errors_and_find(tmp_path):
             rows = '#project-menu .project-menu-machine'
             page.wait_for_function('()=>document.querySelectorAll("#project-menu .project-menu-machine").length===2')
             texts = page.evaluate('()=>[...document.querySelectorAll("#project-menu .project-menu-machine")].map(r=>r.firstElementChild.textContent)')
-            assert texts == ['Main PC · This machine', 'VM One']  # outside entry dropped, own tailscale IP marked
+            assert texts == ['✓ Main PC', 'VM One']  # outside entry dropped, own tailscale IP marked
             assert page.locator(rows + '.current').count() == 1
-            page.wait_for_function('()=>document.getElementById("machine-here").textContent==="Main PC"')
+            assert page.locator('#machine-here').count() == 0  # nothing about the machine on the main screen
+            assert 'This machine' not in page.locator('#project-menu').inner_text()
+            assert page.locator('[aria-label="Edit Main PC"]').count() == 1  # own name is editable
 
             # A rejected save keeps the form open and says why in one short line.
             page.locator('[data-project=add-machine]').click()
