@@ -613,8 +613,11 @@ class Core:
                     continue
                 self.passed(task["id"], root)
                 await asyncio.to_thread(self.record_dependencies, task, eid, root)
-                if harness.id == "visual" and harness.source == "builtin" and (
-                        missing := delivery.visual_proof_missing(root, text)):
+                visual = harness.id == "visual" and harness.source == "builtin"
+                if not visual and task["workspace_base"] and not harness.delivers_files:
+                    # Safety net: a non-Visual task that changed UI files gets the same proof gate.
+                    visual = bool(await asyncio.to_thread(delivery.ui_files_changed, root, task["workspace_base"]))
+                if visual and (missing := delivery.visual_proof_missing(root, text)):
                     self.event(task, eid, "task.visual_proof_missing", {"round": task["rounds"]})
                     proof = {"ok": False, "checks": ["visual"], "failures": [missing], "count": 1, "output": missing}
                     if stop := self.next_round(task["id"], proof):  # counts like any repair round
@@ -705,6 +708,13 @@ class Core:
             self.db.event(conn, "task.workspace", {"path": str(root), "branch": branch, "base": base}, project["id"], task["id"])
         return root
 
+    def visual_howto(self):
+        tool = (harnesses.BUILTIN_DIR / "visual").resolve() / "tools" / "visual.py"
+        return (f"Screenshots: `python3 {tool}` (`tools` lists what is installed; web: `visual.py web --url URL --out FILE`, "
+                "fresh profile only; desktop: `visual.py display`, then `visual.py capture --display :N --out FILE`); "
+                "add each final image with `visual.py evidence add FILE...` (never commit them), or end your summary with a line "
+                "`Visual check: none needed - <reason>` when nothing you changed affects how it looks.")
+
     def prompt(self, task, project, root, kind):
         value = {"objective": task["description"],
                  "repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS}}
@@ -729,7 +739,7 @@ class Core:
                                "output_tail": last.get("output", "")[-2500:],
                                "instruction": ("Merge conflicts: resolve every conflict marker keeping both sides' intent, "
                                                "git add, and commit the merge." if "merge" in last["checks"] else
-                                               "Take the screenshots now (see failures), then finish with your summary."
+                                               "Take the screenshots now (see failures), then finish with your summary. " + self.visual_howto()
                                                if last["checks"] == ["visual"] else
                                                "Fix the cause. Do not weaken, skip or delete tests to make them pass.")}
             if resumed := self.resume.continuation(task):
@@ -749,6 +759,9 @@ class Core:
             value["writing_style"] = writing.prompt(self.db)  # the owner's samples and punctuation habits
         if self.autonomy and (grant := self.autonomy.worker_grant()):
             value["machine_access"] = grant
+        if not files and task["workspace_base"] and (harnesses.task_choice(self.db, task["id"]) or {}).get("id") != "visual":
+            value["visual_proof"] = ("If you change files the owner sees (CSS, HTML, JS under ai_manager/static, UI components, "
+                                     "desktop themes), the application requires screenshots before you finish. " + self.visual_howto())
         if self.real_display(task):
             value["real_display"] = ("This machine is a VM with Full control and you run as the owner's user: check "
                                      "the change on the REAL screen (visual.py real-capture), not a private display.")

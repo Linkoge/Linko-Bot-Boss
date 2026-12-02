@@ -187,3 +187,12 @@ def test_notice_carries_the_cost_estimate_only_when_there_is_one():
     base = {"task_id": "t", "id": "e", "project_id": "p", "task_status": "done", "blocker": "", "output": "Did it all."}
     assert "cost_estimate" not in Chat.result_notice(base)
     assert Chat.result_notice(base | {"task_cost": "Estimated cost ~$1.00 (API-equivalent)"})["cost_estimate"].startswith("Estimated")
+
+
+def test_ui_files_are_detected_for_the_safety_net():
+    from ai_manager import delivery
+    for path in ("ai_manager/static/app.js", "ai_manager/static/style.css", "ai_manager/static/index.html",
+                 "web/src/App.tsx", "theme/panel.scss", "src/App.vue"):
+        assert delivery.is_ui_file(path), path
+    for path in ("ai_manager/core.py", "tests/test_x.html", "ai_manager/static/logo.png", ".linko-work/a.html", "README.md"):
+        assert not delivery.is_ui_file(path), path

@@ -204,6 +204,30 @@ def evidence_images(root):
     return [p for p in sorted(folder.iterdir()) if p.suffix.lower() in EVIDENCE_TYPES and p.is_file() and not p.is_symlink()]
 
 
+UI_SUFFIXES = {".css", ".scss", ".sass", ".less", ".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".qss", ".theme",
+               ".kvconfig", ".colors"}
+UI_APP_FOLDER = "ai_manager/static/"  # this app: every .css/.html/.js here changes what the owner sees
+
+
+def is_ui_file(path):
+    """True for a changed file that affects what the owner sees (this app's static folder, common UI types, themes)."""
+    low = path.lower()
+    if low.startswith((".linko-work/", "tests/", "test/", "node_modules/")):
+        return False
+    if low.startswith(UI_APP_FOLDER):
+        return low.endswith((".css", ".html", ".js"))
+    return Path(low).suffix in UI_SUFFIXES
+
+
+def ui_files_changed(root, base):
+    """The UI files this task changed or added since base (empty when none, or when git cannot tell)."""
+    try:
+        new, changed = outputs(root, base)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return []
+    return [p for p in new + changed if is_ui_file(p)]
+
+
 def visual_proof_missing(root, summary):
     """'' when a Visual task has its proof (an image in .linko-work/evidence/ or a `Visual check: none needed - reason`
     line in the final summary), else the plain instruction to send back to the worker."""
