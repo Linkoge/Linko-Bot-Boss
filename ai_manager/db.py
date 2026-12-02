@@ -6,6 +6,7 @@ import tempfile
 import time
 import uuid
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from .fsmode import private
@@ -22,18 +23,17 @@ SYNCHRONOUS_ENV = "AI_MANAGER_SQLITE_SYNCHRONOUS"
 
 def disposable(path) -> bool:
     """True when `path` lies inside the system temporary directory (tempfile.gettempdir(), /tmp, /var/tmp)."""
+    return _disposable(str(path), tempfile.gettempdir())
+
+
+@lru_cache(maxsize=512)  # one answer per database path: connect() runs on every query
+def _disposable(path, tempdir) -> bool:
     try:
         target = Path(path).expanduser().resolve()
+        roots = {Path(tempdir).resolve(), Path("/tmp").resolve(), Path("/var/tmp").resolve()}
     except (OSError, RuntimeError):
         return False
-    roots = {Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp")}
-    for root in roots:
-        try:
-            if target.is_relative_to(root.resolve()):
-                return True
-        except OSError:
-            continue
-    return False
+    return any(target.is_relative_to(root) for root in roots)
 
 
 def synchronous(path=None):

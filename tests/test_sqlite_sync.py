@@ -20,7 +20,7 @@ def test_a_live_service_never_runs_with_synchronous_off_even_if_the_environment_
     from ai_manager.db import SYNCHRONOUS_ENV, disposable, synchronous
 
     monkeypatch.setenv(SYNCHRONOUS_ENV, "OFF")
-    live = [Path.home() / ".local/share/linko-bot-manager/manager.sqlite3", Path("/srv/linko/manager.sqlite3"),
+    live = [Path("/srv/linko/manager.sqlite3"), Path("/opt/linko/data/manager.sqlite3"),
             Path("/home/kaxa/.local/share/linko-bot-manager-kaxa/manager.sqlite3")]
     for path in live:
         assert not disposable(path) and synchronous(path) == "FULL", path

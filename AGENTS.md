@@ -63,6 +63,6 @@ Symptom: 403 `Add machines on Main`, or the test rewrites/commits the real `ai_m
 Do: set `AI_MANAGER_MACHINE_ROLE=main` and point `AI_MANAGER_MACHINES_FILE` at a temp file (`shared` fixture in `tests/test_machines_shared.py`).
 
 ### A commit made by the running app fails the deploy health check (last helped 2026-12-02)
-When: app code at runtime commits in its own checkout (like `machines.commit_shared` from `sync_main`).
+When: app code at runtime commits in its own checkout (like `commit_shared` from `sync_main` in `ai_manager/machines.py`).
 Symptom: deploy rolls back with `service runs X, expected Y` (X is the app's own commit, `release_commit` = HEAD at startup).
-Do: never commit within minutes of startup (`COMMIT_GRACE` in `ai_manager/machines.py`); tests expecting a sync commit set `machines.STARTED` back.
+Do: never commit within minutes of startup (`COMMIT_GRACE` in `ai_manager/machines.py`); tests expecting a sync commit set `STARTED` there back.
