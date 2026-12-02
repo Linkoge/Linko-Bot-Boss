@@ -43,10 +43,17 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
 1. **Worker.** The oldest eligible queued task gets an isolated Git worktree and branch
    (`linko/assignment-<id>`, kept on disk, never deleted). The worker implements, adds the permanent tests for its change
    and commits. Projects that are not Git repositories run in place, with no checks and no merge.
-   Workers read the repo-root `AGENTS.md`'s `## Known pitfalls` at the start. Reusable lessons from repair rounds or
-   non-obvious repo pitfalls go there in the same commit as the work, unless a code fix removes the need; obsolete
-   entries graduate out. Workers create it only when needed, without invented entries. Lessons travel with the repo,
-   versioned in Git and merged only with passing work; managers do not write them. Failed/cancelled tasks add no lessons.
+   Workers read the repo-root `AGENTS.md` at the start: `## About this project` (at most 5 short lines, updated by the
+   worker when its change alters what the project does; the manager sees these lines for the selected project) and
+   `## Known pitfalls` (lessons of at most 3 lines, each dated `(last helped YYYY-MM-DD)`). Reusable lessons from repair
+   rounds or non-obvious repo pitfalls go there in the same commit as the work, unless a code fix removes the need.
+   The application keeps lessons small in code (`ai_manager/lessons.py`, run after a job's checks pass and committed on
+   the branch): a lesson gets today's date when a failing check of the job matches its test name / backticked symptom or
+   the worker's report names its title; a lesson not helped for 90 days, or the one that helped longest ago while the
+   section is over 2000 tokens / 12 lessons, moves to `AGENTS-archive.md` (committed, never put in prompts, never
+   deleted). Lessons travel with the repo, versioned in Git and merged only with passing work; managers do not write them.
+   Failed/cancelled tasks add no lessons. The old derived project brief (`ai_manager/project_memory.py`) is no longer sent
+   to the manager or workers; its stored versions stay in the database and the Memory page still shows them.
 2. **Checks.** After every worker turn the application runs the permanent checks: the one fixed smoke suite
    (`python -m pytest -q -m smoke`, 180 s) plus the test files the branch added or changed and tests named `test_<module>*` for each changed module (600 s).
    Check policy, per project (setting `check_policy:<project id>`): `light` (default) runs only that fast tier per turn and
@@ -1565,12 +1572,11 @@ Permanent coverage: `tests/test_admin.py`.
   independent pools, scope, reload, migration, catalog additions, validation and real thread/turn arguments.
   Earlier picker visual evidence remains in `docs/evidence/model-picker/`.
 - Project list with display names, visibility/stash, pause, discovery; To-Do list (never executes by itself; Start hands the
-  To-Do directly to one queued task); read-only project memory brief for the manager with owner-run review
-  (limits live only in `ai_manager/project_memory.py`: brief target 3000 / maximum 3200 UTF-8 bytes, whole project
-  context ceiling `CONTEXT_MAXIMUM` 4000 bytes. An oversized brief never blocks chat: the copy attached to a message is
-  deterministically truncated by `fit()` (free text first, requirements last) with a `brief_notice`, and the saved version is
-  untouched. The Memory view flags briefs above target/maximum; a review candidate over the maximum is truncated and flagged
-  as a mismatch for the owner. Review output may be wrapped in prose/fences; failures show their reason in the review panel);
+  To-Do directly to one queued task); project memory page with the stored, owner-reviewed briefs (kept in the database, no longer sent to the manager or
+  workers: the manager gets the selected project's `## About this project` lines instead; limits live only in
+  `ai_manager/project_memory.py`: brief target 3000 / maximum 3200 UTF-8 bytes. The Memory view flags briefs above
+  target/maximum; a review candidate over the maximum is truncated and flagged as a mismatch for the owner. Review output
+  may be wrapped in prose/fences; failures show their reason in the review panel);
   chat clear/trash/archive/search. **Archive all** saves the entire conversation and opens a fresh chat.
   **Archive part 10** saves all earlier messages while keeping the latest 10 visible messages
   (usually 5 owner and 5 AI) in the active chat. Both use a named, searchable archive and require

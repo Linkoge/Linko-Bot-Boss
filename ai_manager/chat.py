@@ -10,7 +10,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
 from . import admin_api, delivery, harness as harnesses, host_helper
-from . import dependencies, resume, taint, usage_cost
+from . import dependencies, lessons, resume, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
@@ -447,37 +447,16 @@ class Chat:
                 "instructions": self.db.setting("global_instructions", ""),
                 **self.chat_memory(None), **self.remote_note(),
             }
-        from .project_memory import ProjectMemory
         p = self.registry.get(project_id)
-        memory = ProjectMemory(self.db, self.registry).snapshot(project_id)
-        context = {
-            "project": {k: p[k] for k in ("id", "name", "path")},
-            "project_brief": memory["brief"],
-            "memory_reference": memory["active"],
-        }
-        self.fit_context(context)
+        context = {"project": {k: p[k] for k in ("id", "name", "path")}}
+        if about := lessons.about(p["path"]):  # the repo's own `## About this project` (at most 5 short lines)
+            context["about"] = about
         return {**context, **self.chat_memory(project_id), **self.remote_note(), "instructions": self.db.setting("global_instructions", "")}
 
     def chat_memory(self, project_id):
         """Only active chat memory goes to the manager; archived items stay retrievable with read_memory."""
         view = manager_view(self.db, project_id)
         return {"chat_memory": view} if view else {}
-
-    @staticmethod
-    def fit_context(context):
-        """Keep the project context under the ceiling by truncating the brief; never blocks a message."""
-        from .project_memory import CONTEXT_MAXIMUM, fit, size_of
-        body = {k: v for k, v in context.items() if k not in ("instructions", "chat_memory")}
-        size = size_of(body)
-        if size <= CONTEXT_MAXIMUM:
-            return
-        brief = context["project_brief"]
-        room = CONTEXT_MAXIMUM - (size - size_of(brief)) - 200  # Leaves space for the notice.
-        context["project_brief"], _ = fit(brief, max(room, 0))
-        context["brief_notice"] = context.get("brief_notice") or (
-            f"The project brief ({size_of(brief)} bytes) was truncated to fit the {CONTEXT_MAXIMUM}-byte context "
-            "ceiling; the full brief is saved. Ask the owner to run a memory review to condense it."
-        )
 
     def _admin_turn(self, project_id):
         try:
@@ -496,8 +475,6 @@ class Chat:
         context['harness'] = harnesses.context(self.db, conversation['project_id'])  # counted in the context ceiling
         if self.autonomy_level and not self.restricted and self.autonomy_level.full():
             context['harness']['autonomy'] = harnesses.FULL  # the machine's level overrides the scope's
-        if conversation['project_id']:
-            self.fit_context(context)
         if self.restricted and (files := self.office.files(conversation['id'])):
             # Office mode: the chat's files as short references only; the model opens one when a question needs it.
             context['chat_files'] = {'note': 'Files the owner sent in this chat. Read a file (text_path for DOCX, '

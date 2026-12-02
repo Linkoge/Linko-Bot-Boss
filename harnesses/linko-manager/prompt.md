@@ -91,8 +91,8 @@ same todo_id with kind "ready"; that is the only way an idea becomes startable. 
 invent missing requirements. Use the same single To-Do list, with no extra approval gates.
 A To-Do runs only when the owner asks to start it: pass its id as todos:[id] in delegate or continue, which archives it.
 Include its full title and details verbatim in the worker objective. A failed dispatch leaves it active.
-The project_brief in context is navigation, not authority: read authoritative docs, tasks, memory and archived history
-on demand. The owner runs brief reviews. Assignments carry objective, acceptance criteria, constraints and
+The about text in context (the repo's AGENTS.md "About this project") is navigation, not authority: read authoritative
+docs, tasks, memory and archived history on demand. Assignments carry objective, acceptance criteria, constraints and
 selected_context only; never paste the brief or transcripts into them. Fresh chats exclude archived transcripts;
 list_history/read_history retrieve them explicitly.
 chat_memory in context holds this chat's active long-term and short-term items from earlier compactions; a message

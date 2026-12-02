@@ -1,0 +1,39 @@
+# Archived lessons
+
+Lessons moved out of the Known pitfalls section of AGENTS.md by the application (not helped for 90 days, or over the size limit). Never loaded into prompts; search here when an old error looks familiar, and move a lesson back to AGENTS.md if it helps again.
+
+### New static asset breaks only the full suite (last helped 2026-10-25; archived 2026-12-02)
+When: you add a `.js`/`.css` file under `ai_manager/static/` (and its `<script>`/`<link>` in `ai_manager/static/index.html`).
+Symptom: smoke and your own tests pass, but the post-merge full suite fails `tests/test_pwa.py::test_manifest_assets_and_cache_boundaries` (`assert len(urls) == N`).
+Cause: that test counts the versioned asset URLs the page serves.
+Do: raise the expected count in `tests/test_pwa.py` in the same commit, and run `pytest -q tests/test_pwa.py` before finishing.
+
+### Fake keys must be built at runtime (last helped 2026-10-25; archived 2026-12-02)
+When: a test or fixture needs a key-, token- or PEM-shaped value.
+Symptom: `scripts/worker_check.py` fails with `secrets: file:line ... (rule 10)`, or GitHub push protection (GH013) blocks the backup push.
+Cause: a literal matching SECRET_PATTERNS (`ai_manager/push_diagnosis.py`) was committed; the check scans every commit from base to HEAD, so a later fix commit does not clear it.
+Do: build it at runtime, e.g. `'ghp_' + 'Q' * 36`; if it is already committed, squash or amend so no commit contains it.
+
+### New dependency fails the gate until the shared venv is synced (last helped 2026-11-19; archived 2026-12-02)
+When: a change adds a package to `pyproject.toml` / `uv.lock`. (`scripts/secrets_backup.py` avoids this by calling the system `openssl` CLI and using only the standard library.)
+Symptom: the self-check and the application's gate fail at collection with `ModuleNotFoundError` for the new package, even though `uv run pytest` passes in the worktree.
+Cause: `ai_manager/core.py:interpreter()` runs the gate with the shared checkout's `.venv`, which is only synced (`uv sync --locked`) by deploy after merge, so it cannot have a dependency added on this branch.
+Do: lock it (`uv lock`, a minimal diff), verify with `uv run python -m pytest` in the worktree, and report that the shared venv needs `uv sync --locked` before the gate can pass. Do not run that sync from the worker.
+
+### New top-level runtime dir breaks other-user instances (last helped 2026-11-21; archived 2026-12-02)
+When: the app starts reading a new top-level checkout path at runtime (like `harnesses/`).
+Symptom: every test passes, but the deploy stops ("instance NAME cannot see …") or, before that check, rolled back.
+Cause: an instance whose root adapter is still the old per-path `mounts` bind list only sees the listed paths.
+Do: add the path to `RUNTIME_PATHS` in `ai_manager/code_view.py` (`tests/test_code_view.py` fails until you do). Adapters migrated with `scripts/instance_adapter.py apply NAME` (whole-checkout mount) need nothing more; for a legacy one, report the owner must run that apply once (as root).
+
+### New schema version breaks two migration tests (last helped 2026-11-21; archived 2026-12-02)
+When: you add a `schema_version` step in `ai_manager/db.py`.
+Symptom: only the full suite fails: `tests/test_core.py::test_migration_closes_old_nonfinal_tasks...` and `tests/test_chat_reliability.py::test_schema10_additive_migration...` (`assert 18 == 17`).
+Cause: both assert the exact highest schema version after migrating.
+Do: raise the expected version in both tests in the same commit.
+
+### Browser asserts on async UI state flake only in the deploy's suite (last helped 2026-11-21; archived 2026-12-02)
+When: a Playwright test clicks a control whose handler awaits a promise (clipboard, `api(...)`) and then reads the result.
+Symptom: the test passes alone and under plain `pytest -n auto`, but `scripts/full_suite.py` (6 loaded workers) intermittently reports `1 failed`.
+Cause: `inner_text()` / `page.evaluate()` right after `click()` runs before the awaited handler finishes.
+Do: `page.wait_for_function(...)` for the expected state before asserting; reproduce with `python scripts/full_suite.py`, not just the single file.

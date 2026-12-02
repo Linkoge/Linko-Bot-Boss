@@ -413,8 +413,9 @@ class Compactor:
             "earlier_messages_omitted": len(messages) - len(chat),
         }
         if project_id:
-            from .project_memory import ProjectMemory
-            prompt["project_brief"] = ProjectMemory(self.db, self.chat.registry).snapshot(project_id)["brief"]
+            from .lessons import about
+            if text := about(self.chat.registry.get(project_id)["path"]):
+                prompt["project_about"] = text
         return prompt, refs(items), items
 
     async def generate(self, project_id, messages):

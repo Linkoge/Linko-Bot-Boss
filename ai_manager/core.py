@@ -25,7 +25,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import delivery, dependencies, fence, isolation, permissions, scratch, session_env, taint, writing
+from . import delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, taint, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -613,6 +613,7 @@ class Core:
                     continue
                 self.passed(task["id"], root)
                 await asyncio.to_thread(self.record_dependencies, task, eid, root)
+                await asyncio.to_thread(self.keep_lessons, task, eid, root, text)
                 visual = harness.id == "visual" and harness.source == "builtin"
                 if not visual and task["workspace_base"] and not harness.delivers_files:
                     # Safety net: a non-Visual task that changed UI files gets the same proof gate.
@@ -746,7 +747,7 @@ class Core:
                 value["continuation"] = resumed
             value["repair"]["instruction"] += (
                 " When the fix reveals a reusable pitfall, add or update its Known pitfalls entry "
-                "(or fix it in code) in the same commit.")
+                "(or fix it in code) in the same commit. Name a lesson that helped you by its title in your summary.")
             return value
         value |= {"acceptance_criteria": task["acceptance"],
                   "project": {k: project[k] for k in ("name", "instructions") if project[k]},
@@ -944,6 +945,25 @@ class Core:
             task = conn.execute("SELECT gate_history FROM tasks WHERE id=?", (task_id,)).fetchone()
             history = (json.loads(task["gate_history"]) + [{"ok": True}])[-8:]
             conn.execute("UPDATE tasks SET stage='merge',gate_history=? WHERE id=?", (json.dumps(history), task_id))
+
+    def keep_lessons(self, task, eid, root, report):
+        """Known pitfalls housekeeping, in code: lessons this job's failing checks or report pointed at get today's date,
+        lessons not helped for 90 days or over the size limit move to AGENTS-archive.md. Never blocks the task."""
+        if not task["workspace_base"]:
+            return
+        failed = [h for h in task["history"] if not h.get("ok")]
+        failures = "\n".join("\n".join(h.get("failures") or []) + "\n" + h.get("output", "") for h in failed)
+        try:
+            with permissions.git_lock(root):
+                changes = lessons.maintain_root(root, failures, report)
+                if changes:
+                    git(root, "add", *[n for n in (lessons.DOCUMENT, lessons.ARCHIVE) if (Path(root) / n).exists()])
+                    git(root, *IDENTITY, "commit", "-q", "-m", "Lessons: refresh last-helped dates, archive old lessons")
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            log.warning("task %s: lesson upkeep failed: %s", task["id"], error)
+            return
+        if changes:
+            self.event(task, eid, "task.lessons", changes)
 
     def record_dependencies(self, task, eid, root):
         """RULES.md rule 17: the dependencies this branch adds, for the result notice (never blocks the task)."""

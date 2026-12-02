@@ -24,8 +24,8 @@ from ai_manager.core import REPAIR_ROUNDS, WORKER_INSTRUCTIONS
 from ai_manager.orchestration import MANAGER_TOOL, RESTRICTED_TOOL
 
 ROOT = Path(__file__).resolve().parents[1]
-# sha256 of the manager prompt text between RULES and the architecture guide before harnesses existed.
-LINKO_BODY = "b1491ede7063033108fd08ec1d59a218e18ea13920057d3d9427028523214e44"
+# sha256 of the manager prompt text between RULES and the architecture guide (re-pinned when the project brief was replaced by the About text).
+LINKO_BODY = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
 # sha256 of the manager tool before harnesses (the only addition is the optional delegate field "harness").
 TOOL_BEFORE = "f60d3d4fbcba801862a96cbcb04dd1cb52cb4056e679d6dfb5cdd1a294a5147f"
 RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"

@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import time
+from pathlib import Path
 
 import pytest
 from fake_codex import FakeServer
@@ -53,10 +54,13 @@ def test_fresh_chat_brief_retains_goals_state_global_preference_without_bulk_not
             "INSERT INTO memory VALUES(?,?,?,?,?)",
             (project, "OWNER.md", "historical secret phrase " * 3000, 0, time.time()),
         )
+    about = [f"About line {n}" for n in range(1, 9)]
+    (Path(registry.get(project)["path"]) / "AGENTS.md").write_text("## About this project\n" + "\n".join(about) + "\n\n## Known pitfalls\n")
     restored = Chat(db, registry, chat.server)
     context = restored.context(project)
-    assert context["project_brief"] == before["brief"]
-    assert context["project_brief"]["goals"] == ["Persistent owner goals"]
+    assert context["about"] == "\n".join(about[:5])  # the repo's own About, at most five lines
+    assert "project_brief" not in context and "memory_reference" not in context and "brief_notice" not in context
+    assert memory.snapshot(project)["brief"] == before["brief"]  # the derived brief is kept in the database, only unused
     assert context["instructions"] == "Routine owner report extremely brief"
     assert "owner_notes" not in context
     assert "historical secret phrase" not in encode(context)
@@ -78,7 +82,7 @@ async def test_archive_excluded_from_fresh_prompt_and_explicitly_retrievable(sys
     fresh = chat.conversation(project)
     prompt, _ = chat.prompt(fresh, "new question", "new", "new-thread", None)
     assert "archived project evidence" not in encode(prompt)
-    assert prompt["context"]["project_brief"]["goals"] == before["brief"]["goals"]
+    assert "project_brief" not in prompt["context"]
     scheduler = Scheduler(db, registry, settings, Core(db, registry, settings, Pipeline(db, registry), NativeFixture), chat)
 
     async def read(action, **extra):
@@ -360,7 +364,7 @@ def test_brief_between_the_old_and_new_maximum_chats_reviews_and_activates(syste
     assert stored["brief"] == brief and stored["token_upper_bound"] > 1600
     assert len(encode(chat.context(project)).encode()) <= CONTEXT_MAXIMUM
     prompt, _ = chat.prompt(chat.conversation(project), "hello", "execution", "new-thread", None)
-    assert prompt["context"]["project_brief"] == brief
+    assert "project_brief" not in prompt["context"] and "memory_reference" not in prompt["context"]
     review = memory.begin(project)
     memory.candidate(project, review, {**brief, "state": ["x" * 800, "z" * 800]}, [], ["memory:base"])
     mismatches = memory.get(project, review)["mismatches"]
@@ -390,8 +394,7 @@ def test_oversized_brief_and_envelope_never_block_sending(system):
         chat.registry.get = original
     context = {k: v for k, v in prompt["context"].items() if k != "instructions"}
     assert len(encode(context).encode()) <= CONTEXT_MAXIMUM
-    assert "truncated" in context["brief_notice"]
-    assert context["project_brief"]["goals"] == fat["goals"]  # requirements survive free-text truncation
+    assert "project_brief" not in context and "brief_notice" not in context  # the brief no longer feeds the manager
     assert memory.snapshot(project)["brief"] == fat  # saved version untouched
 
 

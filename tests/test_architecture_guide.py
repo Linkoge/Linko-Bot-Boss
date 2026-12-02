@@ -56,18 +56,21 @@ def test_rule_sections_have_one_source_and_reach_only_the_intended_role():
 @pytest.mark.smoke
 def test_known_pitfalls_guidance_covers_recording_graduation_and_evidence():
     for guidance in (
-        'At the start, read `## Known pitfalls` in the repo-root `AGENTS.md` if it exists',
-        'whichever worker\n    provider you use',
+        'At the start, read its `## About this project` (at most 5 short lines',
+        'whichever worker provider you use',
+        'update About in the same commit; if the file has no About, write it',
         'task needed a repair round or hit a non-obvious pitfall',
-        'Prefer fixing it in code', 'if fixed in code, write no entry', 'graduation',
-        'Create the section/file only when needed; never seed invented lessons',
-        "Describe the kind of situation, not this\n    task's facts",
-        '### <short title>   (<YYYY-MM-DD>, task <first 6 chars of task id>)',
-        'When: <the situation it applies to>', 'Symptom: <what goes wrong / the error seen>',
-        'Cause: <the essence: why>', 'Do: <what to do instead; name files/functions when relevant>',
-        'following it proves it wrong/outdated (say why in the commit message)',
-        'referenced files/functions no longer exist', 'Never delete a valid entry because',
-        'the section is long; merge duplicates instead', 'Put entries in the same commit as the work',
+        'Prefer fixing it in code', 'if fixed in code, write no\n    entry', 'graduation',
+        'Never seed invented lessons',
+        'merged into it, not added twice',
+        "Describe the kind of situation, not this task's facts",
+        '### <short title>   (last helped <YYYY-MM-DD>)',
+        'When: <the situation it applies to>', 'Symptom: <what goes wrong / the error seen, in `backticks`',
+        'Do: <what to do instead; name files/functions when relevant>',
+        'Name a lesson that helped you by its title',
+        'under 2000 tokens', 'moves to `AGENTS-archive.md`',
+        'following it proves it wrong/outdated (say why in the\n    commit message)',
+        'referenced files/functions no longer exist', 'Put entries in\n    the same commit as the work',
     ):
         assert guidance in WORKER_RULES
         assert guidance not in RULES
