@@ -2,8 +2,21 @@
   "machines": [
     {
       "name": "Main",
+      "url": "http://100.97.154.71:31847",
+      "hostname": "codex-server.tail5ebb9d.ts.net"
+    },
+    {
+      "name": "Main",
       "url": "http://100.97.154.71:47795",
       "hostname": "codex-server.tail5ebb9d.ts.net"
+    },
+    {
+      "name": "mint-10",
+      "url": "https://mint-vm.tail5ebb9d.ts.net:8787"
+    },
+    {
+      "name": "kitmint",
+      "url": "https://kitmint.tail5ebb9d.ts.net:8787"
     }
   ]
 }
