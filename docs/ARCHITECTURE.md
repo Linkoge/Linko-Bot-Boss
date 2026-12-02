@@ -23,6 +23,17 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
    round**, at most 5, then the task stops and reports.
 5. Passing work is **merged** to `main`, then **deployed** (full tests, health check, rollback on failure). Code:
    `deploy_auto.py`, `deploy_setup.py`, `git_commands.py`.
+   **Database safety in a deploy** (`scripts/deploy.py`, `ai_manager/deploy_health.py`, `ai_manager/db.py`): the deploy
+   never writes to a live database. Its logged-in health check asks the running app (Main and every instance) for a
+   60-second session through `POST /api/deploy/health-session`, which answers only a direct loopback caller without proxy
+   headers that presents the secret the app stored in its own `settings` table at startup (the deploy reads it read-only);
+   the app deletes that session again (`.../close`). The deploy's test run gets a disposable `AI_MANAGER_DATA`, never the
+   live one. `synchronous=OFF` (the suite's `AI_MANAGER_SQLITE_SYNCHRONOUS`) is honoured only for a database under the
+   system temp directory; a live service always runs `FULL`. If the first backup fails the integrity check and every
+   `PRAGMA integrity_check` line concerns `sessions` or its index, the deploy goes on; once the service is stopped it keeps
+   the damaged file (`backups/<id>/damaged.sqlite3`, `<instance>/damaged.sqlite3`), recreates `sessions` empty with the
+   same schema in place, re-checks, and logs `sessions table rebuilt; everyone must log in again`. Any other damage
+   stops the deploy as before.
 6. Each project is **backed up to GitHub** by the application. Code: `github_backup.py`, `github_sync.py`,
    `github_projects.py`.
 

@@ -49,7 +49,7 @@ from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, enrollment_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
-from . import deploy_install, self_update
+from . import deploy_health, deploy_install, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
 from . import admin_api, flaky, host_helper, sensitive
@@ -328,6 +328,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     memory = ProjectMemory(db, registry)
     reviews = MemoryReviews(memory, settings)
     release_commit = release_head(Path(__file__).resolve().parents[1])
+    health_secret = deploy_health.issue(db)  # the deploy's health session is created by this app (deploy_health.py)
     # Bot Boss's own version (self_update.py): derived from git once at startup, like release_commit.
     updater = SelfUpdate(db, registry, pipeline, restricted)
     pipeline.self_update = updater
@@ -426,7 +427,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             if origin and urlsplit(origin).netloc != request.headers.get("host"):
                 return JSONResponse({"detail": "Origin rejected"}, status_code=403)
             # /api/enroll/report authenticates with its own single-use token (see enroll_report) instead of a session.
-            if request.url.path not in {"/api/login", "/api/setup", "/api/enroll/report"}:
+            # The deploy health routes authenticate with their own secret and loopback-only rule (deploy_health.py).
+            if request.url.path not in {"/api/login", "/api/setup", "/api/enroll/report",
+                                        deploy_health.PATH, deploy_health.PATH + "/close"}:
                 session = auth.session(request.cookies.get("ai_manager_session"))
                 if not session:
                     return JSONResponse({"detail": "Login required"}, status_code=401)
@@ -537,6 +540,20 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "autonomy": (autonomy_switch.state() if session and not restricted else None),
             "autonomy_full": (autonomy_level.full() if session and not restricted else None),
         }
+
+    @app.post(deploy_health.PATH)
+    async def deploy_health_session(request: Request):
+        """scripts/deploy.py's logged-in check: a 60-second session made here, so the deploy never writes to the database."""
+        if not deploy_health.allowed(request, health_secret):
+            raise HTTPException(404, "Not found")
+        return {"token": await asyncio.to_thread(deploy_health.open_session, db)}
+
+    @app.post(deploy_health.PATH + "/close")
+    async def deploy_health_close(request: Request):
+        if not deploy_health.allowed(request, health_secret):
+            raise HTTPException(404, "Not found")
+        await asyncio.to_thread(deploy_health.close_session, db, request.headers.get(deploy_health.TOKEN_HEADER, ""))
+        return {"closed": True}
 
     @app.get("/api/flaky", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def flaky_tests():

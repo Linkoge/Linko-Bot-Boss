@@ -21,7 +21,7 @@ class ExistingDatabase(Database):
         conn = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=1)
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA foreign_keys=ON')
-        conn.execute(f'PRAGMA synchronous={synchronous()}')  # FULL unless disposable test data (db.py)
+        conn.execute(f'PRAGMA synchronous={synchronous(self.path)}')  # FULL unless disposable test data (db.py)
         return conn
 
 

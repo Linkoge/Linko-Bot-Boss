@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -24,7 +25,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ai_manager import code_view, fence, flaky, session_env  # noqa: E402
+from ai_manager import code_view, deploy_health, fence, flaky, session_env  # noqa: E402
 from ai_manager.deploy_setup import validate_setup  # noqa: E402
 
 IDLE = {
@@ -152,6 +153,72 @@ def access_disabled(db):
         return False
 
 
+SESSIONS_NOTE = 'sessions table rebuilt; everyone must log in again'
+# integrity_check lines that name an object: they are about `sessions` only when it is one of its own indexes/columns/trees.
+SESSION_LINES = (r'row \d+ missing from index (\S+)', r'non-unique entry in index (\S+)',
+                 r'wrong # of entries in index (\S+)', r'NULL value in (\w+)\.\w+', r'CHECK constraint failed in (\w+)',
+                 r'Tree (\d+) page \d+.*')
+# lines that carry no object name (a damaged page); acceptable only next to a line that blames `sessions`.
+PAGE_LINES = (r'\*\*\* in database \w+ \*\*\*', r'Page \d+: never used', r'Page \d+: btreeInitPage\(\) returns error code \d+',
+              r'Page \d+: free space corruption', r'Freelist: .*')
+
+
+def integrity_problems(conn):
+    """The lines of PRAGMA integrity_check other than 'ok' (empty when the database is intact)."""
+    rows = [str(row[0]) for row in conn.execute('PRAGMA integrity_check')]  # one row may hold several lines
+    lines = [line for row in rows for line in row.splitlines() if line.strip()]
+    return [] if lines == ['ok'] else lines
+
+
+def sessions_only(conn, problems):
+    """True when every integrity_check line is about the `sessions` table or one of its indexes (and at least one is).
+    Anything that cannot be attributed to them, or names another table/index, is other damage and stops the deploy."""
+    names, roots = set(), set()
+    for name, root in conn.execute("SELECT name, rootpage FROM sqlite_master WHERE tbl_name='sessions'"):
+        names.add(name)
+        roots.add(str(root))
+    if not problems or not names:
+        return False
+    blamed = False
+    for line in problems:
+        line = line.strip()
+        for pattern in SESSION_LINES:
+            found = re.fullmatch(pattern, line)
+            if found:
+                ours = found.group(1) in (roots if line.startswith('Tree') else names) if found.groups() else True
+                if not ours:
+                    return False
+                blamed = blamed or bool(found.groups())
+                break
+        else:
+            if not any(re.fullmatch(pattern, line) for pattern in PAGE_LINES):
+                return False
+    return blamed
+
+
+def rebuild_sessions(path):
+    """Recreate `sessions` and its indexes empty with the schema they had, in the database file `path` (service stopped).
+    The damaged table is unhooked from the schema without reading its pages, VACUUM rebuilds the file without it, and
+    the original CREATE statements make the new empty table. Raises unless the result passes integrity_check."""
+    with closing(sqlite3.connect(path, timeout=30, isolation_level=None)) as conn:
+        statements = [sql for _, sql in conn.execute(
+            "SELECT type, sql FROM sqlite_master WHERE tbl_name='sessions' AND sql IS NOT NULL ORDER BY type='table' DESC")]
+        if not statements or not statements[0].upper().startswith('CREATE TABLE'):
+            raise RuntimeError('sessions schema not found')
+        conn.execute('PRAGMA writable_schema=ON')
+        conn.execute("DELETE FROM sqlite_master WHERE tbl_name='sessions'")
+        conn.execute('PRAGMA writable_schema=OFF')
+    with closing(sqlite3.connect(path, timeout=30, isolation_level=None)) as conn:
+        conn.execute('VACUUM')
+        for sql in statements:
+            conn.execute(sql)
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        if problems := integrity_problems(conn):
+            raise RuntimeError('rebuilt database still fails the integrity check: ' + '; '.join(problems[:3]))
+        if conn.execute('PRAGMA foreign_key_check').fetchone() or conn.execute('SELECT count(*) FROM sessions').fetchone()[0]:
+            raise RuntimeError('rebuilt database failed its checks')
+
+
 class Deploy:
     def __init__(self, config, sleep=time.sleep):
         self.config, self.sleep = config, sleep
@@ -170,6 +237,7 @@ class Deploy:
             action: [*systemctl, action, i['service']] for action in ('stop', 'start')}}
             for i in config.get('instances', [])]
         self.id = None
+        self.damaged = {}  # live database path -> integrity lines, when only `sessions` is damaged (heal_sessions)
         self.flaky_note = ''
         self.setup = None  # installed runtime adapter until a project request selects its saved setup
 
@@ -335,8 +403,10 @@ class Deploy:
             if not status or status[0] != 'active':
                 raise Stop('cancelled', 'project is paused or removed')
 
-    def http(self, path, cookie=None, url=None):
-        req = urllib.request.Request((url or self.url) + path)
+    def http(self, path, cookie=None, url=None, method=None, headers=None):
+        req = urllib.request.Request((url or self.url) + path, method=method, data=b'' if method == 'POST' else None)
+        for name, value in (headers or {}).items():
+            req.add_header(name, value)
         if cookie:
             req.add_header('Cookie', 'ai_manager_session=' + cookie)
         try:
@@ -413,16 +483,33 @@ class Deploy:
             raise RuntimeError(f"service runs {str(info.get('release_commit'))[:10]}, expected {commit[:10]}")
         if self.http('/api/portfolio', url=url)[0] != 401:
             raise RuntimeError('authentication boundary failed')
-        token = secrets.token_urlsafe(32)
-        digest = hashlib.sha256(token.encode()).hexdigest()
-        with sqlite3.connect(db, timeout=10) as conn:
-            conn.execute('INSERT INTO sessions VALUES(?,?,?)', (digest, secrets.token_hex(16), time.time() + 60))
+        # The logged-in request needs a session. The app creates and removes it (ai_manager/deploy_health.py): the
+        # deploy only reads the secret the app stored and never writes to a live database.
+        secret = deploy_health.read_secret(db)
+        if self.http(deploy_health.PATH, url=url, method='POST')[0] == 200:
+            raise RuntimeError('health session route answers without the secret')
+        status = body = None
+        if secret:
+            status, body = self.http(deploy_health.PATH, url=url, method='POST',
+                                     headers={deploy_health.SECRET_HEADER: secret})
+        if status != 200:
+            previous, target = getattr(self, 'previous', None), getattr(self, 'target', None)
+            if commit and previous and commit == previous != target and status in (None, 404):
+                # Rolling back to a release older than the route: it cannot be asked for a session. The boundary above
+                # held and the service answers; say so instead of failing a rollback for a missing feature.
+                self.log('release predates the health-session route; authenticated request not checked')
+                return
+            raise RuntimeError(f'health session unavailable (HTTP {status}, secret {"found" if secret else "missing"})')
+        token = json.loads(body)['token']
         try:
             if self.http('/api/portfolio', token, url=url)[0] != 200:
                 raise RuntimeError('authenticated request failed')
         finally:
-            with sqlite3.connect(db, timeout=10) as conn:
-                conn.execute('DELETE FROM sessions WHERE token_hash=?', (digest,))
+            try:
+                self.http(deploy_health.PATH + '/close', url=url, method='POST',
+                          headers={deploy_health.SECRET_HEADER: secret, deploy_health.TOKEN_HEADER: token})
+            except OSError:
+                pass  # the session expires by itself after 60 seconds
 
     def wait_health(self, commit):
         deadline = time.monotonic() + self.config.get('health_seconds', 60)
@@ -446,11 +533,44 @@ class Deploy:
             return
         for (_, db), target in zip(self.databases(), self.copies(destination)):
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=30) as src, sqlite3.connect(target) as dst:
+            with closing(sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=30)) as src, \
+                    closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
-                if dst.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                    raise RuntimeError('backup failed the integrity check')
+                if problems := integrity_problems(dst):
+                    if destination.name != 'before.sqlite3' or not sessions_only(dst, problems):
+                        raise RuntimeError('backup failed the integrity check')
+                    # Only `sessions` is damaged: the snapshot is kept as taken; heal_sessions() rebuilds that table
+                    # once the service is stopped, before anything else is changed.
+                    self.damaged[db] = problems
+                    self.log(f'{db}: integrity damage only in sessions: ' + '; '.join(problems[:5]))
             os.chmod(target, 0o600)
+
+    def heal_sessions(self, backups):
+        """Service stopped: for each database whose backup found damage only in `sessions`, keep a copy of the damaged
+        file in the backup folder, recreate the table and its indexes empty (same schema) and re-run the integrity check.
+        The file is changed in place, so its owner and ACLs (an instance's database) stay as they are. Any other
+        damage, or a rebuild that does not verify, raises (the damaged copy is put back first)."""
+        for (label, db), keep in zip(self.databases(), self.copies(backups / 'damaged.sqlite3')):
+            if db not in self.damaged:
+                continue
+            with closing(sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=30)) as conn:
+                problems = integrity_problems(conn)
+                if problems and not sessions_only(conn, problems):
+                    raise RuntimeError(f'{label or "main"} database failed the integrity check: ' + '; '.join(problems[:3]))
+            keep.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for suffix in ('', '-wal', '-shm'):
+                if Path(str(db) + suffix).exists():
+                    shutil.copy2(str(db) + suffix, str(keep) + suffix)
+                    os.chmod(str(keep) + suffix, 0o600)
+            self.log(f'{label or "main"} database: damaged copy kept in {keep.parent}')
+            try:
+                rebuild_sessions(db)
+            except Exception:
+                with closing(sqlite3.connect(keep)) as saved, closing(sqlite3.connect(db, timeout=30)) as live:
+                    saved.backup(live)  # in place: the damaged file as it was, same inode
+                raise
+            self.log(SESSIONS_NOTE + (f' ({label[:-1]})' if label else ''))
+        self.damaged.clear()
 
     def copies(self, path):
         """Where each database's snapshot lives: main at `path`, instances in a folder named after them beside it."""
@@ -463,9 +583,9 @@ class Deploy:
         for (_, db), snapshot in zip(self.databases(), self.copies(source)):
             temp = db.with_name(db.name + '.restore')
             temp.unlink(missing_ok=True)
-            with sqlite3.connect(snapshot) as src, sqlite3.connect(temp) as dst:
+            with closing(sqlite3.connect(snapshot)) as src, closing(sqlite3.connect(temp)) as dst:
                 src.backup(dst)
-                if dst.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                if integrity_problems(dst):
                     raise RuntimeError('backup to restore is corrupt')
             for suffix in ('-wal', '-shm'):
                 Path(str(db) + suffix).unlink(missing_ok=True)
@@ -571,8 +691,17 @@ class Deploy:
                     synced = True
                 self.import_check(tests[0])
             elif tests and not request.get('skip_tests'):
-                env = {**{k: v for k, v in os.environ.items() if k not in session_env.SESSION_VARS}, flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target}
-                result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env)
+                # The deploy unit's own environment names the LIVE data directory (AI_MANAGER_DATA): the suite must
+                # never inherit it, or any test building default Settings() would open the live database (with the
+                # suite's synchronous=OFF). It gets a disposable one instead.
+                scratch = tempfile.mkdtemp(prefix='linko-suite-data-')
+                env = {**{k: v for k, v in os.environ.items() if k not in session_env.SESSION_VARS},
+                       flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target,
+                       'AI_MANAGER_DATA': scratch}
+                try:
+                    result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env)
+                finally:
+                    shutil.rmtree(scratch, ignore_errors=True)
                 report = suite_report(result.stdout + result.stderr)
                 if result.returncode:
                     raise Stop('failed', 'full backend suite failed: ' + report, repairable=True)
@@ -624,6 +753,7 @@ class Deploy:
             stopped = True
             if not request.get('emergency'):
                 self.service('stop')
+            self.heal_sessions(backups)  # only when the first backup found damage confined to `sessions`
             self.backup(backups / 'stopped.sqlite3')  # consistent snapshot; nothing writes while stopped
             self.state('updating')
             changed = True

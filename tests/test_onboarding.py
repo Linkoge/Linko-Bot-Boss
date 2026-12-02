@@ -374,7 +374,9 @@ def test_report_after_provisioning_started_cannot_change_anything(host):
 def test_no_route_is_reachable_without_a_session_except_the_known_public_ones(host):
     public = {("GET", "/"), ("GET", "/api/auth-status"), ("GET", "/manifest.webmanifest"), ("POST", "/api/login"),
               ("POST", "/api/setup"), ("POST", "/api/enroll/report"),
-              ("GET", "/api/version")}  # read-only {version, commit, commit_count} for other machines
+              ("GET", "/api/version"),  # read-only {version, commit, commit_count} for other machines
+              # the deploy health session (ai_manager/deploy_health.py): loopback + secret, otherwise a plain 404
+              ("POST", "/api/deploy/health-session"), ("POST", "/api/deploy/health-session/close")}
     anonymous = host.plain()
     seen = set()
     for route in host.app.routes:
@@ -389,6 +391,8 @@ def test_no_route_is_reachable_without_a_session_except_the_known_public_ones(ho
             status = anonymous.request(method, url, json={}).status_code
             assert status == 401, (method, path, status)
     assert ("POST", "/api/enroll/report") in seen and ("GET", "/api/onboarding") in seen
+    for _, path in {s for s in public if s[1].startswith("/api/deploy/")}:
+        assert anonymous.post(path).status_code == 404, path  # not from a test client, not without the secret
     # the report is the only public route that is new, and it is a POST of exactly one report
     assert {s for s in seen if s[1].startswith(("/api/enroll", "/api/onboarding"))} >= {("POST", "/api/enroll/report")}
 

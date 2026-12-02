@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 import time
 import uuid
 from contextlib import closing, contextmanager
@@ -13,12 +14,32 @@ from .history import install as install_history
 
 # Every commit is fsynced (synchronous=FULL). Only disposable data may opt out: the test suite sets this to OFF
 # (tests/conftest.py), because a check whose temporary directory is on a real disk otherwise spends most of its time in
-# fsync. Any other value keeps FULL.
+# fsync. The switch is honoured only for a database inside the system temporary directory: a live service that inherits
+# the variable (systemd's user environment, a shell or a deploy started from a test run) keeps FULL, because OFF lets a
+# crash or power loss corrupt the file. Any other value, or any other location, keeps FULL.
 SYNCHRONOUS_ENV = "AI_MANAGER_SQLITE_SYNCHRONOUS"
 
 
-def synchronous():
-    return "OFF" if os.environ.get(SYNCHRONOUS_ENV, "").strip().upper() == "OFF" else "FULL"
+def disposable(path) -> bool:
+    """True when `path` lies inside the system temporary directory (tempfile.gettempdir(), /tmp, /var/tmp)."""
+    try:
+        target = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    roots = {Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp")}
+    for root in roots:
+        try:
+            if target.is_relative_to(root.resolve()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def synchronous(path=None):
+    """FULL, except OFF when the env switch says so AND `path` (the database file) is disposable test data."""
+    wanted = os.environ.get(SYNCHRONOUS_ENV, "").strip().upper() == "OFF"
+    return "OFF" if wanted and path is not None and disposable(path) else "FULL"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
@@ -260,7 +281,7 @@ class Database:
         install_history(conn)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=10000")
-        conn.execute(f"PRAGMA synchronous={synchronous()}")
+        conn.execute(f"PRAGMA synchronous={synchronous(self.path)}")
         return conn
 
     @contextmanager

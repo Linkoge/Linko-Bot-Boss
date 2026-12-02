@@ -7,16 +7,6 @@ Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to 
 
 ## Known pitfalls
 
-### Fake unfinished executions race the app's scheduler (last helped 2026-11-21)
-When: a test on a live `create_app` app (`client`/`pair` fixtures) inserts an `executions` row with `finished_at IS NULL`, or edits a task it just queued.
-Symptom: passes alone, fails only in the parallel full suite (`scripts/full_suite.py`), e.g. a guard expected 409 but got 200.
-Do: insert a state `Chat.recover()` leaves alone (status `recovering`, `retry_at` an hour ahead); for a queued task pause its project first.
-
-### New built-in harness breaks exact-list tests (last helped 2026-11-27)
-When: you add a folder to `BUILTIN_FOLDERS` in `ai_manager/harness.py`.
-Symptom: `tests/test_harness.py`, `tests/test_harness_browser.py`, `tests/test_code_view.py` fail on exact built-in id/option lists; the manager context may pass the 4000-byte ceiling.
-Do: update all three in the same commit; shrink the brief filler in `tests/test_project_memory.py` if the context test overflows.
-
 ### Stripping AI_MANAGER_* env silently re-slows smoke (last helped 2026-11-27)
 When: a test or fixture deletes every `AI_MANAGER_*` variable to isolate itself from the host.
 Symptom: passes but is slow again (fsync, argon2 per password); smoke drifts past its 45 s budget under load.
@@ -66,3 +56,13 @@ Do: update the label list, focus steps and height bound in the same commit; run 
 When: you touch a large existing test file (e.g. `tests/test_core.py`) to adjust one test.
 Symptom: self-check fails on an unrelated old test (`'NoneType' object is not subscriptable` after `git merge`); the gate runs with a throwaway HOME.
 Do: give git calls `-c user.name=... -c user.email=...`; with the default autonomy "Finish request", failure tests set `harness_selection:<project>` to `{"autonomy": "ask"}`.
+
+### Machine-list tests need Main role and a temp shared file (last helped 2026-12-02)
+When: a test edits or syncs the machine list (`PUT /api/machines`, `save_main`, `sync_main`) or reads `/api/machines` as Main.
+Symptom: 403 `Add machines on Main`, or the test rewrites/commits the real `ai_manager/machines.json`.
+Do: set `AI_MANAGER_MACHINE_ROLE=main` and point `AI_MANAGER_MACHINES_FILE` at a temp file (`shared` fixture in `tests/test_machines_shared.py`).
+
+### A commit made by the running app fails the deploy health check (last helped 2026-12-02)
+When: app code at runtime commits in its own checkout (like `machines.commit_shared` from `sync_main`).
+Symptom: deploy rolls back with `service runs X, expected Y` (X is the app's own commit, `release_commit` = HEAD at startup).
+Do: never commit within minutes of startup (`COMMIT_GRACE` in `ai_manager/machines.py`); tests expecting a sync commit set `machines.STARTED` back.

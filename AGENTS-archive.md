@@ -37,3 +37,13 @@ When: a Playwright test clicks a control whose handler awaits a promise (clipboa
 Symptom: the test passes alone and under plain `pytest -n auto`, but `scripts/full_suite.py` (6 loaded workers) intermittently reports `1 failed`.
 Cause: `inner_text()` / `page.evaluate()` right after `click()` runs before the awaited handler finishes.
 Do: `page.wait_for_function(...)` for the expected state before asserting; reproduce with `python scripts/full_suite.py`, not just the single file.
+
+### Fake unfinished executions race the app's scheduler (last helped 2026-11-21; archived 2026-12-02)
+When: a test on a live `create_app` app (`client`/`pair` fixtures) inserts an `executions` row with `finished_at IS NULL`, or edits a task it just queued.
+Symptom: passes alone, fails only in the parallel full suite (`scripts/full_suite.py`), e.g. a guard expected 409 but got 200.
+Do: insert a state `Chat.recover()` leaves alone (status `recovering`, `retry_at` an hour ahead); for a queued task pause its project first.
+
+### New built-in harness breaks exact-list tests (last helped 2026-11-27; archived 2026-12-02)
+When: you add a folder to `BUILTIN_FOLDERS` in `ai_manager/harness.py`.
+Symptom: `tests/test_harness.py`, `tests/test_harness_browser.py`, `tests/test_code_view.py` fail on exact built-in id/option lists; the manager context may pass the 4000-byte ceiling.
+Do: update all three in the same commit; shrink the brief filler in `tests/test_project_memory.py` if the context test overflows.
