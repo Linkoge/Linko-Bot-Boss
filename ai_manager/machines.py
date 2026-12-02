@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -177,10 +178,11 @@ def read_local(db) -> list[dict]:
 
 def read(db, shared=None, main=True) -> list[dict]:
     """What this machine shows: shared entries (minus hidden, local overrides replacing them) then local entries.
-    A machine that is not Main shows the shared list only: its old local/hidden rows stay stored but are ignored."""
+    A machine that is not Main shows the shared list plus its old local rows (read-only, de-duplicated), never an empty list."""
     shared = read_shared() if shared is None else shared
     if not main:
-        return [{'id': shared_id(e['url']), **e, 'shared': True} for e in shared]
+        out = [{'id': shared_id(e['url']), **e, 'shared': True} for e in shared]
+        return out + [m for m in read_local(db) if not any(same(e, m) for e in out)]
     local, hidden = read_local(db), db.setting(HIDDEN_KEY, [])
     out, used = [], []
     for entry in shared:
@@ -234,6 +236,19 @@ def save(db, items, shared=None) -> list[dict]:
     return read(db, shared)
 
 
+STARTED = time.monotonic()
+COMMIT_GRACE = 600  # seconds after process start before sync_main may commit (deploy compares HEAD with the running release)
+
+
+def uncommitted(path) -> bool:
+    try:
+        out = subprocess.run(['git', '-C', str(Path(path).parent), 'status', '--porcelain', '--', str(path)],
+                             capture_output=True, text=True, timeout=30)
+        return out.returncode == 0 and bool(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 IDENTITY = ['-c', 'user.name=Linko Bot Boss', '-c', 'user.email=bot-boss@linko.invalid']
 
 
@@ -256,6 +271,42 @@ def save_main(db, items, path=None) -> list[dict]:
     db.set_setting(KEY, local)
     db.set_setting(HIDDEN_KEY, [])
     return read(db, read_shared(path))
+
+
+def self_entry(identity, port=DEFAULT_PORT, name='Main') -> dict | None:
+    """Main's own shared entry from its tailscale identity (names/addresses): the tailnet IPv4 as served, plus the .ts.net name."""
+    addresses = []
+    for host in sorted(identity or ()):
+        try:
+            if ipaddress.ip_address(host) in ipaddress.ip_network('100.64.0.0/10'):
+                addresses.append(host)
+        except ValueError:
+            pass
+    if not addresses:
+        return None
+    names = sorted(h for h in identity if h.endswith('.ts.net'))
+    return {'name': name, 'url': f'http://{addresses[0]}:{port}', **({'hostname': names[0]} if names else {})}
+
+
+def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
+    """Main: move its old local tailnet entries into the shared file and make sure Main itself is listed; commit like a
+    hand edit. Idempotent; True when the file changed."""
+    path = Path(path) if path else shared_path()
+    shared = read_shared(path)
+    local = read_local(db)
+    moved = [m for m in local if tailnet_host(host_of(m['url']))]
+    for m in moved:
+        if not any(same(s, m) for s in shared):
+            shared.append({'name': m['name'], 'url': m['url']})
+    mine = self_entry(identity, port)
+    if mine and not any(same(s, mine) for s in shared):
+        shared.insert(0, mine)
+    changed = write_shared(shared[:MAX_MACHINES], path)
+    if time.monotonic() - STARTED >= COMMIT_GRACE and (changed or uncommitted(path)):
+        commit_shared(path)  # never right after startup: a new HEAD there makes the deploy health check fail
+    if moved:
+        db.set_setting(KEY, [m for m in local if m not in moved])
+    return changed
 
 
 def commit_shared(path=None) -> bool:
