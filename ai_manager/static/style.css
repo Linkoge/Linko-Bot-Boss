@@ -434,3 +434,23 @@ body:not(.office) .office-only{display:none!important}
 .mem-about{margin:0;white-space:pre-wrap;font-size:14px}.mem-archived{margin-top:12px}.mem-archived summary{cursor:pointer;color:var(--muted);font-size:13px;min-height:32px}
 .mem-rules{white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;font-size:12px;line-height:1.4;margin:0}
 @media(max-width:600px){.subtabs button{flex:1 1 auto;padding:6px 4px}.mem-row{flex-direction:column;gap:4px}.mem-actions{align-self:flex-end}}
+
+/* Screenshots under a message: collapsed line, adaptive previews, full-screen viewer. */
+.shots{flex-basis:100%;min-width:0}
+.shots-toggle{min-height:0;padding:2px 0;border:0;background:none;color:var(--muted);font-size:12px}
+.shots-toggle:hover{background:none;color:var(--accent)}
+.shots-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:6px;max-width:640px}
+.shot{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-height:0;padding:0;border:0;background:none;text-align:left;min-width:0;grid-column:1/-1}
+.shot.portrait{grid-column:auto}
+.shot img{display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:8px;background:#0c1018}
+.shot-name{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.shot-viewer{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;background:#05080ffa;padding:56px 12px 40px}
+.shot-viewer>img{max-width:100%;max-height:100%;object-fit:contain}
+.shot-viewer-name{position:absolute;left:0;right:0;bottom:10px;text-align:center;font-size:12px;color:#c0cbda;pointer-events:none}
+.shot-close,.shot-download,.shot-nav{position:absolute;display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;min-height:40px;padding:0;border-radius:50%;line-height:1}
+.shot-close{top:max(8px,env(safe-area-inset-top));right:8px;font-size:24px;font-weight:300}
+.shot-download{top:max(8px,env(safe-area-inset-top));right:56px;border:1px solid var(--border);background:#1d2534;font-size:17px}
+.shot-nav{top:50%;transform:translateY(-50%);font-size:26px}
+.shot-prev{left:8px}.shot-next{right:8px}
+@media(max-width:700px){.shot-nav{display:none}}
+.shot:hover{background:none;border:0}
