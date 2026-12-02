@@ -125,7 +125,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-focus);outli
 
 @media(min-width:901px){.workspace-row{padding-inline:16px}}
 /* Memory review evidence and controls remain readable on narrow screens. */
-#view-memory{overflow-wrap:anywhere}#view-memory :is(input,textarea,select,details){min-width:0;max-width:100%}#view-memory button{max-width:100%;white-space:normal}#memory-reviews label{margin-block:12px}
+#view-memory{overflow-wrap:anywhere}#view-memory :is(input,textarea,select){min-width:0;max-width:100%}
 
 /* Notices never consume conversation height; outage state is separate from action feedback. */
 #notice{position:fixed;z-index:60;top:calc(var(--nav-height,100px) + 8px);right:8px;width:max-content;max-width:calc(100vw - 16px);max-height:120px;overflow:auto;margin:0;display:flex;align-items:center;gap:8px;padding:6px 8px;box-shadow:0 4px 16px #0008}
@@ -427,3 +427,10 @@ body:not(.office) .office-only{display:none!important}
 .todo-note{color:var(--danger,#b3261e)}#todo-extra{margin-top:1rem;color:var(--muted)}.todo-archived{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.25rem 0}
 
 #remote-panel[hidden]{display:none}.remote-machine{border-top:1px solid var(--border);padding:10px 0}.remote-machine h3{margin:0 0 6px;font-size:15px}.remote-fields{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}.remote-fields input{flex:1;min-width:110px}.remote-actions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}.remote-task{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}.remote-task textarea{flex:1;min-height:44px}.remote-output pre{margin:6px 0 0;padding:9px 11px;background:#101620;border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font:12px/1.5 ui-monospace,monospace}
+.subtabs{display:flex;gap:6px;margin:4px 0 10px;border-bottom:1px solid var(--border)}.subtabs button{flex:0 1 auto;min-height:40px;padding:6px 16px;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);font-size:14px}.subtabs button[aria-selected=true]{color:var(--text);border-bottom-color:var(--accent)}
+.mem-size{margin:0 0 6px;font-size:13px}.mem-group{margin:12px 0 4px;font-size:.9rem;color:var(--muted)}.mem-list{list-style:none;margin:0;padding:0}
+.mem-row{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border)}.mem-text{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:1.35}.mem-text small{display:block}
+.mem-actions{display:flex;gap:4px;flex:none}.mem-actions button{min-height:30px;padding:2px 8px;font-size:12px}
+.mem-about{margin:0;white-space:pre-wrap;font-size:14px}.mem-archived{margin-top:12px}.mem-archived summary{cursor:pointer;color:var(--muted);font-size:13px;min-height:32px}
+.mem-rules{white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;font-size:12px;line-height:1.4;margin:0}
+@media(max-width:600px){.subtabs button{flex:1 1 auto;padding:6px 4px}.mem-row{flex-direction:column;gap:4px}.mem-actions{align-self:flex-end}}

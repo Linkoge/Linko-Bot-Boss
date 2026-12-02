@@ -362,7 +362,7 @@ async function selectProject(id){
   cancelInitialChat();initialChatPosition=true;
   state.todoSelection=new Set();state.todos=[];renderTodos(true);
   state.taskPaging=false;state.executionPaging=false;state.olderLoading=false;
-  state.project=id;if(typeof setUsageProvider==='function')setUsageProvider(null,true);state.detail=null;state.brief=null;clearTimeout(state.memoryTimer);renderMemory();renderMemoryReview();state.source?.close();state.source=null;
+  state.project=id;if(typeof setUsageProvider==='function')setUsageProvider(null,true);state.detail=null;state.memoryPage=null;clearTimeout(state.memoryTimer);renderMemory();state.source?.close();state.source=null;
   state.execution=null;state.history=null;$('messages').replaceChildren();state.olderLoaded=false;state.olderHasMore=false;updateChatActions();
   $('message-input').value=state.drafts.get(id)||submissions.get(id)?.content||'';state.draftContextReady=true;
   $('stop-chat').hidden=true;$('send').disabled=state.pending.has(id);renderAttachments();renderAudio();
@@ -379,8 +379,7 @@ async function selectProject(id){
 }
 
 function projectName(id){const p=state.portfolio?.projects.find(p=>p.id===id);return p?displayName(p):'All Projects';}
-async function loadMemory(selection=state.selection){if(!state.project){renderMemory();renderMemoryReview();return;}const project=state.project;const [detail,brief]=await Promise.all([api(`/api/projects/${project}`),api(`/api/projects/${project}/brief`)]);if(selection!==state.selection||project!==state.project)return;state.detail=detail;state.brief=brief;renderMemory();renderMemoryReview();}
-function renderMemory(){$('memory-list').replaceChildren();if(!state.detail){$('memory-list').append(element('p','Select a project to read historical owner notes.'));return;}for(const m of state.detail.memory){const d=element('details');d.append(element('summary',m.name),element('pre',m.content));$('memory-list').append(d);}if(!state.detail.memory.length)$('memory-list').append(element('p','Project context comes from its repository and instructions.'));}
+async function loadMemory(selection=state.selection){if(!state.project){renderMemory();return;}const project=state.project;const data=await api(`/api/projects/${project}/memory-page`);if(selection!==state.selection||project!==state.project)return;state.memoryPage=data;renderMemory();}
 // One chip over the composer (no layout space), driven by the backend phase after the agent's turn: checks, repair, merge, deploy.
 // The manager's own streaming reply keeps its message badge and Stop button; a polling outage clears the chip after PROGRESS_STALE_MS.
 const PROGRESS_STALE_MS=90000;

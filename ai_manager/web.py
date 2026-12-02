@@ -27,7 +27,7 @@ from . import usage_cost
 from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
-from . import chat_memory, writing
+from . import chat_memory, memory_page, writing
 from .chat import Chat
 from .chat_memory import NOTICE as COMPACTION_NOTICE
 from .codex import CodexError
@@ -245,6 +245,10 @@ class MemoryApply(BaseModel):
 class MemoryRollback(BaseModel):
     version: str
     revision: int
+
+
+class MemoryItemBody(BaseModel):
+    text: str = Field(max_length=2000)
 
 
 class MemoryCancel(BaseModel):
@@ -1439,6 +1443,23 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "memory": registry.memory(project_id),
             "tasks": tasks.list(project_id),
         }
+
+    @app.get("/api/projects/{project_id}/memory-page", dependencies=[Depends(require_owner)])
+    def memory_page_view(project_id: str):
+        scope(project_id)
+        return memory_page.page(db, project_id, registry.get(project_id)["path"])
+
+    @app.put("/api/projects/{project_id}/memory-items/{item_id}", dependencies=[Depends(require_owner)])
+    def memory_item_edit(project_id: str, item_id: str, body: MemoryItemBody):
+        scope(project_id)
+        memory_page.edit(db, project_id, item_id, body.text)
+        return memory_page.chat_items(db, project_id)
+
+    @app.delete("/api/projects/{project_id}/memory-items/{item_id}", dependencies=[Depends(require_owner)])
+    def memory_item_archive(project_id: str, item_id: str):
+        scope(project_id)
+        memory_page.archive(db, project_id, item_id)
+        return memory_page.chat_items(db, project_id)
 
     @app.get("/api/projects/{project_id}/brief", dependencies=[Depends(require_owner)])
     def memory_brief(project_id: str):
