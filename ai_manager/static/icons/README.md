@@ -27,7 +27,7 @@ These authored assets are unrelated to untrusted user attachment rendering.
 # PWA koi/binary artwork
 
 Owner-supplied PNG (decoded as image data only), confirmed by owner/manager:
-`/home/codex/.local/share/linko-bot-manager/chat-workspace/attachments/ca10952521084c92b838edf8c44eb754.png`.
+`/home/coding/.local/share/linko-bot-manager/chat-workspace/attachments/ca10952521084c92b838edf8c44eb754.png`.
 Source SHA256: `ab2f52d61920f6425e6e34c13409fbb5b580a7d44ea755ea86ac8ab580448a58`;
 512×512. No upstream license or creator is inferred.
 

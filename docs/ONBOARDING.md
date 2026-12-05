@@ -78,7 +78,7 @@ win over the file). The helper root process reads the same file for the Syncthin
 | `SYNCTHING_USER` | Optional: the Linux user the Syncthing daemon runs as (default: the manager user) |
 | `TAILSCALE_API_KEY`, `TAILSCALE_TAILNET` | Mint single-use PC auth keys on demand (below). Without them the screen shows a field to paste one key |
 | `LINKO_MANAGER_TAILNET_IP` | Optional: the manager's own Tailscale IPv4, used only in the generated policy snippet (default: `tailscale ip -4`; if unknown the snippet shows `<MANAGER_TAILSCALE_IP>` to fill in) |
-| `LINKO_MANAGER_URL` | The manager's tailnet URL **with its port**, e.g. `https://codex-server.tail5ebb9d.ts.net:31847` (this host's example). Its port is **the manager port** used everywhere below (policy grant, port exclusion); without a port in the URL the app's `AI_MANAGER_PORT` setting is used. Its host is also the name every instance is reached under. Without it the host comes from `tailscale status --json` and the port from `tailscale serve status --json` (the port that serves `127.0.0.1:<manager port>`); if that cannot be determined the command fails and asks you to set this. 443 is never assumed |
+| `LINKO_MANAGER_URL` | The manager's tailnet URL **with its port**, e.g. `https://coding.tail5ebb9d.ts.net:31847` (this host's example). Its port is **the manager port** used everywhere below (policy grant, port exclusion); without a port in the URL the app's `AI_MANAGER_PORT` setting is used. Its host is also the name every instance is reached under. Without it the host comes from `tailscale status --json` and the port from `tailscale serve status --json` (the port that serves `127.0.0.1:<manager port>`); if that cannot be determined the command fails and asks you to set this. 443 is never assumed |
 | `LINKO_SYNCTHING_DEVICE_ID` | Optional: the management Syncthing's device ID (default: read through the API) |
 | `LINKO_MANAGEMENT_PUBKEY_FILE` | Optional: another public key file |
 
@@ -134,7 +134,7 @@ with "no free port found in 20000-29999". Troubleshooting: if the receipt shows 
 or clear stale `tailscale serve` entries, then Retry. If a record's policy snippet changes after Apply, the saved port had become busy.
 
 Each instance gets its own HTTPS port on the manager's tailnet name: **`https://<manager tailnet name>:<port>`**, e.g.
-`https://codex-server.tail5ebb9d.ts.net:23417` (the port is picked at random from 20000-29999 and written in the receipt's
+`https://coding.tail5ebb9d.ts.net:23417` (the port is picked at random from 20000-29999 and written in the receipt's
 **tailnet serve** step and on the record). It only works from a device on the tailnet (the new PC joined it during
 enrollment), signed in with the email and generated password. Nothing is reachable from the public internet.
 

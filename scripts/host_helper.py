@@ -3,7 +3,7 @@
 
 The owner installs it ONCE as root; from then on nobody pastes shell commands:
 
-  sudo python3 /home/codex/projects/Linko-Bot-Manager/scripts/host_helper.py install
+  sudo python3 /home/coding/projects/Linko-Bot-Manager/scripts/host_helper.py install
 
   install    (root) copy this file and a snapshot of scripts/instance_adapter.py (with the modules it imports) into
              INSTALL_DIR (root:root, directories 0755, files 0644), write CONFIG and the system unit UNIT, start it and

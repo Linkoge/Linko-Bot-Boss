@@ -410,16 +410,16 @@ def test_release_commit_survives_a_code_directory_owned_by_another_user(tmp_path
     assert registry.release_head(repo) == head
 
 
-GIT_LEAK = ("379 42 253:2 /var/lib/linko-kaxa/shared/.git /home/codex/projects/Linko-Bot-Manager/.git "
+GIT_LEAK = ("379 42 253:2 /var/lib/linko-kaxa/shared/.git /home/coding/projects/Linko-Bot-Manager/.git "
             "rw,relatime shared:1 - ext4 /dev/vda2 rw")
-DATA_LEAK = ("183 42 0:129 / /home/codex/projects/Linko-Bot-Manager/.data ro,nosuid,nodev,noexec,relatime "
+DATA_LEAK = ("183 42 0:129 / /home/coding/projects/Linko-Bot-Manager/.data ro,nosuid,nodev,noexec,relatime "
              "shared:340 - tmpfs tmpfs ro,size=4k")
-REAL_GIT = "380 42 253:2 /home/codex/projects/Linko-Bot-Manager/.git /srv/other/.git rw,relatime - ext4 /dev/vda2 rw"
+REAL_GIT = "380 42 253:2 /home/coding/projects/Linko-Bot-Manager/.git /srv/other/.git rw,relatime - ext4 /dev/vda2 rw"
 HOME_MOUNT = "42 1 253:2 / /home rw,relatime shared:1 - ext4 /dev/vda2 rw"
 
 
 def kaxa_config():
-    return instance_adapter.Config(name="kaxa", user="kaxa", owner=ME, checkout="/home/codex/projects/Linko-Bot-Manager",
+    return instance_adapter.Config(name="kaxa", user="kaxa", owner=ME, checkout="/home/coding/projects/Linko-Bot-Manager",
                                    code="/opt/linko-bot-manager", state="/var/lib/linko-kaxa/shared",
                                    data="/home/kaxa/d", port=1)
 
@@ -428,9 +428,9 @@ def test_leak_detection_targets_only_the_instance_overlays():
     config = kaxa_config()
     info = "\n".join([HOME_MOUNT, GIT_LEAK, DATA_LEAK, REAL_GIT])
     assert instance_adapter.leaked_overlays(config, info) == [
-        "/home/codex/projects/Linko-Bot-Manager/.git", "/home/codex/projects/Linko-Bot-Manager/.data"]
+        "/home/coding/projects/Linko-Bot-Manager/.git", "/home/coding/projects/Linko-Bot-Manager/.data"]
     # a .git mount whose source is the real one, a tmpfs elsewhere, or a data tmpfs of another path: untouched
-    real = GIT_LEAK.replace("/var/lib/linko-kaxa/shared/.git", "/home/codex/projects/Linko-Bot-Manager/.git")
+    real = GIT_LEAK.replace("/var/lib/linko-kaxa/shared/.git", "/home/coding/projects/Linko-Bot-Manager/.git")
     other = DATA_LEAK.replace("Linko-Bot-Manager/.data", "Other/.data")
     assert instance_adapter.leaked_overlays(config, "\n".join([real, other, HOME_MOUNT, REAL_GIT])) == []
     assert instance_adapter.leaked_overlays(config, "") == []
@@ -440,7 +440,7 @@ def test_apply_plan_unmounts_a_leak_and_never_targets_other_host_paths(tmp_path)
     repo = checkout(tmp_path)
     config = kaxa_config()
     config.checkout = str(repo)
-    info = "\n".join([GIT_LEAK, DATA_LEAK]).replace("/home/codex/projects/Linko-Bot-Manager", str(repo))
+    info = "\n".join([GIT_LEAK, DATA_LEAK]).replace("/home/coding/projects/Linko-Bot-Manager", str(repo))
     layout = instance_adapter.Layout(tmp_path / "root")
     plan = instance_adapter.steps(config, layout, "whole", mountinfo=info)
     umounts = [s.argv for s in plan if s.argv and s.argv[0] == "umount"]

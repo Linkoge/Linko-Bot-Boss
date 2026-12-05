@@ -20,7 +20,7 @@ from ai_manager.registry import Registry
 
 async def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--codex", default="/home/codex/.local/bin/codex")
+    parser.add_argument("--codex", default="/home/coding/.local/bin/codex")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="linko-native-smoke-") as directory:
         base = Path(directory)

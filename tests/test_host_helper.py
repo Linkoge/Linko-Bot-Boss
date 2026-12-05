@@ -28,7 +28,7 @@ from ai_manager.web import create_app
 from scripts import host_helper as helper
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKOUT = '/home/codex/projects/Linko-Bot-Manager'
+CHECKOUT = '/home/coding/projects/Linko-Bot-Manager'
 KAXA_GIT = (f'379 42 253:2 /var/lib/linko-kaxa/shared/.git {CHECKOUT}/.git rw,relatime shared:1 - ext4 /dev/vda2 rw')
 TMPFS_DATA = f'183 42 0:129 / {CHECKOUT}/.data ro,nosuid,nodev,noexec,relatime shared:340 - tmpfs tmpfs ro,size=4k'
 REAL_GIT = f'400 42 253:2 {CHECKOUT}/.git {CHECKOUT}/.git rw,relatime shared:1 - ext4 /dev/vda2 rw'
@@ -106,7 +106,7 @@ def mount(host_obj, line):
     {'action': 'apply_instance_adapter', 'args': {'name': 'Kaxa'}},
     {'action': 'apply_instance_adapter', 'args': {'name': 'k' * 40}},
     {'action': 'apply_instance_adapter', 'args': {'name': 7}},
-    {'action': 'project_git', 'args': {'project_id': '/home/codex/projects/x'}},
+    {'action': 'project_git', 'args': {'project_id': '/home/coding/projects/x'}},
     {'action': 'project_git', 'args': {'project_id': 'a' * 31 + '|'}},
 ])
 def test_allowlist_rejects_unknown_actions_and_bad_args(request_):

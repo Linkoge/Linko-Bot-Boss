@@ -153,7 +153,7 @@ def test_env_file_hosts_for_tailnet_only_and_for_a_domain(world):
 
 
 def test_tailnet_host_comes_from_the_manager_url_without_its_port_else_from_tailscale(world):
-    assert pv.tailnet_host({"LINKO_MANAGER_URL": "https://codex-server.tail5ebb9d.ts.net:31847"}, world.run) == "codex-server.tail5ebb9d.ts.net"
+    assert pv.tailnet_host({"LINKO_MANAGER_URL": "https://coding.tail5ebb9d.ts.net:31847"}, world.run) == "coding.tail5ebb9d.ts.net"
     assert pv.tailnet_host({}, world.run) == SELF
     plan = world.plan(False, domain="", config={**world.plan(False).config, "LINKO_MANAGER_URL": "https://m.tail1.ts.net:31847/"})
     assert plan.tailnet_host() == "m.tail1.ts.net"
@@ -163,7 +163,7 @@ def test_tailnet_host_comes_from_the_manager_url_without_its_port_else_from_tail
 
 # ---- manager_url -------------------------------------------------------------------------------------------------------
 class Tailscale:
-    def __init__(self, served, name="codex-server.tail5ebb9d.ts.net."):
+    def __init__(self, served, name="coding.tail5ebb9d.ts.net."):
         self.served, self.name, self.calls = served, name, []
 
     def __call__(self, argv, **kwargs):
@@ -178,8 +178,8 @@ def web(key, target):
 
 def test_manager_url_honours_an_explicit_port():
     run = Tailscale({})
-    assert enrollment.manager_url({"LINKO_MANAGER_URL": "https://codex-server.tail5ebb9d.ts.net:31847/"}, run) \
-        == "https://codex-server.tail5ebb9d.ts.net:31847"
+    assert enrollment.manager_url({"LINKO_MANAGER_URL": "https://coding.tail5ebb9d.ts.net:31847/"}, run) \
+        == "https://coding.tail5ebb9d.ts.net:31847"
     assert enrollment.manager_url({"LINKO_MANAGER_URL": "https://m.ts.net"}, run) == "https://m.ts.net"
     assert run.calls == []  # an explicit URL never asks Tailscale
     with pytest.raises(pv.ProvisionError):
@@ -187,7 +187,7 @@ def test_manager_url_honours_an_explicit_port():
 
 
 def test_manager_url_fallback_detects_the_served_port_and_never_assumes_443():
-    name = "codex-server.tail5ebb9d.ts.net"
+    name = "coding.tail5ebb9d.ts.net"
     assert enrollment.manager_url({}, Tailscale(web(f"{name}:31847", "http://127.0.0.1:31847")), 31847) == f"https://{name}:31847"
     assert enrollment.manager_url({}, Tailscale(web(f"{name}:443", "http://127.0.0.1:31847")), 31847) == f"https://{name}"
     assert enrollment.manager_url({}, Tailscale(web(f"{name}:8443", "http://localhost:9000")), 9000) == f"https://{name}:8443"
@@ -195,10 +195,10 @@ def test_manager_url_fallback_detects_the_served_port_and_never_assumes_443():
 
 @pytest.mark.parametrize("served", [
     {},  # nothing served
-    web("codex-server.tail5ebb9d.ts.net:31847", "http://127.0.0.1:9999"),  # served, but not the manager
+    web("coding.tail5ebb9d.ts.net:31847", "http://127.0.0.1:9999"),  # served, but not the manager
     web("other.ts.net:31847", "http://127.0.0.1:31847"),  # another node's name
-    {"Web": {"codex-server.tail5ebb9d.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:31847"}}},
-             "codex-server.tail5ebb9d.ts.net:31847": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:31847"}}}}},  # ambiguous
+    {"Web": {"coding.tail5ebb9d.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:31847"}}},
+             "coding.tail5ebb9d.ts.net:31847": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:31847"}}}}},  # ambiguous
 ])
 def test_manager_url_fallback_fails_clearly_instead_of_guessing(served):
     with pytest.raises(pv.ProvisionError, match="LINKO_MANAGER_URL"):

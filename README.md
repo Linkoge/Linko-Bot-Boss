@@ -3,7 +3,7 @@
 A private, single-owner conversational manager for software projects: **you → manager → one worker → merge → deploy**.
 FastAPI + SQLite + plain JavaScript; Codex or Claude does the thinking and coding. The installed names stay unchanged
 (`ai_manager`, `AI_MANAGER_*`, the service, the data directory and the private URL
-`https://codex-server.tail5ebb9d.ts.net:8787/`). Repository: `Linkoge/Linko-Bot-Boss`.
+`https://coding.tail5ebb9d.ts.net:8787/`). Repository: `Linkoge/Linko-Bot-Boss`.
 
 New here? Start with the short overview in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
@@ -549,7 +549,7 @@ To switch the installed Dev Panel to this **same** engine at deployment, set its
 setting to the absolute executable launcher path, for example in its service environment:
 
 ```ini
-Environment=LINKO_PANEL_NODE=/home/codex/projects/Linko-Bot-Manager/scripts/dev_panel_capture.py
+Environment=LINKO_PANEL_NODE=/home/coding/projects/Linko-Bot-Manager/scripts/dev_panel_capture.py
 ```
 
 The launcher accepts the panel's existing `node capture.mjs` invocation and stdin/stdout JSON contract; it runs the
