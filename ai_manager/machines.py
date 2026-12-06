@@ -138,9 +138,26 @@ def read_shared(path=None) -> list[dict]:
     return out
 
 
+def dedupe(entries) -> list[dict]:
+    """The first of each name (any case) and of each address (`same`) wins."""
+    out = []
+    for entry in entries:
+        if not any(o['name'].casefold() == entry['name'].casefold() or same(o, entry) for o in out):
+            out.append(entry)
+    return out
+
+
+def vm_role() -> bool:
+    """AI_MANAGER_MACHINE_ROLE names a machine other than Main: it only downloads the shared list."""
+    role = os.getenv('AI_MANAGER_MACHINE_ROLE', '').strip().lower()
+    return bool(role) and role != 'main'
+
+
 def write_shared(entries, path=None) -> bool:
-    """Atomically write the shared file (name, url, optional hostname only); False when nothing changed."""
+    """Atomically write the shared file (name, url, optional hostname only; no duplicate name or address); False when
+    nothing changed."""
     path = Path(path) if path else shared_path()
+    entries = dedupe(entries)
     body = json.dumps({'machines': [{k: e[k] for k in ('name', 'url', 'hostname') if e.get(k)} for e in entries]},
                       indent=2) + '\n'
     try:
@@ -290,7 +307,9 @@ def self_entry(identity, port=DEFAULT_PORT, name='Main') -> dict | None:
 
 def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
     """Main: move its old local tailnet entries into the shared file and make sure Main itself is listed; commit like a
-    hand edit. Idempotent; True when the file changed."""
+    hand edit. Idempotent; True when the file changed. Does nothing on a VM."""
+    if vm_role():
+        return False
     path = Path(path) if path else shared_path()
     shared = read_shared(path)
     local = read_local(db)
@@ -304,6 +323,8 @@ def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
     changed = write_shared(shared[:MAX_MACHINES], path)
     if time.monotonic() - STARTED >= COMMIT_GRACE and (changed or uncommitted(path)):
         commit_shared(path)  # never right after startup: a new HEAD there makes the deploy health check fail
+    stored = read_shared(path)
+    moved = [m for m in moved if any(same(s, m) for s in stored)]  # a name already taken stays a local row
     if moved:
         db.set_setting(KEY, [m for m in local if m not in moved])
     return changed
@@ -311,7 +332,9 @@ def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
 
 def commit_shared(path=None) -> bool:
     """Commit only the shared file in its git checkout with the bot identity (Main pushes it with the normal backup).
-    False, never raising, when it is not in a checkout or git refuses."""
+    False, never raising, on a VM, when it is not in a checkout or when git refuses."""
+    if vm_role():
+        return False
     path = Path(path) if path else shared_path()
     try:
         top = subprocess.run(['git', '-C', str(path.parent), 'rev-parse', '--show-toplevel'], capture_output=True,

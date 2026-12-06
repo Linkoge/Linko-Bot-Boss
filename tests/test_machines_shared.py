@@ -41,6 +41,7 @@ def test_the_committed_shared_file_is_valid_and_only_has_allowed_keys():
     assert set(data) == {'machines'}
     assert all(set(m) <= {'name', 'url', 'hostname'} for m in data['machines'])
     assert len(machines.read_shared(machines.SHARED_FILE)) == len(data['machines'])  # every committed entry is tailnet
+    assert machines.dedupe(data['machines']) == data['machines']  # no duplicate name or address
 
 
 @pytest.mark.parametrize('url', ['http://100.64.0.2:8787', 'http://100.127.255.254:9000', 'http://vm.tail1234.ts.net:8787',
@@ -308,6 +309,7 @@ def test_non_main_is_read_only_shows_shared_plus_local_rows_and_main_commits_the
     assert refused.status_code == 403 and refused.json()['detail'] == 'Add machines on Main'
     assert app.state.db.setting(machines.KEY)  # kept, not deleted
     # Main: the edit is committed with the bot identity, only that file, and holds name/url/hostname only.
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
     repo = tmp_path / 'repo'
     repo.mkdir()
     for args in (['init', '-q'], ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '--allow-empty', '-m', 'base']):
@@ -360,3 +362,35 @@ def test_sync_main_commits_only_after_the_startup_grace(tmp_path, monkeypatch):
     monkeypatch.setattr(machines, 'STARTED', machines.time.monotonic() - machines.COMMIT_GRACE - 1)
     assert machines.sync_main(db, {'100.64.0.1'}, 8787, path) is False
     assert count() == 2 and not machines.uncommitted(path)
+
+
+def test_saving_never_keeps_two_entries_with_the_same_name_or_address(shared, tmp_path):
+    machines.write_shared([{'name': 'Main', 'url': 'http://100.64.0.1:5001', 'hostname': 'm.tail1234.ts.net'},
+                           {'name': 'main', 'url': 'http://100.64.0.1:5002'},
+                           {'name': 'coding', 'url': 'https://m.tail1234.ts.net:5001'},
+                           {'name': 'vm', 'url': 'http://100.64.0.2:8787'}])
+    assert [m['name'] for m in machines.read_shared()] == ['Main', 'vm']
+    # sync_main: this server's current address replaces a stale "Main"; a local row whose name is taken stays local.
+    db = Database(tmp_path / 'db.sqlite')
+    db.set_setting(machines.KEY, [{'id': 'aaaaaaaaaaaa', 'name': 'vm', 'url': 'http://100.64.0.3:8787'}])
+    machines.sync_main(db, {'100.64.0.1'}, 6000)
+    assert [m['url'] for m in machines.read_shared()] == ['http://100.64.0.1:6000', 'http://100.64.0.2:8787']
+    assert [m['url'] for m in db.setting(machines.KEY)] == ['http://100.64.0.3:8787']
+
+
+def test_a_vm_sync_writes_and_commits_nothing(tmp_path, monkeypatch):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    git = ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t.invalid']
+    subprocess.run([*git, 'init', '-q'], check=True, timeout=60)
+    path = repo / 'machines.json'
+    path.write_text('{"machines": []}\n')
+    subprocess.run([*git, 'add', '.'], check=True, timeout=60)
+    subprocess.run([*git, 'commit', '-qm', 'base'], check=True, timeout=60)
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'vm')
+    monkeypatch.setattr(machines, 'STARTED', machines.time.monotonic() - machines.COMMIT_GRACE - 1)
+    count = lambda: int(subprocess.run([*git, 'rev-list', '--count', 'HEAD'], capture_output=True, text=True, timeout=60).stdout)
+    assert machines.sync_main(Database(tmp_path / 'db.sqlite'), {'100.64.0.1'}, 8787, path) is False
+    assert path.read_text() == '{"machines": []}\n' and count() == 1
+    path.write_text('{"machines": [ ]}\n')  # an already dirty file is not committed either
+    assert machines.commit_shared(path) is False and count() == 1

@@ -5,8 +5,9 @@ commit's date (UTC) and N is `git rev-list --count HEAD`. Machines with the same
 
 Auto-update (off on Main, where task merges already deploy; on by default elsewhere, instances included):
 every CHECK_SECONDS fetch origin's main into refs/remotes/origin/main; when main moved ahead, the checkout is on main
-and clean, and nothing runs, fast-forward and queue the existing deploy (tests, health check, rollback). Never force,
-reset or commit; local changes or a diverged main are skipped and reported.
+and clean, and nothing runs, fast-forward and queue the existing deploy (tests, health check, rollback). Never force or
+commit; local changes or a diverged main are skipped and reported. One exception: when every local-only commit touches
+only the shared machine list (only Main edits it, others download), main is reset to origin/main and the update runs.
 """
 import asyncio
 import json
@@ -28,6 +29,7 @@ CHECK_SECONDS = 1800
 FIRST_CHECK_SECONDS = 120
 FETCH_SECONDS = 60
 PEER_SECONDS = 3
+MACHINE_LIST = 'ai_manager/machines.json'
 UNKNOWN = {'version': 'unknown', 'commit': '', 'commit_count': 0}
 BUSY = ("SELECT 1 FROM executions WHERE finished_at IS NULL UNION ALL "
         "SELECT 1 FROM tasks WHERE state='running' OR lease_owner IS NOT NULL UNION ALL "
@@ -119,7 +121,13 @@ def peers(mine, machines, fetch=fetch_peer):
     return [{'id': m['id'], **compare(mine, answer)} for m, answer in zip(machines, answers)]
 
 
-def decide(*, enabled, branch, dirty, local, remote, fast_forward, busy):
+def local_files(root, remote):
+    """Every file touched by a commit that HEAD has and remote does not (merges: against each parent)."""
+    out = git(root, 'log', '-z', '-m', '--no-renames', '--name-only', '--format=', f'{remote}..HEAD')
+    return sorted({name.strip('\n') for name in out.split('\0')} - {''})
+
+
+def decide(*, enabled, branch, dirty, local, remote, fast_forward, busy, local_only=()):
     """The auto-update decision after a fetch: (state, reason); state 'update' means pull and deploy now."""
     if not enabled:
         return 'off', 'Auto-update is off.'
@@ -129,8 +137,11 @@ def decide(*, enabled, branch, dirty, local, remote, fast_forward, busy):
         return 'skipped', 'Checkout has local changes; update skipped (nothing was changed).'
     if local == remote:
         return 'latest', 'Up to date with GitHub.'
-    if not fast_forward:
-        return 'skipped', 'Local main has commits GitHub does not have; update skipped.'
+    if not fast_forward and set(local_only) != {MACHINE_LIST}:
+        others = [name for name in local_only if name != MACHINE_LIST]
+        named = ', '.join(others[:3]) + (f' and {len(others) - 3} more' if len(others) > 3 else '')
+        return 'skipped', ('Local main has commits GitHub does not have' + (f' (changing {named})' if named else '')
+                           + '; update skipped.')
     if busy:
         return 'busy', 'Work is running; update deferred to the next check.'
     return 'update', 'Pulling GitHub updates.'
@@ -256,12 +267,17 @@ class SelfUpdate:
                                  capture_output=True, timeout=10).returncode == 0
         remote_count = version_info(root, 'refs/remotes/origin/main')['commit_count']
         state, reason = decide(enabled=enabled, branch=branch, dirty=bool(git(root, 'status', '--porcelain', '--untracked-files=no')),
-                               local=local, remote=remote, fast_forward=forward, busy=self.busy())
+                               local=local, remote=remote, fast_forward=forward, busy=self.busy(),
+                               local_only=() if forward else local_files(root, remote))
         if state != 'update':
             return self.record(state, reason, remote_count=remote_count)
-        git(root, 'merge', '--ff-only', '--quiet', remote)
+        if forward:
+            git(root, 'merge', '--ff-only', '--quiet', remote)
+        else:  # only machine-list commits are dropped; --keep refuses rather than overwrite anything uncommitted
+            git(root, 'reset', '--keep', '--quiet', remote)
         self.pipeline.request_runtime('self-update', 'Auto-update from GitHub')
-        return self.record('updated', f'Pulled {remote[:7]} from GitHub; deploy queued (tests, health check, rollback).',
+        dropped = '' if forward else 'Dropped local machine-list commits. '
+        return self.record('updated', f'{dropped}Pulled {remote[:7]} from GitHub; deploy queued (tests, health check, rollback).',
                            remote_count=remote_count, updated_at=self.clock())
 
     def record(self, state, reason, **extra):

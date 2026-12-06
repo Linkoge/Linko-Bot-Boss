@@ -1016,9 +1016,10 @@ The entry whose host is one of this machine's own Tailscale names/addresses (`ta
 is marked "This machine". **Find machines** (Main only, `AI_MANAGER_MACHINE_ROLE=main` or the Main fallback; `POST
 /api/machines/discover`, also hourly from the runner loop) runs `tailscale status --json`, probes each online peer's
 `/api/version` on port 8787, this server's port and `AI_MANAGER_DISCOVERY_PORTS` (2 s timeout), and adds responders to
-`machines.json` (`ai_manager/machine_discovery.py`; skipped cleanly without tailscale; a VM refuses with 409). The app has no
-app-initiated commit path, so Main only writes the file in its checkout: the next normal merge (which saves local changes in the
-project folder) carries it to GitHub and VMs get it with their auto-update. Each instance keeps its own login.
+`machines.json` (`ai_manager/machine_discovery.py`; skipped cleanly without tailscale; a VM refuses with 409). Only Main
+writes and commits the file (a machine with another role never does); the normal backup after a deploy carries it to GitHub and
+VMs get it with their auto-update. A saved list never holds two entries with the same name or address (the first wins). Each
+instance keeps its own login.
 
 Each saved machine shows its version next to its name: green **latest** (same or newer commit count than this machine),
 orange **behind by N** (commits on main), or **offline** (unreachable, or no Bot Boss answer). This server fetches every
@@ -1081,8 +1082,11 @@ unverified commit run the full suite. Node-based tests skip when `node` is not o
 installed deploy (`<data>/deploy/installed.json`) runs this checkout, the checkout is on `main` with no tracked local
 changes, and nothing runs (no unfinished execution, running/leased task, streaming reply or pending deploy), it
 fast-forwards under the checkout fence and queues the existing deploy (full tests, backup, restart, health check,
-rollback). It never forces, resets or commits: local changes, another branch or a diverged main are skipped and the
-reason is shown; busy work defers to the next check. The menu line and the Settings panel show last checked / last
+rollback). It never force-pushes or commits: local changes, another branch or a diverged main are skipped and the
+reason is shown (a diverged main names the files its local commits change); busy work defers to the next check. One
+exception: when every local-only commit touches only `ai_manager/machines.json` (only Main edits that list), those commits
+are dropped (`git reset --keep origin/main`) and the update proceeds. A machine still running a version without this rule
+needs that reset once by hand, then Settings → Remote access → *Update now* on Main. The menu line and the Settings panel show last checked / last
 updated and an **Update now** button (a manual check that runs even while the switch is off). Permanent coverage:
 `tests/test_self_update.py` and `tests/test_version_browser.py`.
 

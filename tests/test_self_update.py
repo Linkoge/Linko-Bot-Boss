@@ -1,10 +1,13 @@
 """Bot Boss version, machine version labels and auto-update from GitHub (ai_manager/self_update.py)."""
+import importlib.util
 import json
 import re
 import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fake_codex import FakeServer
@@ -161,7 +164,6 @@ def test_machines_list_labels_latest_behind_offline_with_fake_servers(client, pe
 
 
 def test_menu_and_settings_markup_are_wired():
-    from pathlib import Path
     static = Path(__file__).resolve().parents[1] / 'ai_manager/static'
     js, app_js, html = (static / 'version.js').read_text(), (static / 'app.js').read_text(), (static / 'index.html').read_text()
     assert 'renderVersionHead(content)' in app_js and 'machineVersion(m)' in app_js
@@ -176,6 +178,8 @@ def test_menu_and_settings_markup_are_wired():
     ({'dirty': True}, 'skipped'),
     ({'remote': 'aaa'}, 'latest'),
     ({'fast_forward': False}, 'skipped'),
+    ({'fast_forward': False, 'local_only': [self_update.MACHINE_LIST]}, 'update'),
+    ({'fast_forward': False, 'local_only': [self_update.MACHINE_LIST, 'a.py']}, 'skipped'),
     ({'branch': 'feature'}, 'skipped'),
     ({'enabled': False}, 'off'),
 ])
@@ -234,6 +238,51 @@ def test_check_skips_local_changes_busy_work_and_when_off(updater):
     assert up.check()['state'] == 'off'
     del up.busy
     assert up.check(manual=True)['state'] == 'updated'  # Update now works while auto is off
+
+
+def diverge(upstream, checkout, *local):
+    """Local commits writing each path of `local`, while GitHub moves on."""
+    for name in local:
+        (checkout / name).parent.mkdir(exist_ok=True)
+        commit(checkout, name, f'local {name} {git(checkout, "rev-parse", "HEAD")}')
+    commit(upstream, 'new.txt')
+    git(upstream, 'push', '-q', 'origin', 'main')
+
+
+def test_local_machine_list_commits_are_dropped_and_the_update_proceeds(updater):
+    up, upstream, checkout = updater
+    diverge(upstream, checkout, self_update.MACHINE_LIST, self_update.MACHINE_LIST)
+    status = up.check()
+    assert status['state'] == 'updated' and 'Dropped local machine-list commits' in status['reason']
+    assert git(checkout, 'rev-parse', 'HEAD') == git(upstream, 'rev-parse', 'HEAD')
+    assert git(checkout, 'symbolic-ref', '--short', 'HEAD') == 'main'
+    assert not (checkout / self_update.MACHINE_LIST).exists()
+    assert read(up.pipeline.root / 'request.json')['source'] == 'self-update'
+
+
+def test_a_local_commit_touching_another_file_is_kept_and_named(updater):
+    up, upstream, checkout = updater
+    diverge(upstream, checkout, self_update.MACHINE_LIST, 'mine.txt')
+    before = git(checkout, 'rev-parse', 'HEAD')
+    status = up.check()
+    assert status['state'] == 'skipped' and '(changing mine.txt)' in status['reason']
+    assert self_update.MACHINE_LIST not in status['reason']
+    assert git(checkout, 'rev-parse', 'HEAD') == before and not (up.pipeline.root / 'request.json').exists()
+
+
+def test_rollback_to_a_dropped_machine_list_commit_stays_on_main(updater):
+    up, upstream, checkout = updater
+    diverge(upstream, checkout, self_update.MACHINE_LIST)
+    previous = git(checkout, 'rev-parse', 'HEAD')
+    assert up.check()['state'] == 'updated'
+    spec = importlib.util.spec_from_file_location('deploy_script', Path(self_update.ROOT) / 'scripts/deploy.py')
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    runtime = SimpleNamespace(setup=None, id='t', branch='main', repo=checkout, sync=lambda: None,
+                              git=lambda *args, check=True: script.run(['git', '-C', str(checkout), *args],
+                                                                       check=check).stdout.strip())
+    script.Deploy.rollback(runtime, previous, git(checkout, 'rev-parse', 'HEAD'), False)
+    assert git(checkout, 'symbolic-ref', '--short', 'HEAD') == 'main' and git(checkout, 'rev-parse', 'HEAD') == previous
 
 
 def test_check_without_installed_deploy_changes_nothing(updater):

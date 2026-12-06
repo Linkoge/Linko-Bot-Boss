@@ -629,7 +629,9 @@ class Deploy:
         self.git('tag', '-f', 'linko-failed-' + self.id, target)  # keeps the failed commits reachable
         self.git('checkout', '--quiet', self.branch)
         ancestor = run(['git', '-C', str(self.repo), 'merge-base', '--is-ancestor', previous, target], check=False)
-        if ancestor.returncode == 0:
+        base = self.git('merge-base', previous, target, check=False)
+        # Self-update drops local machine-list commits; restoring one stays on the branch, so later updates still run.
+        if ancestor.returncode == 0 or (base and self.git('diff', '--name-only', base, previous) == 'ai_manager/machines.json'):
             self.git('reset', '--hard', '--quiet', previous)
         else:
             self.git('checkout', '--detach', '--quiet', previous)
