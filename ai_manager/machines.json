@@ -2,6 +2,11 @@
   "machines": [
     {
       "name": "Main",
+      "url": "http://100.97.154.71:53389",
+      "hostname": "codex-server.tail5ebb9d.ts.net"
+    },
+    {
+      "name": "Main",
       "url": "http://100.97.154.71:60385",
       "hostname": "codex-server.tail5ebb9d.ts.net"
     },
