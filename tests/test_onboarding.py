@@ -376,7 +376,9 @@ def test_no_route_is_reachable_without_a_session_except_the_known_public_ones(ho
               ("POST", "/api/setup"), ("POST", "/api/enroll/report"),
               ("GET", "/api/version"),  # read-only {version, commit, commit_count} for other machines
               # the deploy health session (ai_manager/deploy_health.py): loopback + secret, otherwise a plain 404
-              ("POST", "/api/deploy/health-session"), ("POST", "/api/deploy/health-session/close")}
+              ("POST", "/api/deploy/health-session"), ("POST", "/api/deploy/health-session/close"),
+              # a worker's real-screen shot (ai_manager/real_capture.py): loopback + per-execution token, else 404/403
+              ("POST", "/api/real-capture")}
     anonymous = host.plain()
     seen = set()
     for route in host.app.routes:
@@ -391,7 +393,7 @@ def test_no_route_is_reachable_without_a_session_except_the_known_public_ones(ho
             status = anonymous.request(method, url, json={}).status_code
             assert status == 401, (method, path, status)
     assert ("POST", "/api/enroll/report") in seen and ("GET", "/api/onboarding") in seen
-    for _, path in {s for s in public if s[1].startswith("/api/deploy/")}:
+    for _, path in {s for s in public if s[1].startswith("/api/deploy/") or s[1] == "/api/real-capture"}:
         assert anonymous.post(path).status_code == 404, path  # not from a test client, not without the secret
     # the report is the only public route that is new, and it is a POST of exactly one report
     assert {s for s in seen if s[1].startswith(("/api/enroll", "/api/onboarding"))} >= {("POST", "/api/enroll/report")}
