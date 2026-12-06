@@ -248,7 +248,12 @@ def test_starting_microphone_shows_starting_text(audio_page, width, height):
     assert page.evaluate("audioState.session.phase") == 'starting'
     assert page.locator('#audio-status').text_content() == 'Starting microphone…'
     assert page.locator('#microphone').is_disabled()
-    page.evaluate('allowCapture()')
+    # Freeze the clock the recorder reads so a slow host cannot tick the label to 00:01 before it is read.
+    page.evaluate('''()=>{
+      const real=performance.now.bind(performance),frozen=real();
+      performance.now=()=>frozen;
+      window.allowCapture();
+    }''')
     page.wait_for_function("()=>audioState.session?.phase==='recording'")
     assert page.locator('#audio-status').inner_text() == '00:00'
     page.locator('#audio-cancel').click()

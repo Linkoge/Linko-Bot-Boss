@@ -47,3 +47,8 @@ Do: insert a state `Chat.recover()` leaves alone (status `recovering`, `retry_at
 When: you add a folder to `BUILTIN_FOLDERS` in `ai_manager/harness.py`.
 Symptom: `tests/test_harness.py`, `tests/test_harness_browser.py`, `tests/test_code_view.py` fail on exact built-in id/option lists; the manager context may pass the 4000-byte ceiling.
 Do: update all three in the same commit; shrink the brief filler in `tests/test_project_memory.py` if the context test overflows.
+
+### Stripping AI_MANAGER_* env silently re-slows smoke (last helped 2026-11-27; archived 2026-12-06)
+When: a test or fixture deletes every `AI_MANAGER_*` variable to isolate itself from the host.
+Symptom: passes but is slow again (fsync, argon2 per password); smoke drifts past its 45 s budget under load.
+Do: keep `SYNCHRONOUS_ENV` (`ai_manager/db.py`) and `WEAK_HASH_ENV` (`ai_manager/auth.py`), as `tests/test_public_access.py` `clean_env` does.
