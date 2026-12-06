@@ -89,6 +89,10 @@ ImageMagick `import -window root`, `scrot`, `grim` or `gnome-screenshot` on `DIS
 `AI_MANAGER_AUTOPILOT_DISPLAY=:1` for a VNC display). `AI_MANAGER_SCREENSHOT_CMD` replaces the tool; the output path is
 appended as its last argument.
 
+Worker screenshots of the real screen (`visual.py real-capture`, `ai_manager/real_capture.py`) need neither lock nor
+Machine access Full control: on any VM (`AI_MANAGER_MACHINE_ROLE` set and not `main`) the app takes the screenshot and
+hands the worker only the image. Main and restricted instances keep only the private Xvfb display.
+
 ### Turn it off
 
 - **Autonomy** select in the harness menu: Ask or Finish request stops it at once (see above).
