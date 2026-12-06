@@ -37,6 +37,7 @@ from .listing import CARD_WINDOW, bounded_listing
 from .model_settings import RouteBlocked, assignment_route
 from .pipeline import IDENTITY, MainMoved, git, merge_tree
 from .push_diagnosis import precheck
+from .real_capture import RealCapture
 from .recovery import turn_error
 from .resume import Resume
 from .runner import Runner, plain
@@ -467,6 +468,7 @@ class Core:
         self.jobs, self.servers, self.cancelling = {}, {}, set()
         self.gates = {}  # execution id -> directories opened to the isolated worker user, closed when the run ends
         self.resume = Resume(self)  # automatic resume of interrupted tasks: ai_manager/resume.py
+        self.captures = RealCapture(self)  # real-screen shots taken by the app for a running worker: ai_manager/real_capture.py
         self.runner = Runner(self, stall)  # starts, resumes and unsticks work: ai_manager/runner.py
         self.autonomy = None  # autonomy.Autonomy, set by create_app: on a full-control VM it widens the worker's grant
 
@@ -520,6 +522,7 @@ class Core:
         except Exception as error:
             self.runner.failed(task, eid, error)
         finally:
+            self.captures.revoke(eid)
             await server.close()
             if gate := self.gates.pop(eid, None):
                 await asyncio.to_thread(gate[0].close, *gate[1])
@@ -563,6 +566,8 @@ class Core:
         project = self.registry.get(task["project_id"])
         root = self.workspace(task, project)
         await self.open_workspace(eid, server, root, project)
+        if self.tasks.get(task["id"])["workspace"]:  # a Git worktree only: never write into the shared project folder
+            await asyncio.to_thread(self.captures.issue, task, eid, root)
         await server.start()
         route = assignment_route(self.db, server, task)
         try:
@@ -1070,6 +1075,7 @@ class Core:
 
     def end(self, eid, state, reason, output=None, merge=None):
         """Finish the run and the task together: done or failed, with a plain reason. Idempotent."""
+        self.captures.revoke(eid)
         with self.db.transaction() as conn:
             execution = conn.execute("SELECT * FROM executions WHERE id=?", (eid,)).fetchone()
             task = conn.execute("SELECT * FROM tasks WHERE id=? AND lease_owner=?", (execution["task_id"], eid)).fetchone() if execution else None

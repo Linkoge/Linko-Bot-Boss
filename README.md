@@ -381,18 +381,25 @@ autonomy. Each harness is a folder with `harness.json` and a prompt file. Built-
   merge record (`evidence`), and `delivery.references` shows them on the result reply. Never committed.
   Only for jobs that change how something looks (its description tells the manager to use Coding or Zero worker for
   tests, scripts and server work).
-  **Real screen on a VM, private display on Main.** On a machine with both Autopilot locks and a machine role other
-  than `main` (`autopilot.vm_locks`, the test Machine access uses for Full control) and Machine access on at Full
-  control, a Visual task runs as the service user (the owner's account, never the worker user; `Core.real_display`)
-  and checks on the real display: `visual.py real-capture` (STOP on Main), the project's own install script for
-  desktop work and its revert script if it breaks. Main keeps the private Xvfb and fresh-profile browser.
+  **Real screen on any VM, private display on Main.** On a machine whose own `AI_MANAGER_MACHINE_ROLE` is set and not
+  `main` (and not a restricted instance), `visual.py real-capture --out FILE [--window NAME | --id WID | --strip
+  X,Y,W,H]` gives ANY running worker task (any harness) a screenshot of the real X screen. The worker never gets the
+  display: the app (the owner's account) takes the shot with `visual.py`'s own capture code and returns only PNG bytes
+  (`ai_manager/real_capture.py`, `POST /api/real-capture`). When a task run starts in its worktree the app writes
+  `.linko-work/capture.json` (git-ignored: loopback URL + random token); the token is valid only while that execution
+  runs (revoked when it ends or the service stops), loopback-only, at most 40 captures and 8 MB per image, each
+  recorded as a `worker.real_capture` event (target, size; never the image). Neither the Autopilot locks nor Machine
+  access Full control are needed. Main (role `main` or unset) and restricted instances are refused with a plain STOP
+  line and keep the private Xvfb and fresh-profile browser. When the process itself passes the VM locks (Full control:
+  a Visual task then runs as the service user, `Core.real_display`), `real-capture` still captures directly. For
+  desktop work the project's own install script goes on the real desktop and its revert script if it breaks.
   `visual.py shrink IN OUT` makes a PNG copy with the long side at most 1200 px (Pillow only if already installed,
   else ImageMagick `convert`/`magick`, else a "skipped" note) for the model to look at; the original goes to evidence.
   `visual.py pair REF SHOT OUT` puts the reference left and the screenshot right at the same height.
   **Proof is enforced** (`delivery.visual_proof_missing`): before the merge the task needs an image in
   `.linko-work/evidence/` or a final-summary line `Visual check: none needed - reason`; otherwise the worker gets
   one more turn (a repair round, same limit).
-  Permanent coverage: `tests/test_visual_harness.py`, `tests/test_visual_gate.py`.
+  Permanent coverage: `tests/test_visual_harness.py`, `tests/test_visual_gate.py`, `tests/test_real_capture.py`.
 - **Every job writes a report**: a worker with an empty final summary gets one short follow-up turn
   (`Core.ensure_summary`); still empty, the result is recorded as `[auto-generated summary]`, and the result notice
   (`finished_without_report`) and task card show "Finished without a report" instead of a plain done.

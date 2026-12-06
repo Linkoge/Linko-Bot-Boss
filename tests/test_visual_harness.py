@@ -110,7 +110,8 @@ def test_vm_detection_needs_role_and_both_locks_and_counts_everything_else_as_ma
     assert visual.vm_machine({}, sudo_ok) is False
 
 
-def test_real_capture_refuses_on_main_before_touching_anything(capsys):
+def test_real_capture_refuses_on_main_before_touching_anything(capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # no .linko-work/capture.json up the tree: not a running task's workspace
     called = []
     with pytest.raises(visual.Stop, match="STOP: the real screen is only for a VM"):
         visual.real_capture(real_args(), which=lambda name: called.append(name), vm=lambda: False)

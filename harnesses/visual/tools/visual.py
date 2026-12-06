@@ -7,7 +7,8 @@
   visual.py evidence list
   visual.py web --url URL --out FILE [--selector SEL] [--size WxH]   Playwright screenshot in a FRESH profile
   visual.py real-capture --out FILE [--window NAME | --id WID | --strip X,Y,W,H] [--display :0] [--dry-run]
-                                           the machine's REAL screen; only on a VM (both Autopilot locks), else STOP
+                                           the machine's REAL screen on any VM (the app takes the shot for a running
+                                           task; no Full control needed); on Main STOP
   visual.py shrink IN OUT                  copy of an image with the long side at most 1200 px (PNG, never upscaled)
   visual.py pair REF SHOT OUT              reference (left) and screenshot (right) in one image at the same height
 
@@ -20,11 +21,15 @@ bottom 64 px of the screen). The application attaches the files of .linko-work/e
 Lines that start with `STOP:` are errors: report them, do not work around them.
 """
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 MAX_EVIDENCE = 12
@@ -179,8 +184,13 @@ def find_window(args, env, which=shutil.which):
     raise Stop("STOP: no window finder installed (xdotool or wmctrl); use --strip X,Y,W,H")
 
 
-REAL_REFUSED = ("STOP: the real screen is only for a VM (machine role set and both Autopilot locks present). This machine "
-                "counts as Main: use the private display (`visual.py display`) and a fresh-profile browser instead.")
+REAL_REFUSED = ("STOP: the real screen is only for a VM (a machine role other than main). This machine counts as Main: "
+                "use the private display (`visual.py display`) and a fresh-profile browser instead.")
+NO_CREDENTIAL = ("STOP: the real screen is only for a VM and a running task: there is no capture credential "
+                 "(.linko-work/capture.json) here, so this is Main, a restricted instance or not a task workspace. "
+                 "Use the private display (`visual.py display`) and a fresh-profile browser instead.")
+CREDENTIAL = Path(".linko-work") / "capture.json"
+LOOPBACK = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 
 def vm_machine(env=None, run=subprocess.run):
@@ -206,11 +216,65 @@ def real_env(args, base=None):
     return env
 
 
-def real_capture(args, which=shutil.which, vm=vm_machine):
-    """capture on the REAL display. Refuses on Main before it looks at anything."""
-    if not vm():
-        raise Stop(REAL_REFUSED)
-    return capture(args, which, env=real_env(args))
+def find_credential(start=None):
+    """The per-execution credential the app wrote into this task's workspace (.linko-work/capture.json), or None.
+    Looks in the current directory and its parents; a malformed file or a non-loopback URL counts as none."""
+    here = Path(start or Path.cwd()).resolve()
+    for folder in (here, *here.parents)[:12]:
+        path = folder / CREDENTIAL
+        if path.is_file():
+            try:
+                found = json.loads(path.read_text())
+                host = urllib.parse.urlsplit(found["url"]).hostname or ""
+                if found["token"] and host in LOOPBACK:
+                    return found
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
+            return None
+    return None
+
+
+def app_capture(args, credential, urlopen=None):
+    """Ask the app (it runs as the owner and sees the real display) for the shot and write the PNG to --out.
+    The app picks the display: the worker never has DISPLAY, XAUTHORITY or any owner file."""
+    body = {k: getattr(args, k) for k in ("window", "id", "strip") if getattr(args, k, None)}
+    if args.window or args.id:
+        body.pop("strip", None)  # the same precedence as capture(): a window wins over a strip
+    if getattr(args, "dry_run", False):
+        print(f"POST {credential['url']} {json.dumps(body)}  (the app takes the shot; the token is not shown)")
+        return
+    request = urllib.request.Request(credential["url"], data=json.dumps(body).encode(), method="POST", headers={
+        "Authorization": "Bearer " + credential["token"], "Content-Type": "application/json"})
+    opener = urlopen or urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # never through a proxy
+    try:
+        with opener(request, timeout=90) as response:
+            data = response.read()
+    except urllib.error.HTTPError as error:
+        try:
+            detail = json.loads(error.read().decode() or "{}").get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        detail = detail if isinstance(detail, str) else f"the app answered HTTP {error.code}"
+        raise Stop(detail if detail.startswith("STOP:") else f"STOP: the app refused the real-screen capture: {detail}") from None
+    except (urllib.error.URLError, OSError) as error:
+        raise Stop(f"STOP: the app's capture service is not reachable: {getattr(error, 'reason', error)}") from None
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise Stop("STOP: the app returned something that is not a PNG image")
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_bytes(data)
+    size = png_size(args.out)
+    print(f"captured {'x'.join(map(str, size)) if size else len(data)} via the app -> {args.out}")
+
+
+def real_capture(args, which=shutil.which, vm=vm_machine, credential=None):
+    """capture the REAL display. A process that itself passes the VM locks (Full control: it runs as the owner) takes the
+    shot directly; any other worker asks the app through its per-execution credential. Main has neither: STOP."""
+    if vm():
+        return capture(args, which, env=real_env(args))
+    found = credential if credential is not None else find_credential()
+    if not found:
+        raise Stop(NO_CREDENTIAL)
+    return app_capture(args, found)
 
 
 def capture(args, which=shutil.which, env=None):
@@ -245,6 +309,7 @@ def capture(args, which=shutil.which, env=None):
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     run(cmd, env)
     print(f"captured {geometry[2]}x{geometry[3]} at {geometry[0]},{geometry[1]} -> {args.out}")
+    return geometry
 
 
 def evidence_dir():
@@ -421,7 +486,7 @@ def main(argv=None):
     shot.add_argument("--browser-arg", action="append", default=[], help="extra Chromium switch (profiles refused)")
     shot.add_argument("--user-data-dir", help=argparse.SUPPRESS)  # accepted only to refuse it plainly
     shot.add_argument("--storage-state", help=argparse.SUPPRESS)
-    real = sub.add_parser("real-capture", help="capture the machine's REAL screen (a VM only; refuses on Main)")
+    real = sub.add_parser("real-capture", help="capture the machine's REAL screen (any VM, via the app; refuses on Main)")
     real.add_argument("--out", required=True)
     real.add_argument("--display", help="default: $DISPLAY or :0")
     real.add_argument("--window", help="part of the window title")

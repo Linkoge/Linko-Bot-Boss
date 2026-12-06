@@ -49,7 +49,7 @@ from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, enrollment_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
-from . import deploy_health, deploy_install, self_update
+from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
 from . import admin_api, flaky, host_helper, sensitive
@@ -429,7 +429,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             # /api/enroll/report authenticates with its own single-use token (see enroll_report) instead of a session.
             # The deploy health routes authenticate with their own secret and loopback-only rule (deploy_health.py).
             if request.url.path not in {"/api/login", "/api/setup", "/api/enroll/report",
-                                        deploy_health.PATH, deploy_health.PATH + "/close"}:
+                                        deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH}:
                 session = auth.session(request.cookies.get("ai_manager_session"))
                 if not session:
                     return JSONResponse({"detail": "Login required"}, status_code=401)
@@ -547,6 +547,22 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if not deploy_health.allowed(request, health_secret):
             raise HTTPException(404, "Not found")
         return {"token": await asyncio.to_thread(deploy_health.open_session, db)}
+
+    @app.post(real_capture.PATH)
+    async def real_capture_request(request: Request):
+        """A running worker's real-screen shot, taken by the app (ai_manager/real_capture.py). Loopback only; the bearer
+        token is that execution's own credential; refused on Main and on restricted instances."""
+        if not deploy_health.is_local(request):
+            raise HTTPException(404, "Not found")
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        status, result = await core.captures.handle(token, body if body is not None else {})
+        if isinstance(result, bytes):
+            return Response(result, media_type="image/png")
+        return JSONResponse({"detail": result}, status_code=status)
 
     @app.post(deploy_health.PATH + "/close")
     async def deploy_health_close(request: Request):

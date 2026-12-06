@@ -17,11 +17,14 @@ Tool: `python3 {{HARNESS_DIR}}/tools/visual.py` (`tools` lists what is installed
 report, not to work around; `--dry-run` prints a command).
 
 1. Where to look. Real screen on a VM, private display on Main; the tool decides:
-   - On a VM (your prompt has `real_display`): use the REAL screen. Desktop work (skin, taskbar, menus): install the
-     change on the real desktop with the project's own install script, `visual.py real-capture --out FILE --window
-     "TITLE"` (or `--strip X,Y,W,H`), crop to the changed area; if it breaks, run the project's revert script
-     (e.g. `revert.sh`) and report that. An app: start the real app on the real display. A website: open the real page.
-   - On Main (no `real_display`; `real-capture` answers STOP): private display only. Linux desktop: `visual.py display`
+   - On any VM (a machine role other than main; no Full control needed): use the REAL screen. `visual.py real-capture
+     --out FILE --window "TITLE"` (or `--id WID`, or `--strip X,Y,W,H`) asks the application, which sees the screen,
+     for the shot (at most 40 per run); you never need DISPLAY or the owner's account. Crop to the changed area.
+     Desktop work (skin, taskbar, menus): install the change on the real desktop with the project's own install script
+     when your prompt has `real_display` (Full control: you run as the owner); if it breaks, run the project's
+     revert script (e.g. `revert.sh`) and report that. An app: start the real app on the real display. A website: open the
+     real page.
+   - On Main (`real-capture` answers STOP): private display only, never the real screen. Linux desktop: `visual.py display`
      prints `:N`, run the app with `DISPLAY=:N`, then `visual.py capture --display :N --window "TITLE" --out FILE`.
      Web: `visual.py web --url URL --out FILE [--selector SEL]`, always a fresh profile, never
      `launch_persistent_context`, `--user-data-dir`, cookies or logins (rule 12). Use a disposable data directory and
