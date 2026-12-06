@@ -103,7 +103,29 @@ def isolated_claude_login(tmp_path_factory, monkeypatch):
     # A suite run on an Autopilot machine must not inherit its config lock or hooks (ai_manager/autopilot.py).
     for name in ('AI_MANAGER_AUTOPILOT', 'AI_MANAGER_SNAPSHOT_CMD', 'AI_MANAGER_SCREENSHOT_CMD'):
         monkeypatch.delenv(name, raising=False)
+    # Never the real shared machine list: a GET /api/machines on Main (role unset counts as Main) runs sync_main, which
+    # rewrites ai_manager/machines.json. Tests of the list set their own file (`shared` in tests/test_machines_shared.py).
+    monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path_factory.mktemp('machines') / 'machines.json'))
     # Nor Main's role or the Admin harness's API credentials (ai_manager/admin_api.py): tests that need them set them.
     for name in ('AI_MANAGER_MACHINE_ROLE', 'AI_MANAGER_TAILSCALE_API_KEY', 'AI_MANAGER_GITHUB_ADMIN_TOKEN',
                  'AI_MANAGER_CLOUDFLARE_API_TOKEN'):
         monkeypatch.delenv(name, raising=False)
+
+
+_REAL_MACHINES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ai_manager', 'machines.json')
+
+
+def _machines_bytes():
+    try:
+        with open(_REAL_MACHINES, 'rb') as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+@pytest.fixture(autouse=True, scope='session')
+def real_machines_file_untouched():
+    """No test may rewrite the real shared machine list: point AI_MANAGER_MACHINES_FILE at a temp file (tests/test_machines_shared.py `shared`)."""
+    before = _machines_bytes()
+    yield
+    assert _machines_bytes() == before, 'a test changed ai_manager/machines.json; use a temp AI_MANAGER_MACHINES_FILE'
