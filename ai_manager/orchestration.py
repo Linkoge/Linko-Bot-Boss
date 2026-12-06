@@ -147,7 +147,7 @@ class Scheduler:
             sources = self.db.setting('execution_todo_sources:' + str(params.get('manager_execution_id')))
             if sources:
                 args = {**args, 'todos': sources}
-        if internal and action in {"delegate", "continue"} and (autonomy or harness.autonomy) == "ask":
+        if internal and action in {"delegate", "continue"} and (autonomy or harnesses.DEFAULT_AUTONOMY) == "ask":
             raise refuse("the manager harness autonomy is 'ask': report the result to the owner and wait")
         # A result notice is not the owner: only reads, idea To-Dos and a bounded delegate/continue get through.
         followup = self.followups.authorize(action, args, selected_project, params) if internal else None

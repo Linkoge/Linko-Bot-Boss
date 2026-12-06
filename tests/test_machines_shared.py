@@ -352,6 +352,7 @@ def test_sync_main_commits_only_after_the_startup_grace(tmp_path, monkeypatch):
     path.write_text('{"machines": []}\n')
     subprocess.run([*git, 'add', '.'], check=True)
     subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
+    monkeypatch.setattr(machines, 'STARTED', machines.time.monotonic())  # a long suite run is past the real grace
     db = Database(tmp_path / 'db.sqlite')
     count = lambda: int(subprocess.run([*git, 'rev-list', '--count', 'HEAD'], capture_output=True, text=True).stdout)
     assert machines.sync_main(db, {'100.64.0.1'}, 8787, path) is True

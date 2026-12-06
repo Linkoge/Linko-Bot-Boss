@@ -1,14 +1,18 @@
-"""Switchable harnesses: which prompt, manager actions and autonomy a manager or worker runs under.
+"""Switchable harnesses: which prompt and manager actions a manager or worker runs under.
 
 A harness is a folder with ``harness.json`` and a prompt file. The built-ins live in the repository's ``harnesses/``
-(Linko manager, Zero, Coding, Zero worker, Office, Humanizer, Visual, Admin); more can be dropped into ``AI_MANAGER_HARNESS_DIR`` (default ``<data>/harnesses``) and
+(Zero, Coding, Zero worker, Office, Humanizer, Visual, Admin; the retired Linko manager is kept in
+``harnesses/archive/linko-manager``, never loaded); more can be dropped into ``AI_MANAGER_HARNESS_DIR`` (default ``<data>/harnesses``) and
 appear in the picker once they validate. An invalid manifest is listed with its reason and never used.
 
-A harness only shapes the prompt, narrows the manager's action list and picks an autonomy the application already
-enforces. It can never add an action, remove RULES.md rules 1, 3 and 10 from the prompt, or change what code enforces:
-restricted-instance rejections, owner-typed-only actions and the follow-up limits (orchestration/followups), the host
-agent's own confirmation rules (scripts/emergency_repair.py), and the worker flow (worktree, checks, repair rounds;
-the application merges and deploys, workers never do).
+The three menu settings are independent: the manager harness shapes only how the manager thinks and talks (prompt and
+rules, optionally a narrower action list), Autonomy (the owner's saved choice, else DEFAULT_AUTONOMY) is how much it may do
+without asking, and the worker harness is who does the work. A harness never sets or resets autonomy; a manifest that
+still declares ``autonomy`` (older external harnesses) is accepted and the field ignored. It can never add an action,
+remove RULES.md rules 1, 3 and 10 from the prompt, or change what code enforces: restricted-instance rejections,
+owner-typed-only actions and the follow-up limits (orchestration/followups), the host agent's own confirmation rules
+(scripts/emergency_repair.py), and the worker flow (worktree, checks, repair rounds; the application merges and
+deploys, workers never do).
 
 A worker harness may set ``"delivery": "files"``: its tasks still run in their own worktree with repair rounds, but the
 application skips the code checks, merge and deploy and instead delivers the task's new output files to the owner
@@ -28,11 +32,13 @@ from pathlib import Path
 from .db import new_id
 
 BUILTIN_DIR = Path(__file__).resolve().parents[1] / "harnesses"
-BUILTIN_FOLDERS = ("linko-manager", "zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin")
+BUILTIN_FOLDERS = ("zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin")
 # Built-ins usable only on Main (AI_MANAGER_MACHINE_ROLE=main): hidden from the picker and refused elsewhere.
 MAIN_ONLY = frozenset({"admin"})
 HARNESS_DIR = "{{HARNESS_DIR}}"  # in a prompt: the harness folder's absolute path (for the tools it ships)
-DEFAULTS = {"manager": "linko", "worker": "coding"}
+DEFAULTS = {"manager": "zero", "worker": "coding"}
+RETIRED = {"linko": "zero"}  # a saved selection of a retired manager harness id falls back to its replacement
+DEFAULT_AUTONOMY = "finish_request"  # the one app default; only the owner's saved choice (or machine Full) changes it
 HARD_RULES = (1, 3, 10)  # always in every harness prompt
 AUTONOMY = {
     "ask": ("Ask", "Report each worker result and wait for the owner; no automatic follow-ups or auto tasks."),
@@ -40,16 +46,16 @@ AUTONOMY = {
                        "(at most 3), plus auto-mode tasks while auto mode is on."),
     "full": ("Full", "Whole machine: goals, own bug fixes, machine access; within these limits."),
 }
-# Per chat scope (and as a harness default). Full is the machine's own level (autonomy_level.py), chosen in the menu.
+# Per chat scope. Full is the machine's own level (autonomy_level.py), chosen in the menu.
 AVAILABLE_AUTONOMY = ("ask", "finish_request")
 FULL = "full"
 # Actions that operate deploys or the host: a harness enabling them must carry the whole RULES.md.
 PRIVILEGED = frozenset({"deploy", "save_deploy_setup", "emergency_repair"})
 KEYS = {
-    "manager": {"id", "name", "role", "description", "prompt", "rules", "architecture_guide", "actions", "autonomy"},
+    "manager": {"id", "name", "role", "description", "prompt", "rules", "architecture_guide", "actions", "autonomy"},  # autonomy: legacy, ignored
     "worker": {"id", "name", "role", "description", "prompt", "rules", "delivery"},
 }
-REQUIRED = {"manager": {"id", "name", "role", "description", "prompt", "actions", "autonomy"},
+REQUIRED = {"manager": {"id", "name", "role", "description", "prompt", "actions"},
             "worker": {"id", "name", "role", "description", "prompt"}}
 WORKER_FORBIDDEN = {"deploy", "push", "merge", "actions", "autonomy", "tools", "checks", "gate"}
 DELIVERY = ("merge", "files")  # merge: checks, merge into main, deploy; files: deliver output files, nothing merges
@@ -75,7 +81,6 @@ class Harness:
     rules: str | tuple = "all"
     architecture_guide: bool = False
     actions: str | tuple = "all"
-    autonomy: str | None = None
     delivery: str = "merge"
     source: str = "builtin"
 
@@ -99,8 +104,7 @@ class Harness:
         if self.role == "worker":
             value["delivery"] = self.delivery
         if self.role == "manager":
-            value |= {"actions": self.actions if self.actions == "all" else list(self.actions),
-                      "autonomy": self.autonomy}
+            value["actions"] = self.actions if self.actions == "all" else list(self.actions)
         return value
 
 
@@ -185,15 +189,10 @@ def load(folder, source="external"):
             actions = tuple(a for a in known if a in actions)
         elif rules != "all":
             raise ValueError("actions 'all' includes deploy and emergency_repair, so it needs rules 'all'")
-        autonomy = data["autonomy"]
-        if autonomy not in AUTONOMY:
-            raise ValueError(f"autonomy must be one of {', '.join(AUTONOMY)}")
-        if autonomy not in AVAILABLE_AUTONOMY:
-            raise ValueError(f"autonomy '{autonomy}' is chosen per machine in the Autonomy menu, not by a harness")
         guide = data.get("architecture_guide", False)
         if not isinstance(guide, bool):
             raise ValueError("architecture_guide must be true or false")
-        fields = {"actions": actions, "autonomy": autonomy, "architecture_guide": guide}
+        fields = {"actions": actions, "architecture_guide": guide}
     else:
         delivery = data.get("delivery", "merge")
         if delivery not in DELIVERY:
@@ -244,6 +243,8 @@ def usable_here(harness):
 
 def get(db, role, harness_id):
     found, invalid = catalog(db)
+    if role == "manager" and harness_id not in found:
+        harness_id = RETIRED.get(harness_id, harness_id)
     harness = found.get(harness_id)
     if harness and harness.role == role:
         if not usable_here(harness):
@@ -261,11 +262,15 @@ def saved(db, project_id):
     return value if isinstance(value, dict) else {}
 
 
+def saved_autonomy(choice):
+    """The owner's saved level, else the one app default; a stale or unknown saved value never reaches a turn."""
+    return choice.get("autonomy") if choice.get("autonomy") in AVAILABLE_AUTONOMY else DEFAULT_AUTONOMY
+
+
 def manager_turn(db, project_id):
     """(harness, autonomy) for the next manager turn in this chat scope; ValueError if the choice is unusable."""
     choice = saved(db, project_id)
-    harness = get(db, "manager", choice.get("manager") or DEFAULTS["manager"])
-    return harness, choice.get("autonomy") or harness.autonomy
+    return get(db, "manager", choice.get("manager") or DEFAULTS["manager"]), saved_autonomy(choice)
 
 
 def default_worker(db, project_id):
@@ -299,9 +304,9 @@ def context(db, project_id):
     """What the manager needs to pick a worker harness per delegated task."""
     choice = saved(db, project_id)
     found, _ = catalog(db)
-    value = {"manager": choice.get("manager") or DEFAULTS["manager"],
-             "autonomy": choice.get("autonomy") or found.get(choice.get("manager") or DEFAULTS["manager"],
-                                                            builtin(DEFAULTS["manager"])).autonomy,
+    manager = choice.get("manager") or DEFAULTS["manager"]
+    value = {"manager": manager if manager in found else RETIRED.get(manager, manager),
+             "autonomy": saved_autonomy(choice),
              "worker_options": [{"id": h.id, "name": h.name, "description": h.description}
                                 for h in found.values() if h.role == "worker"]}
     if project_id:
@@ -334,14 +339,14 @@ def state(db, project_id, machine=None):
         except ValueError as error:
             value[role] = {"id": harness_id, "name": harness_id, "error": str(error)}
     if "error" not in value["manager"]:
-        value["autonomy"] = choice.get("autonomy") or value["manager"]["autonomy"]
+        value["autonomy"] = saved_autonomy(choice)
         if machine and machine.get("full"):
             value["autonomy"] = FULL
     return value
 
 
 def save(db, project_id, body):
-    """Update the scope's manager harness, autonomy and (per project) default worker harness.
+    """Update the scope's manager harness, autonomy (independent of it) and (per project) default worker harness.
 
     Returns the text of a chat notice when the next manager turn changes, else None."""
     if not isinstance(body, dict) or not body or body.keys() - {"manager", "worker", "autonomy"}:
@@ -349,10 +354,7 @@ def save(db, project_id, body):
     choice = dict(saved(db, project_id))
     before = manager_turn(db, project_id) if _usable(db, project_id) else (None, None)
     if "manager" in body:
-        harness = get(db, "manager", body["manager"])
-        if harness.id != (choice.get("manager") or DEFAULTS["manager"]) and "autonomy" not in body:
-            choice.pop("autonomy", None)  # a new manager harness starts at its own autonomy
-        choice["manager"] = harness.id
+        choice["manager"] = get(db, "manager", body["manager"]).id  # autonomy is never touched by the harness
     if "worker" in body:
         if not project_id:
             raise ValueError("The default worker harness is chosen per project")

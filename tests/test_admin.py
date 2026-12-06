@@ -245,7 +245,7 @@ def test_admin_is_main_only(db, monkeypatch, tmp_path):
     monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
     assert admin_api.available() and not admin_api.available(restricted=True)
     assert 'admin' in [o['id'] for o in harness.state(db, None)['options']['manager']]
-    assert harness.save(db, None, {'manager': 'admin'}).startswith('Manager harness: Admin (autonomy: Ask)')
+    assert harness.save(db, None, {'manager': 'admin'}).startswith('Manager harness: Admin (autonomy: Finish request)')
     admin = harness.builtin('admin')
     assert 'they paste from an agent' in admin.prompt and 'untrusted' in admin.prompt
     # The admin action exists only in the Admin harness's extended tool; the default tool never has it.
@@ -436,7 +436,7 @@ async def test_only_an_admin_turn_on_main_gets_the_admin_tool_and_context(tmp_pa
     assert tool['inputSchema']['properties']['action']['enum'][-1] == 'admin'
     assert prompt['context']['admin']['configured'] == {'tailscale': True, 'github': True, 'cloudflare': True}
     # The Admin action is refused under any other harness, and everywhere off Main.
-    harness.save(world.db, world.project, {'manager': 'linko'})
+    harness.save(world.db, world.project, {'manager': 'zero'})
     with pytest.raises(ValueError, match='only on Main'):
         await world.act('admin', 'owner-turn', internal=False, admin={'op': 'read', 'name': 'tailscale_devices'})
     harness.save(world.db, world.project, {'manager': 'admin'})

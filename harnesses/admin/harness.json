@@ -6,6 +6,5 @@
   "prompt": "prompt.md",
   "rules": "all",
   "architecture_guide": false,
-  "actions": ["list_todos", "save_todo", "read_memory", "list_memory", "list_history", "read_history"],
-  "autonomy": "ask"
+  "actions": ["list_todos", "save_todo", "read_memory", "list_memory", "list_history", "read_history"]
 }

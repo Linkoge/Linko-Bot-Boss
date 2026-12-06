@@ -98,16 +98,15 @@ one owner login. See README
 
 ## 3. Harnesses
 
-A **harness** is a folder (`harness.json` + a prompt file) that decides the prompt, the allowed manager actions and the
-default autonomy. Built-ins live in `harnesses/`; the owner can add more in `AI_MANAGER_HARNESS_DIR`.
+A **harness** is a folder (`harness.json` + a prompt file) that decides the prompt and the allowed manager actions (never the
+autonomy). Built-ins live in `harnesses/`; the owner can add more in `AI_MANAGER_HARNESS_DIR`.
 
-- **Manager harnesses**: **Linko manager** (`linko`, default, the full manager) and **Zero** (`zero`).
-- **Zero** is a plain agent for brainstorming: only RULES.md rules 1, 3 and 10, a short prompt, the delegate,
-  task-control, read/inspect and To-Do actions, no deploy, host repair, pause/resume or auto-mode actions, and Ask
-  autonomy by default.
+- **Manager harness**: **Zero** (`zero`, the only built-in manager and the default): natural tone, a short essential
+  prompt on top of RULES.md, and every manager action; safety is the autonomy level plus the code-level guards. The
+  old Linko manager is archived in `harnesses/archive/linko-manager` and a saved `linko` selection falls back to Zero.
 - **Worker harness**: **Coding** (the only one so far): worktree, permanent checks, repair rounds, then merge and deploy
   by the application. Each task records its harness once, when it is created.
-- **Autonomy**: `ask` (report and wait) or `finish_request` (bounded follow-ups plus auto mode, jobs/day limit) per
+- **Autonomy** (independent of both harnesses; the owner's saved choice, else `finish_request`): `ask` (report and wait) or `finish_request` (bounded follow-ups plus auto mode, jobs/day limit) per
   scope; `full` for the whole machine, VM only (Autopilot loop, own bug fixes, machine access, jobs/tokens per day;
   `ai_manager/autonomy_level.py`).
 

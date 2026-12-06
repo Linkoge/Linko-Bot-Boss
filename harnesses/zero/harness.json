@@ -2,12 +2,9 @@
   "id": "zero",
   "name": "Zero",
   "role": "manager",
-  "description": "A lightweight manager with a minimal prompt: only the hard safety rules plus tools to inspect code, delegate to workers and keep To-Dos. No briefing ritual or brevity rules, so it talks naturally. Best for brainstorming, quick questions and loose planning. Less strict about process, so double-check big changes.",
+  "description": "The manager. Talks naturally, inspects the code itself, delegates complete tasks to workers, keeps To-Dos, watches deploys and can drive host repair. How much it may do without asking is the separate Autonomy setting; who does the work is the Worker setting.",
   "prompt": "prompt.md",
-  "rules": [],
-  "architecture_guide": false,
-  "actions": ["delegate", "continue", "hold", "release", "cancel", "list_tasks", "read_task", "read_result",
-              "list_files", "search_code", "read_document", "screenshot", "read_project", "read_memory",
-              "list_memory", "list_history", "read_history", "list_todos", "save_todo"],
-  "autonomy": "ask"
+  "rules": "all",
+  "architecture_guide": true,
+  "actions": "all"
 }

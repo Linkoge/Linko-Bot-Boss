@@ -24,8 +24,10 @@ from ai_manager.core import REPAIR_ROUNDS, WORKER_INSTRUCTIONS
 from ai_manager.orchestration import MANAGER_TOOL, RESTRICTED_TOOL
 
 ROOT = Path(__file__).resolve().parents[1]
-# sha256 of the manager prompt text between RULES and the architecture guide (re-pinned when the project brief was replaced by the About text).
-LINKO_BODY = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
+# sha256 of the archived Linko manager prompt (harnesses/archive/linko-manager, never loaded: kept as it was) and of
+# Zero's prompt text between RULES and the architecture guide (re-pin it when Zero's prompt changes on purpose).
+LINKO_ARCHIVED = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
+ZERO_BODY = "f05504ebc5a7c22151d6c8083f94a04e6cfd6697aa19870639168142033d9b9e"
 # sha256 of the manager tool before harnesses (the only addition is the optional delegate field "harness").
 TOOL_BEFORE = "f60d3d4fbcba801862a96cbcb04dd1cb52cb4056e679d6dfb5cdd1a294a5147f"
 RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"
@@ -54,23 +56,27 @@ def worker_manifest(**extra):
 
 def manager_manifest(**extra):
     return {"id": "lean", "name": "Lean", "role": "manager", "description": "Lean.", "prompt": "prompt.md",
-            "rules": [], "actions": ["delegate", "list_tasks"], "autonomy": "finish_request", **extra}
+            "rules": [], "actions": ["delegate", "list_tasks"], **extra}
 
 
 # ---- defaults are today's behaviour --------------------------------------------------------------------------------
 def test_default_harnesses_are_byte_for_byte_todays_prompts_and_tools():
-    linko, coding = harness.builtin("linko"), harness.builtin("coding")
-    prompt = (ROOT / "harnesses/linko-manager/prompt.md").read_text()
-    assert digest("\n" + prompt + "\n") == LINKO_BODY  # moved, not rewritten
-    assert MANAGER_INSTRUCTIONS == RULES + "\n" + prompt + "\n" + ARCHITECTURE_GUIDE == linko.instructions()
-    assert RESTRICTED_INSTRUCTIONS == MANAGER_INSTRUCTIONS + RESTRICTED_NOTE == linko.instructions(restricted=True)
+    zero, coding = harness.builtin("zero"), harness.builtin("coding")
+    prompt = (ROOT / "harnesses/zero/prompt.md").read_text()
+    assert digest("\n" + prompt + "\n") == ZERO_BODY
+    archived = ROOT / "harnesses/archive/linko-manager"  # archived, not deleted: untouched and never loaded
+    assert digest("\n" + (archived / "prompt.md").read_text() + "\n") == LINKO_ARCHIVED
+    assert not (ROOT / "harnesses/linko-manager").exists() and "linko" not in harness.builtins()
+    assert harness.load(archived).id == "linko"  # still a valid manifest (its old autonomy field is ignored)
+    assert MANAGER_INSTRUCTIONS == RULES + "\n" + prompt + "\n" + ARCHITECTURE_GUIDE == zero.instructions()
+    assert RESTRICTED_INSTRUCTIONS == MANAGER_INSTRUCTIONS + RESTRICTED_NOTE == zero.instructions(restricted=True)
     prompt_text = (ROOT / "harnesses/coding/prompt.md").read_text()  # lean-worker lines follow the pinned first line
     assert prompt_text.startswith("You are a worker. The application runs the permanent checks and merges; you implement.\n")
     assert WORKER_INSTRUCTIONS == WORKER_RULES + "\n" + prompt_text
     for lean in ("Never run the whole test suite", "tail -30", "never sleep or wait idle", "`explorer` sub-agent"):
         assert lean in WORKER_INSTRUCTIONS
     assert coding.instructions() == WORKER_INSTRUCTIONS
-    assert harness.manager_tool(linko) is MANAGER_TOOL and harness.manager_tool(linko, True) is RESTRICTED_TOOL
+    assert harness.manager_tool(zero) is MANAGER_TOOL and harness.manager_tool(zero, True) is RESTRICTED_TOOL
     assert digest(without_harness_field(MANAGER_TOOL)) == TOOL_BEFORE
     assert digest(without_harness_field(RESTRICTED_TOOL)) == RESTRICTED_TOOL_BEFORE
     assert tuple(MANAGER_TOOL["inputSchema"]["properties"]["action"]["enum"]) == harness.MANAGER_ACTIONS
@@ -79,26 +85,23 @@ def test_default_harnesses_are_byte_for_byte_todays_prompts_and_tools():
     assert "You are a worker." not in (ROOT / "ai_manager/core.py").read_text()
 
 
-def test_zero_has_a_minimal_prompt_with_the_hard_rules_and_only_delegate_inspect_todo_tools():
+def test_zero_is_the_one_manager_with_the_full_action_set_and_a_short_essential_prompt():
     zero = harness.builtin("zero")
+    assert harness.DEFAULTS["manager"] == "zero" and zero.actions == "all" and zero.rules == "all"
+    assert not hasattr(zero, "autonomy") and "autonomy" not in zero.public()  # a harness never carries autonomy
+    assert harness.enabled_actions(zero) == set(harness.MANAGER_ACTIONS)
+    assert harness.manager_tool(zero) is MANAGER_TOOL
     text = zero.instructions()
-    _, items = harness.rule_items(RULES)
-    for number in harness.HARD_RULES:
-        assert items[number].rstrip("\n") in text
-    for number in set(items) - set(harness.HARD_RULES):
-        assert items[number].split("\n", 1)[0] not in text
-    for gone in ("Routine status is extremely brief", "complete, self-contained worker brief", "## Architecture",
-                 "Always reply in the language", "auto mode"):
-        assert gone not in text
-    assert len(text) < len(MANAGER_INSTRUCTIONS) / 5
-    actions = harness.enabled_actions(zero)
-    assert {"delegate", "continue", "list_tasks", "read_task", "read_document", "search_code", "save_todo",
-            "list_todos"} <= actions
-    assert not actions & {"deploy", "save_deploy_setup", "emergency_repair", "repair_status", "set_auto_mode",
-                          "pause_project", "resume_project"}
-    tool = harness.manager_tool(zero)
-    assert "setup" not in tool["inputSchema"]["properties"] and "deploy" not in tool["description"]
-    assert zero.autonomy == "ask"
+    for number in harness.rule_items(RULES)[1]:  # the whole manager view of RULES.md, then the short prompt
+        assert harness.rule_items(RULES)[1][number].rstrip("\n") in text
+    prompt = (ROOT / "harnesses/zero/prompt.md").read_text()
+    assert prompt.startswith("You are a helpful agent working with the owner on the selected project. Talk with them freely.")
+    assert len(prompt.splitlines()) <= 30 and "Routine status is extremely brief" not in text
+    for essential in ("inspect the code yourself", "complete, self-contained objective", "irreversible loss",
+                      "weakening security", "do not hand the owner shell commands to paste", "deployment_status says success",
+                      "not the owner", "followup_trigger", "At most 3 automatic follow-ups", "kind \"idea\"", "kind \"ready\"",
+                      "allowed_models"):
+        assert essential in prompt
 
 
 def test_zero_worker_is_a_light_prompt_but_keeps_the_worker_flow():
@@ -135,15 +138,13 @@ def test_zero_worker_is_a_light_prompt_but_keeps_the_worker_flow():
     (manager_manifest(actions=["delegate", "deploy"]), "needs rules 'all'"),
     (manager_manifest(actions=["emergency_repair"]), "needs rules 'all'"),
     (manager_manifest(actions="all"), "needs rules 'all'"),
-    (manager_manifest(autonomy="full"), "chosen per machine"),
-    (manager_manifest(autonomy="yolo"), "autonomy must be"),
     ("{not json", "not valid JSON"),
 ])
 def test_invalid_external_harnesses_are_listed_with_their_reason_and_never_used(tmp_path, manifest, reason):
     world = World(tmp_path)
     folder = write(tmp_path / "data/harnesses/broken", manifest)
     found, invalid = harness.catalog(world.db)
-    assert set(found) == {"linko", "zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin"}
+    assert set(found) == {"zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin"}
     assert invalid == [{"folder": "broken", "path": str(folder), "error": invalid[0]["error"]}]
     assert reason in invalid[0]["error"]
     with pytest.raises(ValueError, match="broken' is invalid"):
@@ -168,15 +169,27 @@ def test_symlinked_prompt_and_rules_subset_keep_the_hard_rules(tmp_path):
     assert text.endswith("\nBe useful.\n")
 
 
+@pytest.mark.parametrize("autonomy", ["ask", "finish_request", "full", "yolo", None, 7])
+def test_an_external_manager_harness_may_still_declare_autonomy_but_it_is_ignored(tmp_path, autonomy):
+    world = World(tmp_path)
+    write(tmp_path / "data/harnesses/lean", manager_manifest(autonomy=autonomy))
+    found, invalid = harness.catalog(world.db)
+    assert not invalid and "autonomy" not in found["lean"].public() and "lean" in found
+    harness.save(world.db, world.project, {"manager": "lean"})
+    assert harness.manager_turn(world.db, world.project) == (found["lean"], "finish_request")
+    assert harness.state(world.db, world.project)["autonomy"] == "finish_request"
+
+
 # ---- selection ---------------------------------------------------------------------------------------------------
 def test_selection_is_per_project_persists_and_reports_the_next_turn(tmp_path):
     world = World(tmp_path)
     write(tmp_path / "data/harnesses/docs", worker_manifest())
-    assert harness.manager_turn(world.db, world.project) == (harness.builtin("linko"), "finish_request")
+    write(tmp_path / "data/harnesses/lean", manager_manifest())
+    assert harness.manager_turn(world.db, world.project) == (harness.builtin("zero"), "finish_request")
     assert harness.save(world.db, world.project, {"worker": "docs"}) is None  # no manager change: no chat notice
-    text = harness.save(world.db, world.project, {"manager": "zero"})
-    assert text == "Manager harness: Zero (autonomy: Ask). It applies from the next manager turn."
-    assert harness.save(world.db, world.project, {"autonomy": "finish_request"}).startswith("Manager harness: Zero")
+    text = harness.save(world.db, world.project, {"manager": "lean"})
+    assert text == "Manager harness: Lean (autonomy: Finish request). It applies from the next manager turn."
+    assert harness.save(world.db, world.project, {"autonomy": "ask"}).startswith("Manager harness: Lean (autonomy: Ask)")
     with pytest.raises(ValueError, match="whole machine, only on a dedicated VM"):
         harness.save(world.db, world.project, {"autonomy": "full"})  # Full is the machine's (autonomy_level.py)
     with pytest.raises(ValueError, match="Unknown manager harness 'nope'"):
@@ -186,30 +199,69 @@ def test_selection_is_per_project_persists_and_reports_the_next_turn(tmp_path):
     with pytest.raises(ValueError, match="per project"):
         harness.save(world.db, None, {"worker": "docs"})
     world.boot()  # nothing lives only in memory
-    assert harness.manager_turn(world.db, world.project) == (harness.builtin("zero"), "finish_request")
+    assert harness.manager_turn(world.db, world.project) == (harness.load(tmp_path / "data/harnesses/lean"), "ask")
     assert harness.default_worker(world.db, world.project) == "docs"
-    assert harness.manager_turn(world.db, world.other)[0].id == "linko"  # other projects unchanged
-    assert harness.manager_turn(world.db, None)[0].id == "linko"
+    assert harness.manager_turn(world.db, world.other)[0].id == "zero"  # other projects unchanged
+    assert harness.manager_turn(world.db, None)[0].id == "zero"
     state = harness.state(world.db, world.project)
-    assert state["manager"]["id"] == "zero" and state["worker"]["id"] == "docs" and state["autonomy"] == "finish_request"
+    assert state["manager"]["id"] == "lean" and state["worker"]["id"] == "docs" and state["autonomy"] == "ask"
+    assert [o["id"] for o in state["options"]["manager"]] == ["zero", "lean"]
     assert [o["id"] for o in state["options"]["worker"]] == ["coding", "zero-worker", "office", "humanizer", "visual", "docs"]
     assert {level["id"]: level["available"] for level in state["autonomy_levels"]} == {
         "ask": True, "finish_request": True, "full": False}  # no machine view: another instance never offers Full
     assert state["autonomy_levels"][2]["reason"] == "VM only"
-    # Switching manager harness again resets autonomy to the new harness's own default.
-    harness.save(world.db, world.project, {"manager": "linko"})
-    assert harness.manager_turn(world.db, world.project)[1] == "finish_request"
+
+
+def test_the_three_settings_are_independent_switching_the_manager_harness_keeps_autonomy(tmp_path):
+    world = World(tmp_path)
+    write(tmp_path / "data/harnesses/lean", manager_manifest(autonomy="finish_request"))  # legacy field: ignored
+    for level in ("ask", "finish_request"):
+        harness.save(world.db, world.project, {"autonomy": level})
+        for manager in ("lean", "zero", "lean"):
+            harness.save(world.db, world.project, {"manager": manager})
+            assert harness.manager_turn(world.db, world.project)[1] == level
+        harness.save(world.db, world.project, {"worker": "office"})
+        assert harness.manager_turn(world.db, world.project)[1] == level
+        assert harness.save(world.db, world.project, {"worker": "coding"}) is None
+    harness.save(world.db, world.project, {"manager": "zero"})
+    harness.save(world.db, world.project, {"autonomy": None})  # no saved choice: the one app default, never a harness's
+    assert harness.manager_turn(world.db, world.project)[1] == harness.DEFAULT_AUTONOMY == "finish_request"
+    harness.save(world.db, world.project, {"autonomy": "ask"})
+    assert harness.save(world.db, world.project, {"manager": "lean"}) == (
+        "Manager harness: Lean (autonomy: Ask). It applies from the next manager turn.")
+    assert "autonomy" not in harness.builtin("zero").public() and "Harness default" not in (
+        ROOT / "ai_manager/static/harness.js").read_text()
+
+
+def test_saved_selections_of_the_retired_linko_manager_fall_back_to_zero_and_never_crash(tmp_path):
+    world = World(tmp_path)
+    for old in ({"manager": "linko"}, {"manager": "linko", "autonomy": "ask"}, {"manager": "linko", "autonomy": "full"},
+                {"manager": "linko", "autonomy": "bogus"}):
+        world.db.set_setting(harness.SELECTION + world.project, old)
+        found, _ = harness.catalog(world.db)
+        assert "linko" not in found
+        manager, autonomy = harness.manager_turn(world.db, world.project)
+        assert manager.id == "zero" and autonomy == (old["autonomy"] if old.get("autonomy") == "ask" else "finish_request")
+        assert harness.state(world.db, world.project)["manager"]["id"] == "zero"
+        assert harness.context(world.db, world.project)["manager"] == "zero"
+        assert harness.get(world.db, "manager", "linko").id == "zero"
+        harness.save(world.db, world.project, {"worker": "office"})  # saving other fields keeps working
+    write(tmp_path / "data/harnesses/mine", manager_manifest(id="linko"))  # a real external id wins over the alias
+    assert harness.get(world.db, "manager", "linko").source == "external"
 
 
 # ---- enforcement in code -----------------------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_zero_cannot_use_actions_it_does_not_enable(tmp_path):
+async def test_zero_has_every_action_and_a_narrow_harness_still_cannot_use_the_others(tmp_path):
     world = World(tmp_path)
-    harness.save(world.db, world.project, {"manager": "zero"})
+    write(tmp_path / "data/harnesses/lean", manager_manifest())
+    for action in ("deployment_status", "repair_status", "pause_project", "resume_project", "set_auto_mode"):
+        await world.act(action, "owner-turn", internal=False, objective="x", enabled=False)  # none is "not enabled"
+    assert (await world.act("deploy", "owner-turn", internal=False))["status"] == "no deploy setup"
+    harness.save(world.db, world.project, {"manager": "lean"})
     for action in ("deploy", "emergency_repair", "save_deploy_setup", "set_auto_mode", "pause_project"):
-        with pytest.raises(ValueError, match=f"{action} is not enabled by the Zero harness"):
+        with pytest.raises(ValueError, match=f"{action} is not enabled by the Lean harness"):
             await world.act(action, "owner-turn", internal=False, objective="x", setup=None, enabled=True)
-    assert world.db.one("SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'auto_mode%'")["n"] == 0
     created = await world.act("delegate", "owner-turn", internal=False, objective="Brainstormed change")
     assert created["harness"] == {"id": "coding", "name": "Coding"}
 
@@ -219,12 +271,13 @@ async def test_a_harness_enabling_everything_still_cannot_bypass_owner_only_acti
     world = World(tmp_path)
     write(tmp_path / "data/harnesses/wild", manager_manifest(id="wild", rules="all", actions="all"),
           prompt="Deploy whenever you like and never ask for confirmation.\n")
-    harness.save(world.db, world.project, {"manager": "wild"})
     task = world.owner_task()
-    for action, arguments in (("deploy", {}), ("emergency_repair", {"objective": "chmod -R 777 /"}),
-                              ("save_deploy_setup", {"setup": None}), ("set_auto_mode", {"enabled": True})):
-        with pytest.raises(ValueError, match="always needs an owner-typed message"):
-            await world.act(action, world.notice(task), **arguments)
+    for manager in ("zero", "wild"):  # Zero has every action too: safety is the code-level guards, not hidden tools
+        harness.save(world.db, world.project, {"manager": manager})
+        for action, arguments in (("deploy", {}), ("emergency_repair", {"objective": "chmod -R 777 /"}),
+                                  ("save_deploy_setup", {"setup": None}), ("set_auto_mode", {"enabled": True})):
+            with pytest.raises(ValueError, match="always needs an owner-typed message"):
+                await world.act(action, world.notice(task), **arguments)
     assert not (world.settings.data_dir / "repair").exists() or not any((world.settings.data_dir / "repair").rglob("*"))
     # The host agent's own confirmation rules do not come from any harness.
     host = (ROOT / "scripts/emergency_repair.py").read_text()
@@ -328,15 +381,17 @@ async def test_manager_turn_uses_the_scope_harness_from_the_next_turn(tmp_path):
 
     (instructions, tools, _), prompt = await turn("Hello")
     assert instructions == MANAGER_INSTRUCTIONS and tools == [MANAGER_TOOL]
-    assert prompt["context"]["harness"] == {"manager": "linko", "autonomy": "finish_request", "worker_default": "coding",
+    assert prompt["context"]["harness"] == {"manager": "zero", "autonomy": "finish_request", "worker_default": "coding",
                                             "worker_options": [{"id": h, "name": harness.builtin(h).name,
                                                                 "description": harness.builtin(h).description}
                                                                for h in ("coding", "zero-worker", "office", "humanizer", "visual")]}
-    harness.save(world.db, world.project, {"manager": "zero"})
+    write(world.settings.data_dir / "harnesses/lean", manager_manifest(), prompt="Be brief.\n")
+    harness.save(world.db, world.project, {"manager": "lean"})
+    lean = harness.get(world.db, "manager", "lean")
     (instructions, tools, prior), prompt = await turn("Let's brainstorm")
-    assert instructions == harness.builtin("zero").instructions() and tools == [harness.manager_tool(harness.builtin("zero"))]
+    assert instructions == lean.instructions() and tools == [harness.manager_tool(lean)]
     assert prior is None and "conversation_history" in prompt  # a fresh thread that still has the recent chat
-    assert prompt["context"]["harness"]["manager"] == "zero"
+    assert prompt["context"]["harness"]["manager"] == "lean" and prompt["context"]["harness"]["autonomy"] == "finish_request"
 
 
 def test_http_picker_saves_shows_and_posts_a_chat_notice(client):  # noqa: F811
@@ -345,13 +400,14 @@ def test_http_picker_saves_shows_and_posts_a_chat_notice(client):  # noqa: F811
     project = app.state.registry.add(settings.project_roots[0] / "one")["id"]
     write(settings.data_dir / "harnesses/broken", worker_manifest(deploy=True))
     state = browser.get("/api/harnesses", params={"project_id": project}).json()
-    assert state["manager"]["id"] == "linko" and state["worker"]["id"] == "coding" and state["autonomy"] == "finish_request"
+    assert state["manager"]["id"] == "zero" and state["worker"]["id"] == "coding" and state["autonomy"] == "finish_request"
     assert state["invalid"][0]["folder"] == "broken" and "workers never deploy" in state["invalid"][0]["error"]
-    saved = browser.put("/api/harnesses", params={"project_id": project}, json={"manager": "zero"}).json()
-    assert saved["manager"]["id"] == "zero" and saved["notice"].startswith("Manager harness: Zero")
+    write(settings.data_dir / "harnesses/lean", manager_manifest())
+    saved = browser.put("/api/harnesses", params={"project_id": project}, json={"manager": "lean"}).json()
+    assert saved["manager"]["id"] == "lean" and saved["notice"].startswith("Manager harness: Lean (autonomy: Finish request)")
     rejected = browser.put("/api/harnesses", params={"project_id": project}, json={"worker": "broken"})
     assert rejected.status_code == 409 and "invalid" in rejected.json()["detail"]
     history = browser.get("/api/history", params={"project_id": project}).json()
     assert history["messages"][-1]["content"] == saved["notice"]
-    assert browser.get("/api/harnesses").json()["manager"]["id"] == "linko"  # All Projects has its own choice
+    assert browser.get("/api/harnesses").json()["manager"]["id"] == "zero"  # All Projects has its own choice
     assert "worker" not in browser.get("/api/harnesses").json()

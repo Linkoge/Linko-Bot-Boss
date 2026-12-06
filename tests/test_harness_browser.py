@@ -10,11 +10,15 @@ from ai_manager.db import Database
 from ai_manager.registry import Registry
 
 
-def harness_folder(root, name, manifest, prompt='Prompt.\n'):
-    folder = root / 'data' / 'harnesses' / name
+def harness_folder(root, name, manifest, prompt='Prompt.\n', data='data'):
+    folder = root / data / 'harnesses' / name
     folder.mkdir(parents=True)
     (folder / 'harness.json').write_text(json.dumps(manifest))
     (folder / 'prompt.md').write_text(prompt)
+
+
+BRIEF = {'id': 'brief', 'name': 'Brief', 'role': 'manager', 'description': 'Short answers.', 'prompt': 'prompt.md',
+         'rules': [], 'actions': ['delegate', 'list_tasks']}  # Zero is the only built-in manager; this one lets a test switch
 
 
 def header_layout(page):
@@ -34,6 +38,7 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     db.run("UPDATE projects SET status='paused' WHERE id=?", (project,))  # the disposable queue must not dispatch
     harness_folder(root, 'docs-writer', {'id': 'docs-writer', 'name': 'Docs writer', 'role': 'worker',
                                          'description': 'Writes documents.', 'prompt': 'prompt.md'})
+    harness_folder(root, 'brief', BRIEF)
     harness_folder(root, 'sneaky', {'id': 'sneaky', 'name': 'Sneaky', 'role': 'worker', 'description': 'x',
                                     'prompt': 'prompt.md', 'deploy': True})
     page.reload()
@@ -55,7 +60,8 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
                            "document.getElementById('harness-status').textContent===''")
     assert page.evaluate('document.activeElement.id') == 'harness-manager'
     assert page.locator('#harness-button').get_attribute('aria-expanded') == 'true'
-    assert page.locator('#harness-manager').input_value() == 'linko'
+    assert page.locator('#harness-manager').input_value() == 'zero'
+    assert page.locator('#harness-manager option').all_inner_texts() == ['Zero', 'Brief']  # Linko manager is archived
     assert page.locator('#harness-worker').input_value() == 'coding'
     assert page.locator('#harness-autonomy').input_value() == 'finish_request'
     # One Autonomy select: Full is the machine's level, disabled with a short reason where the VM locks are missing.
@@ -64,8 +70,8 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert page.locator('#autonomy-jobs').input_value() == '10'  # Finish request's own jobs/day limit
     assert page.locator('#autonomy-tokens').is_hidden() and page.locator('#autopilot-setup-hint').is_visible()
     assert page.locator('#autopilot-toggle').count() == 0  # no separate Autopilot switch any more
-    assert 'full manager' in page.locator('#harness-manager-description').inner_text() or \
-        'by the book' in page.locator('#harness-manager-description').inner_text()
+    assert 'Talks naturally' in page.locator('#harness-manager-description').inner_text()
+    assert 'Harness default' not in page.locator('#harness-autonomy-description').inner_text()
     invalid = page.locator('#harness-invalid').inner_text()
     assert 'sneaky' in invalid and 'cannot set deploy' in invalid
     assert page.locator('#harness-worker option').all_inner_texts() == ['Coding', 'Zero worker', 'Office', 'Humanizer', 'Visual', 'Docs writer']
@@ -86,9 +92,11 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     page.keyboard.press('Shift+Tab')
     assert page.evaluate('document.activeElement.id') == 'autonomy-jobs'
 
-    page.locator('#harness-manager').select_option('zero')
-    page.wait_for_function("()=>document.getElementById('harness-status').textContent.includes('next manager turn')")
-    assert page.locator('#harness-autonomy').input_value() == 'ask'  # Zero's own default
+    page.locator('#harness-autonomy').select_option('ask')
+    page.wait_for_function("()=>harnessMenu.data.autonomy==='ask'&&!harnessMenu.saving")
+    page.locator('#harness-manager').select_option('brief')
+    page.wait_for_function("()=>harnessMenu.data.manager.id==='brief'&&!harnessMenu.saving")
+    assert page.locator('#harness-autonomy').input_value() == 'ask'  # switching the manager harness keeps autonomy
     page.wait_for_function("()=>document.getElementById('autonomy-limits').hidden")  # Ask: no limits to set
     page.locator('#harness-worker').select_option('docs-writer')
     page.wait_for_function("()=>document.getElementById('harness-status').textContent==='Saved.'")
@@ -96,7 +104,7 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert page.locator('#harness-menu').is_hidden()
     assert page.evaluate('document.activeElement.id') == 'harness-button'
     page.evaluate('()=>loadHistory(state.selection)')  # explicit, so a slow poll under load cannot time this out
-    page.wait_for_function("()=>state.history.messages.some(m=>m.content.startsWith('Manager harness: Zero'))")
+    page.wait_for_function("()=>state.history.messages.some(m=>m.content.startsWith('Manager harness: Brief (autonomy: Ask)'))")
 
     # The task records its harness at creation and the card shows it.
     task = Tasks(db).add(project, 'Write the user guide')
@@ -112,7 +120,7 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     page.wait_for_function('(id)=>state.project===id&&!!state.history', arg=project)
     page.locator('#harness-button').click()
     page.wait_for_function("()=>harnessMenu.data&&harnessMenu.project===state.project")
-    assert page.locator('#harness-manager').input_value() == 'zero'
+    assert page.locator('#harness-manager').input_value() == 'brief'
     assert page.locator('#harness-worker').input_value() == 'docs-writer'
     page.mouse.click(5, 800)  # outside closes
     assert page.locator('#harness-menu').is_hidden()
@@ -127,6 +135,7 @@ def test_environment_picker_sets_another_instance_and_shows_unreachable(page, br
     user_db = Database(tmp_path / 'writer' / 'manager.sqlite3')
     (tmp_path / 'kaxa-project').mkdir()
     user_project = Registry(user_db, (tmp_path,)).add(tmp_path / 'kaxa-project')['id']  # kaxa's one fixed project
+    harness_folder(tmp_path, 'brief', BRIEF, data='writer')  # kaxa's own harness folder: <its data dir>/harnesses
     manifest = root / 'data' / 'deploy' / 'installed.json'
     manifest.parent.mkdir(exist_ok=True)
     manifest.write_text(json.dumps({'instances': [
@@ -162,9 +171,9 @@ def test_environment_picker_sets_another_instance_and_shows_unreachable(page, br
         page.locator('#harness-worker').select_option('coding')
         page.wait_for_function("()=>document.getElementById('harness-status').textContent.startsWith('Saved for kaxa')")
         assert harness.saved(user_db, user_project)['worker'] == 'coding'
-        page.locator('#harness-manager').select_option('zero')
+        page.locator('#harness-manager').select_option('brief')
         page.wait_for_function("()=>document.getElementById('harness-status').textContent.startsWith('Saved for kaxa')")
-        assert harness.manager_turn(user_db, None)[0].id == 'zero'
+        assert harness.manager_turn(user_db, None)[0].id == 'brief'
         page.locator('#harness-autonomy').select_option('finish_request')
         page.wait_for_function("()=>harnessMenu.data.autonomy==='finish_request'&&!harnessMenu.saving")
         assert harness.manager_turn(user_db, None)[1] == 'finish_request'

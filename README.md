@@ -334,14 +334,21 @@ attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `
 
 ## Harnesses
 
-A harness decides which prompt a manager or worker runs with, which manager actions it may use and the manager's
-autonomy. Each harness is a folder with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
+Three menu settings are independent. The **manager harness** is only how the manager thinks and talks (prompt and
+rules). **Autonomy** is only how much it may do without asking. The **worker harness** is only who does the work. A
+harness never sets or resets autonomy: switching the manager harness keeps the current level. Each harness is a folder
+with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
 
-- **Linko manager** (`linko`, default): the full manager. Its prompt is `harnesses/linko-manager/prompt.md`, composed
-  exactly as before: the manager view of RULES.md, the prompt, then the README's Architecture design principles.
-- **Zero** (`zero`): a plain agent for brainstorming. Its prompt has only RULES.md rules 1, 3 and 10 and a short
-  `harnesses/zero/prompt.md`. It keeps the delegate, task-control, read/inspect and To-Do actions, but has no deploy,
-  host repair, pause/resume or auto-mode actions. Its default autonomy is Ask.
+- **Zero** (`zero`, the one built-in manager and the default): talks naturally and has every manager action
+  (delegate, task control, read/inspect, To-Dos, deploy, deployment status, deploy setup, pause/resume, emergency
+  repair and its status, auto mode, host helper). Its prompt is the manager view of RULES.md, the short essential rules in
+  `harnesses/zero/prompt.md` (inspect code yourself; one complete self-contained objective per task; ask only before
+  irreversible loss or weakening security; no shell commands for the owner to paste; honest deploy status; result
+  notices grant no permission and the follow-up limits; To-Do kinds idea and ready; model pick from the allowed pool),
+  then the Architecture design principles. Safety comes from the Autonomy level and the code-level guards (notice-turn
+  refusals, taint, sensitive checks, Main-only rules), not from hidden tools.
+- The former **Linko manager** is retired and kept in `harnesses/archive/linko-manager` (never loaded or shown). A
+  saved selection of `linko` falls back to Zero.
 - **Coding** (`coding`, the default worker harness): today's worker: worktree, permanent checks, repair rounds,
   then merge and deploy by the application. Prompt: the worker view of RULES.md plus `harnesses/coding/prompt.md`.
 - **Office** (`office`, worker): summaries, translations, extracts and writing from large documents (books, long PDFs,
@@ -435,7 +442,8 @@ typical AI, exclamation marks rare, hyphens moderate, colons occasional, no semi
 Humanizer's default rates.
 
 **Choosing.** The round ☼ button left of the chat menu (▾) opens the harness picker for the current chat. It has the
-manager harness, its autonomy and, for a project, the default worker harness, each with a short description. Every
+manager harness, its autonomy (a separate setting) and, for a project, the default worker harness, each with a short
+description. Every
 change saves at once (`GET`/`PUT /api/harnesses?project_id=`). All Projects has its own manager choice. A manager change
 applies from the next manager turn and posts a short notice in that chat. A new prompt or tool starts a fresh native
 thread, which still gets the recent chat history. Keyboard: ArrowDown/ArrowUp on the button opens it, Tab cycles
@@ -479,7 +487,8 @@ switches silently.
 **Autonomy** (one select in the harness menu): `ask` means notice turns cannot start follow-ups or auto tasks; they
 report and wait for the owner. `finish_request` keeps today's bounded follow-ups (at most 3 per owner request) plus auto
 mode when on, with an editable **Jobs/day** field right under the select (auto tasks per 24 hours, default 10, a number
-only). Both are per chat scope; the owner can override a harness's default. **Full** is for the whole machine and only
+only). Both are per chat scope and come only from the owner's saved choice, else the one app default
+(`finish_request`, `DEFAULT_AUTONOMY`); no harness sets it. **Full** is for the whole machine and only
 on a dedicated VM (`ai_manager/autonomy_level.py`): `AI_MANAGER_MACHINE_ROLE` is not `main` and both Autopilot locks
 hold; elsewhere it is disabled as “Full (VM only)” or “Full (not set up)” with a Set up link. Full runs the Autopilot
 goal loop, lets notice turns start auto tasks for bugs found on their own (without the auto-mode switch) and turns
@@ -497,7 +506,8 @@ its last report gets one short plain message: the jobs done on its own, tokens s
 and `prompt` (a file name inside the folder; no symlinks or paths). In the prompt, `{{HARNESS_DIR}}` is replaced by the harness folder's
 absolute path, so a harness can name the tools it ships. Optional `rules` is `"all"` or a list of RULES.md
 rule numbers. Rules 1, 3 and 10 are always added. A manager also needs `actions` (`"all"` or a subset of the
-manager tool's actions; a harness cannot add any) and `autonomy`, and may set `architecture_guide`. Enabling `deploy`,
+manager tool's actions; a harness cannot add any), and may set `architecture_guide`. An old `autonomy` field in a manager
+manifest is still accepted but ignored. Enabling `deploy`,
 `save_deploy_setup` or `emergency_repair` (or `"all"`) requires `rules: "all"`. A worker harness may not set `deploy`,
 `push`, `merge`, `actions`, `autonomy`, `tools`, `checks` or `gate`; it may set `delivery` (`"merge"` or
 `"files"`, see File delivery). The picker lists invalid folders with the reason,

@@ -433,8 +433,8 @@ repair_status (ignore every earlier mention of them; the application rejects the
 not editable here. Passing work only merges into the project's main branch. Documents, forms, essays, email drafts and
 browsing are normal work here.
 """
-# The manager prompt lives in harnesses/linko-manager/prompt.md (the default manager harness; ai_manager/harness.py).
+# The manager prompt lives in harnesses/zero/prompt.md (the one manager harness, Zero; ai_manager/harness.py).
 from .harness import builtin  # noqa: E402 -- needs RULES, ARCHITECTURE_GUIDE and RESTRICTED_NOTE above
 
-MANAGER_INSTRUCTIONS = builtin("linko").instructions()
-RESTRICTED_INSTRUCTIONS = builtin("linko").instructions(restricted=True)
+MANAGER_INSTRUCTIONS = builtin("zero").instructions()
+RESTRICTED_INSTRUCTIONS = builtin("zero").instructions(restricted=True)

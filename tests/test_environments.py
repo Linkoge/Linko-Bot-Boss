@@ -38,11 +38,13 @@ def test_instance_harness_autonomy_and_model_apply_to_that_instance_only(pair):
     project = fixed_project(user_app)
     shown = owner.get('/api/instance-harness?name=Writer').json()
     assert shown['name'] == 'Writer'
-    assert shown['harness']['manager']['id'] == 'linko' and shown['harness']['autonomy'] == 'finish_request'
+    assert shown['harness']['manager']['id'] == 'zero' and shown['harness']['autonomy'] == 'finish_request'
     assert shown['harness']['worker']['id'] == 'coding' and shown['harness']['has_projects']
     assert 'models' not in shown  # models are chosen only in the model picker
 
-    saved = owner.put('/api/instance-harness?name=Writer', json={'manager': 'zero'}).json()
+    saved = owner.put('/api/instance-harness?name=Writer', json={'autonomy': 'ask'}).json()
+    assert saved['harness']['autonomy'] == 'ask'
+    saved = owner.put('/api/instance-harness?name=Writer', json={'manager': 'zero'}).json()  # the harness never moves autonomy
     assert saved['harness']['manager']['id'] == 'zero' and saved['harness']['autonomy'] == 'ask'
     saved = owner.put('/api/instance-harness?name=Writer', json={'autonomy': 'finish_request'}).json()
     assert saved['harness']['autonomy'] == 'finish_request'
@@ -50,7 +52,7 @@ def test_instance_harness_autonomy_and_model_apply_to_that_instance_only(pair):
         found, autonomy = harness.manager_turn(user_app.state.db, scope)
         assert (found.id, autonomy) == ('zero', 'finish_request')
     assert client.get('/api/harnesses').json()['manager']['id'] == 'zero'
-    assert harness.manager_turn(app.state.db, None)[0].id == 'linko'  # Main is untouched
+    assert harness.manager_turn(app.state.db, None)[0].id == 'zero'  # Main is untouched
     saved = owner.put('/api/instance-harness?name=Writer', json={'worker': 'coding'}).json()
     assert saved['harness']['worker']['id'] == 'coding' and harness.saved(user_app.state.db, project)['worker'] == 'coding'
     assert 'worker' not in harness.saved(user_app.state.db, None)  # All Projects has no worker harness

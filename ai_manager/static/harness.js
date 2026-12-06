@@ -76,7 +76,7 @@ function renderHarnessMenu(){
   const autonomy=levels.find(level=>level.id===data.autonomy);
   harnessOptions($('harness-autonomy'),levels,autonomy||null,level=>level.available?level.label:`${level.label} (${level.reason||'not available'})`);
   $('harness-autonomy').disabled=!!manager.error;
-  $('harness-autonomy-description').textContent=autonomy?`${autonomy.description}${data.autonomy===manager.autonomy?' Harness default.':''}`:'';
+  $('harness-autonomy-description').textContent=autonomy?autonomy.description:'';
   if(data.machine&&!harnessMenu.env){state.autonomy=data.machine.access;state.autonomyFull=!!data.machine.full;}
   if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();
   const showWorker=!!worker&&(!!data.project_id||!!harnessMenu.env);

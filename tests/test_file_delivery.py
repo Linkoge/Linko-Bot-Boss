@@ -60,7 +60,7 @@ def test_delivery_flag_is_parsed_and_only_office_and_humanizer_deliver_files(tmp
         assert harness.builtin(code).delivery == "merge" and not harness.builtin(code).delivers_files
     assert harness.builtin("office").public()["delivery"] == "files"
     assert harness.builtin("coding").public()["delivery"] == "merge"
-    assert "delivery" not in harness.builtin("linko").public()
+    assert "delivery" not in harness.builtin("zero").public()
     for name in ("office", "humanizer"):
         prompt = harness.builtin(name).instructions()
         assert "do not commit" in prompt and "Commit the" not in prompt and "merges; you produce" not in prompt
