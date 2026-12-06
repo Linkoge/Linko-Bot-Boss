@@ -1,0 +1,10 @@
+{
+  "ai_manager/static/app.js": ["tests/test_chat_switch_browser.py", "tests/test_chat_open_start_browser.py", "tests/test_project_menu_layout_browser.py"],
+  "ai_manager/static/style.css": ["tests/test_project_menu_layout_browser.py", "tests/test_parallel_send_browser.py", "tests/test_restricted_browser.py", "tests/test_audio_continuity.py"],
+  "ai_manager/static/index.html": ["tests/test_chat_switch_browser.py", "tests/test_restricted_browser.py", "tests/test_harness_browser.py"],
+  "ai_manager/static/audio.js": ["tests/test_audio_continuity.py"],
+  "ai_manager/static/usage.js": ["tests/test_usage_limits_browser.py"],
+  "ai_manager/static/model-settings.js": ["tests/test_model_picker_browser.py"],
+  "ai_manager/static/chat-memory.js": ["tests/test_chat_compaction_browser.py", "tests/test_memory_page_browser.py"],
+  "ai_manager/static/memory.js": ["tests/test_memory_page_browser.py"]
+}

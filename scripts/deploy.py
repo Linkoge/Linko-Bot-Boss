@@ -37,6 +37,7 @@ IDLE = {
 }
 KEEP_BACKUPS = 10
 IDLE_SECONDS = 1800  # the wait for idle is bounded; the app withdraws a request this old (pipeline.DEPLOY_WAIT)
+ROLLBACK_HEALTH_SECONDS = 60  # the restored release gets at least this long to come back, however short the new release's window was
 HEALTH_RETRY_SECONDS = 0.25  # poll a restarting service briefly; the health window bounds the total wait
 SUITE = 'scripts/full_suite.py'  # the full backend suite's one definition, including its parallel mode
 
@@ -511,8 +512,14 @@ class Deploy:
             except OSError:
                 pass  # the session expires by itself after 60 seconds
 
-    def wait_health(self, commit):
-        deadline = time.monotonic() + self.config.get('health_seconds', 60)
+    def restore_window(self):
+        return max(self.config.get('health_seconds', 60), ROLLBACK_HEALTH_SECONDS)
+
+    def wait_health(self, commit, seconds=None):
+        """Poll until `commit` is healthy, for `seconds` (default: the `health_seconds` window, how long a NEW release may
+        take). The release a rollback puts back gets restore_window(): a short window plus a loaded host would report a
+        rollback that worked as `rollback_failed` (the restart simply had not finished yet)."""
+        deadline = time.monotonic() + (self.config.get('health_seconds', 60) if seconds is None else seconds)
         while True:
             try:
                 return self.health(commit)
@@ -773,7 +780,7 @@ class Deploy:
             if stopped:
                 try:
                     self.service('start')
-                    self.wait_health(previous)
+                    self.wait_health(previous, self.restore_window())
                 except Exception as restart_error:
                     return self.finish(request, 'rollback_failed', str(stop) + '; restart failed: ' + str(restart_error))
             return self.finish(request, stop.status, str(stop), commit=target, previous=previous,
@@ -794,7 +801,7 @@ class Deploy:
                 if not self.setup:  # The saved rollback command restores/restarts the external release itself.
                     self.service('start')
                 if not problems:
-                    self.wait_health(previous)
+                    self.wait_health(previous, self.restore_window())
             except Exception as start_error:
                 problems.append(f'restart/health failed: {str(start_error)[:200]}')
             if problems:

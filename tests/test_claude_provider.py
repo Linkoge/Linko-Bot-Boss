@@ -238,15 +238,23 @@ print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Read code'}})
         await server.close()
 
 
-def test_claude_model_list_comes_from_the_environment_with_names_derived_from_ids():
-    def catalog(**env):
-        out = subprocess.run([sys.executable, '-c', 'import json,ai_manager.claude_host as h;print(json.dumps(h.CATALOG))'],
-                             capture_output=True, text=True, check=True, env={**os.environ, **env}).stdout
-        return json.loads(out)
+def test_claude_model_list_comes_from_the_environment_with_names_derived_from_ids(monkeypatch):
+    """The catalog is read from the environment when the module loads: load a private copy per environment, in this
+    process. (A fresh interpreter per case was killed or failed on a loaded host, and its stderr was never shown.)"""
+    import importlib.util
 
-    default = catalog(AI_MANAGER_CLAUDE_MODELS='claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5')
+    from ai_manager import claude_host
+
+    def catalog(models):
+        monkeypatch.setenv('AI_MANAGER_CLAUDE_MODELS', models)
+        spec = importlib.util.spec_from_file_location('claude_host_catalog_probe', claude_host.__file__)
+        module = importlib.util.module_from_spec(spec)  # not registered in sys.modules: the real module stays untouched
+        spec.loader.exec_module(module)
+        return module.CATALOG
+
+    default = catalog('claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5')
     assert [(m['displayName'], m['isDefault']) for m in default] == [('Haiku', False), ('Sonnet', True), ('Opus', False)]
-    custom = catalog(AI_MANAGER_CLAUDE_MODELS='claude-fable-5-1,claude-opus-5-5')
+    custom = catalog('claude-fable-5-1,claude-opus-5-5')
     assert [m['model'] for m in custom] == ['claude-fable-5-1', 'claude-opus-5-5'] and custom[0]['displayName'] == 'Fable'
 
 

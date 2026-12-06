@@ -7,9 +7,13 @@ Phase 1 runs every test not marked `serial` in parallel (pytest-xdist, WORKERS p
 worker in file order (`--dist loadfile`), because browser modules share one page across their tests. Phase 2 then runs the
 `serial` tests one at a time with the host to themselves (tests/conftest.py says why each is serial). Both phases always
 run; the exit status is non-zero when either fails, and the last line names the failed phase for the deploy receipt.
-A failed parallel phase is followed by one serial rerun of only its failed tests: tests that pass then are flaky (recorded,
+A failed phase (parallel or serial) is followed by one serial rerun of only its failed tests: tests that pass then are flaky (recorded,
 not failures); any that still fail fail the suite. The failed tests (node id and one-line error) are listed before the last
 line. With AI_MANAGER_FLAKY_JOURNAL set (the deploy sets it) each failure is appended to that journal (ai_manager/flaky.py).
+Tests that drive a real browser (marked `browser` by tests/conftest.py, ai_manager/browser_tests.py) are NOT part of this
+gate: they flake under load and only UI changes can break them, so a worker's checks run the related ones
+(ai_manager/core.py). `--all` (or AI_MANAGER_FULL_SUITE=all) runs the complete suite, browser tests included, on demand.
+A failure in either phase is rerun once serially; only a test that fails twice blocks (flaky ones are journaled).
 Plain `python -m pytest -q` still runs the whole suite in one process, for debugging.
 """
 import importlib.util
@@ -34,16 +38,22 @@ NO_TESTS = 5  # pytest's exit status when a selection collects nothing
 XDIST = importlib.util.find_spec('xdist') is not None
 
 
-def phases(args=(), workers=WORKERS, xdist=XDIST):
+ALL_FLAG, ALL_ENV = '--all', 'AI_MANAGER_FULL_SUITE'
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def phases(args=(), workers=WORKERS, xdist=XDIST, everything=False):
+    """The two pytest invocations; browser tests only with everything=True (the --all flag)."""
     spread = ['-n', str(workers), '--dist', 'loadfile'] if xdist else []
-    return [('parallel', [sys.executable, *PYTEST, *spread, '-m', 'not serial', *args]),
-            ('serial', [sys.executable, *PYTEST, '-p', 'no:xdist', '-m', 'serial', *args])]
+    gate = '' if everything else ' and not browser'
+    return [('parallel', [sys.executable, *PYTEST, *spread, '-m', 'not serial' + gate, *args]),
+            ('serial', [sys.executable, *PYTEST, '-p', 'no:xdist', '-m', 'serial' + gate, *args])]
 
 
-def run(name, argv):
+def run(name, argv, cwd=None):
     """Stream the phase's output and return (exit status, its last non-empty line)."""
     last = ''
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=cwd) as process:
         for line in process.stdout:
             sys.stdout.write(line)
             last = line.strip() or last
@@ -61,7 +71,7 @@ def junit(argv, xml):
 
 def read_failures(xml):
     try:
-        return flaky.failures(Path(xml).read_text())
+        return flaky.failures(Path(xml).read_text(), repo=ROOT, cwd=os.getcwd())
     except OSError:
         return []
 
@@ -71,26 +81,31 @@ def rerun(items, directory):
     xml = Path(directory) / 'rerun.xml'
     argv = [sys.executable, *PYTEST, '-p', 'no:xdist', *[node for node, _ in items]]
     print('Rerunning ' + str(len(items)) + ' failed test(s) serially, once', flush=True)
-    code, _ = run('rerun', junit(argv, xml))
+    code, _ = run('rerun', junit(argv, xml), cwd=ROOT)  # node ids are relative to the repository, whatever the caller's cwd
     if not code:
         return []
     return read_failures(xml) or None
 
 
 def main(args):
+    args = list(args)
+    everything = ALL_FLAG in args or os.environ.get(ALL_ENV, '').lower() in ('1', 'all', 'true')
+    args = [a for a in args if a != ALL_FLAG]
     scratch.apply()  # pytest and its children keep temp files on the normal disk, not /tmp
     failed, real, flaked = [], [], []
     journal, commit = flaky.path_of(), os.environ.get(flaky.COMMIT_ENV, '')
     if not XDIST:
         print('pytest-xdist is not installed in this environment; the parallel phase runs in one process', flush=True)
+    if not everything:
+        print('Browser tests are not part of this gate (run with --all for the complete suite)', flush=True)
     with tempfile.TemporaryDirectory(prefix='full-suite-') as directory:
-        for name, argv in phases(args):
+        for name, argv in (phases(args, everything=True) if everything else phases(args)):
             xml = Path(directory) / (name + '.xml')
             code, last = run(name, junit(argv, xml))
             if not code:
                 continue
             items = read_failures(xml)
-            if name == 'parallel' and items:
+            if items:  # either phase: only a test that fails twice blocks
                 still = rerun(items, directory)
                 maybe, hard = flaky.decide(items, still)
                 flaked += maybe

@@ -34,6 +34,18 @@ def test_junit_failures_become_node_ids_with_one_line_errors():
     assert flaky.failures('not xml') == [] and flaky.failures('<testsuites/>') == []
 
 
+def test_node_ids_are_repository_relative_whatever_path_pytest_reported(tmp_path):
+    """A junit `file` reaching the repository through another path made the serial rerun find nothing and block deploys."""
+    (tmp_path / 'repo' / 'tests').mkdir(parents=True)
+    (tmp_path / 'repo' / 'tests' / 'test_a.py').write_text('')
+    (tmp_path / 'elsewhere' / 'deep').mkdir(parents=True)
+    xml = XML.replace('file="tests/test_a.py"', 'file="../../../codex/projects/X/tests/test_a.py"')
+    ids = [node for node, _ in flaky.failures(xml, repo=tmp_path / 'repo', cwd=tmp_path / 'elsewhere' / 'deep')]
+    assert ids == ['tests/test_a.py::test_bad', 'tests/test_b.py::TestC::test_err[x]']  # unknown files stay as reported
+    inside = XML.replace('file="tests/test_a.py"', 'file="../../repo/tests/test_a.py"')
+    assert flaky.failures(inside, repo=tmp_path / 'repo', cwd=tmp_path / 'elsewhere' / 'deep')[0][0] == 'tests/test_a.py::test_bad'
+
+
 def test_rerun_decision():
     first = [('a', 'e1'), ('b', 'e2')]
     assert flaky.decide(first, []) == (first, [])  # all pass on rerun: flaky
@@ -57,14 +69,14 @@ def test_journal_is_append_only_json_lines_and_fixes_follow(tmp_path):
     assert len(flaky.read(path)) == 5
 
 
-def test_top_counts_flaky_only_and_offenders_need_two_in_fourteen_days():
+def test_top_counts_flaky_only_and_offenders_are_flaky_within_fourteen_days():
     now = time.time()
     day = 86400
     records = [flaky.record('a', 'e', 'flaky', now=now - 20 * day), flaky.record('a', 'e', 'flaky', now=now - day),
                flaky.record('b', 'e', 'flaky', now=now - day), flaky.record('b', 'e', 'flaky', now=now - 2 * day),
                flaky.record('b', 'e', 'flaky', now=now), flaky.record('c', 'e', 'real', now=now)]
     assert [(t['test'], t['count']) for t in flaky.top(records)] == [('b', 3), ('a', 2)]
-    assert list(flaky.offenders(records, now)) == ['b']  # a's first record is older than 14 days
+    assert list(flaky.offenders(records, now)) == ['a', 'b']  # a's older record is outside 14 days, its recent one counts
 
 
 def test_todo_for_a_repeat_offender_is_created_once(client):
@@ -74,12 +86,11 @@ def test_todo_for_a_repeat_offender_is_created_once(client):
     journal = settings.db_path.parent / flaky.JOURNAL_NAME
     now = time.time()
     flaky.append(journal, [flaky.record('tests/t.py::x', 'boom', 'flaky', 'abc1234567', now=now - 60)])
-    assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == []  # once is not a pattern
+    assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == ['Fix flaky test tests/t.py::x']  # once is enough
     flaky.append(journal, [flaky.record('tests/t.py::x', 'boom', 'flaky', 'def1234567', now=now)])
-    assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == ['Fix flaky test tests/t.py::x']
     assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == []
     [todo] = Todos(app.state.db).list(project)
-    assert todo['kind'] == 'ready' and 'abc1234567' in todo['details'] and 'def1234567' in todo['details']
+    assert todo['kind'] == 'ready' and 'abc1234567' in todo['details']
     Todos(app.state.db).archive([todo['id']])
     assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == []  # archived is not recreated
     top = browser.get('/api/flaky').json()['top']

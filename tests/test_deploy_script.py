@@ -196,6 +196,22 @@ def test_service_that_never_starts_is_rolled_back(runtime):
     assert git(runtime.repo, 'rev-parse', 'main') == runtime.base
 
 
+def test_the_release_a_rollback_restores_gets_a_longer_health_window_than_a_new_one(tmp_path, monkeypatch):
+    """A short health window judges a bad release quickly; the restart after the rollback must not be cut off by it, or a
+    rollback that worked on a loaded host is reported as rollback_failed."""
+    deploy = deploy_script.Deploy({'repo': str(tmp_path), 'data': str(tmp_path), 'health_seconds': 1})
+    started = time.monotonic()
+
+    def health(commit):
+        if time.monotonic() - started < 2.5:
+            raise RuntimeError('still starting')
+    monkeypatch.setattr(deploy, 'health', health)
+    with pytest.raises(deploy_script.HealthFailed):
+        deploy.wait_health('new')
+    deploy.wait_health('old', deploy.restore_window())  # slow restart: healthy after 2.5 s, inside the rollback minimum
+    assert deploy_script.ROLLBACK_HEALTH_SECONDS >= 60
+
+
 def test_idle_query_counts_every_kind_of_running_work(tmp_path):
     from ai_manager.db import Database
     db = Database(tmp_path / 'manager.sqlite3')
@@ -491,7 +507,7 @@ def test_emergency_deploy_bypasses_stale_queue_preserving_backup_and_rollback(tm
             return 'main'
         return 'new-commit'
 
-    def health(commit):
+    def health(commit, seconds=None):
         calls.append(('health', commit))
         if broken_health and commit == 'new-commit':
             raise RuntimeError('bad release')

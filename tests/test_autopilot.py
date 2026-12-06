@@ -246,7 +246,11 @@ def test_chat_set_up_autopilot_gets_the_one_command(served, monkeypatch):
     assert "command" not in note and "Main" in note["setup"]
 
 
-def test_goals_through_the_api_with_images_pause_and_journal(served):
+def test_goals_through_the_api_with_images_pause_and_journal(served, monkeypatch):
+    async def idle(self, goal_id):  # the background loop wakes an active goal at once; with no model its failed step
+        return None                 # writes an "error" journal row between the API's rows, so the order was a race
+
+    monkeypatch.setattr(autopilot.Engine, "wake", idle)
     client, app, settings = served(autopilot="full", sudo=True)
     project = app.state.registry.add(settings.project_roots[0] / "one")
     goal = client.post("/api/autopilot/goals", json={

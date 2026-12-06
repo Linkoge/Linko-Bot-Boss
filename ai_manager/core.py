@@ -25,7 +25,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, taint, writing
+from . import browser_tests, delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, taint, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -139,10 +139,28 @@ def interpreter(root):
         return sys.executable
 
 
-def related_tests(root, base):
-    """Tests worth running for the changed files: the branch's own test files plus tests named for a changed module."""
+def changed_files(root, base):
+    """Every repo-relative path the branch changed (committed, modified or new)."""
+    try:
+        paths = set(git(root, "diff", "--name-only", base).splitlines())
+        paths |= set(git(root, "ls-files", "--others", "--exclude-standard").splitlines())
+    except ValueError:  # not a repository or unknown base
+        return set()
+    return paths
+
+
+def related_browser_tests(root, base):
+    """Browser test files for this change: none unless it touched front-end files (or edited a browser test), then only
+    the related ones (ai_manager/browser_tests.py), never all of them."""
     root = Path(root)
-    tests = set(changed_tests(root, base))
+    return browser_tests.related_browser_tests(root, sorted(changed_files(root, base)), changed_tests(root, base))
+
+
+def related_tests(root, base):
+    """Non-browser tests worth running for the changed files: the branch's own test files plus tests named for a changed
+    module. Browser tests are chosen separately (related_browser_tests): they run only for a UI change."""
+    root = Path(root)
+    tests = {t for t in changed_tests(root, base) if not browser_tests.is_browser_test(root / t)}
     try:
         changed = set(git(root, "diff", "--name-only", base).splitlines())
     except ValueError:  # not a repository or unknown base: only the branch's own tests can be named
@@ -150,13 +168,15 @@ def related_tests(root, base):
     stems = {Path(p).stem for p in changed if p.endswith(".py") and not TEST_FILE.search(p)}
     for directory in ("tests", "test"):
         for path in (root / directory).glob("test_*.py") if (root / directory).is_dir() else ():
-            if any(path.stem == f"test_{s}" or path.stem.startswith(f"test_{s}_") for s in stems):
+            if any(path.stem == f"test_{s}" or path.stem.startswith(f"test_{s}_") for s in stems) \
+                    and not browser_tests.is_browser_test(path):
                 tests.add(path.relative_to(root).as_posix())
     return sorted(tests)
 
 
 def run_gate(root, base, tier="light"):
-    """Fixed smoke suite plus related tests (tier "light") or the project's whole suite (tier "full").
+    """Fixed smoke suite plus related tests (tier "light") or the project's whole suite without browser tests (tier "full"),
+    plus the related browser tests when the branch changed front-end files.
     Returns {ok, checks, failures, count, output}."""
     root = Path(root)
     env = {**os.environ, "PYTHONPATH": str(root), "AI_MANAGER_SECURE_COOKIE": "0"}
@@ -172,13 +192,19 @@ def run_gate(root, base, tier="light"):
         if tier == "full":
             # The project's own full-suite script keeps its flaky-test rerun/journal behaviour; otherwise plain pytest.
             script = root / "scripts" / "full_suite.py"
-            argv = [interpreter(root), str(script)] if script.is_file() else base_argv
+            # scripts/full_suite.py leaves browser tests out by itself; plain pytest is told which files to skip.
+            ignored = [f"--ignore={p}" for p in browser_tests.browser_test_files(root)]
+            argv = [interpreter(root), str(script)] if script.is_file() else [*base_argv, *ignored]
             if (root / "tests").is_dir() or (root / "test").is_dir() or script.is_file():
                 failed.append(suite("full", argv, root, env, FULL_SECONDS))
         else:
             tests = related_tests(root, base)
             if tests:
                 failed.append(suite("targeted", [*base_argv, *tests], root, env, SUITE_SECONDS))
+        # Either tier: browser tests only when the branch changed front-end files, and only the related files.
+        browsers = related_browser_tests(root, base)
+        if browsers:
+            failed.append(suite("browser", [*base_argv, *browsers], root, env, SUITE_SECONDS))
     return outcome([f for f in failed if f])
 
 

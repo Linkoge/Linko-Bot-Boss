@@ -4,7 +4,7 @@
 * `decide(first, rerun)` is the rerun decision: tests that fail again on the serial rerun are real, the others flaky.
 * The journal (<data dir>/flaky-journal.jsonl, never in the repository) is append-only JSON lines: one record per
   failure {time, commit, test, error, kind: flaky|real}, and later {time, test, kind: 'fixed', fix_commit} lines.
-* `sync_todos` turns a test recorded flaky REPEAT times within DAYS days into one ready To-Do "Fix flaky test <id>";
+* `sync_todos` turns a test recorded flaky REPEAT time(s) within DAYS days into one ready To-Do "Fix flaky test <id>";
   GROUP+ such tests sharing an error signature become one grouped To-Do; a later 'fixed' record archives them.
 """
 import json
@@ -17,7 +17,7 @@ from pathlib import Path
 JOURNAL_NAME = 'flaky-journal.jsonl'
 JOURNAL_ENV = 'AI_MANAGER_FLAKY_JOURNAL'  # set by the deploy for the suite it runs; unset = no journal (plain dev runs)
 COMMIT_ENV = 'AI_MANAGER_FLAKY_COMMIT'
-REPEAT, DAYS, GROUP = 2, 14, 3
+REPEAT, DAYS, GROUP = 1, 14, 3  # one flaky pass-on-rerun is enough for a Fix To-Do: nothing else ever looks at it again
 TITLE = 'Fix flaky test '
 ERROR_LENGTH = 200
 
@@ -27,8 +27,31 @@ def one_line(text):
     return (lines[0] if lines else 'failed')[:ERROR_LENGTH]
 
 
-def failures(xml_text):
-    """[(node id, one-line error)] of every failed or errored test case; [] for unreadable or empty XML."""
+def repo_path(path, root, cwd=None):
+    """pytest's junit `file` is relative to the invocation directory, not the rootdir, and may reach the repository
+    through another path (`../../../codex/projects/X/tests/t.py` when it is a bind mount or symlink): a node id built
+    from it is not found by the serial rerun ("the rerun reported nothing"). Returns the path relative to `root`:
+    the file where the invocation directory says, else its longest suffix that exists under `root`; else unchanged."""
+    if not root or not path:
+        return path
+    root = Path(root).resolve()
+    candidate = Path(path)
+    full = candidate if candidate.is_absolute() else Path(os.path.normpath(Path(cwd or os.getcwd()) / candidate))
+    try:
+        if full.is_file():
+            return full.resolve().relative_to(root).as_posix()
+    except (ValueError, OSError):
+        pass
+    parts = [p for p in candidate.parts if p not in ('..', '.', '/')]
+    for start in range(len(parts)):
+        if (root.joinpath(*parts[start:])).is_file():
+            return '/'.join(parts[start:])
+    return path
+
+
+def failures(xml_text, repo=None, cwd=None):
+    """[(node id, one-line error)] of every failed or errored test case; [] for unreadable or empty XML.
+    With `repo` (the repository) the node ids are made relative to it (see repo_path)."""
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError:
@@ -40,6 +63,7 @@ def failures(xml_text):
         if bad is None:
             continue
         path, name, classname = case.get('file') or '', case.get('name') or '', case.get('classname') or ''
+        path = repo_path(path, repo, cwd)
         if path:
             module = path[:-3].replace('/', '.') if path.endswith('.py') else path
             rest = classname[len(module):].strip('.') if classname.startswith(module) else ''

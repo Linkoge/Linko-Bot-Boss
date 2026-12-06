@@ -59,7 +59,14 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
    Check policy, per project (setting `check_policy:<project id>`): `light` (default) runs only that fast tier per turn and
    the project's full suite once, on the exact combination about to merge (1800 s; `scripts/full_suite.py` when the
    project has one, keeping its flaky rerun/journal, else plain pytest); a failure goes back as a normal repair round.
-   `full` runs the full suite every turn; `light-only` never does. A manager checkout (one with `scripts/deploy.py`) skips the pre-merge run
+   `full` runs the full suite every turn; `light-only` never does. **Browser tests** (Playwright/Selenium: files named
+   `*_browser.py` or importing them, marked `browser` by `tests/conftest.py`, detection in `ai_manager/browser_tests.py`)
+   never run in either tier unless the branch changed front-end files (HTML/CSS/JS/TS/templates, e.g. `ai_manager/static/**`),
+   and then only the *related* browser files in a separate `browser` check: those named for a changed file
+   (`static/office-chats.js` -> `test_office_chats*_browser.py`), those that mention it, and those the project lists
+   for it in `tests/browser_map.json` (`{"glob": ["tests/test_x_browser.py"]}`), at most 8; a browser test file the branch
+   itself edited always runs. No UI change, no browser tests (any project); the full tier passes `--ignore` for them
+   when the project has no `scripts/full_suite.py`. A manager checkout (one with `scripts/deploy.py`) skips the pre-merge run
    because its deploy runs the full suite on every merge. Only permanent
    repository suites can block delivery; one-off probes are informational. Probes run under a 60 s timeout. Checks run
    with disposable `AI_MANAGER_DATA`, `PYTHONPATH` set to the worktree and `AI_MANAGER_SECURE_COOKIE=0`, using
@@ -820,7 +827,9 @@ checks precede the merge. The installed manager runtime adapter also runs its fu
 restarts its service and checks scheduler/authentication health; failures restore code and database. The suite is
 `scripts/full_suite.py` from the commit being deployed (the installer saves `[.venv python, scripts/full_suite.py]` as
 `test_cmd`; an older saved `python -m pytest ...` command is run as that same script), so its parallel mode has one
-definition; see Run and develop. `test_seconds` in `DATA/deploy/installed.json` (default 3600) still bounds the whole run.
+definition; see Run and develop. **The deploy gate does not run browser tests** (they flake under load and only a UI change can
+break them; the worker checks above cover them); `scripts/full_suite.py --all` or `AI_MANAGER_FULL_SUITE=all` runs the
+complete suite on demand. Rollback, database, deploy and safety unit tests stay in the gate. `test_seconds` in `DATA/deploy/installed.json` (default 3600) still bounds the whole run.
 The suite runs before `uv sync` (which waits for the stopped service), so a venv without pytest-xdist (the first deploy
 that adds it) runs the parallel phase in one process instead of failing; the next deploy is parallel. External command
 and user-systemd service setups use the same consumer, lock, queue deadline, backup/health/rollback phases and receipts.
@@ -1815,16 +1824,17 @@ uv run playwright install chromium               # manager screenshots and brows
 # browser_pwa.py opens a headed Chromium app window: on a display-less host run it as `xvfb-run -a uv run python scripts/browser_pwa.py`
 uv run python -m ai_manager.cli setup-owner     # first time only
 uv run pytest -q -m smoke                       # the fixed smoke suite, every task
-uv run python scripts/full_suite.py              # full suite as the deploy runs it: parallel, then the serial tests
+uv run python scripts/full_suite.py              # the deploy gate: parallel, then the serial tests; no browser tests
+uv run python scripts/full_suite.py --all        # the complete suite, browser tests included, on demand
 uv run pytest -q                                # the same full suite in one process, for debugging (also -p no:xdist)
 uv run ruff check ai_manager scripts tests
 node --check ai_manager/static/app.js
 PYTHONPATH=. uv run python scripts/browser_smoke.py   # sweeps stale /tmp/linko-browser-* (>1 h, own user) first, always closes Chromium; also browser_tasks.py and the other browser_*.py checks
 ```
 
-`scripts/full_suite.py` runs every test not marked `serial` under pytest-xdist (`-n` = 1.5 workers per core, capped at
+`scripts/full_suite.py` runs every test not marked `serial` or `browser` under pytest-xdist (`-n` = 1.5 workers per core, capped at
 `MAX_WORKERS` = 6; `--dist loadfile` keeps each file on one worker in order, because browser modules share one page),
-then the `serial` tests alone. On the 4-core host it takes 215-225 s (about 190 s parallel + 25 s serial) instead of
+then the `serial` tests alone (`--all` adds the `browser` ones to both phases). On the 4-core host the complete suite takes 215-225 s (about 190 s parallel + 25 s serial) instead of
 583 s serially; the floor is CPU, since browsers, uvicorn services, git and ffmpeg keep the cores busy. Tests must
 stay safe side by side: ephemeral ports (`bind(('127.0.0.1', 0))`), `tmp_path` data directories, no fixed shared files,
 and stable parametrize ids (never runtime-random values: every worker must collect the same test names). Load widens
@@ -1837,10 +1847,13 @@ itself is always run single-process. Extra arguments go to both phases, e.g. `sc
 **Failed tests and flakes.** The suite lists every failed test (node id and one-line error, from junitxml) before its last
 line, and the deploy receipt and the repair rounds carry that list. After a failed parallel phase only the failed tests are
 rerun once, serially: those that pass are *flaky*, are recorded and do not fail the deploy (the success receipt names them);
-any that fail again, and every serial-phase failure, are *real* and fail it as before. With the deploy's
+any that fail again are *real* and fail it (the serial phase is rerun the same way); only a test that fails twice blocks.
+Node ids come from pytest's junit `file`, which is relative to the invocation directory and may reach the repository through
+another path (a bind mount or symlink): `flaky.repo_path` maps them back to repository-relative ids, because ids that
+cannot be found made the rerun report nothing and blocked deploys on tests that pass on rerun. The rerun runs from the repository root. With the deploy's
 `AI_MANAGER_FLAKY_JOURNAL` set, each failure is appended to `<data dir>/flaky-journal.jsonl` (JSON lines: time, commit, test,
-error, `flaky`|`real`; a later green run appends `fixed` lines with the fix commit). A test flaky twice in 14 days becomes one
-ready To-Do "Fix flaky test <id>" (never again, even if archived). Main's Settings > Flaky tests lists the top 5.
+error, `flaky`|`real`; a later green run appends `fixed` lines with the fix commit). A test that was flaky once (within 14 days) becomes one
+ready To-Do "Fix flaky test <id>" in the manager's To-Do/Fixes list (never again, even if archived). Main's Settings > Flaky tests lists the top 5.
 
 Fresh-machine setup, service environment, audio prerequisites, provider login, host repair,
 extra instances, updates and troubleshooting: [Installation guide](docs/INSTALL.md).

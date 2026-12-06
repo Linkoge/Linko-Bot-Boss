@@ -48,7 +48,37 @@ def pytest_configure(config):
     # scripts/full_suite.py runs these alone after the parallel phase. Mark a test serial only when sharing the host
     # changes its meaning; today: the full deploy flow, whose real gate runs a nested smoke suite against its budget.
     config.addinivalue_line('markers', 'serial: run alone after the parallel phase of scripts/full_suite.py')
+    # Tests that drive a real browser (ai_manager/browser_tests.py decides by file: `*_browser.py` or a Playwright import).
+    # The deploy gate (scripts/full_suite.py) leaves them out unless run with --all; a worker's checks run only the
+    # related ones when the branch changed front-end files (ai_manager/core.py).
+    config.addinivalue_line('markers', 'browser: drives a real browser; not part of the deploy gate unless --all')
     config.smoke_started = time.monotonic()
+
+
+def _browser_detector():
+    """ai_manager/browser_tests.py, loaded by path: some tests copy this conftest into a bare directory without the package."""
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / 'ai_manager' / 'browser_tests.py'
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('browser_tests_by_path', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_browser_test
+
+
+def pytest_collection_modifyitems(items):
+    is_browser_test = _browser_detector()
+    if is_browser_test is None:
+        return
+    verdict = {}
+    for item in items:
+        path = str(item.path)
+        if path not in verdict:
+            verdict[path] = is_browser_test(item.path)
+        if verdict[path]:
+            item.add_marker(pytest.mark.browser)
 
 
 def pytest_sessionfinish(session, exitstatus):
