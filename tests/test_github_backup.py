@@ -409,3 +409,71 @@ def test_backup_request_migrates_installed_setup_before_write_transaction(world)
     world.pipeline.backups.request(pid)
     assert world.pipeline.setup(pid) == {'runtime': config}
     assert world.registry.get(pid)['github_backup']['state'] == 'waiting-for-deploy'
+
+
+def stuck_notices(world):
+    return [r['content'] for r in world.db.all("SELECT content FROM messages WHERE id LIKE 'pushstuck-%' ORDER BY created_at")]
+
+
+@pytest.mark.asyncio
+async def test_push_stuck_over_an_hour_posts_one_plain_notice_then_next_deploy_pushes_backlog(world, remote, monkeypatch):
+    backup = world.pipeline.backups
+    assert GitHubBackup.push(world.app)['state'] == 'synced'
+    pushed = git(world.app, 'rev-parse', 'main')
+    world.db.set_setting(PREFIX + world.project['id'], {'state': 'synced', 'commit': pushed, 'attempted_at': 1})
+    world.tasks.add(world.project['id'], 'change that never deploys')
+    await run_next(world)
+    failed = git(world.app, 'rev-parse', 'main')
+    deploy_result(world, 'failed', failed)
+    state = world.registry.get(world.project['id'])['github_backup']
+    assert state['state'] == 'waiting-for-deploy' and state['waiting_since']
+    backup.tick()
+    assert stuck_notices(world) == []  # not an hour yet
+    later, real_time = state['waiting_since'] + 2 * 3600, backup_module.time.time
+    monkeypatch.setattr(backup_module.time, 'time', lambda: later)
+    backup.tick()
+    backup.tick()
+    (text,) = stuck_notices(world)
+    assert 'ahead of GitHub' in text and 'latest deploy failed' in text and 'Push to GitHub now' in text
+    assert git(remote, 'rev-parse', 'main') == pushed  # nothing unverified was pushed, nothing forced
+    # Later notices of the same episode (even after a restart) are not repeated.
+    GitHubBackup(world.db, world.registry).tick()
+    assert len(stuck_notices(world)) == 1
+    monkeypatch.setattr(backup_module.time, 'time', real_time)
+    repaired = commit(world.app, {'repair.txt': 'fixed'})
+    deploy_result(world, 'success', repaired, 'later-success')
+    backup.tick()
+    await backup.close()
+    assert git(remote, 'rev-parse', 'main') == repaired
+    assert world.registry.get(world.project['id'])['github_backup']['state'] == 'synced'
+
+
+@pytest.mark.asyncio
+async def test_waiting_state_without_unpushed_commits_posts_no_stuck_notice(world, remote, monkeypatch):
+    assert GitHubBackup.push(world.app)['state'] == 'synced'
+    pushed = git(world.app, 'rev-parse', 'main')
+    world.db.set_setting(PREFIX + world.project['id'], {'state': 'waiting-for-deploy', 'commit': pushed, 'target_commit': None,
+                                                          'waiting_since': 1, 'generation': 1})
+    world.pipeline.backups.tick()
+    assert stuck_notices(world) == []
+
+
+@pytest.mark.asyncio
+async def test_diverged_remote_is_reported_once_and_never_forced(world, remote, tmp_path, monkeypatch):
+    assert GitHubBackup.push(world.app)['state'] == 'synced'
+    other = tmp_path / 'other'
+    git(tmp_path, 'clone', '-q', '-b', 'main', str(remote), str(other))
+    remote_head = commit(other, {'remote.txt': 'remote only\n'})
+    git(other, 'push', '-q', 'origin', 'main')
+    local_head = commit(world.app, {'local.txt': 'local only\n'})
+    deploy_result(world, 'success', local_head)
+    backup = world.pipeline.backups
+    for _ in range(3):
+        backup.tick()
+        await backup.close()
+        state = world.registry.get(world.project['id'])['github_backup']
+        assert state['state'] == 'needs-attention' and state['reason'] == 'remote-history-diverged'
+        monkeypatch.setattr(backup_module.time, 'time', lambda t=state['retry_at'] + 1: t)
+    (text,) = stuck_notices(world)
+    assert 'GitHub has commits' in text and 'never forces' in text
+    assert git(remote, 'rev-parse', 'main') == remote_head and git(world.app, 'rev-parse', 'main') == local_head

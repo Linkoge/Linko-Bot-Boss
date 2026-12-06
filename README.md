@@ -625,6 +625,12 @@ Durable per-project receipts in SQLite settings (`github_backup:<project-id>`) p
 across restarts. Project tabs show the last backed-up commit in their tooltip, **GitHub waiting for deploy** while gated,
 and **GitHub needs attention** on failure; project API/manager records include the reason
 and retry timestamp. Backup failures do not fail tasks, consume repair rounds, or prevent merge/deploy.
+Stuck pushes are never silent: the receipt keeps `waiting_since` (when main first got ahead of GitHub without a
+successful push). When a project has waited for a deploy, or a failed attempt waits for its retry, for over an hour while
+local main still has commits GitHub lacks, the app posts one plain notice in the project's chat with the reason (latest
+deploy failed/rolled back, or the failure message) per episode (`github_stuck:<project-id>` stores only episode keys). A
+remote that has commits main lacks (`remote-history-diverged`/`rejected-non-fast-forward`) is reported once the same way and
+never forced or resolved by the app. The next successful deploy pushes the whole backlog up to its commit.
 A later successful push includes all retained commits. Each Git command has a 60-second timeout and no interactive
 credential prompt. Raw Git/SSH/hook output is never stored: `ai_manager/push_diagnosis.py` keeps the last 8 KB of
 a failed command's output, masks key-shaped values (GitHub/`sk-`/`xai-`/AWS keys, PEM blocks, `KEY=value`, URL
