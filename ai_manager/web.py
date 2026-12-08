@@ -651,6 +651,29 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
 
+    # The owner's own sign-in, in a window on the VNC display, and what the harness's profile and display look like.
+    async def browser_call(function, *args):
+        require_browser()
+        try:
+            return await function(*args)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.get('/api/browser/status', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def browser_status():
+        return await browser_call(chat.browser.status)
+
+    @app.post('/api/browser/signin', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def browser_signin(body: dict):
+        url = body.get('url')
+        if body.keys() - {'url'} or url is not None and (not isinstance(url, str) or len(url) > 2000):
+            raise HTTPException(400, 'Send url (optional) only')
+        return await browser_call(chat.browser.signin, url)
+
+    @app.post('/api/browser/signin/done', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def browser_signin_done():
+        return await browser_call(chat.browser.signin_done)
+
     # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change is only a card until Approve.
     def admin_call(function, *args):
         try:

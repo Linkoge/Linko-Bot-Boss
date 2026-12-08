@@ -4,7 +4,8 @@ Playwright / headless browsing that the application or a harness tool starts is 
 always in a fresh profile: no persistent context, no user-data directory, no saved cookies, logins or storage state.
 Logged-in sites, email, forms and payments go through the owner's Chrome extension instead, never through here.
 The one owner-approved exception is the Browser harness (browser_driver.py): its own persistent profile, which reaches
-only the sites on the owner's whitelist. It does not use this check and nothing else may start a browser that way.
+only the sites on the owner's whitelist (also in the visible window where the owner signs in). It does not use this check
+and nothing else may start a browser that way or use that profile.
 
 `refusal()` is the one check: the manager's screenshot tool (screenshots.run_capture) calls it before launching
 Chromium, and the Visual harness tool (harnesses/visual/tools/visual.py, self-contained so it carries a copy whose
