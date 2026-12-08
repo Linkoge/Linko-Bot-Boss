@@ -197,6 +197,10 @@ async def test_admin_hands_a_job_to_browser_and_never_receives_anything_of_it(tm
     assert secret not in json.dumps(page) and 'handed over' not in json.dumps(page)
     with pytest.raises(ValueError, match='Unknown message'):
         await read('read_history', conversation_id=row['conversation_id'], message_id=reply)
+    harness.save(world.db, world.project, {'manager': 'browser'})
+    for action in ('read_memory', 'list_memory'):  # nor the memory of a chat that is a Browser chat
+        with pytest.raises(ValueError, match='Admin never reads it'):
+            await read(action, project_id=world.project, path='chat_memory')
     for action in ('read_result', 'read_task', 'list_tasks', 'delegate'):
         with pytest.raises(ValueError, match='not enabled by the Admin harness'):
             await read(action)

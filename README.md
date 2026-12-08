@@ -1560,7 +1560,7 @@ tailnet, GitHub repository access and Cloudflare rules. Its rules are enforced i
 - **Handoff to Browser, one way.** `admin` op `browser` (owner's own message only) puts a job into a new turn of a chat
   whose manager the owner set to Browser (All Projects or a project, not the Admin chat). The job is marked as handed
   over, not typed by the owner. Admin never gets anything of a Browser turn: its history, `read_history` and
-  `list_history` skip them all, and Admin turns get no machine tools and no built-in Claude tool (no file reading, so
+  `list_history` skip them all, `read_memory` / `list_memory` refuse a chat whose manager is Browser, and Admin turns get no machine tools and no built-in Claude tool (no file reading, so
   text attachments are not opened; images still arrive).
 - **Memory stays local.** Admin has no memory of its own beyond its chat and chat memory in the local database, and
   Claude auto-memory and CLAUDE.md files are off for its turns. No GitHub backup, sync or instance sync sends the

@@ -283,6 +283,9 @@ class Scheduler:
                 row.pop('usage_line', None)  # the task cards' line; the manager reads usage per result instead
             return {'assignments': page['tasks'], 'next_offset': page['next_offset']}
         project_id = args.get("project_id") or selected_project
+        if (harness.id == admin_api.HARNESS and action in {"read_memory", "list_memory"}
+                and harnesses.manager_turn(self.db, project_id)[0].id == browser_agent.HARNESS):
+            raise ValueError("That chat's manager is Browser; Admin never reads it")
         if action in {"read_memory", "list_memory"} and not project_id:
             return self.global_memory(action, args, offset)  # All Projects chat memory (project_id NULL)
         if not project_id or (selected_project and selected_project != project_id):
