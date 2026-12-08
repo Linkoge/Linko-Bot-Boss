@@ -18,6 +18,8 @@ os.environ.setdefault('AI_MANAGER_DEPLOY_SELF_HEAL', '0')  # tests never install
 # extend every test's manager tool and reach root. tests/test_host_helper.py points these at its own fake server.
 os.environ['AI_MANAGER_HOST_HELPER_SOCKET'] = '/nonexistent/linko-host-helper/helper.sock'
 os.environ['AI_MANAGER_HOST_HELPER_DIR'] = '/nonexistent/linko-host-helper'
+# Never open a window on the machine's real VNC desktop; sign-in tests start their own Xvfb.
+os.environ['AI_MANAGER_BROWSER_DISPLAY'] = 'none'
 # Playwright looks for browsers under $HOME/.cache/ms-playwright; a test that changes HOME must not hide them from
 # later tests on the same xdist worker. Pin the real cache once, before any test runs.
 # The gate runs with a throwaway HOME (ai_manager/session_env.py), so also try the account's real home from pwd.

@@ -1279,7 +1279,7 @@ RULES.md rules 12-18 hold even if a model is tricked, because the application en
 - **Fresh browser profiles** (`ai_manager/browser_policy.py`): the manager's screenshot tool and the Visual harness's
   `visual.py web` refuse persistent contexts, user-data directories, saved cookies or storage state. Logged-in sites,
   email, forms and payments go through the owner's Chrome extension. The one exception is the Browser harness's own
-  profile, limited to the owner's whitelist ("Browser harness" below).
+  persistent profile, where the owner signs in themselves, limited to the owner's whitelist ("Browser harness" below).
 - **Untrusted tasks** (`ai_manager/taint.py`): a task whose objective names an outside URL or repository or asks to
   read email, an Office / Humanizer task with uploaded files, and a worker that searches or fetches the web, clones an
   outside repository or runs a mail client get a `task.untrusted` event. Their result notice says `trust: UNTRUSTED`
@@ -1577,8 +1577,8 @@ The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browse
 `ai_manager/browser_driver.py`) is a browsing agent for the owner. **Main only**, like Admin. Enforced in code:
 
 - **Tools.** Its turns get only `browser_*` tools: open, read, screenshot, back, click, fill, select, press, files,
-  upload, lesson, actions (its approval cards) and extension. No manager tool (so no delegate, continue, deploy, admin or
-  host_helper), no machine tools, and Claude runs with no built-in tool (`--tools ""`), no user or project settings,
+  upload, lesson, signin (the owner's sign-in window), actions (its approval cards) and extension. No manager tool (so
+  no delegate, continue, deploy, admin or host_helper), no machine tools, and Claude runs with no built-in tool (`--tools ""`), no user or project settings,
   an empty working directory and an environment without API tokens or keys (the Claude login itself stays). An
   automatic turn (a worker result in a Browser chat) cannot browse: only the owner's own message can.
 - **Opus only** (Admin too): turns run on `claude-opus-5-5` whatever the model settings say; effort low, medium or high
@@ -1605,11 +1605,37 @@ The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browse
 - **Lessons are proposals.** `browser_lesson` only makes an Approve card; on Approve the line is appended to
   `lessons.md` in the box folder. A download can never take that name, and Browser has no way to write anything else
   there or any Admin memory.
-- **Untrusted.** The reply carries an "untrusted: from websites" badge. Every tool result is labelled `UNTRUSTED`; the turn is recorded (`ai_manager/taint.py`), its reply is
+- **Untrusted.** The reply carries an "untrusted: from websites" badge. Every tool result is labelled `UNTRUSTED`;
+  the turn is recorded (`ai_manager/taint.py`), its reply is
   labelled in later history, hidden from automatic turns and never summarized into chat memory.
-- **Persistent profile**: one, in `<data>/browser/profile` (isolated: `/var/lib/linko-browser/profile`).
+- **Persistent profile** (the one exception to fresh browser profiles, RULES.md rule 12): a single Chromium profile
+  directory, mode 0700, only for this harness: `<data>/browser/profile` (isolated: `/var/lib/linko-browser/profile`).
+  It is outside the repository and the box folder. Cookies (session cookies too) and site storage stay in it over browser,
+  app and machine restarts; nothing clears it, deploys and rollbacks do not touch it, and the database and GitHub
+  backups do not include it. No other browser the app starts may use it. A session still ends when the site expires or
+  revokes it. Setting up `linko-browser` later starts an empty profile (sign in again). To sign out everywhere, stop
+  the service and delete the directory.
 - **Owner's Chrome extension: not connected.** Bot Boss has no code that talks to the extension (no `claude --chrome`,
   no native-messaging host), so `browser_extension` only reports `extension not connected`.
+
+### Signing in and watching
+
+The agent never types passwords; the owner signs in. `POST /api/browser/signin` (`{"url": "..."}`, optional: default the
+first whitelist entry) or the agent's `browser_signin` tool opens a visible Chromium window with the profile on the
+VNC desktop, display `AI_MANAGER_BROWSER_DISPLAY` (default `:1`; `none` = never show a window). Open it with your VNC
+viewer over Tailscale, sign in, then close the window or `POST /api/browser/signin/done` (or tell the agent you are
+done). The whitelist applies in this window too (add a login provider's host if the sign-in needs one; the status lists
+blocked requests); form posts pass because the owner makes them. Page tools and approvals wait until it is finished.
+Some providers refuse automated browsers; nothing here tries to hide that it is one.
+
+While the display runs, agent sessions are visible windows on it as well, so the owner can watch; otherwise they run
+headless and each page result says so. `GET /api/browser/status` reports the profile (path, exists), `last_signin`
+(when a sign-in window was last finished, epoch seconds; not proof the site accepted it), the open window and the
+display. Only the local X socket is used: no new port and nothing public. There is no web viewer (noVNC) in the app.
+
+**What protects the session.** Mode 0700 keeps other accounts out, not processes of the same account: without
+`linko-browser`, workers and other programs of the application user could read the profile files. And any local account
+that can connect to the X display can watch or send input to the window, including while a password is typed.
 
 **Not isolated until the owner sets it up.** `sudo bash scripts/setup_browser_user.sh APP_USER [BOX]` creates the
 system user `linko-browser` (read/write only on its own home and the box folder; run `--dry-run` first), installs the

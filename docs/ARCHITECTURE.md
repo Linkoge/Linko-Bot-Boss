@@ -53,7 +53,7 @@ Other components worth knowing:
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
 | Harnesses | `harness.py`, `harnesses/` |
-| Browser harness (whitelisted browsing, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
+| Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
 | Health, doctor, emergency repair | `doctor.py`, `recovery.py`, `scripts/emergency_repair.py` |

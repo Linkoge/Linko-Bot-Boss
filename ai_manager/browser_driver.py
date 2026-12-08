@@ -13,6 +13,11 @@ What is enforced here:
 * Uploads, downloads and file reads stay inside the one box folder (no `..`, no symlinks out).
 
 The persistent profile (kept logins) is the owner-approved exception to RULES.md rule 12, for whitelisted sites only.
+It is never deleted here and session cookies are kept too, so a sign-in survives restarts and reboots.
+
+When the display the application names is running (the owner's VNC desktop, a local X socket, never TCP) Chromium is a
+visible window there, else headless. `signin` opens that window for the owner to sign in themselves: the whitelist still
+applies, their own form posts pass, and the agent's page commands are refused until it is done or closed.
 """
 
 import argparse
@@ -23,7 +28,11 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import signal
+import socket
 import sys
+import time
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -34,6 +43,8 @@ HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9]
 REDIRECT_TITLE = "linko-redirect"
 MAX_FILE = 50_000_000
 TEXT_LIMIT, ELEMENT_LIMIT, READ_LIMIT = 20_000, 150, 100_000
+SIGNING_IN = ("The owner is signing in in the browser window, so the page cannot be used now. Wait until they press done "
+              "or close the window.")
 INTERACTIVE = ("a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], "
                "[role=tab], [role=menuitem], [role=checkbox], [role=switch], [role=radio], [role=option], "
                "[contenteditable=''], [contenteditable=true], [onclick]")
@@ -214,6 +225,38 @@ def free_name(folder, suggested):
     raise Refused("Too many files with that name")
 
 
+# --- the display and the profile -------------------------------------------------------------------------------------
+def display_status(display):
+    """(available, reason) for an X display of this machine such as ':1'. Only its local socket is ever used."""
+    match = re.fullmatch(r":(\d{1,5})(\.\d+)?", display or "")
+    if not match:
+        return False, "no display is configured"
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(2)
+        try:
+            probe.connect(f"/tmp/.X11-unix/X{match[1]}")
+        except OSError as error:
+            return False, f"display {display} is not running ({error.strerror or error})"
+    return True, None
+
+
+def keep_session_cookies(profile):
+    """Many sign-ins are session cookies, which Chromium keeps over a restart only with "continue where you left off".
+    The saved tabs are removed, so no page ever loads by itself."""
+    default = Path(profile) / "Default"
+    default.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = default / "Preferences"
+    try:
+        preferences = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        preferences = {}
+    preferences.setdefault("session", {})["restore_on_startup"] = 1
+    staged = default / "Preferences.linko"
+    staged.write_text(json.dumps(preferences), encoding="utf-8")
+    os.replace(staged, path)
+    shutil.rmtree(default / "Sessions", ignore_errors=True)
+
+
 # --- the browser -----------------------------------------------------------------------------------------------------
 class Proxy:
     """Chromium's only way out: refuses hosts that are not on the current whitelist."""
@@ -272,44 +315,85 @@ class Proxy:
 
 
 class Session:
-    def __init__(self, profile, headless=True):
-        self.profile, self.headless = Path(profile), headless
+    def __init__(self, profile):
+        self.profile = Path(profile)
         self.whitelist, self.folder = [], None
         self.playwright = self.context = self.page = self.proxy = None
         self.blocked, self.downloads, self.refs = [], [], {}
         self.approved = False
         self.saving = set()
+        self.display, self.headed, self.window_failed = None, False, False
+        self.view = "not started"
+        self.signing, self.signin_ended = False, None
 
     async def start(self):
         if self.context:
             return
         from playwright.async_api import async_playwright
         self.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.proxy = Proxy(lambda: self.whitelist)
-        await self.proxy.start()
-        self.playwright = await async_playwright().start()
-        self.context = await self.playwright.chromium.launch_persistent_context(
-            str(self.profile), headless=self.headless, accept_downloads=True, service_workers="block",
-            proxy={"server": f"http://127.0.0.1:{self.proxy.port}"},
+        os.chmod(self.profile, 0o700)
+        keep_session_cookies(self.profile)
+        if not self.proxy:
+            self.proxy = Proxy(lambda: self.whitelist)
+            await self.proxy.start()
+        if not self.playwright:
+            self.playwright = await async_playwright().start()
+        headed, reason = display_status(self.display)
+        try:
+            context = await self.launch(headed)
+        except Exception as error:
+            if not headed or self.signing:
+                raise
+            self.window_failed, headed = True, False
+            reason = f"no window could open on {self.display}: {str(error).splitlines()[0][:200]}"
+            context = await self.launch(False)
+        self.context, self.headed = context, headed
+        self.view = (f"visible window on display {self.display} (watch over VNC)" if headed
+                     else f"headless, nothing to watch: {reason}")
+        context.on("close", self.gone)
+        await context.route("**/*", self.route)
+        await context.route_web_socket("**/*", self.web_socket)
+        context.on("page", self.watch)
+        for page in context.pages:
+            self.watch(page)
+        self.page = context.pages[0] if context.pages else await context.new_page()
+
+    async def launch(self, headed):
+        options = {"env": {**os.environ, "DISPLAY": self.display}} if headed else {}
+        if self.signing:
+            options["no_viewport"] = True  # the page follows the window the owner sizes
+        return await self.playwright.chromium.launch_persistent_context(
+            # The same full Chromium with and without a window, so both read the profile the same way.
+            str(self.profile), channel="chromium", headless=not headed, accept_downloads=True,
+            service_workers="block", proxy={"server": f"http://127.0.0.1:{self.proxy.port}"},
             args=["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic",
                   "--dns-prefetch-disable", "--disable-background-networking", "--disable-component-update",
-                  "--no-pings"])
-        await self.context.route("**/*", self.route)
-        await self.context.route_web_socket("**/*", self.web_socket)
-        self.context.on("page", self.watch)
-        for page in self.context.pages:
-            self.watch(page)
-        self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+                  "--no-pings"], **options)
+
+    def end_signin(self):
+        if self.signing:
+            self.signing, self.signin_ended = False, time.time()
+
+    def gone(self, context):
+        """Chromium ended by itself: the owner closed the window, or the display went away."""
+        if context is self.context:
+            self.context = self.page = None
+            self.refs = {}
+            self.end_signin()
 
     def watch(self, page):
         self.page = page  # a popup or new tab becomes the page the tools work on
         page.on("download", lambda download: self.saving.add(asyncio.ensure_future(self.save(download))))
         page.on("close", lambda closed: self.closed(closed))
         page.on("dialog", lambda dialog: asyncio.ensure_future(
-            dialog.accept() if self.approved else dialog.dismiss()))
+            dialog.accept() if self.approved or self.signing and dialog.type == "beforeunload" else dialog.dismiss()))
 
     def closed(self, page):
-        if page is self.page and self.context and self.context.pages:
+        if not self.context:
+            return
+        if not self.context.pages:  # the last window is closed: end Chromium so everything is written to the profile
+            asyncio.ensure_future(self.close())
+        elif page is self.page:
             self.page = self.context.pages[-1]
 
     async def save(self, download):
@@ -344,7 +428,7 @@ class Session:
         if not allowed(url, self.whitelist):
             self.block(url)
             return await route.abort("blockedbyclient")
-        if navigation and method not in ("GET", "HEAD") and not self.approved:
+        if navigation and method not in ("GET", "HEAD") and not (self.approved or self.signing):
             self.block(url, "form submission without the owner's approval")
             return await route.abort("blockedbyclient")
         if request.resource_type == "eventsource":
@@ -408,7 +492,7 @@ class Session:
 
     async def report(self, extra=None):
         """Where the browser is now, what was blocked and what was downloaded since the last report."""
-        value = {"url": self.page.url, "title": await self.page.title(), **(extra or {})}
+        value = {"url": self.page.url, "title": await self.page.title(), "view": self.view, **(extra or {})}
         if value["title"] == REDIRECT_TITLE or value["url"].startswith("chrome-error:"):
             value["title"] = ""
         if self.blocked:
@@ -453,10 +537,46 @@ class Session:
             text = ""
         return {"text": text[:TEXT_LIMIT], "text_truncated": len(text) > TEXT_LIMIT, "elements": elements}
 
+    def state(self):
+        """Sign-in and profile status; never starts Chromium."""
+        return {"signin_active": self.signing, "signin_ended": self.signin_ended, "view": self.view,
+                "profile_exists": self.profile.is_dir(), "blocked": list(self.blocked)}
+
+    async def signin(self, url):
+        """A visible window on the display for the owner to sign in themselves."""
+        if not url:
+            if not self.whitelist:
+                raise Refused("The whitelist is empty; add the site to sign in to first")
+            scheme, host, port, path = parse_entry(self.whitelist[0])
+            url = f"{scheme}://{f'[{host}]' if ':' in host else host}{f':{port}' if port else ''}{path}"
+        elif "://" not in url:
+            url = "https://" + url
+        if not allowed(url, self.whitelist):
+            raise Refused(refusal_text(url))
+        available, reason = display_status(self.display)
+        if not available:
+            raise Refused(f"Cannot open a sign-in window: {reason}. Start the VNC desktop and try again.")
+        if not self.signing:
+            await self.close()
+            self.blocked, self.signing, self.signin_ended = [], True, None
+            try:
+                await self.start()
+            except Exception as error:
+                self.signing = False
+                await self.close()
+                raise Refused(f"No sign-in window could open on {self.display}: "
+                              f"{str(error).splitlines()[0][:300]}") from None
+        try:
+            await self.page.goto(url, timeout=30000)
+        except Exception:
+            pass  # the window stays; the owner sees what happened and what was blocked is in the status
+        return self.state()
+
     async def command(self, request):
         op = request["op"]
         self.whitelist = [entry_text(parse_entry(t)) for t in request.get("whitelist") or []]
         self.folder = request.get("folder")
+        self.display = request.get("display")
         self.approved = bool(request.get("approved"))
         try:
             return await self.run(op, request)
@@ -464,12 +584,25 @@ class Session:
             self.approved = False
 
     async def run(self, op, request):
+        if op == "signin_status":
+            return self.state()
+        if op == "signin":
+            return await self.signin(request.get("url"))
+        if op == "signin_done":
+            if self.signing:
+                await self.close()  # closing writes cookies and storage to the profile
+            state, self.blocked = self.state(), []
+            return state
+        if self.signing:
+            raise Refused(SIGNING_IN)
         if op == "open":
             url = request["url"]
             if "://" not in url:
                 url = "https://" + url
             if not allowed(url, self.whitelist):
                 raise Refused(refusal_text(url))
+            if self.context and not self.headed and not self.window_failed and display_status(self.display)[0]:
+                await self.close()  # the display appeared: show the new page there
         await self.start()
         if op == "open":
             self.refs = {}
@@ -527,15 +660,19 @@ class Session:
         raise Refused(f"Unknown browser command {op}")
 
     async def close(self):
-        for closer in (self.context and self.context.close, self.playwright and self.playwright.stop):
+        """End Chromium; the profile stays."""
+        context, self.context, self.page, self.refs = self.context, None, None, {}
+        playwright, self.playwright = self.playwright, None
+        proxy, self.proxy = self.proxy, None
+        for closer in (context and context.close, playwright and playwright.stop):
             if closer:
                 try:
                     await closer()
                 except Exception:
                     pass
-        if self.proxy and self.proxy.server:
-            self.proxy.server.close()
-        self.context = self.page = self.playwright = None
+        if proxy and proxy.server:
+            proxy.server.close()
+        self.end_signin()
 
 
 async def serve(profile, stdin=None, stdout=None):
@@ -544,6 +681,8 @@ async def serve(profile, stdin=None, stdout=None):
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), stdin or sys.stdin)
     out = stdout or sys.stdout
     session = Session(profile)
+    # A service stop or reboot closes Chromium properly, so the profile is written.
+    loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     try:
         while line := await reader.readline():
             request = json.loads(line)
@@ -551,7 +690,7 @@ async def serve(profile, stdin=None, stdout=None):
                 reply = {"ok": True, "result": await asyncio.wait_for(session.command(request), 120)}
             except Refused as error:
                 reply = {"ok": False, "refused": True, "error": str(error)}
-                if session.blocked:
+                if session.blocked and not session.signing:  # a sign-in keeps its list for the owner
                     reply["blocked"], session.blocked = session.blocked, []
             except Exception as error:
                 reply = {"ok": False, "error": f"{type(error).__name__}: {error}"[:600]}
@@ -566,7 +705,10 @@ def main():
     parser.add_argument("--profile", help="profile directory (default: ~/profile of the user running this)")
     args = parser.parse_args()
     os.umask(0o007)  # downloads stay readable by the owner through the box folder's default ACL
-    asyncio.run(serve(args.profile or Path.home() / "profile"))
+    try:
+        asyncio.run(serve(args.profile or Path.home() / "profile"))
+    except asyncio.CancelledError:
+        pass
 
 
 if __name__ == "__main__":

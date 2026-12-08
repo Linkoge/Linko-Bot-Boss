@@ -4,11 +4,12 @@ No browser here (the real Chromium run is tests/test_browser_driver_browser.py).
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from ai_manager import browser_agent, browser_driver, harness, model_settings, sensitive, taint
+from ai_manager import browser_agent, browser_driver, browser_policy, harness, model_settings, sensitive, taint
 from ai_manager.browser_driver import Refused, allowed, box_path
 from ai_manager.claude_host import Host, scrubbed_env
 from ai_manager.config import Settings
@@ -174,7 +175,7 @@ def test_the_owner_cannot_pick_a_folder_that_is_far_more_than_a_box(tmp_path):
 def test_the_tool_set_has_no_whitelist_shell_admin_or_task_tools():
     assert browser_agent.TOOL_NAMES == {"browser_" + n for n in (
         "open", "read", "screenshot", "back", "click", "fill", "select", "press", "files", "upload", "actions",
-        "extension", "lesson")}
+        "extension", "lesson", "signin")}
     text = json.dumps(browser_agent.tools()).lower()
     for word in ("whitelist_", "add_site", "shell", "command", "delegate", "deploy", "host_helper", "admin"):
         assert not any(word in name for name in browser_agent.TOOL_NAMES), word
@@ -384,3 +385,76 @@ def test_only_the_signed_in_owner_on_main_edits_the_whitelist(tmp_path, monkeypa
         monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
         assert client.get("/api/browser/settings").status_code == 403
         assert client.put("/api/browser/settings", json={"whitelist": []}).status_code == 403
+
+
+# ---- the owner's sign-in and the persistent profile (no browser here) -----------------------------------------------
+def test_status_without_a_display_or_a_profile_and_only_for_the_owner_on_main(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_MANAGER_BROWSER_DISPLAY", ":987")
+    (tmp_path / "projects").mkdir()
+    settings = Settings(data_dir=tmp_path / "data", project_roots=(tmp_path / "projects",), secure_cookie=False)
+    app = create_app(settings, FakeServer(settings))
+    with TestClient(app, base_url="http://localhost") as client:
+        assert client.get("/api/browser/status").status_code in (401, 403)
+        assert client.post("/api/browser/signin", json={}).status_code in (401, 403)
+        sign_in(client, app, settings)
+        status = client.get("/api/browser/status").json()
+        assert status["profile"]["exists"] is False and status["last_signin"] is None
+        assert status["display"] == {"name": ":987", "available": False, "reason": status["display"]["reason"]}
+        assert "not running" in status["display"]["reason"] and status["mode"] == "headless"
+        assert "sign-in is unavailable" in status["message"] and status["signin"]["active"] is False
+        assert Path(status["profile"]["path"]) == tmp_path / "data" / "browser" / "profile"
+        assert client.post("/api/browser/signin", json={"password": "x"}).status_code == 400
+        assert client.post("/api/browser/signin/done", json={}).json()["signin_active"] is False
+        monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
+        for response in (client.get("/api/browser/status"), client.post("/api/browser/signin", json={}),
+                         client.post("/api/browser/signin/done", json={})):
+            assert response.status_code == 403
+
+
+def test_signin_tool_records_the_finished_window_and_holds_approvals(tmp_path):
+    browser, sent = browser_agent.Browser(World(tmp_path).db), []
+    state = {"signin_active": True, "signin_ended": None, "view": "window", "profile_exists": True, "blocked": []}
+
+    async def send(op, **values):
+        sent.append((op, values))
+        if op == "signin_done":
+            state.update(signin_active=False, signin_ended=1234.5)
+        return dict(state)
+
+    browser.send, browser.running = send, lambda: True
+    ctx = {"conversation_id": "c", "internal": False}
+
+    async def run():
+        started = await browser.call("browser_signin", {"op": "start", "url": "https://github.com/settings"}, ctx)
+        assert started["untrusted_data"]["signin_active"] and "VNC" in started["untrusted_data"]["note"]
+        with pytest.raises(ValueError, match="finish it first"):
+            await browser.decide("any", True)
+        done = await browser.call("browser_signin", {"op": "done"}, ctx)
+        assert done["untrusted_data"]["last_signin"] == 1234.5
+        with pytest.raises(ValueError, match="needs the owner"):
+            await browser.call("browser_signin", {"op": "start"}, {**ctx, "internal": True})
+        await browser.close()
+
+    asyncio.run(run())
+    assert [op for op, _ in sent] == ["signin", "signin_done"]
+    assert browser.db.setting("browser_last_signin") == 1234.5
+
+
+def test_session_cookies_are_kept_and_no_tab_is_restored(tmp_path):
+    default = tmp_path / "profile" / "Default"
+    (default / "Sessions").mkdir(parents=True)
+    (default / "Preferences").write_text(json.dumps({"session": {"other": 1}, "kept": True}))
+    (default / "Cookies").write_text("cookies")
+    browser_driver.keep_session_cookies(tmp_path / "profile")
+    assert json.loads((default / "Preferences").read_text()) == {
+        "session": {"other": 1, "restore_on_startup": 1}, "kept": True}
+    assert not (default / "Sessions").exists() and (default / "Cookies").read_text() == "cookies"
+
+
+def test_no_other_browser_may_open_the_harness_profile(tmp_path):
+    profile = str(browser_agent.Browser(World(tmp_path).db).data / "profile")
+    assert browser_policy.refusal([f"--user-data-dir={profile}"])
+    for option in ("user_data_dir", "storage_state", "persistent", "launch_persistent_context"):
+        assert browser_policy.refusal(options={option: profile}), option
+    with pytest.raises(ValueError, match="own"):
+        browser_agent.save_settings(World(tmp_path / "w").db, {"folder": str(tmp_path / "w")})
