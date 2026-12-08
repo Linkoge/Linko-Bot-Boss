@@ -1578,8 +1578,8 @@ The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browse
 
 - **Tools.** Its turns get only `browser_*` tools: open, read, screenshot, back, click, fill, select, press, files,
   upload, lesson, signin (the owner's sign-in window), actions (its approval cards) and extension. No manager tool (so
-  no delegate, continue, deploy, admin or host_helper), no machine tools, and Claude runs with no built-in tool (`--tools ""`), no user or project settings,
-  an empty working directory and an environment without API tokens or keys (the Claude login itself stays). An
+  no delegate, continue, deploy, admin or host_helper), no machine tools, and Claude runs with no built-in tool
+  (`--tools ""`), no user or project settings, an empty working directory and an environment without API tokens or keys (the Claude login itself stays). An
   automatic turn (a worker result in a Browser chat) cannot browse: only the owner's own message can.
 - **Opus only** (Admin too): turns run on `claude-opus-5-5` whatever the model settings say; effort low, medium or high
   stays the owner's choice. The Manager picker offers only Opus and saving another manager model is refused there.
@@ -1606,8 +1606,7 @@ The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browse
   `lessons.md` in the box folder. A download can never take that name, and Browser has no way to write anything else
   there or any Admin memory.
 - **Untrusted.** The reply carries an "untrusted: from websites" badge. Every tool result is labelled `UNTRUSTED`;
-  the turn is recorded (`ai_manager/taint.py`), its reply is
-  labelled in later history, hidden from automatic turns and never summarized into chat memory.
+  the turn is recorded (`ai_manager/taint.py`), its reply is labelled in later history, hidden from automatic turns and never summarized into chat memory.
 - **Persistent profile** (the one exception to fresh browser profiles, RULES.md rule 12): a single Chromium profile
   directory, mode 0700, only for this harness: `<data>/browser/profile` (isolated: `/var/lib/linko-browser/profile`).
   It is outside the repository and the box folder. Cookies (session cookies too) and site storage stay in it over browser,
