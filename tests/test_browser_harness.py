@@ -174,7 +174,7 @@ def test_the_owner_cannot_pick_a_folder_that_is_far_more_than_a_box(tmp_path):
 def test_the_tool_set_has_no_whitelist_shell_admin_or_task_tools():
     assert browser_agent.TOOL_NAMES == {"browser_" + n for n in (
         "open", "read", "screenshot", "back", "click", "fill", "select", "press", "files", "upload", "actions",
-        "extension")}
+        "extension", "lesson")}
     text = json.dumps(browser_agent.tools()).lower()
     for word in ("whitelist_", "add_site", "shell", "command", "delegate", "deploy", "host_helper", "admin"):
         assert not any(word in name for name in browser_agent.TOOL_NAMES), word

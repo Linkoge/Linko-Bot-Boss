@@ -417,6 +417,9 @@ body:not(.office) .office-only{display:none!important}
 #host-actions .host-helper-outdated{margin:.5rem 0;font-size:.9em}
 #host-actions .admin-diff{flex:1 1 100%;max-height:16rem;overflow:auto;margin:0;font-size:.8em;white-space:pre}
 #host-actions .admin-undo-manual{flex:1 1 100%}
+#host-actions .card-risk,#host-actions .card-alternative{flex:1 1 100%}
+#host-actions .card-risk{color:var(--danger,#c0392b);font-weight:600}
+#host-actions .risk-action{border-color:var(--danger,#c0392b)}
 
 /* Parallel send (Main only): ⇈ sits immediately left of Send, on its row. It follows #send in the column, is pulled up
    over Send's row (44px + the 4px gap) and shifted left, so the footer's height never changes. The footer must NOT become

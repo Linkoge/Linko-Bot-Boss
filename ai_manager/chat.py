@@ -70,6 +70,7 @@ PROCESS_RETRIES = 3
 HELD = "chat_held:"  # settings key prefix of owner messages waiting for a deploy restart
 DELIVERED = "execution_delivered_files:"  # + manager execution id: output files of the task result it reports
 PARALLEL = "execution_parallel:"  # owner message sent with parallel send (Main only); its delegated task may run beside
+HANDOFF_NOTE = "Job handed over by Admin (written by the Admin assistant, not typed by you):\n\n"
 PARALLEL_NOTE = ("\n\n[Parallel send: the owner sent this with the parallel button. A task you delegate for this "
                  "message may run in parallel with the project's running task (it is flagged automatically).]")
 RECOVERY_QUIET_SECONDS = 30  # a resume within this long shows no recovery status, only the reply
@@ -177,6 +178,7 @@ class Chat:
             row.pop('recovering_since', None)
             row['attachments'] = self.message_attachments(row)
             row['parallel'] = row['role'] == 'user' and bool(self.db.setting(PARALLEL + str(row['execution_id'])))
+            row['untrusted'] = row['role'] == 'assistant' and bool(taint.turn_untrusted(self.db, row['execution_id']))
         first = self.db.one('SELECT rowid AS position FROM messages WHERE conversation_id=? AND NOT '
                             + hidden_message() + ' ORDER BY rowid LIMIT 1', (conversation['id'],))
         return {'conversation': conversation, 'messages': rows, 'updates': updates,
@@ -385,18 +387,20 @@ class Chat:
         return {"result": "accepted", "message": ("Trash restored. Previous chat moved to trash." if last else "Trash restored.") if restore
                 else "Trash emptied. Task and conversation recovery evidence is retained."}
 
-    def search_history(self, project_id=None, search="", offset=0):
+    def search_history(self, project_id=None, search="", offset=0, hide_browser=False):
         if project_id:
             self.registry.get(project_id)
+        def hidden(alias):  # Admin: Browser turns neither count nor match
+            return hidden_message(alias) + (" OR " + taint.browser_sql(alias) if hide_browser else "")
         rows = self.db.all(
             """SELECT c.id, c.project_id, c.created_at, a.title, a.archived_at,
-            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT """ + hidden_message("m") + """ ) AS message_count,
-            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT """ + hidden_message("m") + """
+            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT (""" + hidden("m") + """) ) AS message_count,
+            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT (""" + hidden("m") + """)
              AND (?='' OR instr(lower(history_text(m.content)),lower(?))>0)) AS match_count
             FROM conversations c LEFT JOIN chat_archives a ON a.conversation_id=c.id
             WHERE c.project_id IS ? AND (c.context=? OR a.conversation_id IS NOT NULL)
             AND (instr(lower(COALESCE(a.title,'Current chat')),lower(?))>0 OR EXISTS
-              (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND NOT """ + hidden_message("m") + """ AND (?='' OR instr(lower(history_text(m.content)),lower(?))>0)))
+              (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND NOT (""" + hidden("m") + """) AND (?='' OR instr(lower(history_text(m.content)),lower(?))>0)))
             ORDER BY COALESCE(a.archived_at,c.created_at) DESC,c.id LIMIT 101 OFFSET ?""",
             (search, search, project_id, project_id or "global", search, search, search, offset),
         )
@@ -431,6 +435,7 @@ class Chat:
         for row in rows:
             row['attachments'] = self.message_attachments(row)
             row['parallel'] = row['role'] == 'user' and bool(self.db.setting(PARALLEL + str(row['execution_id'])))
+            row['untrusted'] = row['role'] == 'assistant' and bool(taint.turn_untrusted(self.db, row['execution_id']))
         return {
             "conversation": conversation,
             "messages": list(reversed(rows[:CHAT_WINDOW])),
@@ -480,7 +485,28 @@ class Chat:
                 for r in reversed(rows)]
         return prompt, context
 
-    def prompt(self, conversation, content, execution_id, thread_id, prior):
+    async def handoff(self, from_conversation_id, job, warnings=()):
+        """Admin → Browser, one way: a new turn in a chat whose manager the owner set to Browser. Nothing of that turn
+        ever returns to Admin (taint.browser_sql); its reply is the owner's to read there, labelled untrusted."""
+        if self.restricted:
+            raise admin_api.Refused("The Browser harness works only on Main")
+        scopes = [(None, "All Projects"), *((p["id"], p["name"]) for p in self.registry.list()
+                                            if p["status"] != "removed")]
+        for project_id, name in scopes:
+            try:
+                if harnesses.manager_turn(self.db, project_id)[0].id != browser_agent.HARNESS:
+                    continue
+            except ValueError:
+                continue
+            if self.conversation(project_id)["id"] != from_conversation_id:
+                await self.submit(project_id, HANDOFF_NOTE + job, handoff={"warnings": list(warnings)})
+                return {"sent": True, "chat": name,
+                        "note": f"Sent to the Browser chat ({name}). Its result goes only to the owner there; you "
+                                "never see it, so do not wait for it or guess it."}
+        raise admin_api.Refused("No Browser chat: the owner first sets the manager of another chat (All Projects or a "
+                                "project) to Browser, then asks again")
+
+    def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None):
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
         context['deployment'] = Pipeline(self.db, self.registry).summary(conversation['project_id'])
@@ -505,7 +531,11 @@ class Chat:
             context['autopilot'] = autopilot_context(Goals(self.db), self.autopilot, conversation['project_id'])
         if not self.restricted and host_helper.available():
             context['host_helper'] = host_helper.context()
-        if admin_api.available(self.restricted) and self._admin_turn(conversation['project_id']):
+        if admin is None:
+            admin = self._admin_turn(conversation['project_id'])
+        # One way: an Admin turn's history never holds anything of a Browser turn.
+        unseen = " AND NOT " + taint.browser_sql() if admin else ""
+        if admin_api.available(self.restricted) and admin:
             context['admin'] = admin_api.context(self.db)  # only under the Admin harness, on Main
         if (self.autopilot and not source and not self.restricted and AUTOPILOT_WORD.search(content or '')
                 and self.autopilot.level() != 'full'):
@@ -531,7 +561,7 @@ class Chat:
             rows = self.db.all(
                 """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND conversation_id=? AND execution_id IS NOT ?
                 AND (execution_id IS NULL OR execution_id IN
-                    (SELECT id FROM executions WHERE rowid<(SELECT rowid FROM executions WHERE id=?)))
+                    (SELECT id FROM executions WHERE rowid<(SELECT rowid FROM executions WHERE id=?)))""" + unseen + """
                 ORDER BY created_at DESC,rowid DESC LIMIT 50""",
                 (conversation["id"], execution_id, execution_id),
             )
@@ -539,8 +569,10 @@ class Chat:
             owner = self.db.one(
                 """SELECT id,role,content,execution_id FROM messages WHERE conversation_id=? AND role='user'
                 AND execution_id IS NOT ? AND (execution_id IS NULL OR execution_id IN
-                (SELECT id FROM executions WHERE rowid<(SELECT rowid FROM executions WHERE id=?))) ORDER BY created_at DESC,rowid DESC LIMIT 1""",
-                (conversation["id"], execution_id, execution_id),
+                (SELECT id FROM executions WHERE rowid<(SELECT rowid FROM executions WHERE id=?)))
+                AND NOT EXISTS(SELECT 1 FROM settings WHERE key=? || messages.execution_id)""" + unseen + """
+                ORDER BY created_at DESC,rowid DESC LIMIT 1""",
+                (conversation["id"], execution_id, execution_id, taint.HANDOFF_KEY),
             )
             if owner and owner["id"] not in {r["id"] for r in rows}:
                 rows.append(owner)
@@ -550,7 +582,7 @@ class Chat:
                     **r,
                     # An automatic turn can act without the owner: it never sees what a browsed page may have planted.
                     **taint.label(self.db, r),
-                    "content": r["content"] if r["role"] == "user"
+                    "content": taint.shown(self.db, r, r["content"]) if r["role"] == "user"
                     else "[omitted: untrusted browser reply]" if internal and taint.label(self.db, r)
                     else r["content"][-8000:],
                     "content_truncated": r["role"] != "user" and len(r["content"]) > 8000,
@@ -583,7 +615,7 @@ class Chat:
         yield False
 
     async def submit(self, project_id, content, conversation_id=None, delivery=None, request_id=None,
-                     attachment_ids=None, todos=None, parallel=False):
+                     attachment_ids=None, todos=None, parallel=False, handoff=None):
         display_content = content
         if parallel and (self.restricted or delivery or not project_id):
             raise ValueError("Parallel send is available only in a project chat on Main")
@@ -672,6 +704,13 @@ class Chat:
             if parallel:  # saved = shown (message badge) = dispatched (the delegated task's flag)
                 conn.execute('INSERT INTO settings VALUES(?,?)', (PARALLEL + execution_id, 'true'))
                 content += PARALLEL_NOTE
+            if handoff:  # forced to the Browser harness, untrusted from the start (see _run and taint.browser_sql)
+                conn.execute("INSERT INTO settings VALUES(?,?)",
+                             (taint.HANDOFF_KEY + execution_id, json.dumps(handoff)))
+                conn.execute("INSERT INTO settings VALUES(?,?)",
+                             (taint.TURN_KEY + execution_id, json.dumps("job handed over by Admin (Browser harness)")))
+                self.db.event(conn, "chat.handoff", {"to": browser_agent.HARNESS}, project_id,
+                              execution_id=execution_id)
             if fenced:
                 self._queue(conn, execution_id, project_id, route, now, conversation["id"], content)
             else:
@@ -792,6 +831,8 @@ class Chat:
             # The scope's manager harness, read at each turn start: a change applies from the next turn. A changed
             # prompt or tool changes the schema below, so the turn starts a fresh thread with the recent history.
             harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
+            if self.db.setting(taint.HANDOFF_KEY + execution_id):  # whatever the chat's choice is by now
+                harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
             route = self.server.route(**harnesses.opus_route(harness, route))
             browsing = harness.id == browser_agent.HARNESS
             if browsing:
@@ -814,7 +855,9 @@ class Chat:
                 tool = admin_api.extend_tool(tool)
             instructions = harness.instructions(self.restricted)
             # Autonomy on: separate machine tools (autonomy.py); off: none, and the schema is exactly today's.
-            extra = self.autonomy.tools() if self.autonomy and not self.restricted else []
+            # Never for Admin: a shell or file tool would reach Browser results and everything else on this machine.
+            admin = harness.id == admin_api.HARNESS
+            extra = self.autonomy.tools() if self.autonomy and not self.restricted and not admin else []
             if browsing:  # its own tools only: no manager tool, so no delegate, deploy, admin or host_helper
                 tool, *extra = browser_agent.tools()
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
@@ -832,7 +875,7 @@ class Chat:
                         "execution_id": execution_id, "conversation_id": conversation["id"],
                         "project_id": conversation["project_id"],
                         "internal": not owner_authored(self.db, execution_id)})
-                if self.autonomy and params.get("tool") in AUTONOMY_TOOLS:
+                if self.autonomy and not admin and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],
                         "project_id": conversation["project_id"]})
@@ -864,8 +907,10 @@ class Chat:
                     "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     ("manager_tool_schema:" + conversation["id"], json.dumps(schema)),
                 )
-            build = self.browser_prompt if browsing else self.prompt
-            prompt, context = build(conversation, content, execution_id, thread_id, prior)
+            if browsing:
+                prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
+            else:
+                prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior, admin=admin)
             if not browsing:
                 source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
                 prompt['worker'] = worker_context(self.db, self.server,

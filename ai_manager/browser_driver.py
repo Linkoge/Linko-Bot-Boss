@@ -197,9 +197,14 @@ def box_bytes(folder, name, limit=MAX_FILE):
         return stream.read(limit + 1)[:limit]
 
 
+LESSONS = "lessons.md"  # written only after the owner approves a lesson (browser_agent.py): never by a download
+
+
 def free_name(folder, suggested):
     """A new file path in the box for a download: never a path, never overwriting."""
     name = re.sub(r"[\x00-\x1f/\\]", "_", os.path.basename(str(suggested or "")))[:180].lstrip(".") or "download"
+    if name.casefold() == LESSONS:
+        name = "downloaded-" + name
     root = box_path(folder, ".")
     stem, suffix = os.path.splitext(name)
     for number in range(1, 1000):

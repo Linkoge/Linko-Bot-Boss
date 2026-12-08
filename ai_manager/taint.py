@@ -156,14 +156,32 @@ def turn_untrusted(db, execution_id):
     return db.setting(TURN_KEY + execution_id) if execution_id else None
 
 
+HANDOFF_KEY = "browser_handoff:"  # + execution id of a job Admin handed to the Browser harness (chat.py)
+HANDOFF_OMITTED = "[a job Admin handed to the Browser harness; not the owner's own words]"
+
+
+def browser_sql(alias="messages"):
+    """SQL that is true for any message of a Browser turn (the only untrusted manager turns); Admin never gets them."""
+    return f"EXISTS(SELECT 1 FROM settings u WHERE u.key='{TURN_KEY}' || {alias}.execution_id)"
+
+
+def handed_over(db, row):
+    return row.get("role") == "user" and bool(db.setting(HANDOFF_KEY + str(row.get("execution_id"))))
+
+
+def shown(db, row, content):
+    """A history message's text for a manager: a handed-over job is never presented as the owner's words."""
+    return HANDOFF_OMITTED if handed_over(db, row) else content
+
+
 def wrap(data):
     """A tool result that came from outside content, labelled so it is read as data (rule 15)."""
     return {"trust": "UNTRUSTED", "untrusted_rule": TURN_RULE, "untrusted_data": data}
 
 
 def label(db, row):
-    """A chat history row as the manager reads it: an untrusted reply is labelled."""
-    if row.get("role") == "assistant" and turn_untrusted(db, row.get("execution_id")):
+    """A chat history row as the manager reads it: an untrusted reply (or handed-over job) is labelled."""
+    if row.get("role") == "assistant" and turn_untrusted(db, row.get("execution_id")) or handed_over(db, row):
         return {"trust": "UNTRUSTED", "untrusted_rule": TURN_RULE}
     return {}
 

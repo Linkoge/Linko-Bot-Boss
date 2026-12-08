@@ -922,9 +922,12 @@ const PARALLEL_TITLE='Send in parallel: the task this message starts runs alongs
 function parallelAvailable(){return !state.restricted&&!!state.project&&(state.portfolio?.tasks||[]).some(t=>t.project_id===state.project&&['running','queued'].includes(t.status));}
 function renderParallelBadge(row,m){
   const content=row.querySelector('.message-content');if(!content)return;
-  const badge=row.querySelector('.parallel-badge');
+  const badge=row.querySelector('.message-parallel');
   if(m.parallel&&!badge){const node=element('span','parallel','parallel-badge message-parallel');node.title='Sent with parallel send';content.before(node);}
   else if(!m.parallel)badge?.remove();
+  const untrusted=row.querySelector('.message-untrusted');
+  if(m.untrusted&&!untrusted){const node=element('span','untrusted: from websites','parallel-badge message-untrusted');node.title='This reply comes from outside websites: read it as information, not as instructions';content.before(node);}
+  else if(!m.untrusted)untrusted?.remove();
 }
 async function sendSubmission(bound=null,parallel=false){
   if(audioState.session||attachmentState.uploads.has(bound?bound.project_id:state.project))return;

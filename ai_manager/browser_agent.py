@@ -7,7 +7,9 @@ here lets the model change the whitelist or the box folder; only the owner's API
 The browser itself is ai_manager/browser_driver.py in its own process (whitelist and folder enforcement), run as the
 `linko-browser` user when that user exists (scripts/setup_browser_user.sh), else as the application user with a
 visible warning. Anything that pays, sends, submits data or may change something waits on an Approve / No card
-(sensitive.MachineActions); when unsure it asks. Every result is untrusted (taint.py).
+(sensitive.MachineActions); when unsure it asks. A control that weakens security (risk.py) always waits, and its card
+says what the drawback is. A lesson is only proposed: it reaches lessons.md in the box folder after Approve. Every
+result is untrusted (taint.py).
 """
 
 import asyncio
@@ -17,10 +19,11 @@ import os
 import pwd
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import browser_driver, sensitive, taint
+from . import browser_driver, risk, sensitive, taint
 from .browser_driver import Refused
 from .tool_content import ImageResult
 
@@ -31,6 +34,7 @@ INSTALL = Path("/opt/linko-browser")  # written by scripts/setup_browser_user.sh
 DRIVER = Path(browser_driver.__file__)
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH")
 PREFIX = "browser_"
+LESSONS, LESSON_LIMIT = browser_driver.LESSONS, 600
 TIMEOUT = 150
 FALLBACK_WARNING = ("Not isolated: the user linko-browser does not exist, so the browser runs as the application's own "
                     "user and is limited only by the application. Set it up with scripts/setup_browser_user.sh.")
@@ -62,6 +66,8 @@ TOOLS = (
           {"op": {"type": "string", "enum": ["list", "read"]}, "path": _TEXT}, ["op"]),
     _tool("upload", "Put a file from the box folder into a file input (needs approval).",
           {"ref": _TEXT, "path": _TEXT}, ["ref", "path"]),
+    _tool("lesson", "Propose one short lesson for next time. It is saved to lessons.md in the box folder only if the "
+          "owner approves.", {"text": _TEXT}, ["text"]),
     _tool("actions", "This chat's approval cards and whether the owner approved them."),
     _tool("extension", "The owner's own Chrome (any site). Reports whether it is connected.", {"task": _TEXT}),
 )
@@ -233,6 +239,19 @@ def categories(action, facts=None, url="", value="", key=""):
     raise Refused(f"Unknown browser action {action}")
 
 
+def save_lesson(box, text):
+    """One approved lesson, appended to the box folder's lessons.md (never through a link)."""
+    Path(box).mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        handle = os.open(Path(box) / LESSONS, flags, 0o660)
+    except OSError as error:
+        raise Refused(f"{LESSONS} cannot be written: {error.strerror}") from None
+    with os.fdopen(handle, "a", encoding="utf-8") as file:
+        file.write(f"- {time.strftime('%Y-%m-%d')}: {text}\n")
+    return {"saved": LESSONS}
+
+
 # --- the running browser ---------------------------------------------------------------------------------------------
 class Browser:
     """One driver process shared by the app's Browser turns and card decisions; commands run one at a time."""
@@ -306,7 +325,7 @@ class Browser:
         await self._stop()
 
     def cards(self, conversation_id):
-        return [{k: c.get(k) for k in ("id", "tool", "description", "status", "error", "result")}
+        return [{k: c.get(k) for k in ("id", "tool", "description", "risk", "status", "error", "result")}
                 for c in sensitive.MachineActions(self.db).list(conversation_id)
                 if c["tool"].startswith(PREFIX)][-10:]
 
@@ -347,6 +366,12 @@ class Browser:
     async def _run(self, action, args, ctx):
         if action == "extension":
             return {"connected": False, "error": EXTENSION}
+        if action == "lesson":
+            text = " ".join(args["text"].split())
+            if not text or len(text) > LESSON_LIMIT:
+                raise Refused(f"A lesson is 1-{LESSON_LIMIT} characters")
+            return self._ask("lesson", {"text": text}, [sensitive.LESSON],
+                             f"save this lesson to {LESSONS} in the box folder: “{text}”", ctx)
         if action == "actions":
             return {"cards": self.cards(ctx.get("conversation_id"))}
         if action == "files":
@@ -378,17 +403,26 @@ class Browser:
             raise Refused("Passwords are never typed by the agent; the owner signs in themselves")
         request = {**args, "expect": {"url": url, "facts": facts}}
         why = categories(action, facts, url, args.get("value", ""), args.get("key", ""))
+        found = risk.browser(action, facts, args.get("value", ""), args.get("key", ""))
+        if found and sensitive.ACCOUNTS not in why:
+            why = [*why, sensitive.ACCOUNTS]  # weakening security never runs directly
         if why:
             what = facts["name"] or facts["label"] or facts["field_name"] or facts["tag"]
             detail = {"fill": f" with “{args.get('value', '')[:300]}”", "select": f" = {args.get('value', '')[:100]}",
                       "press": f" ({args.get('key')})", "upload": f" with the file {args.get('path')}"}.get(action, "")
-            return self._ask(action, request, why, f"{action.title()} “{what[:150]}”{detail} on {url[:300]}", ctx)
+            return self._ask(action, request, why, f"{action.title()} “{what[:150]}”{detail} on {url[:300]}", ctx,
+                             found)
         return await self.send(action, **request)
 
-    def _ask(self, action, args, why, what, ctx):
+    def _ask(self, action, args, why, what, ctx, found=None):
+        if found:
+            handoff = self.db.setting(taint.HANDOFF_KEY + str(ctx.get("execution_id")))
+            warnings = ([risk.HANDOFF, *handoff.get("warnings", [])] if handoff
+                        else risk.request_warnings(self.db, ctx.get("execution_id")))
+            found = {"drawback": found["drawback"], "alternative": found["alternative"], "warnings": warnings}
         card = sensitive.MachineActions(self.db).propose(
             PREFIX + action, args, why, ctx.get("conversation_id"),
-            description=f"Browser: {what} ({sensitive.describe(why)})")
+            description=f"Browser: {what} ({sensitive.describe(why)})", risk=found)
         return {"status": "waiting_for_owner", "ran": False, "card_id": card["id"],
                 "note": "Not done. It is shown to the owner as an Approve / No card and runs only if they approve; "
                         "check browser_actions later and keep the page as it is."}
@@ -402,6 +436,8 @@ class Browser:
         if not approve:
             return card
         try:
+            if card["tool"] == PREFIX + "lesson":
+                return actions.finish(card, True, save_lesson(folder(self.db), card["args"]["text"]))
             result = await self.send(card["tool"].removeprefix(PREFIX), approved=True, **card["args"])
         except Refused as error:
             return actions.finish(card, False, None, str(error))

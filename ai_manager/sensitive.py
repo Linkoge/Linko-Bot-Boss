@@ -22,6 +22,7 @@ import time
 from .db import new_id
 
 PAYMENT, SEND, PERSONAL, ACCOUNTS, UNCLEAR = "payment", "send_as_owner", "personal_data", "accounts_keys", "unclear"
+LESSON = "lesson"  # a Browser lesson waits for the owner before it is saved
 SITE_CHANGE = "site_change"  # the Browser harness (browser_agent.py): a control that may change something; unsure asks
 LABELS = {
     PAYMENT: "pays, buys or books something",
@@ -30,6 +31,7 @@ LABELS = {
     ACCOUNTS: "changes passwords, accounts, access rules or keys",
     UNCLEAR: "hides what it runs, so it cannot be checked",
     SITE_CHANGE: "may change or submit something on a website",
+    LESSON: "saves a note for later browsing",
 }
 RULE = "RULES.md rule 14 (always ask)"
 
@@ -223,14 +225,14 @@ class MachineActions:
     def __init__(self, db):
         self.db = db
 
-    def propose(self, tool, args, categories, conversation_id, source="manager", description=None):
+    def propose(self, tool, args, categories, conversation_id, source="manager", description=None, risk=None):
         if not conversation_id or not self.db.one("SELECT 1 FROM conversations WHERE id=?", (conversation_id,)):
             raise ValueError(f"Not run: this {describe(categories)} ({RULE}); ask the owner in their chat")
         for card in self.list(conversation_id):
             if card["status"] == "pending" and card["tool"] == tool and card["args"] == args:
                 return {**card, "note": "Already waiting for the owner"}
         what = args.get("command") if tool == "machine_shell" else f"write {args.get('path')}"
-        card = {"id": new_id(), "tool": tool, "args": args, "categories": categories,
+        card = {"id": new_id(), "tool": tool, "args": args, "categories": categories, "risk": risk,
                 "description": description or f"Run on this machine: {str(what)[:300]} ({describe(categories)})",
                 "conversation_id": conversation_id, "source": source, "status": "pending", "created_at": time.time()}
         with self.db.transaction() as conn:

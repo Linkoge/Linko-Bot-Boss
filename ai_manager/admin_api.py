@@ -12,6 +12,9 @@ code, not only in the harness prompt (README "Admin harness"):
 - A fixed operation menu: ``READS`` run at once; ``CHANGES`` only become an Approve card in the chat with a
   plain-language diff and run when the owner presses Approve. There is no delete operation for repositories,
   machines, keys, zones or rules. Each applied change records an undo entry; undoing is itself a new Approve card.
+- A change that weakens security (risk.py, decided in code from the current and proposed state) says so on its card:
+  the drawback, a warning when the request looks out of context or pasted, and Do it / Narrower / No.
+- One-way handoff to the Browser harness (op browser): Admin can send a job, never read what Browser does with it.
 - A proposal must come from the owner's own message (a worker result or pasted agent output is not the owner).
 - Every read, proposal, decision, result and undo is an ``events`` row (kind admin.*).
 
@@ -28,6 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import risk
 from .db import new_id
 from .push_diagnosis import redact
 
@@ -561,7 +565,7 @@ class Admin:
             raise ApiError(error)
         return scrub(result, self.client.env)
 
-    def propose(self, name, args, conversation_id, source='owner', undo_of=None):
+    def propose(self, name, args, conversation_id, source='owner', undo_of=None, warnings=()):
         """A pending Approve card with a plain-language diff; nothing changes. Audited as admin.requested."""
         require_main()
         if not self.db.one('SELECT 1 FROM conversations WHERE id=?', (conversation_id,)):
@@ -580,8 +584,12 @@ class Admin:
                           'operations.')
         for card in self.list(conversation_id):
             if card['status'] == 'pending' and card['op'] == name and card['args'] == args:
-                return {**card, 'note': 'Already waiting for the owner'}
+                return {**public(card), 'note': 'Already waiting for the owner'}
+        found = risk.admin(name, args, before, saved)
+        narrower = found.pop('narrower') if found else None
         card = {'id': new_id(), 'op': name, 'args': args, 'description': plan['summary'], 'diff': plan['diff'],
+                'risk': {**found, 'warnings': list(warnings), 'can_narrow': bool(narrower)} if found else None,
+                'narrower': narrower,
                 'before': before, 'saved': saved, 'conversation_id': conversation_id, 'source': source,
                 'undo_of': undo_of['id'] if undo_of else None, 'status': 'pending', 'created_at': time.time()}
         card = scrub(card, self.client.env)
@@ -613,6 +621,19 @@ class Admin:
     def _put(self, conn, prefix, value):
         conn.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                      (prefix + value['id'], json.dumps(value)))
+
+    def narrow(self, card_id):
+        """The owner's Narrower: the card is declined and the narrower change gets its own card (diff and Approve)."""
+        require_main()
+        card = next((c for c in self.list() if c['id'] == str(card_id)), None)
+        if not card or card['status'] != 'pending' or not card.get('narrower'):
+            raise Refused('This card has no narrower change to offer')
+        narrowed = self.propose(card['op'], card['narrower'], card['conversation_id'], card['source'],
+                                warnings=card['risk']['warnings'])
+        self.decide(card_id, False)
+        with self.db.transaction() as conn:
+            self.db.event(conn, 'admin.narrowed', {'id': card['id'], 'to': narrowed['id']})
+        return narrowed
 
     def decide(self, card_id, approve):
         """The owner's Approve (applies the change) or No. Audited as admin.approved/declined/result."""
@@ -681,7 +702,7 @@ class Admin:
                 'inverse': inverse, 'saved': saved, 'manual': manual,
                 'status': 'available' if inverse else 'manual', 'created_at': time.time()}
 
-    def undo(self, undo_id, conversation_id, source='owner'):
+    def undo(self, undo_id, conversation_id, source='owner', warnings=()):
         """Undo a recorded change: a new Approve card with the inverse change (nothing runs before Approve)."""
         require_main()
         row = self.db.one('SELECT value FROM settings WHERE key=?', (UNDO_PREFIX + str(undo_id),))
@@ -692,7 +713,8 @@ class Admin:
             raise Refused('This change was already undone')
         if not entry['inverse']:
             raise Refused(entry['manual'] or 'This change cannot be undone by Admin')
-        card = self.propose(entry['inverse']['op'], entry['inverse']['args'], conversation_id, source, undo_of=entry)
+        card = self.propose(entry['inverse']['op'], entry['inverse']['args'], conversation_id, source, undo_of=entry,
+                            warnings=warnings)
         with self.db.transaction() as conn:
             self.db.event(conn, 'admin.undo_requested', {'undo_id': entry['id'], 'card_id': card['id'],
                                                          'source': source})
@@ -701,7 +723,7 @@ class Admin:
 
 def public(card):
     """A card as the chat and the manager see it (the saved snapshots stay server-side)."""
-    return {k: v for k, v in card.items() if k not in ('before', 'saved')}
+    return {k: v for k, v in card.items() if k not in ('before', 'saved', 'narrower')}
 
 
 def status(db, restricted=False):
@@ -730,10 +752,11 @@ def extend_tool(tool):
     properties = tool['inputSchema']['properties']
     properties['action']['enum'] = [*properties['action']['enum'], ACTION]
     properties['admin'] = {'type': 'object', 'description': (
-        'admin: {op: read|propose|undo|list, name, args, undo_id}. read runs a read now: ' + ', '.join(READS)
+        'admin: {op: read|propose|undo|list|browser, name, args, undo_id, job}. read runs a read now: ' + ', '.join(READS)
         + '. propose puts a change on an Approve card in this chat with a plain diff (it runs only when the owner '
         'approves): ' + ', '.join(CHANGES) + '. undo proposes undoing a recorded change (undo_id). list shows the '
-        'cards and undo entries. There are no delete operations. args per name in context admin.')}
+        'cards and undo entries. browser sends job (plain text) to the Browser chat as a new turn; one way: its result '
+        'goes only to the owner and you never see it. There are no delete operations. args per name in context admin.')}
     tool['description'] += (' The Admin harness is on: admin reads Tailscale, GitHub and Cloudflare settings and '
                             'proposes fixed changes on owner Approve cards.')
     return tool
@@ -746,7 +769,7 @@ def context(db):
                     'plain line and diff and presses Approve or No.'}
 
 
-async def manager_action(db, args, conversation_id, internal):
+async def manager_action(db, args, conversation_id, internal, execution_id=None, handoff=None):
     """The Admin harness's admin action: reads run now; proposals and undo only from the owner's own message."""
     import asyncio
     request = args.get('admin') or {}
@@ -757,13 +780,18 @@ async def manager_action(db, args, conversation_id, internal):
         return {'cards': [public(c) for c in admin.list(conversation_id)[-10:]], 'undo': status(db)['undo']}
     if op == 'read':
         return await asyncio.to_thread(admin.read, request.get('name', ''), request.get('args'), 'manager')
-    if op in ('propose', 'undo'):
+    if op in ('propose', 'undo', 'browser'):
         if internal:
             raise Refused(f'admin {op} needs the owner\'s own message; report and wait')
+        warnings = risk.request_warnings(db, execution_id)
+        if op == 'browser':
+            if not handoff:
+                raise Refused('The Browser handoff is not available here')
+            return await handoff(conversation_id, _text(request.get('job'), 'job', 4000), warnings)
         if op == 'undo':
-            return await asyncio.to_thread(admin.undo, request.get('undo_id', ''), conversation_id, 'manager')
+            return await asyncio.to_thread(admin.undo, request.get('undo_id', ''), conversation_id, 'manager', warnings)
         if request.get('name') in UNDO_ONLY:
             raise Refused(f'{request.get("name")} is only proposed by undo')
         return await asyncio.to_thread(admin.propose, request.get('name', ''), request.get('args'), conversation_id,
-                                       'manager')
-    raise Refused('admin.op is read, propose, undo or list')
+                                       'manager', None, warnings)
+    raise Refused('admin.op is read, propose, undo, list or browser')

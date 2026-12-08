@@ -140,7 +140,8 @@ class Scheduler:
         if action == admin_api.ACTION:  # offered only under the Admin harness on Main (admin_api.extend_tool)
             if not admin_api.available(self.restricted) or harness.id != admin_api.HARNESS:
                 raise ValueError(admin_api.MAIN_ONLY + " under the Admin harness")
-            return await admin_api.manager_action(self.db, args, params["conversation_id"], internal)
+            return await admin_api.manager_action(self.db, args, params["conversation_id"], internal,
+                                                  params.get("manager_execution_id"), self.chat.handoff)
         if action == host_helper.ACTION:  # offered only where the root helper is installed (host_helper.extend_tool)
             if self.restricted or not host_helper.available():
                 raise ValueError("The root host helper is not installed on this machine")
@@ -209,12 +210,15 @@ class Scheduler:
             project_id = args.get("project_id") or selected_project
             if selected_project and selected_project != project_id:
                 raise ValueError("History belongs to another project")
-            return self.chat.search_history(project_id, args.get("query", ""), offset)
+            return self.chat.search_history(project_id, args.get("query", ""), offset,
+                                            hide_browser=harness.id == admin_api.HARNESS)
         if action == "read_history":
             # A running turn must not consume future queued owner instructions.
             cutoff = execution["queue_position"] if execution else None
             visible = """ AND (? IS NULL OR execution_id IS NULL OR execution_id IN
                 (SELECT id FROM executions WHERE rowid<=?))"""
+            if harness.id == admin_api.HARNESS:  # one way: Admin never reads anything of a Browser turn
+                visible += " AND NOT " + taint.browser_sql()
             history_project = args.get("project_id") or selected_project
             if selected_project and selected_project != history_project:
                 raise ValueError("History belongs to another project")
@@ -231,7 +235,7 @@ class Scheduler:
                 )
                 if not message:
                     raise ValueError("Unknown message in this conversation")
-                content = message.pop("content")
+                content = taint.shown(self.db, message, message.pop("content"))
                 label = taint.label(self.db, message)
                 message.pop("execution_id")
                 return {
@@ -248,7 +252,8 @@ class Scheduler:
             return {
                 "messages": [
                     {"id": r["id"], "role": r["role"], **taint.label(self.db, r),
-                     "content": r["content"][:2000], "content_truncated": len(r["content"]) > 2000}
+                     "content": taint.shown(self.db, r, r["content"])[:2000],
+                     "content_truncated": len(r["content"]) > 2000}
                     for r in rows[:5]
                 ],
                 "next_offset": offset + 5 if len(rows) > 5 else None,

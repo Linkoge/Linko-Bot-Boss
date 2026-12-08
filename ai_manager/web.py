@@ -677,6 +677,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post('/api/admin/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def admin_decide(card_id: str, body: dict):
+        if body.get('narrower') is True:
+            return await asyncio.to_thread(admin_call, admin_api.Admin(db).narrow, card_id)
         return await asyncio.to_thread(admin_call, admin_api.Admin(db).decide, card_id, body.get('approve'))
 
     @app.post('/api/admin/undo/{undo_id}', dependencies=[Depends(require_owner), Depends(unrestricted)])

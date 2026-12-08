@@ -1548,6 +1548,23 @@ tailnet, GitHub repository access and Cloudflare rules. Its rules are enforced i
   protection back to the saved one). An added deploy key, or protection on a branch that had none, needs a delete to
   undo, so its entry tells the owner where to remove it by hand. Every read, proposal, decision, result and undo is an
   `events` row (`admin.*`).
+- **Risk card** (`ai_manager/risk.py`, decided in code from the current and proposed state, no model call). A change
+  that weakens security says so on its card: one or two lines on the drawback and, where there is one, a narrower way,
+  with **Do it / Narrower / No**. Weaker means: an ACL that opens ports or SSH, widens sources, groups, address sets or
+  tag owners, auto-approves routes, allows Funnel or loosens device checks; a deploy key (read-write offers read-only);
+  an undo that re-allows force-pushes or drops branch rules; a firewall rule turned off, weakened or re-scoped. For a
+  broad new ACL source, Narrower uses an admin host or tag the current policy already has, else `autogroup:admin`.
+  Narrower declines the card and shows the narrower change on its own card with its diff. The card adds a plain warning
+  when the request was the first message of the chat, unrelated to the recent conversation, or looks pasted (long or
+  formatted like AI or web output). Reads and tightening changes never get a risk card.
+- **Handoff to Browser, one way.** `admin` op `browser` (owner's own message only) puts a job into a new turn of a chat
+  whose manager the owner set to Browser (All Projects or a project, not the Admin chat). The job is marked as handed
+  over, not typed by the owner. Admin never gets anything of a Browser turn: its history, `read_history` and
+  `list_history` skip them all, and Admin turns get no machine tools and no built-in Claude tool (no file reading, so
+  text attachments are not opened; images still arrive).
+- **Memory stays local.** Admin has no memory of its own beyond its chat and chat memory in the local database, and
+  Claude auto-memory and CLAUDE.md files are off for its turns. No GitHub backup, sync or instance sync sends the
+  database, the data folder, cards, chats or memory.
 
 Phase 2, not implemented: a root-level egress allowlist outside the agent (nftables/iptables owner-match rules for the
 service user allowing only the three API hosts, the model provider and GitHub git traffic), installed once by the owner
@@ -1560,7 +1577,7 @@ The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browse
 `ai_manager/browser_driver.py`) is a browsing agent for the owner. **Main only**, like Admin. Enforced in code:
 
 - **Tools.** Its turns get only `browser_*` tools: open, read, screenshot, back, click, fill, select, press, files,
-  upload, actions (its approval cards) and extension. No manager tool (so no delegate, continue, deploy, admin or
+  upload, lesson, actions (its approval cards) and extension. No manager tool (so no delegate, continue, deploy, admin or
   host_helper), no machine tools, and Claude runs with no built-in tool (`--tools ""`), no user or project settings,
   an empty working directory and an environment without API tokens or keys (the Claude login itself stays). An
   automatic turn (a worker result in a Browser chat) cannot browse: only the owner's own message can.
@@ -1582,7 +1599,13 @@ The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browse
   entering or submitting data, uploads and anything that may change something. Links, tabs, plain "Next / Show / Close"
   buttons and search boxes run at once; everything unrecognised asks. A form POST that was not approved is blocked.
   On Approve exactly that action runs, only if the page and element are unchanged. Password fields are refused.
-- **Untrusted.** Every tool result is labelled `UNTRUSTED`; the turn is recorded (`ai_manager/taint.py`), its reply is
+- **Risk card.** A control that creates or shares keys, turns a protection off, makes something public or widens
+  access (or a value that opens `0.0.0.0/0` / `*:*` or pastes a key) always waits, even where it would otherwise run,
+  and its card shows the drawback, a narrower suggestion and **Do it / No** (see "Admin harness" for the warnings).
+- **Lessons are proposals.** `browser_lesson` only makes an Approve card; on Approve the line is appended to
+  `lessons.md` in the box folder. A download can never take that name, and Browser has no way to write anything else
+  there or any Admin memory.
+- **Untrusted.** The reply carries an "untrusted: from websites" badge. Every tool result is labelled `UNTRUSTED`; the turn is recorded (`ai_manager/taint.py`), its reply is
   labelled in later history, hidden from automatic turns and never summarized into chat memory.
 - **Persistent profile**: one, in `<data>/browser/profile` (isolated: `/var/lib/linko-browser/profile`).
 - **Owner's Chrome extension: not connected.** Bot Boss has no code that talks to the extension (no `claude --chrome`,

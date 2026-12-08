@@ -379,7 +379,8 @@ class Compactor:
         rows = self.db.all("SELECT id,role,content,created_at FROM messages WHERE conversation_id=? AND role IN "
                            "('user','assistant') AND status='completed' AND NOT " + hidden_message()
                            + " AND NOT (role='assistant' AND EXISTS(SELECT 1 FROM settings WHERE "
-                           "key='untrusted_turn:' || messages.execution_id)) ORDER BY rowid", (conversation_id,))
+                           "key='untrusted_turn:' || messages.execution_id)) AND NOT EXISTS(SELECT 1 FROM settings "
+                           "WHERE key='browser_handoff:' || messages.execution_id) ORDER BY rowid", (conversation_id,))
         return [r for r in rows if r["content"].strip()]
 
     def size(self, conversation_id):
