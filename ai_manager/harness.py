@@ -1,7 +1,7 @@
 """Switchable harnesses: which prompt and manager actions a manager or worker runs under.
 
 A harness is a folder with ``harness.json`` and a prompt file. The built-ins live in the repository's ``harnesses/``
-(Zero, Coding, Zero worker, Office, Humanizer, Visual, Admin; the retired Linko manager is kept in
+(Zero, Coding, Zero worker, Office, Humanizer, Visual, Admin, Browser; the retired Linko manager is kept in
 ``harnesses/archive/linko-manager``, never loaded); more can be dropped into ``AI_MANAGER_HARNESS_DIR`` (default ``<data>/harnesses``) and
 appear in the picker once they validate. An invalid manifest is listed with its reason and never used.
 
@@ -32,9 +32,13 @@ from pathlib import Path
 from .db import new_id
 
 BUILTIN_DIR = Path(__file__).resolve().parents[1] / "harnesses"
-BUILTIN_FOLDERS = ("zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin")
+BUILTIN_FOLDERS = ("zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin", "browser")
 # Built-ins usable only on Main (AI_MANAGER_MACHINE_ROLE=main): hidden from the picker and refused elsewhere.
-MAIN_ONLY = frozenset({"admin"})
+MAIN_ONLY = frozenset({"admin", "browser"})
+# Built-ins that always run on Opus, whatever the model settings say (never Haiku); the effort stays the owner's choice.
+OPUS = "claude-opus-5-5"
+OPUS_ONLY = frozenset({"admin", "browser"})
+OPUS_EFFORTS = ("low", "medium", "high")
 HARNESS_DIR = "{{HARNESS_DIR}}"  # in a prompt: the harness folder's absolute path (for the tools it ships)
 DEFAULTS = {"manager": "zero", "worker": "coding"}
 RETIRED = {"linko": "zero"}  # a saved selection of a retired manager harness id falls back to its replacement
@@ -180,7 +184,9 @@ def load(folder, source="external"):
     if role == "manager":
         actions, known = data["actions"], MANAGER_ACTIONS
         if actions != "all":
-            if not isinstance(actions, list) or not actions or not all(isinstance(a, str) for a in actions):
+            # Only a built-in may enable none (Browser: its turns get their own tools instead of the manager tool).
+            if (not isinstance(actions, list) or not (actions or source == "builtin")
+                    or not all(isinstance(a, str) for a in actions)):
                 raise ValueError("actions must be 'all' or a non-empty list of manager actions")
             if extra := sorted(set(actions) - set(known)):
                 raise ValueError(f"unknown manager action(s): {', '.join(extra)}; a harness cannot add actions")
@@ -239,6 +245,32 @@ def catalog(db):
 def usable_here(harness):
     from .admin_api import on_main
     return harness.source != "builtin" or harness.id not in MAIN_ONLY or on_main()
+
+
+def opus_only(harness):
+    return harness.source == "builtin" and harness.id in OPUS_ONLY
+
+
+def opus_route(harness, route):
+    """The model and effort a manager turn under this harness runs with: unchanged, or Opus for an Opus-only one."""
+    if not opus_only(harness):
+        return route
+    effort = route.get("effort")
+    return {"model": OPUS, "effort": effort if effort in OPUS_EFFORTS else "medium"}
+
+
+def opus_lock(db, project_id):
+    """The scope's manager harness when it is Opus-only (the model picker then offers only Opus), else None."""
+    try:
+        harness, _ = manager_turn(db, project_id)
+    except ValueError:
+        return None
+    return harness if opus_only(harness) else None
+
+
+def check_model(harness, model):
+    if opus_only(harness) and model != OPUS:
+        raise ValueError(f"The {harness.name} harness runs only on Opus ({OPUS}); choose Opus and any effort")
 
 
 def get(db, role, harness_id):

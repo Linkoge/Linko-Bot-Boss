@@ -1,0 +1,386 @@
+"""The Browser manager harness: whitelist, box folder, tool set, Opus only, approval cards and untrusted results.
+
+No browser here (the real Chromium run is tests/test_browser_driver_browser.py)."""
+
+import asyncio
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ai_manager import browser_agent, browser_driver, harness, model_settings, sensitive, taint
+from ai_manager.browser_driver import Refused, allowed, box_path
+from ai_manager.claude_host import Host, scrubbed_env
+from ai_manager.config import Settings
+from ai_manager.web import create_app
+from fake_codex import FakeServer
+from test_followups import World
+from test_harness import Threads
+from test_web import sign_in
+
+OPUS = "claude-opus-5-5"
+LIST = ["login.tailscale.com/admin", "dash.cloudflare.com", "github.com/settings"]
+
+
+@pytest.fixture(autouse=True)
+def main_machine(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "main")
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # tmp_path sits in a hidden folder of the real home
+    monkeypatch.setattr(browser_agent, "user_exists", lambda *a: False)
+
+
+def with_opus(server):
+    """The fake catalog is a Codex one; Admin and Browser turns need Opus in it."""
+    server.catalog = [*server.catalog, {**server.catalog[0], "model": OPUS, "displayName": "Opus", "isDefault": False,
+                                        "supportedReasoningEfforts": [{"reasoningEffort": e}
+                                                                      for e in ("low", "medium", "high")]}]
+    return server
+
+
+# ---- whitelist ------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("url", [
+    "https://login.tailscale.com/admin", "https://login.tailscale.com/admin/acls?x=1",
+    "https://dash.cloudflare.com/", "https://dash.cloudflare.com/any/path", "https://github.com/settings/keys",
+    "wss://dash.cloudflare.com/live"])
+def test_whitelisted_host_and_path_prefix_are_allowed(url):
+    assert allowed(url, LIST)
+
+
+@pytest.mark.parametrize("url", [
+    "https://login.tailscale.com/", "https://login.tailscale.com/administrator", "https://github.com/",
+    "https://github.com/owner/repo", "https://github.com/settings/../owner", "https://github.com/settings%2f..%2fx",
+    "https://github.com/settings/%2e%2e/x", "https://evil.com/dash.cloudflare.com", "https://sub.dash.cloudflare.com/",
+    "https://dash.cloudflare.com.evil.com/", "https://dash.cloudflare.com@evil.com/", "http://dash.cloudflare.com/",
+    "https://dash.cloudflare.com:8443/", "ftp://dash.cloudflare.com/", "file:///etc/passwd",
+    "https://evil.com\\@dash.cloudflare.com/"])
+def test_everything_else_is_blocked(url):
+    assert not allowed(url, LIST)
+
+
+def test_empty_list_allows_nothing_and_entries_are_validated():
+    assert not allowed("https://github.com/", [])
+    for bad in ("*.github.com", "github.com/settings?x=1", "https://u:p@github.com", "ftp://x.com", "com",
+                "github.com/a/../b", ""):
+        with pytest.raises(Refused):
+            browser_driver.parse_entry(bad)
+    assert browser_driver.entry_text(browser_driver.parse_entry("HTTPS://GitHub.com/settings/")) == \
+        "github.com/settings"
+
+
+class Response:
+    def __init__(self, status=200, location=None):
+        self.status, self.headers = status, {"location": location} if location else {}
+
+
+class Request:
+    def __init__(self, url, method="GET", navigation=True):
+        self.url, self.method, self.navigation, self.resource_type = url, method, navigation, "document"
+
+    def is_navigation_request(self):
+        return self.navigation
+
+    async def all_headers(self):
+        return {"cookie": "c=1", "accept": "*/*"}
+
+
+class Route:
+    def __init__(self, request, responses):
+        self.request, self.responses = request, dict(responses)
+        self.sent, self.aborted, self.fulfilled = [], False, None
+
+    async def fetch(self, url=None, headers=None, max_redirects=None, **options):
+        assert max_redirects == 0  # Chromium or Playwright never follows a redirect unchecked
+        self.sent.append((url or self.request.url, headers))
+        return self.responses.get(url or self.request.url, Response())
+
+    async def abort(self, code=None):
+        self.aborted = True
+
+    async def fulfill(self, **kwargs):
+        self.fulfilled = kwargs
+
+
+def routed(request, responses=(), approved=False):
+    session = browser_driver.Session("/tmp/unused")
+    session.whitelist, session.approved = ["a.test", "b.test"], approved
+    route = Route(request, responses)
+    asyncio.run(session.route(route))
+    return session, route
+
+
+def test_a_request_to_an_unlisted_host_is_never_sent():
+    session, route = routed(Request("https://evil.test/"))
+    assert route.aborted and route.sent == [] and session.blocked[0]["why"] == "site not whitelisted"
+
+
+@pytest.mark.parametrize("navigation", [True, False])
+def test_a_redirect_to_an_unlisted_host_is_blocked_before_it_is_sent(navigation):
+    session, route = routed(Request("https://a.test/", navigation=navigation),
+                            {"https://a.test/": Response(302, "https://evil.test/x")})
+    assert route.aborted and [u for u, _ in route.sent] == ["https://a.test/"]
+    assert "site not whitelisted" in session.blocked[0]["why"] and session.blocked[0]["url"] == "https://evil.test/x"
+
+
+def test_allowed_redirects_stay_checked_and_carry_no_cookie_across_origins():
+    _, route = routed(Request("https://a.test/"), {"https://a.test/": Response(302, "https://b.test/x")})
+    assert not route.aborted and 'url=https://b.test/x' in route.fulfilled["body"]  # a new, checked navigation
+    _, route = routed(Request("https://a.test/", navigation=False),
+                      {"https://a.test/": Response(302, "https://b.test/x"),
+                       "https://b.test/x": Response(302, "https://evil.test/")})
+    assert route.aborted and route.sent[1] == ("https://b.test/x", {"accept": "*/*"})
+    assert len(route.sent) == 2
+
+
+def test_a_form_post_navigation_passes_only_when_approved():
+    _, route = routed(Request("https://a.test/pay", method="POST"))
+    assert route.aborted and route.sent == []
+    _, route = routed(Request("https://a.test/pay", method="POST"), approved=True)
+    assert not route.aborted and route.sent
+
+
+# ---- the box folder -------------------------------------------------------------------------------------------------
+def test_path_escapes_are_refused(tmp_path):
+    box, outside = tmp_path / "box", tmp_path / "outside"
+    box.mkdir()
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (box / "ok.txt").write_text("ok")
+    (box / "link.txt").symlink_to(outside / "secret.txt")
+    (box / "dir").symlink_to(outside)
+    assert box_path(box, "ok.txt") == box / "ok.txt" and box_path(box, str(box / "ok.txt")) == box / "ok.txt"
+    for bad in ("../outside/secret.txt", "sub/../../outside/secret.txt", str(outside / "secret.txt"), "/etc/passwd",
+                "link.txt", "dir/secret.txt", "~/x", "", "a\0b"):
+        with pytest.raises(Refused):
+            box_path(box, bad)
+        with pytest.raises(Refused):
+            browser_driver.box_bytes(box, bad)
+    assert [f["path"] for f in browser_driver.box_list(box)] == ["ok.txt"]
+    assert browser_driver.free_name(box, "../../etc/passwd").parent == box
+    assert browser_driver.free_name(box, "ok.txt") == box / "ok (2).txt"
+    assert browser_driver.free_name(box, "link.txt") == box / "link (2).txt"
+
+
+def test_the_owner_cannot_pick_a_folder_that_is_far_more_than_a_box(tmp_path):
+    world = World(tmp_path)
+    home = browser_agent.Path.home()
+    for bad in ("/", str(home), str(home.parent), "~/.ssh", str(world.db.path.parent / "x"), "relative", ""):
+        with pytest.raises(Refused):
+            browser_agent.save_settings(world.db, {"folder": bad})
+    assert browser_agent.folder(world.db) == str(home / "BrowserBox") and browser_agent.whitelist(world.db) == []
+
+
+# ---- the tool set and the turn --------------------------------------------------------------------------------------
+def test_the_tool_set_has_no_whitelist_shell_admin_or_task_tools():
+    assert browser_agent.TOOL_NAMES == {"browser_" + n for n in (
+        "open", "read", "screenshot", "back", "click", "fill", "select", "press", "files", "upload", "actions",
+        "extension")}
+    text = json.dumps(browser_agent.tools()).lower()
+    for word in ("whitelist_", "add_site", "shell", "command", "delegate", "deploy", "host_helper", "admin"):
+        assert not any(word in name for name in browser_agent.TOOL_NAMES), word
+    assert '"whitelist"' not in text and "manager_action" not in text
+    built = harness.builtin("browser")
+    assert built.name == "Browser" and built.actions == () and "browser" in harness.MAIN_ONLY
+
+
+def test_main_only(tmp_path, monkeypatch):
+    world = World(tmp_path)
+    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
+    with pytest.raises(ValueError, match="only on Main"):
+        harness.get(world.db, "manager", "browser")
+    assert "browser" not in [h["id"] for h in harness.state(world.db, None)["options"]["manager"]]
+    with pytest.raises(ValueError, match="only on Main"):
+        asyncio.run(browser_agent.Browser(world.db).call("browser_files", {"op": "list"}, {}))
+
+
+@pytest.mark.asyncio
+async def test_a_browser_turn_gets_only_browser_tools_on_opus_and_is_untrusted(tmp_path):
+    world = World(tmp_path)
+    world.chat.server = server = with_opus(Threads(world.settings))
+    world.chat.action_handler = world.scheduler.manager_action
+    harness.save(world.db, world.project, {"manager": "browser"})
+    await world.chat.submit(world.project, "Look at my tailnet")
+    await asyncio.wait_for(asyncio.gather(*list(world.chat.jobs.values())), 5)
+    instructions, tools, _ = server.threads[-1]
+    assert tools == browser_agent.tools() and "Browser assistant" in instructions
+    row = world.db.one("SELECT * FROM executions WHERE agent_id='manager' ORDER BY rowid DESC LIMIT 1")
+    assert row["status"] == "completed", row["error"]
+    assert row["model"] == OPUS and row["effort"] in ("low", "medium", "high")
+    prompt = json.loads(server.prompts[-1])
+    assert set(prompt["context"]) == {"harness", "browser"} and "worker" not in prompt
+    assert "Not isolated" in prompt["context"]["browser"]["warning"]
+    assert taint.turn_untrusted(world.db, row["id"])
+    # Nothing of the manager's own actions works from it.
+    for action in ("delegate", "list_tasks", "admin", "host_helper", "deploy"):
+        with pytest.raises(ValueError, match="no manager actions"):
+            await world.act(action, "owner-turn", internal=False)
+
+    # Back on Zero: the reply is labelled; chat memory never summarizes it.
+    harness.save(world.db, world.project, {"manager": "zero"})
+    conversation = world.chat.conversation(world.project)
+    assert [r["role"] for r in world.chat.compactor.transcript(conversation["id"])] == ["user"]
+    await world.chat.submit(world.project, "What did it say?")
+    await asyncio.wait_for(asyncio.gather(*list(world.chat.jobs.values())), 5)
+    history = json.loads(server.prompts[-1])["conversation_history"]
+    assert [r.get("trust") for r in history if r["role"] == "assistant"] == ["UNTRUSTED"]
+
+
+def test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets(tmp_path, monkeypatch):
+    host = Host(tmp_path, "claude", native=False)
+    thread = {"id": "t", "session": False, "instructions": "x", "model": OPUS, "native": False,
+              "tools": browser_agent.tools()}
+    args = host.turn_args(thread, {})
+    assert args[args.index("--tools") + 1] == "" and "Read" not in args and "--no-chrome" in args
+    assert "--setting-sources=" in args and "--permission-mode" not in args
+    allowed_tools = args[args.index("--allowedTools") + 1:args.index("--setting-sources=")]
+    assert set(allowed_tools) == {"mcp__linko__" + n for n in browser_agent.TOOL_NAMES}
+    names = ("AI_MANAGER_GITHUB_ADMIN_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN")
+    for name in names:
+        monkeypatch.setenv(name, "value-" + name.lower())
+    assert not set(names) & set(scrubbed_env()) and not set(names) & set(browser_agent.Browser.environment())
+
+
+def test_the_browser_runs_as_linko_browser_when_it_exists(tmp_path, monkeypatch):
+    browser = browser_agent.Browser(World(tmp_path).db)
+    command = browser.command()
+    assert "sudo" not in command and command[-1] == str(browser.data / "profile")
+    assert browser_agent.isolation()["warning"]
+    monkeypatch.setattr(browser_agent, "user_exists", lambda *a: True)
+    assert browser.command()[:4] == ["sudo", "-n", "-u", "linko-browser"] and not browser_agent.isolation()["warning"]
+
+
+# ---- Opus only ------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", ["admin", "browser"])
+def test_admin_and_browser_reject_non_opus_models_and_accept_any_effort(tmp_path, name):
+    world = World(tmp_path)
+    server = with_opus(FakeServer(world.settings))
+    chosen = harness.builtin(name)
+    for model in ("claude-haiku-5-5", "claude-sonnet-5-5", "test-model", None):
+        with pytest.raises(ValueError, match="only on Opus"):
+            harness.check_model(chosen, model)
+        assert harness.opus_route(chosen, {"model": model, "effort": "high"}) == {"model": OPUS, "effort": "high"}
+    worker = {"model": "test-model", "effort": "low"}
+    revision = 0
+
+    def save(manager):
+        nonlocal revision
+        revision = model_settings.save(world.db, server, {"revision": revision, "manager": manager, "worker": worker},
+                                       world.project)["revision"]
+
+    save({"model": "test-model", "effort": "low"})
+    harness.save(world.db, world.project, {"manager": name})
+    with pytest.raises(ValueError, match="only on Opus"):
+        save({"model": "test-model", "effort": "high"})
+    worker = {"model": "test-model", "effort": "high"}
+    save({"model": "test-model", "effort": "low"})  # an unchanged manager choice never blocks other settings
+    for effort in ("low", "medium", "high"):
+        save({"model": OPUS, "effort": effort})
+        lock = model_settings.manager_lock(world.db, server, world.project)
+        assert lock["pair"] == {"model": OPUS, "effort": effort}
+        assert [c["model"] for c in lock["choices"]] == [OPUS]
+    harness.save(world.db, world.project, {"manager": "zero"})
+    assert model_settings.manager_lock(world.db, server, world.project) is None
+    save({"model": "test-model", "effort": "low"})
+
+
+# ---- approval cards and untrusted results ---------------------------------------------------------------------------
+def facts(**values):
+    return {"tag": "button", "type": "", "role": "", "name": "", "label": "", "field_name": "", "placeholder": "",
+            "autocomplete": "", "href": "", "editable": False, "in_form": False, "form_method": "", "form_action": "",
+            **values}
+
+
+@pytest.mark.parametrize("name,why", [("Pay now", sensitive.PAYMENT), ("Place order", sensitive.PAYMENT),
+                                      ("Send", sensitive.SEND), ("Post comment", sensitive.SEND),
+                                      ("Delete key", sensitive.SITE_CHANGE), ("Frobnicate", sensitive.SITE_CHANGE),
+                                      ("", sensitive.SITE_CHANGE), ("OK", sensitive.SITE_CHANGE)])
+def test_paying_sending_changing_and_unknown_buttons_ask(name, why):
+    assert why in browser_agent.categories("click", facts(name=name))
+
+
+def test_submitting_personal_data_asks_and_reading_does_not():
+    categories = browser_agent.categories
+    form = facts(name="Continue", in_form=True, form_method="post")
+    assert sensitive.PERSONAL in categories("click", form)
+    email = facts(tag="input", type="email", field_name="email", editable=True, in_form=True, form_method="post")
+    assert categories("fill", email, value="a@b.org") == [sensitive.PERSONAL]
+    assert categories("press", email, key="Enter") == [sensitive.PERSONAL]
+    assert categories("upload", facts(tag="input", type="file")) == [sensitive.PERSONAL]
+    assert categories("open", url="https://a.test/s?mail=a%40b.org") == [sensitive.PERSONAL]
+    search = facts(tag="input", type="search", editable=True)
+    assert categories("fill", search, value="acl") == [] and categories("press", search, key="Enter") == []
+    assert categories("fill", search, value="a@b.org") == [sensitive.PERSONAL]
+    assert categories("click", facts(tag="a", name="Machines", href="https://a.test/m")) == []
+    assert categories("click", facts(name="Show more")) == [] and categories("open", url="https://a.test/") == []
+    assert categories("click", facts(tag="input", type="checkbox", name="Show all")) != []
+
+
+@pytest.mark.asyncio
+async def test_a_card_runs_the_action_only_after_approve(tmp_path):
+    world = World(tmp_path)
+    world.db.run("INSERT OR IGNORE INTO conversations(id,context,created_at) VALUES('c1','global',1)")
+    browser, sent = browser_agent.Browser(world.db), []
+    page = {"url": "https://a.test/shop", "facts": facts(name="Pay now")}
+
+    async def send(op, **values):
+        sent.append((op, values))
+        return page if op == "inspect" else {"url": page["url"], "done": op}
+
+    browser.send = send
+    ctx = {"conversation_id": "c1", "internal": False}
+    for approve in (False, True):
+        sent.clear()
+        waiting = await browser.call("browser_click", {"ref": "e1"}, ctx)
+        assert waiting["trust"] == "UNTRUSTED"
+        assert waiting["untrusted_data"]["status"] == "waiting_for_owner" and [op for op, _ in sent] == ["inspect"]
+        card = await browser.decide(waiting["untrusted_data"]["card_id"], approve)
+        assert card["status"] == ("done" if approve else "declined") and "Pay now" in card["description"]
+        assert [op for op, _ in sent] == (["inspect", "click"] if approve else ["inspect"])
+    assert sent[-1][1] == {"approved": True, "ref": "e1", "expect": page}
+    with pytest.raises(ValueError, match="already decided"):
+        await browser.decide(card["id"], True)
+    page["facts"] = facts(tag="input", type="password", editable=True)
+    with pytest.raises(Refused, match="Passwords"):
+        await browser.call("browser_fill", {"ref": "e1", "value": "x"}, ctx)
+
+
+@pytest.mark.asyncio
+async def test_results_are_untrusted_and_only_the_owner_can_browse(tmp_path):
+    world = World(tmp_path)
+    browser = browser_agent.Browser(world.db)
+    browser_agent.save_settings(world.db, {"folder": str(tmp_path / "box")})
+    ctx = {"conversation_id": "c1", "internal": False}
+    listed = await browser.call("browser_files", {"op": "list"}, ctx)
+    assert listed["trust"] == "UNTRUSTED" and listed["warning"] and "files" in listed["untrusted_data"]
+    extension = await browser.call("browser_extension", {}, ctx)
+    assert extension["untrusted_data"]["connected"] is False
+    assert extension["untrusted_data"]["error"].startswith("extension not connected")
+    with pytest.raises(Refused, match="site not whitelisted"):
+        await browser.call("browser_open", {"url": "https://github.com/"}, ctx)
+    assert browser.process is None  # refused before any browser started
+    with pytest.raises(Refused, match="no tool"):
+        await browser.call("manager_action", {"action": "delegate"}, ctx)
+    with pytest.raises(Refused, match="takes"):
+        await browser.call("browser_files", {"op": "list", "whitelist": "x"}, ctx)
+    with pytest.raises(Refused, match="owner's own message"):
+        await browser.call("browser_files", {"op": "list"}, {**ctx, "internal": True})
+
+
+# ---- the owner's API ------------------------------------------------------------------------------------------------
+def test_only_the_signed_in_owner_on_main_edits_the_whitelist(tmp_path, monkeypatch):
+    (tmp_path / "projects").mkdir()
+    settings = Settings(data_dir=tmp_path / "data", project_roots=(tmp_path / "projects",), secure_cookie=False)
+    app = create_app(settings, FakeServer(settings))
+    with TestClient(app, base_url="http://localhost") as client:
+        assert client.put("/api/browser/settings", json={"whitelist": ["evil.test"]}).status_code in (401, 403)
+        sign_in(client, app, settings)
+        state = client.get("/api/browser/settings").json()
+        assert state["whitelist"] == [] and state["isolation"]["warning"] and not state["extension"]["connected"]
+        saved = client.put("/api/browser/settings", json={"whitelist": [*LIST, "https://github.com/settings/"],
+                                                          "folder": str(tmp_path / "box")}).json()
+        assert saved["whitelist"] == LIST and saved["folder"] == str(tmp_path / "box")
+        assert client.put("/api/browser/settings", json={"whitelist": ["*"]}).status_code == 400
+        assert client.get("/api/model-settings").json()["manager_lock"] is None
+        monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
+        assert client.get("/api/browser/settings").status_code == 403
+        assert client.put("/api/browser/settings", json={"whitelist": []}).status_code == 403

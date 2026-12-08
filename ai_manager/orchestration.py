@@ -10,7 +10,7 @@ import time
 
 from pathlib import Path
 
-from . import admin_api, chat_memory, flaky, host_helper, scratch, taint
+from . import admin_api, browser_agent, chat_memory, flaky, host_helper, scratch, taint
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -118,6 +118,8 @@ class Scheduler:
             harness, autonomy = harnesses.manager_turn(self.db, selected_project)
         if (level := getattr(self, "level", None)) and level.full():
             autonomy = harnesses.FULL  # the machine's Full level overrides every scope's Ask / Finish request
+        if harness.id == browser_agent.HARNESS:  # its turns get browser tools only; no manager action, ever
+            raise ValueError("The Browser harness has no manager actions")
         if action in MANAGER_ACTIONS and action not in harnesses.enabled_actions(harness, self.restricted):
             raise ValueError(f"{action} is not enabled by the {harness.name} harness")
         execution = self.db.one(
@@ -224,25 +226,29 @@ class Scheduler:
                 raise ValueError("Unknown conversation")
             if args.get("message_id"):
                 message = self.db.one(
-                    "SELECT id,role,content FROM messages WHERE id=? AND conversation_id=?" + visible,
+                    "SELECT id,role,content,execution_id FROM messages WHERE id=? AND conversation_id=?" + visible,
                     (args["message_id"], conversation["id"], cutoff, cutoff),
                 )
                 if not message:
                     raise ValueError("Unknown message in this conversation")
                 content = message.pop("content")
+                label = taint.label(self.db, message)
+                message.pop("execution_id")
                 return {
                     **message,
+                    **label,
                     "content": content[offset : offset + 12000],
                     "next_offset": offset + 12000 if len(content) > offset + 12000 else None,
                 }
             rows = self.db.all(
-                """SELECT id,role,content FROM messages WHERE NOT """ + internal_result() + """ AND conversation_id=? AND status='completed'
+                """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND conversation_id=? AND status='completed'
                 AND (?='' OR instr(lower(history_text(content)),lower(?))>0)""" + visible + " ORDER BY rowid DESC LIMIT 6 OFFSET ?",
                 (conversation["id"], args.get("query", ""), args.get("query", ""), cutoff, cutoff, offset),
             )
             return {
                 "messages": [
-                    {**r, "content": r["content"][:2000], "content_truncated": len(r["content"]) > 2000}
+                    {"id": r["id"], "role": r["role"], **taint.label(self.db, r),
+                     "content": r["content"][:2000], "content_truncated": len(r["content"]) > 2000}
                     for r in rows[:5]
                 ],
                 "next_offset": offset + 5 if len(rows) > 5 else None,

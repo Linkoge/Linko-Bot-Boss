@@ -422,6 +422,8 @@ async def test_only_an_admin_turn_on_main_gets_the_admin_tool_and_context(tmp_pa
     from test_harness import Threads
     world = World(tmp_path)
     world.chat.server = server = Threads(world.settings)
+    # Admin turns run on Opus whatever is saved: the fake catalog must have it.
+    server.catalog = [*server.catalog, {**server.catalog[0], 'model': 'claude-opus-5-5', 'isDefault': False}]
     world.chat.action_handler = world.scheduler.manager_action
 
     async def turn(text):

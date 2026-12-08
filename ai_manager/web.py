@@ -52,7 +52,7 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, flaky, host_helper, sensitive
+from . import admin_api, browser_agent, flaky, host_helper, sensitive
 from .todos import Todos
 
 
@@ -626,8 +626,28 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     # Machine access on the always-ask list (ai_manager/sensitive.py, RULES.md rule 14): a card until Approve.
     @app.post('/api/machine-actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def machine_action_decide(card_id: str, body: dict):
+        card = next((c for c in sensitive.MachineActions(db).list() if c['id'] == card_id), None)
+        owner_of = chat.browser if card and card['tool'].startswith(browser_agent.PREFIX) else autonomy_switch
         try:
-            return await autonomy_switch.decide(card_id, body.get('approve'))
+            return await owner_of.decide(card_id, body.get('approve'))
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+
+    # Browser harness (ai_manager/browser_agent.py), Main only: only the owner edits the whitelist and the box folder.
+    def require_browser():
+        if not admin_api.on_main():
+            raise HTTPException(403, 'The Browser harness works only on Main (AI_MANAGER_MACHINE_ROLE=main)')
+
+    @app.get('/api/browser/settings', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def browser_settings():
+        require_browser()
+        return browser_agent.settings_view(db)
+
+    @app.put('/api/browser/settings', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def save_browser_settings(body: dict):
+        require_browser()
+        try:
+            return browser_agent.save_settings(db, body)
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
 
@@ -1009,6 +1029,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             current,
             favorites,
             locked,
+            manager_lock,
             picker_providers,
             provider_visibility,
             selection_models,
@@ -1020,7 +1041,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         saved, marked = current(db, chat.server, project_id), favorites(db, chat.server)
         keep = selection_models(saved) | {f['pair']['model'] for f in marked if f}
         providers = picker_providers(chat.server, keep)
-        return {"provider": active(db, project_id), "settings": saved, "favorites": marked,
+        lock = manager_lock(db, chat.server, project_id)
+        return {"provider": "claude" if lock else active(db, project_id), "settings": saved, "favorites": marked,
+                "manager_lock": lock,
                 "project_id": project_id, "locked": locked(db, project_id),
                 "repo_name": (db.one("SELECT COALESCE(display_name,name) AS name FROM projects WHERE id=?", (project_id,))["name"]
                               if project_id else "All Projects"),

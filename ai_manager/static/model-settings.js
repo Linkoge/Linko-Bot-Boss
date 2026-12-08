@@ -110,9 +110,13 @@ function renderMode(mode=$('worker-mode'),settings=modelPanel.settings,change=ch
 }
 function renderPair(container,role,label,panel=modelPanel,change=role==='worker'?changeWorker:changeModels,prefix=role){
   container.replaceChildren();
-  const pair=panel.settings[role],automatic=role==='worker'&&isAutomatic(pair);
-  for(const provider of shownProviders()){
-    const {choices,efforts}=panel.providers[provider],active=automatic&&pair.provider===provider;
+  // An Opus-only manager harness (Admin, Browser): the Manager picker offers Opus alone, with any effort.
+  const lock=role==='manager'?panel.manager_lock:null;
+  const pair=lock?lock.pair:panel.settings[role],automatic=role==='worker'&&isAutomatic(pair);
+  if(lock)container.append(element('p',`The ${lock.harness} harness runs only on Opus.`,'harness-description'));
+  for(const provider of lock?['claude']:shownProviders()){
+    const {efforts}=panel.providers[provider],active=automatic&&pair.provider===provider;
+    const choices=lock?lock.choices:panel.providers[provider].choices;
     const card=element('div',undefined,'provider-card');card.dataset.provider=provider;
     card.classList.toggle('automatic-pool',active);
     const models=modelRow(`${label} ${PROVIDER_NAMES[provider]} model`),levels=modelRow(`${label} ${PROVIDER_NAMES[provider]} effort`);
@@ -120,14 +124,14 @@ function renderPair(container,role,label,panel=modelPanel,change=role==='worker'
     for(const m of choices){
       const lit=automatic?active&&pair.allowed_models.includes(m.model):pair?.model===m.model;
       addModel(models,m,`${label} ${m.name}`,lit,
-        ()=>change(c=>{if(automatic)togglePool(c.worker,'allowed_models',m.model);else selectModel(c[role],m);}),
+        ()=>change(c=>{if(automatic)togglePool(c.worker,'allowed_models',m.model);else{if(lock)c[role]={...pair};selectModel(c[role],m);}}),
         automatic?(!active||(!m.levels.length&&!lit)||(lit&&pair.allowed_models.length===1)):!m.levels.length,`${prefix}-${m.name}`);
     }
     const all=automatic?[...new Set([...modelEfforts(choices),...efforts,...(active?pair.allowed_efforts:[])])]:[...PICKER_LEVELS,...(selected?.levels||[]).filter(e=>!PICKER_LEVELS.includes(e))];
     for(const e of all){
       const lit=automatic?active&&pair.allowed_efforts.includes(e):!!selected&&pair.effort===e;
       addEffort(levels,e,`${label} ${PROVIDER_NAMES[provider]} ${titleLevel(e)}`,lit,
-        ()=>change(c=>{if(automatic)togglePool(c.worker,'allowed_efforts',e);else c[role].effort=e;}),
+        ()=>change(c=>{if(automatic)togglePool(c.worker,'allowed_efforts',e);else{if(lock)c[role]={...pair};c[role].effort=e;}}),
         automatic?(!active||(!lit&&!efforts.includes(e))||(lit&&pair.allowed_efforts.length===1)):!selected?.levels.includes(e),`${prefix}-${provider}-${e}`);
     }
     const logo=modelButton('',`${label} ${PROVIDER_NAMES[provider]}${automatic?' automatic pool':''}`,active,

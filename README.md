@@ -421,7 +421,9 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
   (API-equivalent)" from the counted usage (`usage_cost.PRICES`: Opus 5.5 confirmed; Sonnet and Haiku rows are editable
   defaults; cache writes priced at the 1-hour rate the workers use). Models without a price add nothing.
 - **Admin** (`admin`, manager, **Main only**): manages the owner's Tailscale ACLs, GitHub repository access and
-  Cloudflare rules. See "Admin harness" below.
+  Cloudflare rules. Always runs on Opus. See "Admin harness" below.
+- **Browser** (`browser`, manager, **Main only**): browses the owner's whitelisted sites with one box folder for files,
+  asks before anything that pays, sends or changes something. Always runs on Opus. See "Browser harness" below.
 
 **File delivery** (`"delivery": "files"` in a worker's `harness.json`; Office and Humanizer; default `"merge"`). The
 task still runs in its own worktree with repair rounds, but after the worker's turn the application skips the code
@@ -1276,7 +1278,8 @@ RULES.md rules 12-18 hold even if a model is tricked, because the application en
 
 - **Fresh browser profiles** (`ai_manager/browser_policy.py`): the manager's screenshot tool and the Visual harness's
   `visual.py web` refuse persistent contexts, user-data directories, saved cookies or storage state. Logged-in sites,
-  email, forms and payments go through the owner's Chrome extension.
+  email, forms and payments go through the owner's Chrome extension. The one exception is the Browser harness's own
+  profile, limited to the owner's whitelist ("Browser harness" below).
 - **Untrusted tasks** (`ai_manager/taint.py`): a task whose objective names an outside URL or repository or asks to
   read email, an Office / Humanizer task with uploaded files, and a worker that searches or fetches the web, clones an
   outside repository or runs a mail client get a `task.untrusted` event. Their result notice says `trust: UNTRUSTED`
@@ -1550,6 +1553,48 @@ Phase 2, not implemented: a root-level egress allowlist outside the agent (nftab
 service user allowing only the three API hosts, the model provider and GitHub git traffic), installed once by the owner
 as root like the host helper, so that even a compromised app process cannot reach other hosts with these credentials.
 Permanent coverage: `tests/test_admin.py`.
+
+## Browser harness
+
+The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browser_agent.py`, browser process in
+`ai_manager/browser_driver.py`) is a browsing agent for the owner. **Main only**, like Admin. Enforced in code:
+
+- **Tools.** Its turns get only `browser_*` tools: open, read, screenshot, back, click, fill, select, press, files,
+  upload, actions (its approval cards) and extension. No manager tool (so no delegate, continue, deploy, admin or
+  host_helper), no machine tools, and Claude runs with no built-in tool (`--tools ""`), no user or project settings,
+  an empty working directory and an environment without API tokens or keys (the Claude login itself stays). An
+  automatic turn (a worker result in a Browser chat) cannot browse: only the owner's own message can.
+- **Opus only** (Admin too): turns run on `claude-opus-5-5` whatever the model settings say; effort low, medium or high
+  stays the owner's choice. The Manager picker offers only Opus and saving another manager model is refused there.
+- **Whitelist** (setting `browser_whitelist`; empty = nothing). Entries are `host`, `host/path` or `host:port/path`,
+  e.g. `login.tailscale.com/admin`, `dash.cloudflare.com`, `github.com/settings`. A host is exact (no subdomains or
+  wildcards), a path covers itself and what is below it, and plain http needs an `http://` entry (loopback excepted).
+  Every request is checked: pages, redirects (each hop, before it is sent), frames, clicked links, scripts, images,
+  XHR and WebSockets; Chromium's traffic also goes through a local proxy that refuses other hosts. A blocked request
+  reports `site not whitelisted` with the URL. Sites that load assets from other hosts need those hosts listed too, and
+  an entry with a path also limits that host's scripts and API calls to the path.
+- **Owner API** (the agent has no tool for it): `GET` / `PUT /api/browser/settings` with `{"whitelist": [...],
+  "folder": "..."}`; `GET` also reports the isolation warning and the extension status.
+- **One box folder** (setting `browser_folder`, default `~/BrowserBox`): uploads, downloads and file reads. Paths are
+  resolved (no `..`, no symlink out, nothing outside); downloads never overwrite. The home folder itself, hidden folders
+  and Bot Boss's data folder cannot be chosen.
+- **Approve / No cards** (`sensitive.MachineActions`, shown in the chat like machine-access cards): paying, sending,
+  entering or submitting data, uploads and anything that may change something. Links, tabs, plain "Next / Show / Close"
+  buttons and search boxes run at once; everything unrecognised asks. A form POST that was not approved is blocked.
+  On Approve exactly that action runs, only if the page and element are unchanged. Password fields are refused.
+- **Untrusted.** Every tool result is labelled `UNTRUSTED`; the turn is recorded (`ai_manager/taint.py`), its reply is
+  labelled in later history, hidden from automatic turns and never summarized into chat memory.
+- **Persistent profile**: one, in `<data>/browser/profile` (isolated: `/var/lib/linko-browser/profile`).
+- **Owner's Chrome extension: not connected.** Bot Boss has no code that talks to the extension (no `claude --chrome`,
+  no native-messaging host), so `browser_extension` only reports `extension not connected`.
+
+**Not isolated until the owner sets it up.** `sudo bash scripts/setup_browser_user.sh APP_USER [BOX]` creates the
+system user `linko-browser` (read/write only on its own home and the box folder; run `--dry-run` first), installs the
+driver and Chromium under `/opt/linko-browser`, one sudoers line for exactly that command, and a systemd drop-in with
+`NoNewPrivileges=no` for the service (sudo needs it). Once the user exists the browser runs only as that user (a broken
+setup is an error, never a silent fallback); without it, it runs as the application user and every result and the
+settings API carry a warning. Run the script again after updating the driver or Playwright, or changing the box folder.
+Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_browser.py`.
 
 ## Product behaviour that is unchanged
 

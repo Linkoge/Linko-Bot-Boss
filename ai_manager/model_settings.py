@@ -260,10 +260,29 @@ def validate_pair(server, pair):
     return server.route(**pair)
 
 
+def manager_lock(db, server, project_id=None):
+    """For a scope whose manager harness runs only on Opus: what the picker offers for the manager, else None."""
+    from . import harness
+    locked_to = harness.opus_lock(db, project_id)
+    if not locked_to:
+        return None
+    return {'harness': locked_to.name, 'pair': harness.opus_route(locked_to, manager_route(db, project_id)),
+            'choices': [c for c in choices(server, 'claude', {harness.OPUS}) if c['model'] == harness.OPUS]}
+
+
+def check_harness_model(db, server, manager, project_id=None):
+    """Under an Opus-only harness a newly chosen manager model must be Opus; an unchanged one may be saved along."""
+    from . import harness
+    locked_to = harness.opus_lock(db, project_id)
+    if locked_to and manager not in (saved(db, project_id)['manager'], current(db, server, project_id)['manager']):
+        harness.check_model(locked_to, manager.get('model') if isinstance(manager, dict) else None)
+
+
 def save(db, server, value, project_id=None, expected_locked=None):
     if (not isinstance(value, dict) or set(value) - {'manual'} != {'revision', 'manager', 'worker'}
             or type(value['revision']) is not int or value['revision'] < 0):
         raise ValueError('Invalid model settings')
+    check_harness_model(db, server, value['manager'], project_id)
     new = {'revision': value['revision'] + 1, 'manager': validate_pair(server, value['manager']),
            'worker': validate_pool(server, value['worker']) if automatic(value['worker']) else validate_pair(server, value['worker'])}
     with db.transaction() as conn:

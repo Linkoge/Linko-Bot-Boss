@@ -33,6 +33,20 @@ CATALOG = [
 MCP_SERVER = 'linko'
 
 
+def browser_thread(thread):
+    """A Browser harness thread (ai_manager/browser_agent.py): only its browser_* application tools."""
+    return any(t.get('name', '').startswith('browser_') for t in thread.get('tools') or ())
+
+
+def scrubbed_env():
+    """The environment of a Browser turn: no API tokens or keys. Loaded by path: this host runs with `python -I`."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('linko_safe_env', Path(__file__).with_name('safe_env.py'))
+    safe_env = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(safe_env)
+    return {**safe_env.scrub(), 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'}
+
+
 def usage_counts(usage):
     cached = usage.get('cache_read_input_tokens', 0) or 0
     created = usage.get('cache_creation_input_tokens', 0) or 0
@@ -442,6 +456,10 @@ class Host:
             args += ['--disable-slash-commands']  # no worker prompt uses skills; their listing was ~6k tokens per step
             args += ['--settings', json.dumps({'env': {'ENABLE_PROMPT_CACHING_1H': '1'}}),
                      '--agents', json.dumps({'explorer': explorer(params.get('explorerModel'))})]
+        elif browser_thread(thread):
+            # No built-in tool at all (no Read, shell or web), no user/project settings, no Claude-in-Chrome.
+            args += ['--tools', '', '--allowedTools', *[f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']],
+                     '--setting-sources=', '--no-chrome', '--disable-slash-commands']
         else:
             # Manager: Read for repository files/attachments, plus read/search application actions; no execution/editing.
             allowed = ['Read'] + [f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']]
@@ -460,8 +478,9 @@ class Host:
         token = self.stage_token(name) if self.worker_prefix else None
         login = None if token or not self.worker_prefix else self.stage_login(name)  # a token replaces the copied login
         try:
+            env = {'env': scrubbed_env()} if browser_thread(thread) else {}
             process = await asyncio.create_subprocess_exec(
-                *self.command(self.turn_args(thread, params), thread['cwd'], login, token), cwd=thread['cwd'],
+                *self.command(self.turn_args(thread, params), thread['cwd'], login, token), cwd=thread['cwd'], **env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 limit=64 * 1024 * 1024)
         except BaseException:

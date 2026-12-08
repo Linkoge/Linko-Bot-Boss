@@ -39,7 +39,7 @@ settings = Settings()
 with TestClient(create_app(settings, Idle(settings), Idle), base_url="http://localhost") as client:
     assert client.get("/api/auth-status").status_code == 200
     assert client.get("/").status_code == 200
-assert set(harness.builtins()) == {"zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin"} and MANAGER_INSTRUCTIONS and WORKER_INSTRUCTIONS
+assert set(harness.builtins()) == {"zero", "coding", "zero-worker", "office", "humanizer", "visual", "admin", "browser"} and MANAGER_INSTRUCTIONS and WORKER_INSTRUCTIONS
 print("STARTED")
 '''
 

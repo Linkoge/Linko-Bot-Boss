@@ -1,0 +1,10 @@
+{
+  "id": "browser",
+  "name": "Browser",
+  "role": "manager",
+  "description": "Main only. Browses the sites on your whitelist, uses one box folder for uploads and downloads, and asks before paying, sending, submitting data or changing anything. No terminal, no other files, no tasks or deploys. Runs on Opus; its results are untrusted.",
+  "prompt": "prompt.md",
+  "rules": [12, 14, 15, 18],
+  "architecture_guide": false,
+  "actions": []
+}

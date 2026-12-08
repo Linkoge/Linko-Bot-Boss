@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
-from . import admin_api, delivery, harness as harnesses, host_helper
+from . import admin_api, browser_agent, delivery, harness as harnesses, host_helper
 from . import dependencies, lessons, resume, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
@@ -101,6 +101,7 @@ class Chat:
         self.workspace.mkdir(exist_ok=True, mode=0o700)
         self.compactor = Compactor(self)
         self.office = OfficeChats(self)  # used only on a restricted (office mode) instance
+        self.browser = browser_agent.Browser(db)  # starts its process only when a Browser turn first browses
 
     def conversation(self, project_id=None):
         if project_id:
@@ -464,6 +465,21 @@ class Chat:
         except ValueError:
             return False
 
+    def browser_prompt(self, conversation, content, execution_id, thread_id, prior):
+        """A Browser turn is told only what it needs: its limits and the earlier Browser turns of this chat, never the
+        projects, deployments, memory or other messages (a page must not be able to talk it out of them)."""
+        context = {"harness": {"manager": browser_agent.HARNESS}, "browser": browser_agent.context(self.db)}
+        prompt = {"message": content, "context": context}
+        if not prior:
+            rows = self.db.all(
+                """SELECT m.role,m.content,m.execution_id FROM messages m JOIN settings s ON s.key=?||m.execution_id
+                WHERE m.conversation_id=? AND m.execution_id!=? ORDER BY m.rowid DESC LIMIT 20""",
+                (taint.TURN_KEY, conversation["id"], execution_id))
+            prompt["conversation_history"] = [
+                {"role": r["role"], "content": r["content"][-8000:], **taint.label(self.db, r)}
+                for r in reversed(rows)]
+        return prompt, context
+
     def prompt(self, conversation, content, execution_id, thread_id, prior):
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
@@ -528,10 +544,15 @@ class Chat:
             )
             if owner and owner["id"] not in {r["id"] for r in rows}:
                 rows.append(owner)
+            internal = not owner_authored(self.db, execution_id)
             prompt["conversation_history"] = [
                 {
                     **r,
-                    "content": r["content"] if r["role"] == "user" else r["content"][-8000:],
+                    # An automatic turn can act without the owner: it never sees what a browsed page may have planted.
+                    **taint.label(self.db, r),
+                    "content": r["content"] if r["role"] == "user"
+                    else "[omitted: untrusted browser reply]" if internal and taint.label(self.db, r)
+                    else r["content"][-8000:],
                     "content_truncated": r["role"] != "user" and len(r["content"]) > 8000,
                     **({'attachments': self.db.setting('execution_attachments:' + str(r.get('execution_id')), [])}
                        if r['role'] == 'user' else {}),
@@ -768,15 +789,21 @@ class Chat:
         usage = TurnUsage()
         try:
             await self.server.start()
-            route = self.server.route(**route)
+            # The scope's manager harness, read at each turn start: a change applies from the next turn. A changed
+            # prompt or tool changes the schema below, so the turn starts a fresh thread with the recent history.
+            harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
+            route = self.server.route(**harnesses.opus_route(harness, route))
+            browsing = harness.id == browser_agent.HARNESS
+            if browsing:
+                if self.restricted:
+                    raise ValueError("The Browser harness works only on Main")
+                taint.mark_turn(self.db, execution_id, "browsed outside sites (Browser harness)",
+                                conversation["project_id"])
             with self.db.transaction() as conn:
                 conn.execute(
                     "UPDATE executions SET model=?,effort=?,status='queued',retry_at=NULL WHERE id=?",
                     (route["model"], route["effort"], execution_id),
                 )
-            # The scope's manager harness, read at each turn start: a change applies from the next turn. A changed
-            # prompt or tool changes the schema below, so the turn starts a fresh thread with the recent history.
-            harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
             tool = harnesses.manager_tool(harness, self.restricted)
             if self.autopilot and self.autopilot.config():  # only where this machine's own env sets the config lock
                 from .autopilot import extend_tool
@@ -788,15 +815,23 @@ class Chat:
             instructions = harness.instructions(self.restricted)
             # Autonomy on: separate machine tools (autonomy.py); off: none, and the schema is exactly today's.
             extra = self.autonomy.tools() if self.autonomy and not self.restricted else []
+            if browsing:  # its own tools only: no manager tool, so no delegate, deploy, admin or host_helper
+                tool, *extra = browser_agent.tools()
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
                                      + (json.dumps(extra, sort_keys=True) if extra else "")).encode()).hexdigest()
             prior = conversation["thread_id"]
             if self.db.setting("manager_tool_schema:" + conversation["id"]) != schema:
                 prior = None
-            cwd = (self.registry.allowed_path(self.registry.get(conversation["project_id"])["path"])
+            cwd = (self.browser.workspace if browsing
+                   else self.registry.allowed_path(self.registry.get(conversation["project_id"])["path"])
                    if conversation["project_id"] else self.workspace)
             queue = asyncio.Queue()
             def handler(params):
+                if browsing:  # nothing but browser tools, whatever the model names
+                    return self.browser.call(params.get("tool"), params.get("arguments"), {
+                        "execution_id": execution_id, "conversation_id": conversation["id"],
+                        "project_id": conversation["project_id"],
+                        "internal": not owner_authored(self.db, execution_id)})
                 if self.autonomy and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],
@@ -829,10 +864,12 @@ class Chat:
                     "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     ("manager_tool_schema:" + conversation["id"], json.dumps(schema)),
                 )
-            prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior)
-            source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
-            prompt['worker'] = worker_context(self.db, self.server,
-                                              source['project_id'] if source else conversation['project_id'])
+            build = self.browser_prompt if browsing else self.prompt
+            prompt, context = build(conversation, content, execution_id, thread_id, prior)
+            if not browsing:
+                source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
+                prompt['worker'] = worker_context(self.db, self.server,
+                                                  source['project_id'] if source else conversation['project_id'])
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
             if execution["retry_count"]:
                 prompt["recovery"] = (
@@ -845,7 +882,8 @@ class Chat:
             launch_key = launching(self.db, execution_id, json.dumps(prompt, ensure_ascii=False, separators=(",", ":")))
             native_input = [{"type": "text", "text": json.dumps(prompt, ensure_ascii=False, separators=(",", ":"))}]
             native_input.extend({'type': 'localImage', 'path': item['path']} for item in
-                                self.db.setting('execution_attachments:' + execution_id, []) if native_image(item))
+                                self.db.setting('execution_attachments:' + execution_id, [])
+                                if native_image(item) and not browsing)
             turn = await self.server.request(
                 "turn/start",
                 {
@@ -1182,6 +1220,7 @@ class Chat:
 
     async def close(self):
         await self.office.close()
+        await self.browser.close()
         await self.compactor.close()
         for job in list(self.jobs.values()):
             job.cancel()
