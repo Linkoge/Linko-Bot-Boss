@@ -2,7 +2,7 @@
 
 A short, plain-language map of how the application works, for the owner and for new agents. [README.md](../README.md)
 stays the detailed reference; this page links to its sections instead of copying them. It describes the code as it is
-now.
+now. For what protects what, see [SECURITY.md](SECURITY.md).
 
 ## 1. Big picture
 

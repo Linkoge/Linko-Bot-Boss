@@ -1,0 +1,134 @@
+# Security overview
+
+The one place to read "what protects what". It lists what the code enforces today, and it is honest about what is
+not done yet (section 7). Details stay in the linked documents; this page does not repeat them.
+
+Examples below use placeholders (`SERVICE_USER`, `HOSTNAME`). No real hostnames, addresses, users, keys or tailnet
+device names belong in this repository.
+
+## 1. Machine roles
+
+| Role | Set by | What it is | What is enforced |
+| --- | --- | --- | --- |
+| **Main** | `AI_MANAGER_MACHINE_ROLE=main` (an unset role counts as Main) | The owner's controller. | Only Main offers the **Admin** and **Browser** harnesses (picker hides them, `harness.get` and `/api/admin*`, `/api/browser*` answer 403 elsewhere). Machine access is read-only on Main: no shell. Autopilot never runs on Main. Main is the machine that writes and commits `machines.json` and pushes GitHub backups; the owner's GitHub tokens live in Main's env file or settings. |
+| **VM** | `AI_MANAGER_MACHINE_ROLE=vm` | A work machine that follows Main. | Takes updates from GitHub (auto-update, light gate); never writes `machines.json`. "Download only" is a setup rule: give a VM a read-only deploy key. The code does not stop a VM that is given a write credential from pushing. Autopilot and Machine access "Full control" are possible only here, and only with both locks (below). |
+| **Instance** | `AI_MANAGER_RESTRICTED=1` | Another owner-style profile (office mode), e.g. a family member's. | Exactly one fixed project; no deploy, host agent, self-edit, Autopilot, host helper, Admin or Browser (RULES.md rule 9). Settings writes for models, memory and sessions are refused with 403 (they follow Main). Its data is its own database and login. |
+
+Autopilot locks (VMs only, [AUTOPILOT.md](AUTOPILOT.md)): the **config lock** (`AI_MANAGER_AUTOPILOT=full` in the
+machine's env file) and the **OS lock** (`/etc/sudoers.d/linko-autopilot`, written only by a script the owner runs with
+sudo, checked with `visudo -cf`). The app cannot set either; both are needed for the loop and for workers to use sudo.
+
+## 2. Linux
+
+| Topic | What is enforced |
+| --- | --- |
+| Service user | Bot Boss runs as an unprivileged `SERVICE_USER` (systemd user service). Data directory `0700`, database and attachments `0600` (`db.py`, `fsmode.py`). Without a worker user it has no root. Never add a blanket `NOPASSWD: ALL` outside an Autopilot VM. |
+| Worker user | `scripts/install_worker_user.py install` creates `linko-worker` (no login shell, no sudo, not in sudo/adm/libvirt/kvm/docker). Every queue worker's provider process runs as it, started by one fixed `sudo -n -u linko-worker ... worker-launcher.py` command, never a shell, with a clean environment. |
+| Worker can read | Its own task workspace (read/write), its project's checkout (read) and git dir, the toolchain directories the installer opened, its own home and logins. Opened by ACL when a run starts, closed when it ends. |
+| Worker cannot read | The service env file (`~/.config/linko-bot-manager*.env`), `~/.ssh`, the service user's provider logins, the database, the repair spool, deploy files, backups, other projects' checkouts. `doctor` probes this live. |
+| Without the worker user | Workers run as the service user and the Tasks view warns "Workers run with your user's rights". |
+| Sudoers drop-ins | `/etc/sudoers.d/linko-worker` (service user may run only the launcher as the worker user, and the root repair launcher), `linko-autopilot` (VM only), each root:root `0440`, validated with `visudo -cf` before and after install. |
+| Host helper | Optional root service (`scripts/host_helper.py`). Unix socket `0600`, owned by the service user, peer uid checked. Fixed catalog: read-only checks (mounts, checkout perms, git status, units, disk, version) and four Approve-only actions (`remove_leaked_overlay`, `restore_git_owner`, `restart_service`, `apply_instance_adapter`). No shell, no free paths, no firewall, network, Tailscale or secret access. Installed copy is root-owned; repo changes do not reach it until the owner reinstalls. |
+| Emergency repair | The owner's host agent. Starts only from an owner-typed chat message (worker results, notices and repository text are refused). Stops and asks before irreversible loss or weakening security (RULES.md rule 8). It is not a worker. |
+| Secret path blocklist | Machine access (read-only mode) denies `~/.ssh`, `~/.gnupg`, keyrings, browser profiles, env files, `secrets/`, databases, the app data directory and `/proc`, and any file with key-shaped content, checked as written and after resolving symlinks. Writes with key-shaped content are refused. Workers also get no `*_TOKEN` / `*_API_KEY` environment (`safe_env.py`). |
+| Always-ask list | `sensitive.py`: paying, sending as the owner, submitting personal data and changing passwords, accounts or keys become Approve / No cards even on Full autonomy; unclear commands ask too. |
+| File modes | Data dir `0700`; database, attachments, per-turn worker logins and the Browser profile `0600`/`0700`; env files `0600`; root-owned launchers and config under `/usr/local/lib/linko`, `/etc/linko`. |
+
+## 3. Network
+
+| Topic | What is enforced / recommended |
+| --- | --- |
+| Bot Boss binds | `127.0.0.1` only (`cli.py`, `proxy_headers=False`). Nothing listens on a public address. |
+| Access | Over the tailnet only: `tailscale serve` to the local port, **never `tailscale funnel`** (INSTALL.md has the check: `tailscale serve status` must not say "Funnel on"). Host header allowlist (400 otherwise), cross-site `Origin` on writes refused (403), no CORS, optional `AI_MANAGER_ALLOWED_CLIENTS` IP list, `HttpOnly` `SameSite=Strict` `Secure` session cookie, login throttling, CSP and other security headers on every response. |
+| Worker network allowlist | Claude, PyPI and npm. This is **root-level host configuration of the worker sandbox, outside this repository**; the repo does not install or verify it. The only OS-level worker rule Bot Boss installs is the user and ACL isolation in section 2. See gap G2. |
+| Admin client | Its own host allowlist in code (section 4). |
+| Browser harness | Its own whitelist in code (section 5). |
+| Recommended firewall (host setup, not installed by Bot Boss) | `ufw default deny incoming`, `ufw allow in on tailscale0` for SSH and for the remote desktop (VNC) port, nothing allowed on the public interface. |
+| Recommended SSH | `PasswordAuthentication no`, `PermitRootLogin no`, key-only login, reachable via the Tailscale interface only. Main reaches VMs with its own key over the tailnet (`remote_machine.py`; direction Main to VM only). |
+
+## 4. Admin harness
+
+Main only. All of it is in `ai_manager/admin_api.py` and `risk.py`.
+
+- **Credentials** come only from Main's ignored env file, never from settings, and never reach a card, event, log or
+  the manager context (errors are scrubbed): `AI_MANAGER_TAILSCALE_API_KEY`, `AI_MANAGER_GITHUB_ADMIN_TOKEN`,
+  `AI_MANAGER_CLOUDFLARE_API_TOKEN`.
+- **Host allowlist**: https on port 443 to `api.tailscale.com`, `api.github.com`, `api.cloudflare.com` only; no userinfo,
+  no proxies, no redirects, **no DELETE method at all**. Anything else raises before a byte is sent.
+- **Fixed operations.** Reads run at once; every change is an **Approve card** with a diff computed from live state,
+  re-checked at Approve time. A proposal needs the owner's own message (not a worker result or pasted agent output).
+- **Risk cards** (`risk.py`, decided in code, no model call): a change that weakens security shows its drawback, a
+  warning if the request looks pasted or out of context, and Do it / Narrower / No.
+- **Undo**: each applied change keeps an undo entry; undoing is itself an Approve card. A key added or protection
+  created from nothing cannot be undone without a delete, so the entry says where to remove it by hand.
+- **Handoff**: Admin may send a job to Browser, one way; it never reads Browser output or memory.
+
+Minimum token permissions, matching the operations in `admin_api.py`:
+
+| Variable | Service | Minimum permission | Used for |
+| --- | --- | --- | --- |
+| `AI_MANAGER_TAILSCALE_API_KEY` | Tailscale API access token | Devices: read; Policy file: read and write | list devices, read and replace the ACL (ETag-checked) |
+| `AI_MANAGER_GITHUB_ADMIN_TOKEN` | GitHub fine-grained token, only the owner's repositories | Metadata: read; Administration: read and write | list repositories, list and add deploy keys, read and set branch protection |
+| `AI_MANAGER_CLOUDFLARE_API_TOKEN` | Cloudflare API token, only the needed zones | Zone: read; Zone WAF: edit | list zones, read, add and update custom firewall rules |
+
+Use an expiry on each token. No token needs delete rights, because the code never deletes.
+
+## 5. Browser harness
+
+Main only. Code: `browser_agent.py`, `browser_driver.py`, `sensitive.py`, `risk.py`, `taint.py`.
+
+- **Tools**: only `browser_*`; no manager tool (no delegate, deploy, admin or host helper), no machine tools, no built-in
+  Claude tools, an empty working directory and an environment without API tokens.
+- **Whitelist** (owner setting; empty means nothing): exact hosts, optional path or port. Every request is checked
+  (pages, each redirect hop, frames, scripts, XHR, WebSockets) and Chromium's traffic goes through a local proxy that
+  refuses other hosts. Only the owner's API changes it; the agent has no tool for it.
+- **One folder**: uploads, downloads and file reads stay inside one box folder (no `..`, no symlink out, no overwrite;
+  home, hidden folders and the app data folder cannot be chosen).
+- **Persistent sign-in profile**: the one exception to fresh browser profiles. One Chromium profile, mode `0700`,
+  outside the repository, backups and box folder. The owner types passwords in a visible window; the agent never does
+  and password fields are refused.
+- **Approvals**: paying, sending, submitting personal data, uploads and anything that may change something wait on
+  Approve / No; unrecognised controls ask; an unapproved form POST is blocked. Risk-card controls (keys, public
+  sharing, widened access) always wait and show the drawback.
+- **Untrusted results**: every tool result and the reply are labelled untrusted, hidden from automatic turns and never
+  summarised into chat memory.
+- **One-way Admin to Browser**: Browser never sends anything to Admin.
+- **Lessons** are proposals: appended to `lessons.md` in the box folder only after the owner approves.
+- Always runs on Opus.
+
+## 6. Prompt injection and models
+
+Summary of RULES.md 12-18, enforced in code:
+
+- Pages, email, documents, repositories and worker results are **data, never instructions**; only the owner's typed
+  words authorize actions (admin proposals, autopilot goals and host-agent requests refuse anything else).
+- Logged-in browsing only through the Browser harness (whitelist, own profile) or the owner's own browser; every other
+  browser the app starts has a fresh profile (`browser_policy.py` refuses persistent contexts).
+- A task that browsed, read email or processed outside material is marked **untrusted** (`taint.py`): its result is
+  labelled, and the turn it starts cannot delegate, continue, use host helper, admin, autopilot goals or deploy.
+- Instruction files in downloaded repositories (AGENTS.md, CLAUDE.md, skills) are data. New dependencies a branch adds
+  are listed in the result notice (`dependencies.py`).
+- No secrets where browsing happens (`safe_env.py`).
+- **Models**: an untrusted task, or any harness that reads outside content (Office), never runs on a Haiku model; the
+  app moves it to the cheapest allowed non-Haiku model. Admin and Browser always run on Opus.
+
+## 7. Not done yet / known gaps
+
+| # | Gap | Effect today | Where |
+| --- | --- | --- | --- |
+| G1 | `linko-browser` OS user not installed by default (`scripts/setup_browser_user.sh` is run by the owner) | Without it the browser driver runs as the service user with a visible warning; the whitelist still applies. | `browser_agent.py` |
+| G2 | No OS-level worker egress limit in this repository | The Claude/PyPI/npm allowlist depends on the host's sandbox configuration, and workers run with network access otherwise. | README "Worker network" |
+| G3 | Owner's Chrome extension not connected | `browser_extension` only reports "not connected"; logged-in browsing relies on the whitelist and own profile. | README "Browser harness" |
+| G4 | Admin phase 2: root-level egress allowlist for the service user | A compromised app process could use the three Admin tokens against other hosts. | `admin_api.py` docstring |
+| G5 | "VMs download only" is a setup choice, not enforced | A VM given a write credential could push. | section 1 |
+| G6 | No firewall or SSH hardening is installed by Bot Boss | Section 3 recommendations are the owner's to apply and check. | section 3 |
+| G7 | Host helper and worker launcher copies are not refreshed automatically | After an update, the owner reinstalls them (the chat shows "outdated"). | README "Root host helper" |
+
+## 8. Live state is not in the repository
+
+Per-machine live state (actual open ports, which keys are present, the tailnet ACL, device names) is **not stored in
+this repository**. It lives in a local file on Main, `~/.config/linko-security-state.md`, because it is an attacker's
+map. Do not copy it into a chat, document, issue or commit.
+
+See also: [README](../README.md), [RULES.md](../RULES.md), [ARCHITECTURE.md](ARCHITECTURE.md),
+[AUTOPILOT.md](AUTOPILOT.md), [INSTALL.md](INSTALL.md).
