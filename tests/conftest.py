@@ -109,7 +109,8 @@ def isolated_claude_login(tmp_path_factory, monkeypatch):
     # rewrites ai_manager/machines.json. Tests of the list set their own file (`shared` in tests/test_machines_shared.py).
     monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path_factory.mktemp('machines') / 'machines.json'))
     # Nor Main's role or the Admin harness's API credentials (ai_manager/admin_api.py): tests that need them set them.
-    for name in ('AI_MANAGER_MACHINE_ROLE', 'AI_MANAGER_TAILSCALE_API_KEY', 'AI_MANAGER_GITHUB_ADMIN_TOKEN',
+    for name in ('AI_MANAGER_MACHINE_ROLE', 'AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID',
+                 'AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET', 'AI_MANAGER_GITHUB_ADMIN_TOKEN',
                  'AI_MANAGER_CLOUDFLARE_API_TOKEN'):
         monkeypatch.delenv(name, raising=False)
 

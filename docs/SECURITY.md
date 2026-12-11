@@ -51,27 +51,34 @@ sudo, checked with `visudo -cf`). The app cannot set either; both are needed for
 Main only. All of it is in `ai_manager/admin_api.py` and `risk.py`.
 
 - **Credentials** come only from Main's ignored env file, never from settings, and never reach a card, event, log or
-  the manager context (errors are scrubbed): `AI_MANAGER_TAILSCALE_API_KEY`, `AI_MANAGER_GITHUB_ADMIN_TOKEN`,
-  `AI_MANAGER_CLOUDFLARE_API_TOKEN`.
+  the manager context (errors are scrubbed): `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID`,
+  `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET`, `AI_MANAGER_GITHUB_ADMIN_TOKEN`, `AI_MANAGER_CLOUDFLARE_API_TOKEN`. The
+  Tailscale pair is exchanged (`https://api.tailscale.com/api/v2/oauth/token`) for a short-lived bearer token held in
+  memory only, refreshed shortly before it expires, and masked like the credentials.
 - **Host allowlist**: https on port 443 to `api.tailscale.com`, `api.github.com`, `api.cloudflare.com` only; no userinfo,
   no proxies, no redirects, **no DELETE method at all**. Anything else raises before a byte is sent.
 - **Fixed operations.** Reads run at once; every change is an **Approve card** with a diff computed from live state,
   re-checked at Approve time. A proposal needs the owner's own message (not a worker result or pasted agent output).
-- **Risk cards** (`risk.py`, decided in code, no model call): a change that weakens security shows its drawback, a
+- **Risk cards** (`risk.py`, decided in code, no model call): a change that weakens security (including changing an
+  existing A, AAAA, CNAME or MX record, or turning a record's Cloudflare proxy off) shows its drawback, a
   warning if the request looks pasted or out of context, and Do it / Narrower / No.
 - **Undo**: each applied change keeps an undo entry; undoing is itself an Approve card. A key added or protection
-  created from nothing cannot be undone without a delete, so the entry says where to remove it by hand.
+  created from nothing, or a DNS record added, cannot be undone without a delete, so the entry says where to remove it
+  by hand ("remove it in the Cloudflare dashboard if needed"). A DNS update's undo restores the previous record.
 - **Handoff**: Admin may send a job to Browser, one way; it never reads Browser output or memory.
 
 Minimum token permissions, matching the operations in `admin_api.py`:
 
 | Variable | Service | Minimum permission | Used for |
 | --- | --- | --- | --- |
-| `AI_MANAGER_TAILSCALE_API_KEY` | Tailscale API access token | Devices: read; Policy file: read and write | list devices, read and replace the ACL (ETag-checked) |
+| `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID` + `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET` | Tailscale OAuth client (no 90-day expiry) | Scopes `policy_file` (Policy File: read and write) and `devices:core:read` (Devices Core: read); no tags | list devices, read and replace the ACL (ETag-checked) |
 | `AI_MANAGER_GITHUB_ADMIN_TOKEN` | GitHub fine-grained token, only the owner's repositories | Metadata: read; Administration: read and write | list repositories, list and add deploy keys, read and set branch protection |
-| `AI_MANAGER_CLOUDFLARE_API_TOKEN` | Cloudflare API token, only the needed zones | Zone: read; Zone WAF: edit | list zones, read, add and update custom firewall rules |
+| `AI_MANAGER_CLOUDFLARE_API_TOKEN` | One Cloudflare custom API token (never the Global API Key) | Recommended: Zone — Zone, Zone Settings, DNS, Firewall/WAF, SSL and Certificates, Page Rules, Cache: Edit, all zones; Account — Cloudflare Tunnel and Access: Apps and Policies: Edit. The ops in code need only Zone WAF: Edit and DNS: Edit | list zones, read, add and update custom firewall rules, read, add and update DNS records |
 
-Use an expiry on each token. No token needs delete rights, because the code never deletes.
+**Never grant a Cloudflare token** API Tokens, Account Members/Memberships, Billing or Account Settings: they let a stolen
+token take over the account. Admin performs only the operations in its code menu, however broad the token is.
+
+Use an expiry on the GitHub and Cloudflare tokens (the Tailscale bearer token expires by itself). No token needs delete rights, because the code never deletes.
 
 ## 5. Browser harness
 

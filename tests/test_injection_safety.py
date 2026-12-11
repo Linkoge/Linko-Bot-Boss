@@ -388,7 +388,7 @@ def test_core_records_the_dependencies_for_the_notice(world, tmp_path):
 @pytest.mark.smoke
 def test_worker_and_browser_environments_carry_no_tokens(monkeypatch, tmp_path):
     fake = {"GITHUB_TOKEN": "gh" + "p_" + "A" * 36, "GH_TOKEN": "x", "AI_MANAGER_CLOUDFLARE_API_TOKEN": "x",
-            "AI_MANAGER_TAILSCALE_API_KEY": "x", "AI_MANAGER_GITHUB_ADMIN_TOKEN": "x", "CLOUDFLARE_ACCOUNT_ID": "x",
+            "AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID": "x", "AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET": "x", "AI_MANAGER_GITHUB_ADMIN_TOKEN": "x", "CLOUDFLARE_ACCOUNT_ID": "x",
             "TAILSCALE_AUTHKEY": "x", "AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x", "OPENAI_API_KEY": "x",
             "ANTHROPIC_API_KEY": "x", "NPM_TOKEN": "x", "MY_SERVICE_PASSWORD": "x", "STRIPE_SECRET": "x"}
     keep = {"CLAUDE_CODE_OAUTH_TOKEN": "oauth", "AI_MANAGER_SQLITE_SYNCHRONOUS": "OFF",

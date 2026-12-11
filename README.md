@@ -1541,30 +1541,50 @@ tailnet, GitHub repository access and Cloudflare rules. Its rules are enforced i
   `api.github.com` and `api.cloudflare.com` on port 443, no userinfo, no environment proxies, no redirects, and no
   `DELETE` method. Any other host raises before anything is sent.
 - **Credentials from the env file only** (`~/.config/linko-bot-manager.env` on Main; never a setting):
-  `AI_MANAGER_TAILSCALE_API_KEY` (Tailscale API access token: devices read, policy file write),
-  `AI_MANAGER_GITHUB_ADMIN_TOKEN` (fine-grained token on the owner's repositories: Administration read/write for deploy
-  keys and branch protection, Metadata read), `AI_MANAGER_CLOUDFLARE_API_TOKEN` (Zone read, Zone WAF edit). They are
-  never stored, logged, put in a card, event or the manager context; error text is scrubbed of them. The manager sees
-  only whether each one is set. Restart the service after editing the env file.
+  the exact credentials and permissions are below. They are never stored, logged, put in a card, event or the manager
+  context; error text is scrubbed of them. The manager sees only whether each one is set. Restart the service after
+  editing the env file.
+  - **Tailscale**: an **OAuth client** (Settings → OAuth clients; it never expires, unlike an API key) in
+    `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID` and `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET`. Scopes, the minimum for the
+    ops: **Policy File: Read and Write** (`policy_file`: read and replace the ACL) and **Devices Core: Read**
+    (`devices:core:read`: list devices); nothing else, no tags. Admin exchanges the pair at
+    `https://api.tailscale.com/api/v2/oauth/token` (`client_credentials`) for a short-lived bearer token, keeps it in
+    memory only until shortly before it expires, then exchanges again (also once after a 401). The id, the secret and
+    the bearer token are masked in every output. The old `AI_MANAGER_TAILSCALE_API_KEY` is no longer read.
+  - **GitHub** (`AI_MANAGER_GITHUB_ADMIN_TOKEN`): a fine-grained token on the owner's repositories with
+    **Administration: Read and write** (deploy keys, branch protection) and **Metadata: Read**.
+  - **Cloudflare** (`AI_MANAGER_CLOUDFLARE_API_TOKEN`): one custom API token, never the Global API Key. Recommended:
+    *Zone* — Zone, Zone Settings, DNS, Firewall/WAF (Zone WAF), SSL and Certificates, Page Rules, Cache: **Edit**,
+    on all zones; *Account* — Cloudflare Tunnel and Access: Apps and Policies: **Edit**. **Never grant** API Tokens,
+    Account Members / Memberships, Billing or Account Settings: they let a stolen token take over the account. Admin
+    performs only the operations in its code menu below, whatever the token could do (today the firewall and DNS ones
+    need only Zone WAF and DNS: Edit).
 - **Fixed menu, no deletes.** Reads run at once: `tailscale_devices`, `tailscale_acl`, `github_repos`,
-  `github_deploy_keys`, `github_branch_protection`, `cloudflare_zones`, `cloudflare_rules` (custom firewall phase).
+  `github_deploy_keys`, `github_branch_protection`, `cloudflare_zones`, `cloudflare_rules` (custom firewall phase),
+  `cloudflare_dns_records` (zone_id, optional full `name` and `type` filter).
   Changes: `tailscale_set_acl` (the whole policy; the previous one is saved and the write uses its ETag),
   `github_add_deploy_key` (read-only or read-write must be explicit), `github_protect_branch` (forbids force-push and
-  branch deletion, keeps the rest), `cloudflare_add_rule` / `cloudflare_update_rule` (block, challenges or log).
-  Nothing removes a repository, machine, key, zone or rule.
+  branch deletion, keeps the rest), `cloudflare_add_rule` / `cloudflare_update_rule` (block, challenges or log),
+  `cloudflare_add_dns_record` / `cloudflare_update_dns_record` (types A, AAAA, CNAME, TXT, MX with `priority`, CAA;
+  fields `name` (full DNS name), `content`, `ttl` (1 = automatic, or 60-86400), `proxied` (A, AAAA, CNAME only; a
+  proxied record uses ttl 1); strict validation in code: an A needs an IPv4 and an AAAA an IPv6 address, CNAME and MX a
+  host name, CAA `0 issue "ca.example"`; an update cannot change the type). Nothing removes a repository, machine, key, zone or rule.
 - **Approve and undo.** A change is only a card in its chat (settings rows `admin_action:ID`) with a plain-language
   summary and a diff computed from the live state; it applies when the owner presses Approve, after re-reading the
   state (if it changed meanwhile, nothing is applied). A proposal from the manager needs the owner's own message; a
   worker result is refused. Each applied change records an undo entry (`admin_undo:ID`): Undo is a new Approve card
   (an ACL goes back to the saved policy, a rule update back to its old settings, an added rule is turned off, a branch
-  protection back to the saved one). An added deploy key, or protection on a branch that had none, needs a delete to
+  protection back to the saved one, a DNS update back to the saved record). An added DNS record cannot be undone without
+  DELETE: its card and undo entry say "remove it in the Cloudflare dashboard if needed". An added deploy key, or protection on a branch that had none, needs a delete to
   undo, so its entry tells the owner where to remove it by hand. Every read, proposal, decision, result and undo is an
   `events` row (`admin.*`).
 - **Risk card** (`ai_manager/risk.py`, decided in code from the current and proposed state, no model call). A change
   that weakens security says so on its card: one or two lines on the drawback and, where there is one, a narrower way,
   with **Do it / Narrower / No**. Weaker means: an ACL that opens ports or SSH, widens sources, groups, address sets or
   tag owners, auto-approves routes, allows Funnel or loosens device checks; a deploy key (read-write offers read-only);
-  an undo that re-allows force-pushes or drops branch rules; a firewall rule turned off, weakened or re-scoped. For a
+  an undo that re-allows force-pushes or drops branch rules; a firewall rule turned off, weakened or re-scoped; changing where an existing A, AAAA, CNAME or MX record points
+  (traffic or mail could go elsewhere; a ttl-only change is not flagged) and turning a record's Cloudflare proxy from on
+  to off (the server's IP is exposed; Narrower keeps the proxy on). For a
   broad new ACL source, Narrower uses an admin host or tag the current policy already has, else `autogroup:admin`.
   Narrower declines the card and shows the narrower change on its own card with its diff. The card adds a plain warning
   when the request was the first message of the chat, unrelated to the recent conversation, or looks pasted (long or

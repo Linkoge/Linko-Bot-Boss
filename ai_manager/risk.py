@@ -218,7 +218,34 @@ def admin(op, args, before, saved=None):
                 and narrow != args:
             return _risk(text, 'Narrower: keep the rule on and only challenge those visitors.', narrow)
         return _risk(text)
+    if op == 'cloudflare_update_dns_record':
+        return _dns_risk(args, before)
     return None
+
+
+REDIRECTING = ('A', 'AAAA', 'CNAME', 'MX')
+
+
+def _dns_risk(args, before):
+    """Changing where an existing A/AAAA/CNAME/MX record points, or switching Cloudflare's proxy off."""
+    old, new = before['record'], before['new']
+    kind = old['type']
+    if kind not in REDIRECTING:
+        return None
+    unproxied = bool(old.get('proxied')) and not new.get('proxied')
+    moved = any(old.get(k) != new.get(k) for k in ('name', 'content', 'priority'))
+    if not unproxied and not moved:
+        return None  # only the ttl changes: nothing goes anywhere else
+    parts = []
+    if moved:
+        parts.append('Mail could go to another server or be lost.' if kind == 'MX' else
+                     'Visitors could be sent to another server: traffic to this name goes elsewhere.')
+    if unproxied:
+        parts.append('Turning the Cloudflare proxy off shows your server\'s real IP address to everyone.')
+    if unproxied and moved:
+        narrow = {**args, 'proxied': True, **({'ttl': 1} if args.get('ttl', 1) != 1 else {})}
+        return _risk(' '.join(parts), 'Narrower: make the same change but keep the Cloudflare proxy on.', narrow)
+    return _risk(' '.join(parts))
 
 
 # ---- browser actions ------------------------------------------------------------------------------------------------
