@@ -63,4 +63,5 @@ def test_manager_checkout_skips_pre_merge_full_run(tmp_path):
     # the deploy script marks a self-deploying checkout whose deploy already runs the full suite
     import inspect
     from ai_manager import core
-    assert 'scripts" / "deploy.py"' in inspect.getsource(core.Core.deliver)
+    assert "deploy_runs_full_suite" in inspect.getsource(core.Core.deliver)
+    assert 'scripts" / "deploy.py"' in inspect.getsource(core.Core.deploy_runs_full_suite)
