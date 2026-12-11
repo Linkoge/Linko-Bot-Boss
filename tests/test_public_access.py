@@ -89,9 +89,9 @@ def test_origin_from_public_host_is_accepted_and_foreign_origin_rejected(tunnel)
     client, app, settings = tunnel
     create_owner(client, settings)
     csrf = client.post("/api/login", json={"username": "owner", "password": OWNER_SECRET}).json()["csrf"]
-    ok = client.post("/api/projects/discover", headers={"X-CSRF-Token": csrf, "Origin": f"https://{PUBLIC}"})
-    assert ok.status_code == 200
-    bad = client.post("/api/projects/discover", headers={"X-CSRF-Token": csrf, "Origin": "https://evil.example"})
+    ok = client.post("/api/github/import", json={"url": "nope"}, headers={"X-CSRF-Token": csrf, "Origin": f"https://{PUBLIC}"})
+    assert ok.status_code == 409  # past the origin check: the address is rejected
+    bad = client.post("/api/github/import", json={"url": "nope"}, headers={"X-CSRF-Token": csrf, "Origin": "https://evil.example"})
     assert bad.status_code == 403
 
 

@@ -80,6 +80,10 @@ class GitHubCreate(BaseModel):
     public_confirmed: bool = Field(default=False, strict=True)
 
 
+class GitHubImport(BaseModel):
+    url: str = Field(max_length=400)
+
+
 class GitHubOrganization(BaseModel):
     company_org: str = Field(max_length=200)
 
@@ -1450,10 +1454,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "storage_free": shutil.disk_usage(settings.data_dir).free,
         }
 
-    @app.post("/api/projects/discover", dependencies=[Depends(require_owner), Depends(unrestricted)])
-    def discover():
-        return registry.discover()
-
     @app.post("/api/projects", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def add_project(body: ProjectBody):
         return registry.add(body.path, body.name)
@@ -1491,6 +1491,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.put("/api/github/organization", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def github_organization(body: GitHubOrganization):
         return github.save_company_org(body.company_org)
+
+    @app.get("/api/github/repos", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def github_repos():
+        return github.list_repos()
+
+    @app.post("/api/github/import", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def github_import(body: GitHubImport):
+        return github.import_repo(body.url)
 
     @app.post("/api/github/projects", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def github_create(body: GitHubCreate):

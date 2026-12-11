@@ -311,7 +311,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 #manager-heading{flex-shrink:0}
 #model-dialog section[aria-labelledby=manager-heading] .model-section-head{gap:6px;justify-content:flex-start}
 
-.restricted #all-projects,.restricted #project-menu-button,.restricted #discover,.restricted #add-project,.restricted #deployment-panel,.restricted #model-settings-button,.restricted #models-panel,.restricted #model-dialog{display:none}
+.restricted #all-projects,.restricted #project-menu-button,.restricted #deployment-panel,.restricted #model-settings-button,.restricted #models-panel,.restricted #model-dialog{display:none}
 .restricted #github-panel,.restricted #onboarding-dialog{display:none}
 /* Instances show only Instructions and Sign out in Settings; every other setting follows Main (instance_sync.py). */
 .restricted #view-settings>article:not(#version-panel):not(#instructions-panel):not(#language-panel):not(#session-panel),.restricted #revoke-sessions{display:none!important}
@@ -456,3 +456,21 @@ body:not(.office) .office-only{display:none!important}
 .shot-prev{left:8px}.shot-next{right:8px}
 @media(max-width:700px){.shot-nav{display:none}}
 .shot:hover{background:none;border:0}
+
+/* Import from GitHub sheet: small, round X top-right, a filterable list and a paste-a-link field. */
+#import-dialog{max-width:480px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:12px 14px;box-sizing:border-box}
+.import-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.import-head h3{margin:0;font-size:16px}
+#import-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;min-height:30px;padding:0;border-radius:50%;font-size:20px;font-weight:300;line-height:1}
+#import-search,#import-url{width:100%;min-width:0;box-sizing:border-box}
+#import-list{max-height:min(40dvh,300px);overflow-y:auto;margin:8px 0;border:1px solid var(--border);border-radius:6px}
+#import-list>p{margin:0;padding:8px 10px;font-size:13px}
+.import-repo{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:4px 8px;min-height:40px}
+.import-repo+.import-repo{border-top:1px solid var(--border)}
+.import-repo>span:first-child{min-width:0;overflow-wrap:anywhere;font-size:14px}
+.import-repo .import-kind{font-size:12px;color:var(--muted)}
+#import-form label{display:block;margin:10px 0 4px;font-size:13px;color:var(--muted)}
+.import-row{display:flex;gap:8px}.import-row button{flex:none;width:auto}
+#import-status{margin:8px 0 0;font-size:13px;overflow-wrap:anywhere}
+#import-status.error{color:#e4a0a0}
+.import-spin{display:inline-block;width:12px;height:12px;margin-right:6px;border:2px solid var(--muted);border-top-color:transparent;border-radius:50%;animation:speak-spin .9s linear infinite;vertical-align:-2px}

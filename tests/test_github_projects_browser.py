@@ -156,7 +156,7 @@ def test_github_cancel_and_escape_close_empty_or_populated_required_fields(page,
     assert_draft_closed(page, requests)
 
 
-@pytest.mark.parametrize('operation', ['display-name', 'add-project', 'project-settings', 'todo'])
+@pytest.mark.parametrize('operation', ['display-name', 'project-settings', 'todo'])
 @pytest.mark.parametrize('value', ['', 'Abandoned draft'])
 def test_other_shared_editors_cancel_without_writes_validation_or_refresh(page, operation, value):
     requests = writes(page)
@@ -502,7 +502,7 @@ def test_project_menu_labels_groups_repository_and_global_order(page, browser_ap
     menu = page.locator('#project-menu')
     assert all('…' not in label and '...' not in label for label in menu.locator('button, summary').all_inner_texts())
     actions = menu.get_by_role('group', name='Project actions', exact=True)
-    assert actions.locator('button').all_inner_texts() == ['Change display name', 'Pull updates now', 'Push to GitHub now', 'Rename project', 'Create project', 'Create offline project']
+    assert actions.locator('button').all_inner_texts() == ['Change display name', 'Pull updates now', 'Push to GitHub now', 'Rename project', 'Create project', 'Import from GitHub', 'Create offline project']
     assert actions.locator('[data-project=rename] + p').inner_text() == page.evaluate(
         '()=>state.portfolio.projects.find(p=>p.id===state.project).repository')
     assert menu.get_by_role('button', name='GitHub settings', exact=True).count() == 0
@@ -627,3 +627,57 @@ def test_stashed_section_opened_by_click_survives_a_render_before_its_toggle_eve
     expect(page.locator(f'[data-visibility="{project}"]')).to_be_visible()
     page.locator(f'[data-visibility="{project}"]').check()
     page.wait_for_function('(id)=>state.portfolio.projects.find(p=>p.id===id).visible', arg=project)
+
+
+STUBBED_REPOS = {'configured': True, 'repos': [{'full_name': 'octo/alpha-app', 'private': True},
+                                               {'full_name': 'octo/beta-site', 'private': False}]}
+
+
+@pytest.mark.parametrize('size', [{'width': 1200, 'height': 900}, {'width': 390, 'height': 800}])
+def test_import_sheet_filters_and_imports_through_a_stubbed_backend(page, size):
+    page.set_viewport_size(size)
+    imports = []
+
+    def repos(route):
+        route.fulfill(json=STUBBED_REPOS)
+
+    def imported(route):
+        imports.append(route.request.post_data_json)
+        route.fulfill(json={'project': {'id': page.evaluate('()=>state.project')}, 'path': '/p/beta-site',
+                            'cloned': True, 'message': 'Imported to /p/beta-site'})
+    page.route('**/api/github/repos', repos)
+    page.route('**/api/github/import', imported)
+    page.locator('#project-menu-button').click()
+    entries = page.locator('#project-menu [data-project]').all_inner_texts()
+    assert entries.index('Import from GitHub') == entries.index('Create project') + 1
+    page.locator('#project-menu [data-project="github-import"]').click()
+    expect(page.locator('#import-dialog')).to_be_visible()
+    rows = page.locator('#import-list .import-repo')
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_contain_text('private')
+    page.locator('#import-search').fill('BETA')
+    expect(rows).to_have_count(1)
+    page.locator('#import-search').fill('zzz')
+    expect(page.locator('#import-list')).to_contain_text('No repository matches')
+    page.locator('#import-search').fill('beta')
+    rows.first.get_by_role('button', name='Import').click()
+    expect(page.locator('#import-status')).to_have_text('Imported to /p/beta-site')
+    assert imports == [{'url': 'https://github.com/octo/beta-site'}]
+    page.locator('#import-url').fill('git@github.com:octo/other.git')
+    page.locator('#import-url-button').click()
+    expect(page.locator('#import-status')).to_have_text('Imported to /p/beta-site')
+    assert imports[-1] == {'url': 'git@github.com:octo/other.git'}
+    assert page.evaluate('()=>document.documentElement.scrollWidth<=innerWidth')
+    page.locator('#import-x').click()
+    expect(page.locator('#import-dialog')).not_to_be_visible()
+
+
+def test_import_sheet_without_a_token_points_to_settings_and_shows_errors(page):
+    page.route('**/api/github/repos', lambda route: route.fulfill(json={'configured': False, 'repos': []}))
+    page.route('**/api/github/import', lambda route: route.fulfill(status=409, json={'detail': 'Repository not found'}))
+    menu_action(page, 'github-import')
+    expect(page.locator('#import-list')).to_contain_text('Settings → GitHub')
+    page.locator('#import-url').fill('https://github.com/octo/nope')
+    page.locator('#import-url-button').click()
+    expect(page.locator('#import-status')).to_have_text('Repository not found')
+    page.locator('#import-x').click()

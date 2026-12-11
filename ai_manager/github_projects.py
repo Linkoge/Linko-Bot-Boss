@@ -3,6 +3,7 @@
 Each tier uses its own classic token with only `repo` scope, in a private file outside repositories.
 Tokens are never stored in SQLite, events, logs, API responses, tasks, prompts or Git configuration.
 """
+import base64
 import json
 import logging
 import os
@@ -28,7 +29,11 @@ REMOTE = re.compile(r'^(?P<prefix>.*?github\.com[:/])(?P<owner>[^/:]+)/(?P<repo>
 # Fixed allow-list; organization creation below also requires an exact match to the saved, validated org.
 # Anything else (in particular DELETE) is refused locally.
 ALLOWED = (('GET', re.compile(r'^/user$')), ('GET', re.compile(r'^/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')), ('POST', re.compile(r'^/user/repos$')),
-           ('PATCH', re.compile(r'^/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')))
+           ('PATCH', re.compile(r'^/repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')),
+           ('GET', re.compile(r'^/user/repos\?per_page=100&sort=updated&page=[1-5]$')))
+OWNER = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$')
+IMPORT_URL = re.compile(r'^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(?P<owner>[^/:\s]+)/(?P<repo>[^/\s]+?)(?:\.git)?/?$')
+CLONE_TIMEOUT = 300
 OFFLINE_ERROR = 'This is an offline project: it is local-only and GitHub actions are not available'
 VISIBILITY_TTL = 24 * 3600
 VISIBILITY_BATCH = 5
@@ -353,6 +358,84 @@ class GitHubProjects:
         return {'result': 'done', 'message': f'Created {repo.get("full_name", name)} and registered the project',
                 'project': self.registry.get(project['id']), 'repository': repo.get('full_name', name),
                 'private': bool(repo.get('private', private)), 'tier': tier, 'steps': steps}
+
+    def list_repos(self):
+        """The owner's repositories (Personal token). Without a saved token: no list, the paste field still works."""
+        self.guard()
+        if not self.store.configured():
+            return {'configured': False, 'repos': []}
+        repos = []
+        for page in range(1, 6):
+            _, data = self.api.request('GET', f'/user/repos?per_page=100&sort=updated&page={page}')
+            batch = data if isinstance(data, list) else []
+            repos += [{'full_name': r['full_name'], 'private': bool(r.get('private'))} for r in batch
+                      if isinstance(r, dict) and isinstance(r.get('full_name'), str) and r['full_name'].count('/') == 1]
+            if len(batch) < 100:
+                break
+        return {'configured': True, 'repos': repos}
+
+    @staticmethod
+    def parse_import_url(url):
+        """(owner, repo, form) for a github.com repository address, or a GitHubError. Nothing else is accepted."""
+        match = IMPORT_URL.match(url.strip()) if isinstance(url, str) and len(url) <= 300 else None
+        if not match or not OWNER.match(match['owner']) or not NAME.match(match['repo']) or '..' in match['repo']:
+            raise GitHubError('Enter a github.com repository address such as https://github.com/owner/name')
+        return match['owner'], match['repo'], 'https' if url.strip().startswith('https') else 'ssh'
+
+    def existing_checkout(self, owner, repo):
+        wanted = (owner.lower(), repo.lower())
+
+        def matches(path):
+            found = REMOTE.match(git(Path(path), 'remote', 'get-url', 'origin')) if Path(path).is_dir() else None
+            return bool(found) and (found['owner'].lower(), found['repo'].lower()) == wanted
+        for project in self.registry.list():
+            if matches(project['path']):
+                return Path(project['path'])
+        for root in self.settings.project_roots:
+            if root.is_dir():
+                for child in sorted(root.iterdir()):
+                    if not child.is_symlink() and (child / '.git').exists() and matches(child):
+                        return child
+        return None
+
+    def import_repo(self, url):
+        """Clone a GitHub repository into the projects folder and register it; reuse a checkout that already exists."""
+        self.guard()
+        owner, repo, form = self.parse_import_url(url)
+        existing = self.existing_checkout(owner, repo)
+        if existing:
+            project = self.registry.add(existing)
+            return {'project': project, 'path': str(existing), 'cloned': False, 'message': f'Imported to {existing}'}
+        folder = self.settings.project_roots[0] / repo
+        if folder.exists() or folder.is_symlink() or self.db.one('SELECT 1 FROM projects WHERE path=?', (str(folder),)):
+            raise GitHubError(f'The folder {repo} already exists and is a different repository')
+        env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_GLOBAL': os.devnull,
+               'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'}
+        for key in [k for k in env if k.startswith('GIT_CONFIG_') and k != 'GIT_CONFIG_GLOBAL']:
+            del env[key]
+        address = f'https://github.com/{owner}/{repo}.git' if form == 'https' else f'git@github.com:{owner}/{repo}.git'
+        if form == 'https' and self.store.configured():
+            # The token travels in the environment, never in argv, a URL or git configuration files.
+            basic = base64.b64encode(b'x-access-token:' + self.store.read().encode()).decode()
+            env.update(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='http.https://github.com/.extraheader',
+                       GIT_CONFIG_VALUE_0='Authorization: Basic ' + basic)
+        try:
+            result = subprocess.run(['git', '-c', 'core.hooksPath=' + os.devnull, 'clone', '--quiet', '--', address, str(folder)],
+                                    capture_output=True, timeout=CLONE_TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+            failed = result.returncode != 0
+        except subprocess.TimeoutExpired:
+            failed, result = True, None
+        if failed:
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+            raise GitHubError('Cloning took too long and was stopped' if result is None else
+                              'Repository not found, or this machine has no GitHub access to it')
+        try:
+            project = self.registry.add(folder, github_tier='personal')
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise GitHubError('The repository was cloned but could not be registered; nothing was kept') from None
+        return {'project': project, 'path': str(folder), 'cloned': True, 'message': f'Imported to {folder}'}
 
     def create_offline(self, name):
         """Local-only project: folder + git init on main, registered as offline. Nothing contacts GitHub."""

@@ -312,6 +312,7 @@ function renderProjectMenu(){
       if(state.pushResult?.project===state.project)actions.append(element('p',state.pushResult.text,`push-result ${state.pushResult.ok?'muted':'warning'}`));}
     if(state.project&&!offline&&state.githubStatus?.[tier]?.configured){const rename=element('button','Rename project');rename.dataset.project='github-rename';rename.title='Renames the GitHub repository, the local folder and the git remote';rename.onclick=()=>{closeProjectMenu();renameGithubProject();};actions.append(rename);}
     const create=element('button','Create project');create.dataset.project='github-create';create.onclick=action(async()=>{closeProjectMenu();await createGithubProject();});actions.append(create);
+    const imp=element('button','Import from GitHub');imp.dataset.project='github-import';imp.onclick=action(async()=>{closeProjectMenu();openImportSheet();});actions.append(imp);
     const local=element('button','Create offline project');local.dataset.project='offline-create';local.title='Local-only: git repository on main, never uploaded anywhere';local.onclick=action(async()=>{closeProjectMenu();createOfflineProject();});actions.append(local);
     const settings=element('button','Settings');settings.dataset.project='github-settings';settings.onclick=openGithubSettings;group('Settings').append(settings);
   }
@@ -968,9 +969,7 @@ if(!window.PointerEvent)$('app').addEventListener('mousedown',event=>{
 // Textarea Enter (including IME composition) keeps the browser's native multiline editing.
 $('stop-chat').onclick=action(()=>api(`/api/executions/${state.execution}/interrupt`,{method:'POST'}));
 $('all-projects').onclick=action(()=>selectProject(null));
-$('discover').onclick=action(async()=>{await api('/api/projects/discover',{method:'POST'});await refresh();});
 $('rename-project').onclick=()=>renameProject();
-$('add-project').onclick=()=>editor('Add project',[{name:'path',label:'Project directory',required:true}],values=>api('/api/projects',{method:'POST',body:JSON.stringify(values)}));
 $('project-settings').onclick=()=>{const p=state.portfolio.projects.find(p=>p.id===state.project);if(p)editProject(p);else notice('Select a project first.');};
 $('logout').onclick=action(async()=>{clearChatCache();await api('/api/logout',{method:'POST'});state.csrf=null;showAuth();});
 $('revoke-sessions').onclick=action(async()=>{await api('/api/sessions/revoke',{method:'POST'});showAuth();});
@@ -1247,3 +1246,32 @@ $('deployment-check').onclick=action(deploymentStatus);
 $('deployment-cancel').onclick=action(async()=>{await api('/api/deployment/cancel',{method:'POST',body:'{}'});await deploymentStatus();});
 
 window.addEventListener('pagehide',()=>{cacheCurrentChat();persistChatCache();});
+
+// Import from GitHub: the saved token lists the repositories; a pasted link also works without one. The clone runs on the server.
+let importRepos=[],importBusy=false;
+function importMessage(text,error=false,busy=false){const s=$('import-status');s.replaceChildren();s.className=error?'muted error':'muted';if(busy)s.append(element('span',undefined,'import-spin'));s.append(text);}
+function renderImportList(){
+  const list=$('import-list'),q=$('import-search').value.trim().toLowerCase();list.replaceChildren();
+  const shown=importRepos.filter(r=>r.full_name.toLowerCase().includes(q));
+  if(importRepos.loaded===false){list.append(element('p','No GitHub token is saved. Add one in Settings → GitHub to list your repositories, or paste a link below.','muted'));return;}
+  if(!shown.length){list.append(element('p',importRepos.length?'No repository matches.':'No repositories found.','muted'));return;}
+  for(const r of shown){const row=element('div',undefined,'import-repo');row.setAttribute('role','listitem');row.dataset.repo=r.full_name;
+    const button=element('button','Import');button.type='button';button.disabled=importBusy;button.setAttribute('aria-label','Import '+r.full_name);button.onclick=()=>runImport('https://github.com/'+r.full_name);
+    row.append(element('span',r.full_name),element('span',r.private?'private':'public','import-kind'),button);list.append(row);}
+}
+async function runImport(url){
+  if(importBusy)return;importBusy=true;$('import-url-button').disabled=true;renderImportList();importMessage('Importing…',false,true);
+  try{const r=await api('/api/github/import',{method:'POST',body:JSON.stringify({url})});await refresh(false);await selectProject(r.project.id);importMessage(r.message);}
+  catch(error){importMessage(error.message||'Import failed',true);}
+  finally{importBusy=false;$('import-url-button').disabled=false;renderImportList();}
+}
+async function openImportSheet(){
+  const dialog=$('import-dialog');if(dialog.open)return;
+  importRepos=[];$('import-search').value='';$('import-url').value='';importMessage('');$('import-list').replaceChildren(element('p','Loading…','muted'));dialog.showModal();
+  try{const r=await api('/api/github/repos');importRepos=r.repos;if(!r.configured)importRepos.loaded=false;}catch(error){importRepos=[];importMessage(error.message,true);}
+  renderImportList();
+}
+$('import-x').onclick=()=>{if(!importBusy)$('import-dialog').close();};
+$('import-dialog').oncancel=event=>{if(importBusy)event.preventDefault();};
+$('import-search').oninput=renderImportList;
+$('import-form').onsubmit=event=>{event.preventDefault();const url=$('import-url').value.trim();if(url)runImport(url);};

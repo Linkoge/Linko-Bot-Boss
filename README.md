@@ -735,6 +735,13 @@ to the menu button, and keyboard navigation stays inside the open menu.
 **Change display name** only edits the label; its editor shows compact copy buttons for SSH and HTTPS links when
 the saved remote is on GitHub, regardless of whether that remote is stored as SCP-style SSH, `ssh://` or HTTPS. Other
 remotes appear once with a copy button. The repository address also stays directly underneath the label in the menu.
+**Import from GitHub** (project menu, next to Create project) opens a small sheet: a search box over your repositories
+(`GET /api/github/repos`, from the saved Personal token; without one the list says so and points to Settings → GitHub) and an
+"Or paste a link" field that takes any github.com https or ssh address. **Import** (`POST /api/github/import`) clones into
+the first project root with `git clone` (argv, no shell, 5-minute timeout; the token goes only through the environment, never
+into argv, logs or responses), registers the project, selects it and shows `Imported to <path>`. A checkout whose `origin`
+matches, or an already registered project, is reused instead of cloned again. Errors are one plain line.
+
 **Rename project** appears only when the selected project's token tier is configured. **Create project** is followed
 by a single **Settings** entry, which opens the settings view at **GitHub Settings** with the Personal token field
 focused, alongside the Company token and organization fields. The menu has no duplicate GitHub settings shortcut or
@@ -1106,7 +1113,7 @@ documents, essays, forms, email, browsing. It requires `AI_MANAGER_PROJECT`, one
 that folder contains or sits inside the application code or the instance's data directory (no self-edit). Workers still
 run in their usual branch/worktree flow on that one project (a Git repository). The application, not the prompt, enforces:
 
-- **One project.** `POST /api/projects`, `POST /api/projects/discover` and a status change to `archived`/`removed` are
+- **One project.** `POST /api/projects`, `POST /api/github/import` and a status change to `archived`/`removed` are
   rejected; startup registers only the fixed project and hides any other project left in an older database. There is no
   All Projects view: every project-scoped request (portfolio, chat, history, To-Dos, attachments, project routes) is
   the fixed project when `project_id` is omitted and a 403 for any other id.
@@ -1118,7 +1125,7 @@ run in their usual branch/worktree flow on that one project (a Git repository). 
 - The manager is offered a tool without those actions and gets a short restricted note
   (`RESTRICTED_NOTE` in `ai_manager/codex.py`). `/api/auth-status` reports `restricted`, and the UI then hides All
   Projects, the project menu, the model/effort picker button, the Models settings panel, the GitHub panel,
-  Discover/Add project and the Deployment panel (cosmetic: `body.restricted` CSS only, elements stay in the DOM so no script breaks; the server-side
+  Import from GitHub and the Deployment panel (cosmetic: `body.restricted` CSS only, elements stay in the DOM so no script breaks; the server-side
   rejections are the real protection). Word editing and browsing tools stay
   allowed. Rejections use `Not available on a restricted instance` (HTTP 403, or a rejected manager action).
 - **Office mode.** Every instance except Main is a restricted instance, and `/api/auth-status` reports `office` for it.
@@ -1700,7 +1707,7 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   `tests/test_model_picker_browser.py` and `tests/test_project_worker_models.py` checks cards at mobile/desktop sizes,
   independent pools, scope, reload, migration, catalog additions, validation and real thread/turn arguments.
   Earlier picker visual evidence remains in `docs/evidence/model-picker/`.
-- Project list with display names, visibility/stash, pause, discovery; To-Do list (never executes by itself; Start hands the
+- Project list with display names, visibility/stash, pause, discovery at startup (there is no Discover or Add project button; use Import from GitHub); To-Do list (never executes by itself; Start hands the
   To-Do directly to one queued task); project memory page with the stored, owner-reviewed briefs (kept in the database, no longer sent to the manager or
   workers: the manager gets the selected project's `## About this project` lines instead; limits live only in
   `ai_manager/project_memory.py`: brief target 3000 / maximum 3200 UTF-8 bytes. The Memory view flags briefs above

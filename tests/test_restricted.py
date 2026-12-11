@@ -118,7 +118,8 @@ def test_project_add_discover_remove_are_rejected(work, tmp_path):
     elsewhere.mkdir()
     assert browser.post('/api/projects', json={'path': str(elsewhere)}).status_code == 403
     assert browser.post('/api/projects', json={'path': str(settings.project_path)}).status_code == 403
-    assert browser.post('/api/projects/discover').status_code == 403
+    assert browser.post('/api/github/import', json={'url': 'https://github.com/o/r'}).status_code == 403
+    assert browser.get('/api/github/repos').status_code == 403
     with pytest.raises(ValueError, match='one fixed project'):
         app.state.registry.add(elsewhere)
     project = browser.get('/api/portfolio').json()['projects'][0]
@@ -202,7 +203,6 @@ def test_main_instance_behaviour_is_unchanged(tmp_path):
         assert added.status_code == 200
         assert browser.get('/api/portfolio').json()['scope_project_id'] is None
         assert browser.get('/api/portfolio', params={'project_id': added.json()['id']}).status_code == 200
-        assert browser.post('/api/projects/discover').status_code == 200
         assert not app.state.chat.restricted and not app.state.scheduler.restricted
 
 
@@ -223,7 +223,7 @@ def test_the_ui_hides_the_controls_a_restricted_instance_rejects():
     html, script, style = ((static / name).read_text() for name in ('index.html', 'app.js', 'style.css'))
     assert 'id="deployment-panel"' in html and 'state.restricted=!!auth.restricted' in script
     rule = next(line for line in style.splitlines() if line.startswith('.restricted '))
-    controls = ('#all-projects', '#project-menu-button', '#discover', '#add-project', '#deployment-panel',
+    controls = ('#all-projects', '#project-menu-button', '#deployment-panel',
                 '#model-settings-button', '#models-panel', '#model-dialog')
     for control in controls:
         assert '.restricted ' + control in rule and f'id="{control[1:]}"' in html

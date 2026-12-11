@@ -767,3 +767,116 @@ def test_legacy_endpoint_validation_errors_never_echo_submitted_values(hub, capl
         response = browser.put('/api/github/token', json={'token': value})
         assert response.status_code == 422 and PAT not in response.text
     assert PAT not in caplog.text
+
+
+def fake_clone(monkeypatch, fail=False, calls=None):
+    """Replace only `git clone`: it creates a repository whose origin is the requested address, or fails."""
+    real = subprocess.run
+
+    def runner(args, *a, **kw):
+        if 'clone' not in args:
+            return real(args, *a, **kw)
+        assert isinstance(args, list) and kw.get('timeout')  # argv, never a shell, always under a timeout
+        if calls is not None:
+            calls.append((args, kw.get('env', {})))
+        if fail:
+            return subprocess.CompletedProcess(args, 128, b'', b'fatal: repository not found ' + PAT.encode())
+        folder = args[-1]
+        real(['git', 'init', '-q', '-b', 'main', folder], check=True, capture_output=True, timeout=60)
+        real(['git', '-C', folder, 'remote', 'add', 'origin', args[-2]], check=True, capture_output=True, timeout=60)
+        return subprocess.CompletedProcess(args, 0, b'', b'')
+    monkeypatch.setattr(github_projects.subprocess, 'run', runner)
+
+
+@pytest.mark.parametrize('url', ['https://gitlab.com/o/r', 'https://github.com/o', 'https://github.com/o/r/extra',
+                                 'https://github.com/o/../r', 'https://github.com/-bad-/r', 'http://github.com/o/r',
+                                 'https://github.com.evil.com/o/r', 'git@github.com:o/r;rm -rf', '--upload-pack=x',
+                                 'https://github.com/o/r with space', '', 'ssh://git@evil.com/o/r'])
+def test_import_rejects_addresses_that_are_not_github_repositories(hub, monkeypatch, url):
+    browser, app, settings, github = hub
+    calls = []
+    fake_clone(monkeypatch, calls=calls)
+    response = browser.post('/api/github/import', json={'url': url})
+    assert response.status_code == 409 and 'github.com' in response.json()['detail']
+    assert calls == [] and list(settings.project_roots[0].iterdir()) == []
+
+
+@pytest.mark.parametrize('url,origin', [('https://github.com/octo/beta', 'https://github.com/octo/beta.git'),
+                                        ('git@github.com:octo/beta.git', 'git@github.com:octo/beta.git'),
+                                        ('ssh://git@github.com/octo/beta/', 'git@github.com:octo/beta.git')])
+def test_import_clones_registers_and_never_leaks_the_token(hub, monkeypatch, url, origin):
+    browser, app, settings, github = hub
+    with_token(browser, github)
+    calls = []
+    fake_clone(monkeypatch, calls=calls)
+    body = browser.post('/api/github/import', json={'url': url}).json()
+    folder = settings.project_roots[0] / 'beta'
+    assert body['cloned'] is True and body['message'] == f'Imported to {folder}' and body['project']['path'] == str(folder)
+    argv, env = calls[0]
+    assert argv[-2:] == [origin, str(folder)] and PAT not in ' '.join(argv) and PAT not in json.dumps(body)
+    assert (PAT in str(env.get('GIT_CONFIG_VALUE_0', ''))) is False  # Basic-encoded, not the raw token
+    assert ('GIT_CONFIG_COUNT' in env) == url.startswith('https')
+    assert [p['path'] for p in browser.get('/api/portfolio').json()['projects']] == [str(folder)]
+
+
+def test_import_reuses_an_existing_checkout_without_cloning(hub, monkeypatch):
+    browser, app, settings, github = hub
+    calls = []
+    fake_clone(monkeypatch, calls=calls)
+    folder = settings.project_roots[0] / 'elsewhere-name'
+    folder.mkdir()
+    run('git', 'init', '-q', '-b', 'main', str(folder))
+    run('git', '-C', str(folder), 'remote', 'add', 'origin', 'git@github.com:Octo/Gamma.git')
+    body = browser.post('/api/github/import', json={'url': 'https://github.com/octo/gamma'}).json()
+    assert body['cloned'] is False and body['project']['path'] == str(folder) and calls == []
+    again = browser.post('/api/github/import', json={'url': 'git@github.com:octo/gamma.git'}).json()
+    assert again['project']['id'] == body['project']['id'] and calls == []
+    assert len(browser.get('/api/portfolio').json()['projects']) == 1
+
+
+def test_import_reuses_an_already_registered_project(hub, monkeypatch):
+    browser, app, settings, github = hub
+    calls = []
+    fake_clone(monkeypatch, calls=calls)
+    project = existing_project(app, settings)
+    body = browser.post('/api/github/import', json={'url': 'https://github.com/octo/alpha.git'}).json()
+    assert body['project']['id'] == project['id'] and body['cloned'] is False and calls == []
+
+
+def test_import_clone_failure_is_one_plain_line_and_leaves_nothing(hub, monkeypatch):
+    browser, app, settings, github = hub
+    with_token(browser, github)
+    fake_clone(monkeypatch, fail=True)
+    response = browser.post('/api/github/import', json={'url': 'https://github.com/octo/missing'})
+    assert response.status_code == 409
+    assert response.json()['detail'] == 'Repository not found, or this machine has no GitHub access to it'
+    assert PAT not in response.text and list(settings.project_roots[0].iterdir()) == []
+    assert browser.get('/api/portfolio').json()['projects'] == []
+
+
+def test_import_refuses_a_folder_holding_another_repository(hub, monkeypatch):
+    browser, app, settings, github = hub
+    calls = []
+    fake_clone(monkeypatch, calls=calls)
+    (settings.project_roots[0] / 'beta').mkdir()
+    response = browser.post('/api/github/import', json={'url': 'https://github.com/octo/beta'})
+    assert response.status_code == 409 and 'already exists' in response.json()['detail'] and calls == []
+
+
+def test_repo_list_needs_the_saved_token_and_returns_names_and_visibility_only(hub):
+    browser, app, settings, github = hub
+    assert browser.get('/api/github/repos').json() == {'configured': False, 'repos': []}
+    with_token(browser, github)
+    original = github.__class__.__call__
+
+    def listing(self, method, url, headers, body, timeout):
+        if url.startswith(github_projects.API + '/user/repos?'):
+            self.calls.append((method, url, None, headers['Authorization']))
+            return 200, {}, [{'full_name': 'octo/a', 'private': True, 'ssh_url': 'x'}, {'full_name': 'octo/b', 'private': False}]
+        return original(self, method, url, headers, body, timeout)
+    github.__class__.__call__ = listing
+    try:
+        assert browser.get('/api/github/repos').json() == {'configured': True, 'repos': [
+            {'full_name': 'octo/a', 'private': True}, {'full_name': 'octo/b', 'private': False}]}
+    finally:
+        github.__class__.__call__ = original

@@ -74,8 +74,8 @@ def test_auth_setup_csrf_logout_and_secure_headers(client):
         == 409
     )
     assert browser.get("/api/portfolio").status_code == 200
-    assert browser.post("/api/projects/discover", headers={"X-CSRF-Token": "bad"}).status_code == 403
-    assert browser.post("/api/projects/discover", headers={"Origin": "https://attacker.example"}).status_code == 403
+    assert browser.post("/api/github/import", json={"url": "x"}, headers={"X-CSRF-Token": "bad"}).status_code == 403
+    assert browser.post("/api/github/import", json={"url": "x"}, headers={"Origin": "https://attacker.example"}).status_code == 403
     assert browser.get("/api/portfolio", headers={"Host": "attacker.example"}).status_code == 400
     session_token = browser.cookies.get("ai_manager_session")
     stored = app.state.db.one("SELECT * FROM sessions")
