@@ -66,8 +66,11 @@ rules 8–9; worker-only: rule 11). The manager and worker prompts themselves li
    (`static/office-chats.js` -> `test_office_chats*_browser.py`), those that mention it, and those the project lists
    for it in `tests/browser_map.json` (`{"glob": ["tests/test_x_browser.py"]}`), at most 8; a browser test file the branch
    itself edited always runs. No UI change, no browser tests (any project); the full tier passes `--ignore` for them
-   when the project has no `scripts/full_suite.py`. A manager checkout (one with `scripts/deploy.py`) skips the pre-merge run
-   because its deploy runs the full suite on every merge. Only permanent
+   when the project has no `scripts/full_suite.py`. A project whose saved deploy setup declares `"runs_full_suite": true` (the manager's own runtime
+   setup counts) skips the pre-merge run: its deploy runs the full suite and a failing deploy returns to the task as a repair round,
+   so a passing change runs the full suite once, in the deploy. Projects without it keep the pre-merge run. A branch whose
+   changed files are all documentation/text (`*.md`, `*.txt`, `*.rst`, `docs/**`, `AGENTS-archive.md`) runs only the secret check and
+   the merge-state check (no smoke, related, browser or full suite); any other file restores the normal path. Only permanent
    repository suites can block delivery; one-off probes are informational. Probes run under a 60 s timeout. Checks run
    with disposable `AI_MANAGER_DATA`, `PYTHONPATH` set to the worktree and `AI_MANAGER_SECURE_COOKIE=0`, using
    the project shared checkout's `.venv/bin/python` when available. The test suite's disposable databases skip the

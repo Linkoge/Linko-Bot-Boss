@@ -51,10 +51,14 @@ SMOKE_SECONDS, SUITE_SECONDS, PROBE_SECONDS = 180, 600, 60
 FULL_SECONDS = 1800
 # Per-project check policy (setting "check_policy:<project id>"): "light" (default) runs smoke + related tests on every
 # worker turn and the project's full suite once right before merge; "full" runs the full suite every turn;
-# "light-only" never runs the full suite (the project's own deploy does).
+# "light-only" never runs the full suite (the project's own deploy does). Under "light" the pre-merge full run is also
+# skipped when the project's saved deploy setup declares `"runs_full_suite": true` (its deploy runs the full suite and
+# a failing deploy returns to the task as a repair round); a branch that changed only documentation/text files runs
+# nothing but the secret and merge-state checks.
 CHECK_POLICIES = ("light", "full", "light-only")
 DEFAULT_POLICY = "light"
 WORKER_INSTRUCTIONS = builtin("coding").instructions()  # the default worker harness: harnesses/coding/prompt.md
+DOC_FILE = re.compile(r"(\.(md|txt|rst)$|^docs/|^AGENTS-archive\.md$)", re.I)
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 log = logging.getLogger(__name__)
 
@@ -149,6 +153,13 @@ def changed_files(root, base):
     return paths
 
 
+def docs_only(root, base):
+    """True when the branch changed files and every one is documentation or text (*.md, *.txt, *.rst, docs/**), never
+    tests, code, static UI or config."""
+    paths = changed_files(root, base)
+    return bool(paths) and all(DOC_FILE.search(p) and not TEST_FILE.search(p) for p in paths)
+
+
 def related_browser_tests(root, base):
     """Browser test files for this change: none unless it touched front-end files (or edited a browser test), then only
     the related ones (ai_manager/browser_tests.py), never all of them."""
@@ -181,6 +192,8 @@ def run_gate(root, base, tier="light"):
     root = Path(root)
     env = {**os.environ, "PYTHONPATH": str(root), "AI_MANAGER_SECURE_COOKIE": "0"}
     failed = [secret_check(root, base)]
+    if docs_only(root, base):
+        return outcome([f for f in failed if f])  # no code to test: only the secret check (merge state is checked by Tasks.check)
     scratch_base = scratch.prepare(environ=env) if scratch.env(environ=env) else None
     with tempfile.TemporaryDirectory(prefix="linko-gate-", dir=scratch_base) as data:
         env.update(scratch.env(Path(data).name, env) if scratch_base else {})
@@ -952,6 +965,19 @@ class Core:
         value = self.db.setting("check_policy:" + project_id, DEFAULT_POLICY)
         return value if value in CHECK_POLICIES else DEFAULT_POLICY
 
+    def deploy_runs_full_suite(self, project_id, shared=None):
+        """The one rule: the project's saved deploy setup has `runs_full_suite: true`. The manager's own runtime setup
+        (installed.json, deploy by scripts/deploy.py, which runs scripts/full_suite.py) counts as declaring it."""
+        try:
+            setup = self.pipeline.setup(project_id)
+        except (ValueError, OSError, KeyError, AttributeError):
+            return False
+        if not isinstance(setup, dict):
+            return False
+        if "runtime" in setup:
+            return bool(shared) and (Path(shared) / "scripts" / "deploy.py").is_file()
+        return setup.get("runs_full_suite") is True
+
     def run_tier(self, root, base, tier):
         if tier == "light":
             return self.gate(root, base)
@@ -1021,10 +1047,10 @@ class Core:
         # fast-forward only (merges stay one at a time under the checkout fence), and a conflict goes back to its
         # worker to redo the change on top of main instead of saving duplicate "(AI version)" copies.
         strict = self.overlapped(task)
-        # The full suite runs once, on the exact combination about to merge. A manager checkout (or copy) is skipped:
-        # its deploy runs scripts/full_suite.py on every merge.
+        # The full suite runs once, on the exact combination about to merge, unless the project's saved deploy setup
+        # declares that its deploy runs the full suite (then the deploy's run is the only one).
         full_due = (self.check_policy(task["project_id"]) == "light"
-                    and not (Path(shared) / "scripts" / "deploy.py").is_file())
+                    and not self.deploy_runs_full_suite(task["project_id"], shared))
         for _ in range(MAX_PARALLEL * 2):
             branch = git(shared, "rev-parse", main_branch(shared))
             before = head = git(root, "rev-parse", "HEAD")

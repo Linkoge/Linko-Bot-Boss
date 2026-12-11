@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 def validate_setup(value):
     if not isinstance(value, dict):
         raise ValueError('Deploy setup must be an object')
-    allowed = {'deploy_command', 'service', 'backup_command', 'health_url', 'health_command', 'rollback_command'}
+    allowed = {'deploy_command', 'service', 'backup_command', 'health_url', 'health_command', 'rollback_command', 'runs_full_suite'}
     if set(value) - allowed:
         raise ValueError('Unsupported deploy setup fields')
     for field in ('deploy_command', 'backup_command', 'health_command', 'rollback_command'):
@@ -25,6 +25,8 @@ def validate_setup(value):
         url = urlsplit(value['health_url'])
         if url.scheme not in {'http', 'https'} or not url.hostname or url.username or url.password:
             raise ValueError('health_url must be HTTP(S) without credentials')
+    if 'runs_full_suite' in value and not isinstance(value['runs_full_suite'], bool):
+        raise ValueError('runs_full_suite must be true or false')
     for field in ('backup_command', 'rollback_command'):
         if not value.get(field):
             raise ValueError(field + ' is mandatory')
