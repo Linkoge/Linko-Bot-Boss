@@ -1,5 +1,7 @@
 # Linko Bot Boss
 
+Security: what protects what, and the known gaps, is in [docs/SECURITY.md](docs/SECURITY.md).
+
 A private, single-owner conversational manager for software projects: **you → manager → one worker → merge → deploy**.
 FastAPI + SQLite + plain JavaScript; Codex or Claude does the thinking and coding. The installed names stay unchanged
 (`ai_manager`, `AI_MANAGER_*`, the service, the data directory and the private URL
