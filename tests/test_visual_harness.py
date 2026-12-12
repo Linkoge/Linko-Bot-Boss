@@ -187,5 +187,6 @@ def test_prompt_tells_a_vm_to_use_the_real_screen_and_main_the_private_display()
                    "pair", "ORIGINAL", "Visual check: none needed"):
         assert needle in text, needle
     added = (ROOT / "harnesses" / "visual" / "prompt.md").read_text()
-    assert len(added) - len(harness.builtin("coding").prompt) < 4000  # still short
+    assert len(added) < 4000 and "Work lean" not in added  # still short; Coding's text is said once, there
+    assert harness.builtin("visual").prompt.count("Work lean") == 1
     assert "Coding or Zero worker" in harness.builtin("visual").description

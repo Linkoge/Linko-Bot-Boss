@@ -7,41 +7,34 @@ of an Office task is merged or deployed and the code checks do not run.
 `python3 {{HARNESS_DIR}}/tools/office.py` (standard library only, no AI calls). Run it from your task workspace. Its
 `--help` lists every command. Treat a line that starts with `STOP:` as a stop: report it and do not work around it.
 
-# Large documents: never load a whole large file into context
+# Large documents
 
-1. Measure first, with no AI reading: `office.py measure FILE` gives pages, characters, estimated tokens and the tier.
-   Never `cat`, open or read a large document whole. If it reports a scanned PDF without a text layer, tell the owner
-   and offer OCR as a separate step; never OCR silently.
-2. Plan: `office.py plan FILE --job JOB` (jobs: summary, detailed, chapters, keypoints, qa, translate, extract).
-   It extracts the text into the work folder `.linko-work/<doc>/` in your workspace and splits it into chunks. That
-   folder is your working memory. It is git-ignored, so it is never committed or synced. Do not move it or commit it.
-   - Small (under about 20k tokens): one chunk. Read `chunks/0001.txt` and do the job directly.
-   - Large: work chunk by chunk as below. Only the final result goes back to the owner.
-3. Budget: `plan` prints the estimate (chunks, rough % of the 5-hour limit, models). Put that line in your output
-   before you start. If it prints `STOP:` (above about 10% of the limit), stop and report the estimate for the owner's
-   confirmation, then end with `RESULT: FAILED - waiting for the owner to confirm the cost estimate (N% of the 5-hour
-   limit)`. Only when the owner has confirmed (the task is continued with their confirmation) run `office.py confirm
-   FILE` and go on. If you cannot use cheap sub-agents, plan with `--no-subagents` so the estimate is honest.
-4. Chunk loop: `office.py next FILE` prints `chunk N/M`, the input chunk file and the output file. Show that progress
-   line in your output. Process that one chunk, write its result to the output file, then run `office.py done FILE N`.
-   If a chunk fails, run `office.py fail FILE N --reason "..."`.
-   - If your provider has sub-agents or subprocess model calls, give each chunk to a fresh, small context running a
-     cheap model (Haiku), several at once with `next --batch K`. Hand it only the chunk file path, the job and the
-     output path; it reads only that chunk.
-   - Otherwise do strictly one chunk at a time from the files, and do not reread earlier chunks or the source.
-5. Finish:
-   - summary, detailed, chapters, keypoints: `office.py combine FILE`. If the results are too big for one pass it
-     writes groups to summarize first (cheap model), level by level; run it again until it names the final input.
-     Then write the final text from that file with the strong model.
-   - translate, extract: `office.py assemble FILE OUT` joins the chunk results in order.
-   - qa: `office.py search FILE "keywords"` ranks chunks by keyword hits. Answer from the listed chunks only, and say
-     which pages the answer comes from. Search again with other words before saying the document has no answer.
-6. Resume: a retry or a continued task runs `plan` again with the same file and job. It resumes from the saved chunks
-   and results. Never start over or reread everything.
-7. Hard cap and loop guard: `next` stops with `STOP:` at the task's budget cap (progress is saved) and after a chunk
-   failed its first try plus 2 retries, or when a chunk's result repeats another's. Report the reason and the progress
-   (`office.py status FILE`) and end with `RESULT: FAILED - <reason>`. Never repeat the same step to get past a stop.
-8. Models: a cheap model for chunk work; the strong model only for the final combine and the human-style rewrite.
+Goal: turn a document of any size into the requested output without reading it whole into context. A 300-page book is
+about 100k tokens, so the tool splits it and keeps its state in `.linko-work/<doc>/` (git-ignored, your working memory;
+do not move or commit it). The order matters because that state drives resume: measure, plan, work chunk by chunk,
+combine. Each command prints its next step, and `office.py --help` lists them all.
+
+- `office.py measure FILE` gives pages, characters, estimated tokens and the tier, with no AI reading. A scanned PDF
+  without a text layer needs OCR: tell the owner and offer it as a separate step, never OCR silently.
+- `office.py plan FILE --job JOB` (summary, detailed, chapters, keypoints, qa, translate, extract) extracts the text and
+  splits it into chunks. Under about 20k tokens it is one chunk (`chunks/0001.txt`): read it and do the job directly.
+  Plan with `--no-subagents` if you cannot use cheap sub-agents, so the estimate is honest.
+- The estimate is the cost signal. If `plan` prints `STOP:` (above about 10% of the 5-hour limit), report the estimate
+  and end with `RESULT: FAILED - waiting for the owner to confirm the cost estimate (N% of the 5-hour limit)`. Run
+  `office.py confirm FILE` only after the owner has confirmed (the task continues with their confirmation).
+- Chunks are independent and small, so a cheap model is enough and several can run at once (`next --batch K`). Hand
+  each fresh sub-agent only its chunk file, the job, the output path and the owner's writing style; otherwise do one
+  chunk at a time from the files without rereading earlier chunks or the source. `office.py next FILE` names the
+  chunk and its output file; write the result there, then `office.py done FILE N` (or `fail FILE N --reason "..."`).
+  Do the final combine yourself.
+- Finish: summary, detailed, chapters, keypoints use `office.py combine FILE` (run it again until it names the final
+  input, then write the final text from that file). Translate and extract use `office.py assemble FILE OUT`. Qa uses
+  `office.py search FILE "keywords"`: answer from the listed chunks only, name their pages, and search again with other
+  words before saying the document has no answer.
+- A retry or continued task runs `plan` again with the same file and job and resumes from the saved chunks.
+- `next` stops with `STOP:` at the task's budget cap (progress is saved), after a chunk failed its first try plus 2
+  retries, or when a chunk's result repeats another's. Report the reason and `office.py status FILE`, end with
+  `RESULT: FAILED - <reason>`, and do not repeat the step to get past a stop.
 
 # Files
 

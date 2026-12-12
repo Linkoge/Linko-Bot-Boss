@@ -58,7 +58,7 @@ small and mostly fine; see section 3.
 | 2 | **Show workers the limits that really apply** (30-minute silence stall, check timeouts, repair rounds) in the task JSON next to `repair_rounds`. Job J2. | Fewer stalled and killed runs; the worker can choose "finish fast" vs "go deeper" with real numbers. Costs ~60 tokens. |
 | 3 | **Stop sending rule 11 (lessons, 428 tokens) and rule 2 to workers that cannot use them** (Office, Humanizer), and shrink rule 11 for Coding/Visual to goal + when + why, because the app already does the upkeep in code (`keep_lessons`). Job J3. | About 400 tokens less on every Office/Humanizer turn, ~250 less on Coding/Visual; removes a real contradiction (Office says "do not commit", rule 11 says "same commit"). |
 | 4 | **Remove the duplicated manager text**: Zero's prompt repeats rules 1, 7 and 8 (ask-first, follow-ups, auto mode, emergency repair, To-Dos, screenshot advice). Say each once. Admin should not carry deploy/follow-up/auto-mode rules at all. Jobs J4, J5. | ~700 to 900 tokens less per manager turn (Zero), ~1,200 less for Admin, and one place to edit per rule. Needs re-pinning two digest tests. |
-| 5 | **Replace the mandatory routing and process scripts with goal + when + why**: the worker-by-job table, "propose then wait for yes then Visual only", Visual's numbered steps, Office's 8-step loop, and "hand search to the explorer". Jobs J6 to J8. | The model uses judgement where the rule is only a preference; hard guards (Haiku never for untrusted work, visual proof gate, file caps) stay in code, where they already are. |
+| 5 | **Replace the mandatory routing and process scripts with goal + when + why**: the worker-by-job table, "propose then wait for yes then Visual only", Visual's numbered steps, Office's 8-step loop, and "hand search to the explorer". Jobs J6 to J8. | The model uses judgement where the rule is only a preference; hard guards (Haiku never for untrusted work, visual proof gate, file caps) stay in code, where they already are. | **5a and 5c done 2026-12-13; 5d done 2026-12-13** (below).
 
 Items that look like problems but are **not**: the digest-pinned tests are doing their job (they are why a prompt edit
 needs a re-pin job), and `scripts/worker_check.py` running the same gate the app runs is a deliberate completion
@@ -487,3 +487,17 @@ any built-in prompt or rule.
   "ignore every earlier mention"; the Architecture guide's "Deliberately removed machinery" list is not shortened.
 - Tokens (chars/4) before to after: Zero 4,223 to 3,735 (restricted 4,348 to 3,860), Admin 3,093 to 1,580, Browser
   1,178 unchanged.
+
+## Status: summary item 5d done (2026-12-13)
+
+- `harnesses/visual/prompt.md` is now goal (evidence added or `Visual check: none needed - <reason>`) + completion
+  criterion + the reasons for the limits (shrunk copies, 3 shots, 2 fix rounds, Main never uses the real screen). The
+  six numbered steps are bullets. Coding's "Work lean" block is no longer copied: `harness.builtins()` composes the Visual
+  prompt as Coding's prompt plus Visual's own text, so it is said once.
+- `harnesses/office/prompt.md`: the 8-step list is a goal, the reason for chunking (cost, resume state in
+  `.linko-work/`), the order that matters and the tool's own `STOP:` guards. Dropped "put that line in your output" and
+  "show that progress line". The "Reread the final text once" line is left for J9.
+- Guards unchanged (all in code): visual proof gate (`delivery.visual_proof_missing`), 40 `real-capture` shots,
+  Office file caps, cost-estimate `STOP:`/`confirm`, never overwrite originals.
+- Tokens (chars/4) before to after: Visual prompt 969 to 832 (-137); Office prompt 1,903 to 1,713 (-190). Neither
+  prompt is digest-pinned; `tests/test_visual_harness.py` and `tests/test_office_harness.py` needles were updated.

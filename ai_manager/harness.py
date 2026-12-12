@@ -25,7 +25,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -210,7 +210,10 @@ def load(folder, source="external"):
 
 @lru_cache(maxsize=None)
 def builtins():
-    return {h.id: h for h in (load(BUILTIN_DIR / folder, "builtin") for folder in BUILTIN_FOLDERS)}
+    found = {h.id: h for h in (load(BUILTIN_DIR / folder, "builtin") for folder in BUILTIN_FOLDERS)}
+    if "visual" in found and "coding" in found:  # Visual = Coding's text (said once, there) + its own visual check
+        found["visual"] = replace(found["visual"], prompt=found["coding"].prompt + "\n" + found["visual"].prompt)
+    return found
 
 
 def builtin(harness_id):

@@ -55,10 +55,10 @@ def test_office_is_a_builtin_worker_in_the_picker_with_its_tool_path(tmp_path):
 
 def test_prompt_has_the_chunking_budget_and_style_rules():
     text = harness.builtin("office").prompt
-    for rule in ("Never `cat`, open or read a large document whole", "offer OCR as a separate step",
-                 "under about 20k tokens", ".linko-work/<doc>/", "above about 10% of the limit", "chunk N/M",
-                 "cheap model (Haiku)", "first try plus 2 retries", "budget cap", "Never overwrite",
-                 "office.py dashfix", "keyword", "Resume"):
+    for rule in ("without reading it whole into context", "offer it as a separate step",
+                 "Under about 20k tokens", ".linko-work/<doc>/", "about 10% of the 5-hour limit", "next --batch K",
+                 "cheap model is enough", "plus 2", "task's budget cap", "Never overwrite",
+                 "office.py dashfix", "keyword", "resumes from the saved chunks"):
         assert rule in text, rule
     for rule in ("Never use the em dash (—) or the en dash (–)", "Avoid parenthetical asides", "„…“",
                  "no markdown, headings, bullet lists or emoji", "Vary sentence length", "not only X but also Y",
