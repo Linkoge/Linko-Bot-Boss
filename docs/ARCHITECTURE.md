@@ -116,6 +116,8 @@ No harness can change what the code enforces (checks, merge/deploy by the applic
 rejections). Details: README [Harnesses](../README.md#harnesses). Code: `ai_manager/harness.py`,
 `ai_manager/static/harness.js`.
 
+Audit of the prompts, rules and harness code against Anthropic's harness guidance (report only): [HARNESS_AUDIT.md](HARNESS_AUDIT.md).
+
 ## 4. Chat memory
 
 Code: `ai_manager/chat_memory.py`. A chat is long; the manager only sees recent messages plus memory. **Compaction**
