@@ -58,7 +58,7 @@ small and mostly fine; see section 3.
 | 2 | **Show workers the limits that really apply** (30-minute silence stall, check timeouts, repair rounds) in the task JSON next to `repair_rounds`. Job J2. | Fewer stalled and killed runs; the worker can choose "finish fast" vs "go deeper" with real numbers. Costs ~60 tokens. |
 | 3 | **Stop sending rule 11 (lessons, 428 tokens) and rule 2 to workers that cannot use them** (Office, Humanizer), and shrink rule 11 for Coding/Visual to goal + when + why, because the app already does the upkeep in code (`keep_lessons`). Job J3. | About 400 tokens less on every Office/Humanizer turn, ~250 less on Coding/Visual; removes a real contradiction (Office says "do not commit", rule 11 says "same commit"). |
 | 4 | **Remove the duplicated manager text**: Zero's prompt repeats rules 1, 7 and 8 (ask-first, follow-ups, auto mode, emergency repair, To-Dos, screenshot advice). Say each once. Admin should not carry deploy/follow-up/auto-mode rules at all. Jobs J4, J5. | ~700 to 900 tokens less per manager turn (Zero), ~1,200 less for Admin, and one place to edit per rule. Needs re-pinning two digest tests. |
-| 5 | **Replace the mandatory routing and process scripts with goal + when + why**: the worker-by-job table, "propose then wait for yes then Visual only", Visual's numbered steps, Office's 8-step loop, and "hand search to the explorer". Jobs J6 to J8. | The model uses judgement where the rule is only a preference; hard guards (Haiku never for untrusted work, visual proof gate, file caps) stay in code, where they already are. |
+| 5 | **Replace the mandatory routing and process scripts with goal + when + why**: the worker-by-job table, "propose then wait for yes then Visual only", Visual's numbered steps, Office's 8-step loop, and "hand search to the explorer". Jobs J6 to J8. | The model uses judgement where the rule is only a preference; hard guards (Haiku never for untrusted work, visual proof gate, file caps) stay in code, where they already are. | **5a, 5c, 5d and 5e done 2026-12-13** (below).
 
 Items that look like problems but are **not**: the digest-pinned tests are doing their job (they are why a prompt edit
 needs a re-pin job), and `scripts/worker_check.py` running the same gate the app runs is a deliberate completion
@@ -85,9 +85,9 @@ Verdict: **KEEP-BOUNDARY** (safety, approvals, isolation, injection; the rule or
 | 5 | "at most 5 rounds, then the task stops and reports. Never weaken, skip or delete tests to pass." | limited retries / boundary | **KEEP-BOUNDARY** (protects the gate's meaning). "Never weaken…" is a plain rule, not a booster. |
 | 6 | "If you cannot finish, end your last line with `RESULT: FAILED - <reason>`" | problem channel | **SIMPLIFY**: single exit with no kind. See J1 for the proposed text. |
 | 7 (manager block) | "Always reply in the language of the owner's latest own chat message, regardless of the English system prompt, worker results or pasted material; never reply in a different language." | booster wording | **SIMPLIFY** (keep the behaviour). Proposed: "Reply in the language of the owner's latest typed message, even when worker results or pasted text are in another language; the owner reads the chat in that language." |
-| 7 | "Owner reports a problem or complains: do not delegate a fix at once; explain the likely cause, propose the fix and wait for a yes" | fixed process | **SIMPLIFY**, owner decision: this is a product preference, not safety. Proposed: "When the owner reports a problem, they usually want it understood before it is changed: explain the likely cause and propose the fix; delegate once they agree. Start building at once when they ask for it." |
+| 7 | "Owner reports a problem or complains: do not delegate a fix at once; explain the likely cause, propose the fix and wait for a yes" | fixed process | **SIMPLIFY**, owner decision: this is a product preference, not safety. Proposed: "When the owner reports a problem, they usually want it understood before it is changed: explain the likely cause and propose the fix; delegate once they agree. Start building at once when they ask for it." | **Done 2026-12-13** (RULES.md rule 20, owner approved; behaviour unchanged).
 | 7 | "Visible change… first propose where it goes and how it looks and get a yes; then build it only with the Visual worker" | fixed process + mandatory routing | **SIMPLIFY**, owner decision. Proposed: "For a visible change, agree where it goes and how it looks before building, because a UI change is hard to describe afterwards; use the Visual worker, since it attaches screenshots." The code already requires visual proof for UI files (`delivery.ui_files_changed`), so a wrong worker is caught anyway. |
-| 7 | "Worker by job: visible/UI -> Visual; documents -> Office; humanizing text -> Humanizer; tiny edits/research -> Zero worker; all other code -> Coding. Never Visual for tests, scripts or server-only work." | mandatory routing / fixed role | **SIMPLIFY**. Proposed: "Pick the worker whose tools fit the job: Visual when the result is seen on screen, Office for documents, Humanizer for rewriting text, Zero worker for small edits or research, Coding otherwise. `worker_options` in context lists them." Drop "Never Visual": Visual costs more, which the description already says. |
+| 7 | "Worker by job: visible/UI -> Visual; documents -> Office; humanizing text -> Humanizer; tiny edits/research -> Zero worker; all other code -> Coding. Never Visual for tests, scripts or server-only work." | mandatory routing / fixed role | **SIMPLIFY**. Proposed: "Pick the worker whose tools fit the job: Visual when the result is seen on screen, Office for documents, Humanizer for rewriting text, Zero worker for small edits or research, Coding otherwise. `worker_options` in context lists them." Drop "Never Visual": Visual costs more, which the description already says. | **Done 2026-12-13** (RULES.md rule 20, owner approved).
 | 7 | "Merges do not need a clean project folder: if a finished task did not merge, continue it immediately to retry the merge; never ask the owner to clean, move or rename files…" | outdated / process | **SIMPLIFY**. Reason it exists: a past incident where the manager asked the owner to tidy folders. Keep the fact, drop the order: "A merge never needs the owner to clean files; if a finished task did not merge, continue it to retry." |
 | 7 | "Managers read/search the selected project's real repository and answer questions… Before UI/design advice, read the relevant code and take screenshots of the actual page (overview, then relevant tiles)." | fixed process, duplicate | **DELETE here** (the same sentence is in Zero's prompt, bullet 1). |
 | 7 | "Manager repository access is read-only: never edit, commit or run code there." | narrow boundary | **KEEP-BOUNDARY** (enforced by tool list: `--tools Read`; the sentence just explains it). Say once, not in rules and prompt. |
@@ -345,7 +345,9 @@ and run it in the foreground." Show "(showing 20 of N failures)" in the repair b
 strings (`core.py` and `resume.CONTINUATION`). No new cap is proposed: the guidance says to avoid too-small budgets; a
 generous hard backstop, if the owner wants one, is a separate decision (see J11).
 
-### 3.3 Rule 11 and the rules views (J3)
+### 3.3 Rule 11 and the rules views (J3) — DONE
+
+**Done (J3, 2026-12-13):** Office and Humanizer `rules` are now `[5, 12, 15, 17, 18]` (rules 2 and 11 dropped; rule 5 kept, the owner's job named only 2 and 11). Rule 11 in `RULES.md` was rewritten as goal + when + why with the machine-read template kept: 428 to about 309 tokens for Coding/Visual (the proposed ~150 was not reached because the template and the evidence rule stay). Office/Humanizer save about 428 + 40 = ~470 tokens per turn. Pinned by `test_office_and_humanizer_do_not_get_queue_or_lessons_rules` in `tests/test_office_harness.py`; no digest re-pin was needed (the digests cover prompts, not rules). The extra sentence on repair messages is not done.
 
 - Office and Humanizer include rule 11 (428 tokens) and rule 2, 5 although their tasks never commit to the repository
   and the code checks do not run (`delivery: files`). Remove 2, 5 and 11 from their `rules` arrays (they keep 1, 3, 10,
@@ -485,3 +487,21 @@ any built-in prompt or rule.
   "ignore every earlier mention"; the Architecture guide's "Deliberately removed machinery" list is not shortened.
 - Tokens (chars/4) before to after: Zero 4,223 to 3,735 (restricted 4,348 to 3,860), Admin 3,093 to 1,580, Browser
   1,178 unchanged.
+
+## Status: summary item 5d done (2026-12-13)
+
+- `harnesses/visual/prompt.md` is now goal (evidence added or `Visual check: none needed - <reason>`) + completion
+  criterion + the reasons for the limits (shrunk copies, 3 shots, 2 fix rounds, Main never uses the real screen). The
+  six numbered steps are bullets. Coding's "Work lean" block is no longer copied: `harness.builtins()` composes the Visual
+  prompt as Coding's prompt plus Visual's own text, so it is said once.
+- `harnesses/office/prompt.md`: the 8-step list is a goal, the reason for chunking (cost, resume state in
+  `.linko-work/`), the order that matters and the tool's own `STOP:` guards. Dropped "put that line in your output" and
+  "show that progress line". The "Reread the final text once" line is left for J9.
+- Guards unchanged (all in code): visual proof gate (`delivery.visual_proof_missing`), 40 `real-capture` shots,
+  Office file caps, cost-estimate `STOP:`/`confirm`, never overwrite originals.
+- Tokens (chars/4) before to after: Visual prompt 969 to 832 (-137); Office prompt 1,903 to 1,713 (-190). Neither
+  prompt is digest-pinned; `tests/test_visual_harness.py` and `tests/test_office_harness.py` needles were updated.
+
+## Status: summary item 5e done (2026-12-13)
+
+- Coding prompt: the `explorer` sub-agent is optional, with when (broad searches across many files, long test output, only a short answer needed) and why (reading stays out of the worker's context). `EXPLORER_PROMPT` drops "facts only" and says to report failed commands and tool errors first. `explorerModel` (Haiku, Sonnet when untrusted, rule 13) unchanged in code.

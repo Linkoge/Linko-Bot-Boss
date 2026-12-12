@@ -288,3 +288,12 @@ def test_native_workers_get_the_one_hour_cache_and_a_cheap_explorer_but_the_mana
     assert agents({})[1]['model'] == 'haiku' and agents({'explorerModel': 'opus'})[1]['model'] == 'haiku'
     args, agent = agents({}, native=False)
     assert agent is None and '--settings' not in args and '--disable-slash-commands' not in args
+
+
+def test_explorer_is_optional_and_reports_failures_first():
+    from ai_manager import claude_host
+    from pathlib import Path
+    assert 'facts only' not in claude_host.EXPLORER_PROMPT
+    assert 'say so first' in claude_host.EXPLORER_PROMPT
+    coding = (Path(__file__).resolve().parents[1] / 'harnesses/coding/prompt.md').read_text()
+    assert 'hand the work to' not in coding and 'optional' in coding and '`explorer` sub-agent' in coding

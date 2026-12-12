@@ -55,10 +55,10 @@ def test_office_is_a_builtin_worker_in_the_picker_with_its_tool_path(tmp_path):
 
 def test_prompt_has_the_chunking_budget_and_style_rules():
     text = harness.builtin("office").prompt
-    for rule in ("Never `cat`, open or read a large document whole", "offer OCR as a separate step",
-                 "under about 20k tokens", ".linko-work/<doc>/", "above about 10% of the limit", "chunk N/M",
-                 "cheap model (Haiku)", "first try plus 2 retries", "budget cap", "Never overwrite",
-                 "office.py dashfix", "keyword", "Resume"):
+    for rule in ("without reading it whole into context", "offer it as a separate step",
+                 "Under about 20k tokens", ".linko-work/<doc>/", "about 10% of the 5-hour limit", "next --batch K",
+                 "cheap model is enough", "plus 2", "task's budget cap", "Never overwrite",
+                 "office.py dashfix", "keyword", "resumes from the saved chunks"):
         assert rule in text, rule
     for rule in ("Never use the em dash (—) or the en dash (–)", "Avoid parenthetical asides", "„…“",
                  "no markdown, headings, bullet lists or emoji", "Vary sentence length", "not only X but also Y",
@@ -284,3 +284,12 @@ def test_cli_prints_progress_and_exit_codes(tmp_path):
     assert fixed.name == "Doc fixed.md" and not fixed.exists()
     fixed.write_text("A — b.\n")
     assert run("dashfix", str(fixed)).returncode == 0 and fixed.read_text() == "A, b.\n"
+
+
+def test_office_and_humanizer_do_not_get_queue_or_lessons_rules():
+    from ai_manager import harness
+    for name in ("office", "humanizer"):
+        text = harness.builtin(name).instructions()
+        assert "Project memory" not in text and "one queue per project" not in text
+        assert "Never commit real credentials" in text  # hard rules stay
+    assert "Project memory" in harness.builtin("coding").instructions()

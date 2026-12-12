@@ -335,8 +335,8 @@ attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `
   targeted tests and `scripts/worker_check.py` (never the whole suite), send long output to a file and read the tail, and
   never wait idle.
 - **Claude worker launch** (`claude_host.Host.turn_args`, native workers only): `--agents` defines an `explorer`
-  sub-agent (Haiku, Sonnet for untrusted or outside-content work; read-only tools plus Bash) the worker uses for code
-  search and test runs; `--settings` sets `ENABLE_PROMPT_CACHING_1H=1` so the cache outlives long test runs;
+  sub-agent (Haiku, Sonnet for untrusted or outside-content work; read-only tools plus Bash) the worker may use for broad
+  searches and long test runs (optional; it reports tool errors first); `--settings` sets `ENABLE_PROMPT_CACHING_1H=1` so the cache outlives long test runs;
   `--disable-slash-commands` drops the skills listing (about 6k tokens a step). The manager never gets these.
 - **Automatic model picks** (`model_settings.job_size`, `size_order`): when the worker pool is Automatic and the manager
   names no model, small routine edits start on the lowest Claude tier (Haiku, low effort), normal work on Sonnet and
@@ -390,7 +390,7 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
   `humanize.py measure FILE` prints a sample's statistics. "Humanize" runs both levels; "only typos" just the script.
   Humanizer uses file delivery (below).
   Permanent coverage: `tests/test_humanizer.py`, `tests/test_writing_browser.py`.
-- **Visual** (`visual`, worker): Coding (same prompt, rules, worktree, checks, merge and deploy) plus a visual check
+- **Visual** (`visual`, worker): Coding (same prompt, composed in once by `harness.builtins`, rules, worktree, checks, merge and deploy) plus a visual check
   before finishing: screenshots of only what changed (Playwright element or clip shots; for a Linux desktop
   `harnesses/visual/tools/visual.py capture` crops one window found with xdotool/wmctrl, or a fixed strip, using
   import/maim/scrot), one language and at most 3 shots by default (12 for a full check), crop-to-crop against attached
