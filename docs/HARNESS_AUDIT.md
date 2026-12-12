@@ -473,3 +473,15 @@ Wording flags (booster-style, substance stays): "Always reply in the language…
 plainly); "Look at every image"; "Never an empty summary"; "AND take screenshots" (Zero and rule 7); "exactly" and
 "strictly" in Office/Humanizer. No `IMPORTANT`, `CRITICAL`, `MUST`, "be extra careful" or "think step by step" exists in
 any built-in prompt or rule.
+
+## Status: J4 and J5 done (2026-12-13)
+
+- **J4 done.** Zero's prompt no longer repeats rule 1/8 (ask-first), rule 7's follow-up and auto-mode text, the
+  screenshot advice or the tool enumeration; each lives once in RULES.md. The manager-only block of old rule 7 is now
+  rules 19 (language, To-Dos), 20 (problem reports, visible changes, worker by job, merges, read-only repository;
+  wording unchanged, summary item 5 untouched) and 21 (deploy, result notices, follow-ups, auto mode), so `rules: [7]`
+  means only rule 7. `MANAGER_TOOL` unchanged (`TOOL_BEFORE` still holds); `ZERO_BODY` re-pinned.
+- **J5 done (Admin).** Admin uses `"rules": [1, 3, 10, 12-18, 19]`. Not done: the restricted-instance note still says
+  "ignore every earlier mention"; the Architecture guide's "Deliberately removed machinery" list is not shortened.
+- Tokens (chars/4) before to after: Zero 4,223 to 3,735 (restricted 4,348 to 3,860), Admin 3,093 to 1,580, Browser
+  1,178 unchanged.

@@ -308,7 +308,7 @@ async def test_manager_scopes_capture_and_codex_returns_native_images_without_qu
             await scheduler.manager_action(None, params)
         assert len(calls) == 1
         assert 'screenshot' in MANAGER_TOOL['inputSchema']['properties']['action']['enum']
-        assert 'Before giving UI/design advice, read the relevant code AND take screenshots' in MANAGER_INSTRUCTIONS
+        assert 'read the relevant code and take screenshots of the actual page' in MANAGER_INSTRUCTIONS
     finally:
         await chat.close()
         await workers.close()

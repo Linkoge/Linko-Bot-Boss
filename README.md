@@ -38,8 +38,7 @@ under the checkout fence: work that ran beside a parallel task is re-tested on t
 only (if another task merged first it brings the new main in and is tested again); a conflict with main goes back to its
 worker as a merge repair round to redo the change on top of main, never as "(AI version)" copies. Instances never
 render the button; their server rejects the flag (403) and their queue ignores it. [RULES.md](RULES.md) is the single source of rules: the manager
-and worker each omit sections marked only for the other role (manager-only: the manager paragraph of rule 7 and
-rules 8–9; worker-only: rule 11). The manager and worker prompts themselves live in harness files (see
+and worker each omit sections marked only for the other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). The manager and worker prompts themselves live in harness files (see
 [Harnesses](#harnesses)).
 
 1. **Worker.** The oldest eligible queued task gets an isolated Git worktree and branch

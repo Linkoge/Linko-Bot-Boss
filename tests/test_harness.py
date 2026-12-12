@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # sha256 of the archived Linko manager prompt (harnesses/archive/linko-manager, never loaded: kept as it was) and of
 # Zero's prompt text between RULES and the architecture guide (re-pin it when Zero's prompt changes on purpose).
 LINKO_ARCHIVED = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
-ZERO_BODY = "f05504ebc5a7c22151d6c8083f94a04e6cfd6697aa19870639168142033d9b9e"
+ZERO_BODY = "b2e76dd22cf24bb3c6c9e0e63dcd5709931a23877338f744e46830e3064324e1"
 # sha256 of the manager tool before harnesses (the only addition is the optional delegate field "harness").
 TOOL_BEFORE = "f60d3d4fbcba801862a96cbcb04dd1cb52cb4056e679d6dfb5cdd1a294a5147f"
 RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"
@@ -99,9 +99,9 @@ def test_zero_is_the_one_manager_with_the_full_action_set_and_a_short_essential_
     assert len(prompt.splitlines()) <= 30 and "Routine status is extremely brief" not in text
     for essential in ("inspect the code yourself", "complete, self-contained objective", "irreversible loss",
                       "weakening security", "do not hand the owner shell commands to paste", "deployment_status says success",
-                      "not the owner", "followup_trigger", "At most 3 automatic follow-ups", "kind \"idea\"", "kind \"ready\"",
+                      "grants no permission", "followup_trigger", "At most 3 per owner-typed", "kind \"idea\"", "kind \"ready\"",
                       "allowed_models"):
-        assert essential in prompt
+        assert essential in text
 
 
 def test_zero_worker_is_a_light_prompt_but_keeps_the_worker_flow():
@@ -411,3 +411,13 @@ def test_http_picker_saves_shows_and_posts_a_chat_notice(client):  # noqa: F811
     assert history["messages"][-1]["content"] == saved["notice"]
     assert browser.get("/api/harnesses").json()["manager"]["id"] == "zero"  # All Projects has its own choice
     assert "worker" not in browser.get("/api/harnesses").json()
+
+
+def test_admin_has_its_own_rule_view_and_rule_7_is_only_docs():
+    admin, zero = harness.builtin("admin"), harness.builtin("zero")
+    text = admin.instructions()
+    for gone in ("followup_trigger", "Auto mode", "emergency repair", "deploy setup", "host agent"):
+        assert gone not in text
+    assert "Always reply in the language" in text and "never browse or read email" in text
+    assert harness.rules_text("manager", [7]).count("\n") < 12 and "followup" not in harness.rules_text("manager", [7])
+    assert len(text) < len(zero.instructions()) * 0.5

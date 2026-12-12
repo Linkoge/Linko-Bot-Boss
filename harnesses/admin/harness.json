@@ -4,7 +4,7 @@
   "role": "manager",
   "description": "Main only. Manages your Tailscale ACLs, GitHub repo access (deploy keys, branch protection) and Cloudflare rules. Reads run at once; every change shows a plain diff on an Approve card, runs only when you approve and can be undone. It cannot delete anything.",
   "prompt": "prompt.md",
-  "rules": "all",
+  "rules": [1, 3, 10, 12, 13, 14, 15, 16, 17, 18, 19],
   "architecture_guide": false,
   "actions": ["list_todos", "save_todo", "read_memory", "list_memory", "list_history", "read_history"]
 }

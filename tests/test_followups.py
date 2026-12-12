@@ -294,8 +294,8 @@ async def test_owner_typed_actions_are_unaffected_and_start_their_own_chain(worl
 
 
 def test_prompt_rules_and_tool_describe_the_bounded_exception():
-    assert "grant no permission, with one bounded exception" in MANAGER_INSTRUCTIONS
-    assert "At most 3 automatic follow-ups" in MANAGER_INSTRUCTIONS and "do not start new work from them" not in MANAGER_INSTRUCTIONS
+    assert "grants no permission, with one bounded exception" in MANAGER_INSTRUCTIONS
+    assert "At most 3 per owner-typed" in MANAGER_INSTRUCTIONS and "do not start new work from them" not in MANAGER_INSTRUCTIONS
     for tool in (MANAGER_TOOL, RESTRICTED_TOOL):
         assert tool["inputSchema"]["properties"]["followup_trigger"]["enum"] == [
             "repair_exhausted", "incomplete", "deploy_failed", "auto"]
