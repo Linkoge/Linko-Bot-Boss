@@ -284,3 +284,12 @@ def test_cli_prints_progress_and_exit_codes(tmp_path):
     assert fixed.name == "Doc fixed.md" and not fixed.exists()
     fixed.write_text("A — b.\n")
     assert run("dashfix", str(fixed)).returncode == 0 and fixed.read_text() == "A, b.\n"
+
+
+def test_office_and_humanizer_do_not_get_queue_or_lessons_rules():
+    from ai_manager import harness
+    for name in ("office", "humanizer"):
+        text = harness.builtin(name).instructions()
+        assert "Project memory" not in text and "one queue per project" not in text
+        assert "Never commit real credentials" in text  # hard rules stay
+    assert "Project memory" in harness.builtin("coding").instructions()

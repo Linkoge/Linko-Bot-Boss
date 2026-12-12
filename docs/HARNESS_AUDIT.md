@@ -345,7 +345,9 @@ and run it in the foreground." Show "(showing 20 of N failures)" in the repair b
 strings (`core.py` and `resume.CONTINUATION`). No new cap is proposed: the guidance says to avoid too-small budgets; a
 generous hard backstop, if the owner wants one, is a separate decision (see J11).
 
-### 3.3 Rule 11 and the rules views (J3)
+### 3.3 Rule 11 and the rules views (J3) — DONE
+
+**Done (J3, 2026-12-13):** Office and Humanizer `rules` are now `[5, 12, 15, 17, 18]` (rules 2 and 11 dropped; rule 5 kept, the owner's job named only 2 and 11). Rule 11 in `RULES.md` was rewritten as goal + when + why with the machine-read template kept: 428 to about 309 tokens for Coding/Visual (the proposed ~150 was not reached because the template and the evidence rule stay). Office/Humanizer save about 428 + 40 = ~470 tokens per turn. Pinned by `test_office_and_humanizer_do_not_get_queue_or_lessons_rules` in `tests/test_office_harness.py`; no digest re-pin was needed (the digests cover prompts, not rules). The extra sentence on repair messages is not done.
 
 - Office and Humanizer include rule 11 (428 tokens) and rule 2, 5 although their tasks never commit to the repository
   and the code checks do not run (`delivery: files`). Remove 2, 5 and 11 from their `rules` arrays (they keep 1, 3, 10,
