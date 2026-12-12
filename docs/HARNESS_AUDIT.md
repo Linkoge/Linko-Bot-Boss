@@ -58,7 +58,7 @@ small and mostly fine; see section 3.
 | 2 | **Show workers the limits that really apply** (30-minute silence stall, check timeouts, repair rounds) in the task JSON next to `repair_rounds`. Job J2. | Fewer stalled and killed runs; the worker can choose "finish fast" vs "go deeper" with real numbers. Costs ~60 tokens. |
 | 3 | **Stop sending rule 11 (lessons, 428 tokens) and rule 2 to workers that cannot use them** (Office, Humanizer), and shrink rule 11 for Coding/Visual to goal + when + why, because the app already does the upkeep in code (`keep_lessons`). Job J3. | About 400 tokens less on every Office/Humanizer turn, ~250 less on Coding/Visual; removes a real contradiction (Office says "do not commit", rule 11 says "same commit"). |
 | 4 | **Remove the duplicated manager text**: Zero's prompt repeats rules 1, 7 and 8 (ask-first, follow-ups, auto mode, emergency repair, To-Dos, screenshot advice). Say each once. Admin should not carry deploy/follow-up/auto-mode rules at all. Jobs J4, J5. | ~700 to 900 tokens less per manager turn (Zero), ~1,200 less for Admin, and one place to edit per rule. Needs re-pinning two digest tests. |
-| 5 | **Replace the mandatory routing and process scripts with goal + when + why**: the worker-by-job table, "propose then wait for yes then Visual only", Visual's numbered steps, Office's 8-step loop, and "hand search to the explorer". Jobs J6 to J8. | The model uses judgement where the rule is only a preference; hard guards (Haiku never for untrusted work, visual proof gate, file caps) stay in code, where they already are. | **5a and 5c done 2026-12-13; 5d done 2026-12-13** (below).
+| 5 | **Replace the mandatory routing and process scripts with goal + when + why**: the worker-by-job table, "propose then wait for yes then Visual only", Visual's numbered steps, Office's 8-step loop, and "hand search to the explorer". Jobs J6 to J8. | The model uses judgement where the rule is only a preference; hard guards (Haiku never for untrusted work, visual proof gate, file caps) stay in code, where they already are. | **5a, 5c, 5d and 5e done 2026-12-13** (below).
 
 Items that look like problems but are **not**: the digest-pinned tests are doing their job (they are why a prompt edit
 needs a re-pin job), and `scripts/worker_check.py` running the same gate the app runs is a deliberate completion
@@ -501,3 +501,7 @@ any built-in prompt or rule.
   Office file caps, cost-estimate `STOP:`/`confirm`, never overwrite originals.
 - Tokens (chars/4) before to after: Visual prompt 969 to 832 (-137); Office prompt 1,903 to 1,713 (-190). Neither
   prompt is digest-pinned; `tests/test_visual_harness.py` and `tests/test_office_harness.py` needles were updated.
+
+## Status: summary item 5e done (2026-12-13)
+
+- Coding prompt: the `explorer` sub-agent is optional, with when (broad searches across many files, long test output, only a short answer needed) and why (reading stays out of the worker's context). `EXPLORER_PROMPT` drops "facts only" and says to report failed commands and tool errors first. `explorerModel` (Haiku, Sonnet when untrusted, rule 13) unchanged in code.
