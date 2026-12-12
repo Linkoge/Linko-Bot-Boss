@@ -294,6 +294,6 @@ async def test_manager_uses_selected_project_setup_and_never_emergency_for_norma
     with pytest.raises(ValueError, match='not explicit owner authorization'):
         await scheduler.manager_action(project, {**params, 'internal': True,
                                                 'arguments': {'action': 'save_deploy_setup', 'setup': None}})
-    assert 'Never use emergency_repair for ordinary deployment' in MANAGER_INSTRUCTIONS
+    assert 'use emergency repair for it' in ' '.join(MANAGER_INSTRUCTIONS.split())
     assert not world.pipeline.pending()
     assert not list(world.settings.data_dir.glob('repair/requests/*'))

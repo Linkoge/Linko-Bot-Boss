@@ -216,7 +216,8 @@ async def test_morning_summary_lists_auto_tasks_once(world):
 
 def test_prompt_rules_readme_and_header_describe_auto_mode():
     root = Path(__file__).parents[1]
-    assert "set_auto_mode" in MANAGER_INSTRUCTIONS and "10 per 24 hours" in MANAGER_INSTRUCTIONS
+    flat = " ".join(MANAGER_INSTRUCTIONS.split())
+    assert "at most 10 per rolling 24 hours" in flat  # rule 21 says it once
     assert "Auto mode is the owner's one global" in (root / "RULES.md").read_text()
     assert "**Auto mode**" in (root / "README.md").read_text()
     assert "auto-mode-label" not in (root / "ai_manager/static/index.html").read_text()  # nothing in the header
