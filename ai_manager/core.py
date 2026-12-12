@@ -40,7 +40,7 @@ from .push_diagnosis import precheck
 from .real_capture import RealCapture
 from .recovery import turn_error
 from .resume import Resume
-from .runner import Runner, plain
+from .runner import STALL_SECONDS, Runner, plain
 
 REPAIR_ROUNDS = 5
 # Parallel send (Main only): an owner-flagged task may start beside the project's running ones, at most this many.
@@ -760,9 +760,16 @@ class Core:
                 "add each final image with `visual.py evidence add FILE...` (never commit them), or end your summary with a line "
                 "`Visual check: none needed - <reason>` when nothing you changed affects how it looks.")
 
+    def limits(self):
+        return {"silence_stop_minutes": STALL_SECONDS // 60,
+                "check_seconds": {"smoke": SMOKE_SECONDS, "tests": SUITE_SECONDS, "deploy_full_suite": FULL_SECONDS},
+                "note": "A run silent that long is stopped; run slow commands in the foreground under a timeout. "
+                        "Finish fast when the change is small; use the time when it needs depth."}
+
     def prompt(self, task, project, root, kind):
         value = {"objective": task["description"],
-                 "repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS}}
+                 "repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS},
+                 "limits": self.limits()}
         files = self.tasks.delivers_files(task["id"])
         if files:
             value["delivery"] = {

@@ -322,7 +322,7 @@ failed. Gaps:
 Expected effect: unattended tasks that hit a broken credential or missing file are reported as such. No rule is
 weakened and no authority is added: `PROBLEM:` lines are data (rule 15) and grant nothing.
 
-### 3.2 Hidden limits (J2)
+### 3.2 Hidden limits (J2) — DONE
 
 | Limit | Where | Visible to the worker? |
 |---|---|---|
@@ -335,6 +335,8 @@ weakened and no authority is added: `PROBLEM:` lines are data (rule 15) and gran
 | Usage-limit retry every 300 s | `recovery.RETRY_SECONDS` | Not needed |
 | **Total time or tokens for one task** | none | There is no cap. `claude_host.turn_args` passes no `--max-turns` and no budget flag. The only backstops are the stall rule (does not catch a worker that keeps working), repair rounds, and the manager's Full-mode daily token limit (`autonomy_level`). |
 | Office: budget estimate and cap (`STOP:`) | `office.py` | **Yes**, and it is the model to copy |
+
+**Done (J2):** `Core.limits()` puts `limits` in the task JSON (silence stop, check seconds, note), built from `runner.STALL_SECONDS`, `SMOKE_SECONDS`, `SUITE_SECONDS`, `FULL_SECONDS`; pinned by `tests/test_worker_limits.py`. Repair rounds used/left stay in `repair_rounds`. The "showing 20 of N" note and unified continuation strings are not done.
 
 **Proposal (J2).** Add one `limits` object to the task JSON, next to `repair_rounds`: `{"idle_stall_minutes": 30,
 "check_seconds": {"smoke": 180, "tests": 600, "full": 1800}, "failures_shown": 20, "repair_rounds": {...}}` plus one
