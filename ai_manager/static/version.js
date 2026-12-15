@@ -6,7 +6,7 @@ function versionWhen(t){return t?new Date(t*1000).toLocaleString([],{dateStyle:'
 function versionLabel(){return versionState.data?.label||state.version||'';}
 function versionStatus(){const d=versionState.data;if(d&&d.deploy_installed===false)return 'Deploy not installed';if(!d||d.behind==null)return '';return d.behind>0?`behind by ${d.behind}`:'latest';}
 function versionTimes(){const d=versionState.data;return d?`Last checked ${versionWhen(d.checked_at)} · last updated ${versionWhen(d.updated_at)}`:'';}
-function versionRefreshViews(){renderVersionPanel();if(!$('project-menu').hidden&&!renderingProjectMenu)renderProjectMenu();}
+function versionRefreshViews(){renderVersionPanel();if(!$('project-menu').hidden&&!renderingProjectMenu)refreshProjectMenu();}
 async function loadVersion(){
   let data;try{data=await api('/api/self-update');}catch{return;}
   // Re-render only on a change: an extra rebuild of the open menu can race a click on one of its entries.
@@ -68,7 +68,7 @@ async function loadMachineVersions(force){
     changed=JSON.stringify(peers)!==JSON.stringify(versionState.peers||{});versionState.peers=peers;versionState.peersAt=Date.now();}
   catch{}
   finally{versionState.peersLoading=false;}
-  if(changed&&!$('project-menu').hidden&&!renderingProjectMenu)renderProjectMenu();
+  if(changed&&!$('project-menu').hidden&&!renderingProjectMenu)refreshProjectMenu();
 }
 function machineVersion(m){
   const peer=versionState.peers?.[m.id];

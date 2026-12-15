@@ -681,3 +681,32 @@ def test_import_sheet_without_a_token_points_to_settings_and_shows_errors(page):
     page.locator('#import-url-button').click()
     expect(page.locator('#import-status')).to_have_text('Repository not found')
     page.locator('#import-x').click()
+
+
+def test_open_project_menu_keeps_text_selection_across_background_refreshes(page):
+    page.locator('#project-menu-button').click()
+    entry = page.locator('#project-menu button[data-project]').first
+    expect(entry).to_be_visible()
+    page.evaluate("""()=>{const b=document.querySelector('#project-menu button[data-project]:not([data-project=""])');
+      window.menuNode=b;const r=document.createRange();r.selectNodeContents(b);const s=getSelection();s.removeAllRanges();s.addRange(r);
+      window.menuSel=s.toString();}""")
+    page.evaluate("""async()=>{renderProjects();await api('/api/machines').then(r=>{state.machines=r.machines;});versionRefreshViews();
+      await loadVersion();await loadMachineVersions(true);await new Promise(r=>setTimeout(r,100));}""")
+    kept = page.evaluate("()=>({same:document.body.contains(window.menuNode),text:getSelection().toString()===window.menuSel&&!!window.menuSel})")
+    assert kept == {'same': True, 'text': True}
+    # A real change is deferred while selected and appears once the selection clears.
+    page.evaluate("()=>{state.portfolio.projects[0].display_name='Changed while selected';renderProjects();}")
+    assert page.evaluate("()=>document.body.contains(window.menuNode)")
+    page.evaluate("()=>getSelection().removeAllRanges()")
+    expect(page.locator('#project-menu')).to_contain_text('Changed while selected')
+
+
+def test_open_project_menu_rerenders_changed_data_and_skips_identical_refresh(page):
+    page.locator('#project-menu-button').click()
+    expect(page.locator('#project-menu button[data-project]').first).to_be_visible()
+    page.evaluate("()=>{window.menuNode=document.querySelector('#project-menu button[data-project]:not([data-project=\"\"])');}")
+    page.evaluate("()=>{renderProjects();versionRefreshViews();}")
+    assert page.evaluate("()=>document.body.contains(window.menuNode)")
+    page.evaluate("()=>{state.portfolio.projects[0].display_name='Fresh name';renderProjects();}")
+    expect(page.locator('#project-menu')).to_contain_text('Fresh name')
+    assert not page.evaluate("()=>document.body.contains(window.menuNode)")
