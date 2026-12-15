@@ -4,6 +4,8 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -187,6 +189,7 @@ async def test_claude_host_starts_when_the_scratch_path_is_too_deep_for_a_socket
 
 def test_bridge_socket_folder_fits_the_unix_socket_limit(tmp_path, monkeypatch):
     from ai_manager import claude_host
+    monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
     short = claude_host.socket_dir()
     assert len(os.fsencode(short / 'host.sock')) <= claude_host.SOCKET_PATH_MAX and oct(short.stat().st_mode)[-3:] == '700'
     short.rmdir()
@@ -297,3 +300,29 @@ def test_explorer_is_optional_and_reports_failures_first():
     assert 'say so first' in claude_host.EXPLORER_PROMPT
     coding = (Path(__file__).resolve().parents[1] / 'harnesses/coding/prompt.md').read_text()
     assert 'hand the work to' not in coding and 'optional' in coding and '`explorer` sub-agent' in coding
+
+
+@pytest.mark.asyncio
+async def test_bridge_socket_prefers_runtime_dir_and_rebinds_when_deleted(tmp_path, monkeypatch):
+    import subprocess
+    from ai_manager import claude_host
+    runtime = Path(tempfile.mkdtemp(prefix='rt-', dir='/tmp'))
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(runtime))
+    host = claude_host.Host(tmp_path / 'data', 'claude', True)
+    host.load = lambda thread: {'tools': [{'name': 'manager_action', 'description': 'd', 'inputSchema': {}}]}
+    try:
+        assert host.socket.parent.parent == runtime and len(os.fsencode(host.socket)) <= claude_host.SOCKET_PATH_MAX
+        await host.ensure_bridge()
+        host.socket.unlink()  # a tmp cleaner removed it
+        await host.ensure_bridge()
+        script = Path(claude_host.__file__).with_name('claude_mcp.py')
+        request = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}) + '\n'
+        done = await asyncio.to_thread(subprocess.run, [sys.executable, '-I', str(script), str(host.socket), 't'],
+                                       input=request.encode(), capture_output=True, timeout=20)
+        assert json.loads(done.stdout)['result']['tools']
+    finally:
+        if host.bridge_server:
+            host.bridge_server.close()
+        host.socket.unlink(missing_ok=True)
+        host.socket.parent.rmdir()
+        runtime.rmdir()

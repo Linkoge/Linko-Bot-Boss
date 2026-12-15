@@ -202,11 +202,14 @@ def usage_windows(payload):
 SOCKET_PATH_MAX = 107  # Linux sun_path is 108 bytes including the terminating NUL
 
 
-def socket_dir():
-    """A private (0700) folder for the bridge socket. The temp dir (the scratch space) when the socket path fits; a deep
-    scratch path (a per-run folder, another user's home, a test's temp root) would make bind() fail and the host die at
-    start, so it then falls back to /tmp: a socket takes no disk space."""
-    for base in (None, '/tmp'):
+def socket_dir(data=None):
+    """A private (0700) folder for the bridge socket, somewhere age-based /tmp cleanup (systemd-tmpfiles) never reaches:
+    the service runtime dir, else the app data dir; the temp dir and /tmp only when those paths are too long for
+    bind() (a socket takes no disk space)."""
+    bases = [os.environ.get('XDG_RUNTIME_DIR'), str(data) if data else None, None, '/tmp']
+    for base in bases:
+        if base is not None and not os.path.isdir(base):
+            continue
         folder = Path(tempfile.mkdtemp(prefix='linko-claude-', dir=base))
         if len(os.fsencode(folder / 'host.sock')) <= SOCKET_PATH_MAX:
             return folder
@@ -221,7 +224,8 @@ class Host:
         self.claude, self.native = claude, native
         # Isolated worker (ai_manager/isolation.py): turns run as the worker user through the fixed launcher argv.
         self.worker_prefix, self.worker_tag = worker_prefix, worker_tag
-        self.socket = socket_dir() / 'host.sock'
+        self.socket = socket_dir(data) / 'host.sock'
+        self.bridge_server = None
         self.running = {}  # thread_id -> {'turn', 'process', 'interrupted'}
         self.pending = {}
         self.serial = 0
@@ -321,12 +325,21 @@ class Host:
         finally:
             self.pending.pop(request_id, None)
 
+    async def ensure_bridge(self):
+        """Bind the bridge socket; again when its file vanished (a tmp cleaner) so new turns still find their tools."""
+        if self.bridge_server is not None and self.socket.exists():
+            return
+        if self.bridge_server is not None:
+            self.bridge_server.close()
+        self.socket.unlink(missing_ok=True)
+        self.bridge_server = await asyncio.start_unix_server(self.bridge, path=str(self.socket))
+        os.chmod(self.socket, 0o600)
+
     async def serve(self):
         loop = asyncio.get_running_loop()
         reader = asyncio.StreamReader(limit=64 * 1024 * 1024)
         await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
-        bridge = await asyncio.start_unix_server(self.bridge, path=str(self.socket))
-        os.chmod(self.socket, 0o600)
+        await self.ensure_bridge()
         try:
             while line := await reader.readline():
                 message = json.loads(line)
@@ -338,7 +351,7 @@ class Host:
                         future.set_result(message.get('result') or {'success': False, 'contentItems': [
                             {'type': 'inputText', 'text': str((message.get('error') or {}).get('message', 'failed'))}]})
         finally:
-            bridge.close()
+            self.bridge_server.close()
             self.socket.unlink(missing_ok=True)
             self.socket.parent.rmdir()
             for state in self.running.values():
@@ -481,6 +494,7 @@ class Host:
 
     async def launch(self, thread_id, turn_id, text, params, retried=False):
         """Start one `claude -p` process for the turn (again, once, after a stale login: see pump)."""
+        await self.ensure_bridge()
         thread = self.load(thread_id)
         name = f'{self.worker_tag}-{turn_id}'
         token = self.stage_token(name) if self.worker_prefix else None
