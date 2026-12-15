@@ -192,7 +192,7 @@ function renderProjects(){
   if(focused!==undefined)$('projects').querySelector(`[data-project="${focused}"]`)?.focus({preventScroll:true});
   $('project-tabs').scrollLeft=scroll;
   if(!state.restricted){globalButton.classList.toggle('selected',!state.project);globalButton.setAttribute('aria-pressed',String(!state.project));}
-  if(!$('project-menu').hidden)renderProjectMenu();
+  if(!$('project-menu').hidden)refreshProjectMenu();
   renderProjectAvailability();
 }
 function closeProjectMenu(focus=false){$('project-menu').closest('.navigation').classList.remove('project-menu-open');$('project-menu').hidden=true;$('project-menu-button').setAttribute('aria-expanded','false');if(focus)$('project-menu-button').focus({preventScroll:true});}
@@ -234,7 +234,7 @@ async function findMachines(){
 function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;}).catch(()=>{machinesLoaded=false;});}
 function renderMachines(section){
   const list=state.machines||[],editable=state.machinesMain!==false;
-  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;if(!$('project-menu').hidden)renderProjectMenu();}).catch(()=>{machinesLoaded=false;});}
+  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
   for(const m of list){
     const row=element('div',undefined,'project-menu-machine');
     if(m.self||sameOrigin(m.url)){row.append(element('span','✓ '+m.name,undefined),typeof machineVersion==='function'?machineVersion(m):'');row.classList.add('current');}
@@ -260,7 +260,22 @@ function renderMachines(section){
   form.append(name,url,add,cancel);section.append(form);
 }
 function menu_focus_machine(){$('project-menu').querySelector('.project-menu-machine-form input')?.focus({preventScroll:true});}
+// Background refreshes: skip when nothing shown changed, wait while the user selects or types in the menu.
+let projectMenuSig=null,projectMenuDeferred=false;
+function projectMenuSignature(){return JSON.stringify([state.portfolio?.projects,state.portfolio?.auto_mode,state.project,state.restricted,state.machines,state.machinesMain,state.machineForm,state.machineDraft,state.machineNote,state.pushResult,state.githubStatus,stashedProjectsOpen,typeof versionState!=='undefined'?[versionState.data,versionState.peers]:null]);}
+function projectMenuBusy(){const menu=$('project-menu'),sel=document.getSelection();
+  if(sel&&!sel.isCollapsed&&sel.rangeCount&&menu.contains(sel.getRangeAt(0).commonAncestorContainer))return true;
+  const a=document.activeElement;return !!a&&menu.contains(a)&&(a.tagName==='TEXTAREA'||(a.tagName==='INPUT'&&!['checkbox','radio','button'].includes(a.type)));}
+function refreshProjectMenu(){
+  if($('project-menu').hidden)return;
+  if(projectMenuSignature()===projectMenuSig)return;
+  if(projectMenuBusy()){projectMenuDeferred=true;return;}
+  renderProjectMenu();
+}
+document.addEventListener('selectionchange',()=>{if(projectMenuDeferred&&!$('project-menu').hidden&&!projectMenuBusy()){projectMenuDeferred=false;refreshProjectMenu();}});
+$('project-menu').addEventListener('focusout',()=>setTimeout(()=>{if(projectMenuDeferred&&!$('project-menu').hidden&&!projectMenuBusy()){projectMenuDeferred=false;refreshProjectMenu();}},0));
 function renderProjectMenu(){
+  projectMenuDeferred=false;
   const menu=$('project-menu'),active=menu.contains(document.activeElement)?document.activeElement:null;
   const machineInputs=[...menu.querySelectorAll('.project-menu-machine-form input')],machineIndex=active?machineInputs.indexOf(active):-1,machineSel=machineIndex>=0?[active.selectionStart,active.selectionEnd]:null;
   const focusKey=active?.dataset.visibility,focused=active?.dataset.project,summaryFocused=active?.tagName==='SUMMARY',scroll=menu.scrollTop;renderingProjectMenu=true;
@@ -322,7 +337,7 @@ function renderProjectMenu(){
   else if(focused!==undefined)menu.querySelector(`[data-project="${focused}"]`)?.focus({preventScroll:true});
   else if(summaryFocused)menu.querySelector('summary')?.focus({preventScroll:true});
   if(machineIndex>=0){const input=menu.querySelectorAll('.project-menu-machine-form input')[machineIndex];if(input){input.focus({preventScroll:true});try{input.setSelectionRange(...machineSel);}catch{}}}
-  menu.scrollTop=scroll;renderingProjectMenu=false;
+  menu.scrollTop=scroll;renderingProjectMenu=false;projectMenuSig=projectMenuSignature();
 }
 $('project-menu-close').onclick=()=>closeProjectMenu(true);
 $('project-menu-button').onclick=()=>{closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();if(!$('project-menu').hidden){closeProjectMenu(true);return;}renderProjectMenu();$('project-menu').hidden=false;$('project-menu').closest('.navigation').classList.add('project-menu-open');$('project-menu-button').setAttribute('aria-expanded','true');$('project-menu').querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});$('project-menu').scrollTop=0;};
@@ -1021,7 +1036,7 @@ function renameGithubProject(){const p=state.portfolio.projects.find(p=>p.id===s
 function openGithubSettings(){closeProjectMenu();showView('settings');$('github-panel').scrollIntoView({block:'start'});$('github-token').focus({preventScroll:true});loadGithubStatus();}
 const githubTokenForms={personal:{form:'github-token-form',input:'github-token',status:'github-status'},company:{form:'github-company-token-form',input:'github-company-token',status:'github-company-status'}};
 function renderGithubToken(tier,s){const ids=githubTokenForms[tier],form=$(ids.form);$(ids.status).textContent=`${s.login?`Connected as ${s.login}. `:''}Validation: ${s.validation}. ${s.org_permission||''}${s.configured?'':' Paste a token and Save.'}`;for(const button of form.querySelectorAll('button'))button.disabled=button.dataset.tokenAction==='save'?s.configured:!s.configured;}
-async function refreshVisibility(){try{const r=await api('/api/github/visibility/refresh',{method:'POST'});if(!r.refreshed)return;for(const p of r.projects){const known=state.portfolio.projects.find(q=>q.id===p.id);if(known)known.repo_visibility=p.repo_visibility;}renderProjectMenu?.();}catch{}}
+async function refreshVisibility(){try{const r=await api('/api/github/visibility/refresh',{method:'POST'});if(!r.refreshed)return;for(const p of r.projects){const known=state.portfolio.projects.find(q=>q.id===p.id);if(known)known.repo_visibility=p.repo_visibility;}refreshProjectMenu?.();}catch{}}
 async function loadGithubStatus(){if(state.restricted)return;try{const s=await api('/api/github');state.githubStatus=s;for(const tier of Object.keys(githubTokenForms))renderGithubToken(tier,s[tier]);$('github-company-org').value=s.company_org;}catch(error){$('github-status').textContent=error.message;}}
 $('github-org-form').onsubmit=action(async event=>{event.preventDefault();const s=await api('/api/github/organization',{method:'PUT',body:JSON.stringify({company_org:$('github-company-org').value})});$('github-company-org').value=s.company_org;renderGithubToken('company',s.company);$('github-org-status').textContent=s.company_org?'Company organization saved.':'Company disabled. Configure an organization here to enable it.';});
 for(const [tier,ids] of Object.entries(githubTokenForms)){
