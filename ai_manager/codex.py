@@ -87,7 +87,6 @@ def safe_config(native=False) -> dict:
             "features.shell_tool": True,
             "features.unified_exec": True,
             "features.apply_patch_freeform": True,
-            "features.request_user_input": True,
             "approvals_reviewer": "user",
         }
     # Read server names only; never expose loaded config or credentials.

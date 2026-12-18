@@ -16,10 +16,13 @@ State lives in the `resume:<task id>` setting; the manager is told through the r
 import asyncio
 import json
 import socket
+import subprocess
 import time
 from datetime import datetime, timezone
 
-from . import autonomy_level, claude_host, harness as harnesses
+from . import autonomy_level, claude_host, harness as harnesses, isolation, model_settings
+from .config import Settings
+from .providers import provider_of
 
 MAX_RESUMES = 2
 FIRST_DELAY = 180  # a few minutes before the first try after a connection loss or crash
@@ -45,17 +48,29 @@ def kind_of(error):
     return "crash" if "process" in text else "connection"
 
 
-def reachable():
+def reachable(provider="claude"):
     """(ok, why): a short TCP connect to the provider endpoint. No request is sent."""
     try:
-        socket.create_connection((HOST, PORT), CONNECT_SECONDS).close()
+        host = "chatgpt.com" if provider == "codex" else HOST
+        socket.create_connection((host, PORT), CONNECT_SECONDS).close()
         return True, ""
     except OSError:
         return False, "connection"
 
 
-def login_ok():
+def login_ok(provider="claude", settings=None):
     """(ok, why): the worker login exists. Reads the local credentials only; never calls the model."""
+    if provider == "codex":
+        settings = settings or Settings()
+        installed = isolation.detect()
+        args = [settings.codex_bin, "login", "status"]
+        if installed:
+            args = installed.wrap("codex", ["login", "status"], "resume-login")
+        try:
+            result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            return (True, "") if result.returncode == 0 else (False, "login")
+        except (OSError, subprocess.SubprocessError):
+            return False, "login"
     if claude_host.owner_token():
         return True, ""
     try:
@@ -65,8 +80,8 @@ def login_ok():
     return (True, "") if oauth.get("accessToken") or oauth.get("refreshToken") else (False, "login")
 
 
-def probe():
-    for check in (reachable, login_ok):
+def probe(provider="claude", settings=None):
+    for check in (lambda: reachable(provider), lambda: login_ok(provider, settings)):
         ok, why = check()
         if not ok:
             return False, why
@@ -92,7 +107,7 @@ def note(db, task_id):
 
 
 class Resume:
-    def __init__(self, core, check=probe):
+    def __init__(self, core, check=None):
         self.core, self.check = core, check  # check() -> (ok, "connection"|"login"|"usage"|"")
         self.level = None  # autonomy_level.Level, set by create_app (None: only the scope's own autonomy counts)
 
@@ -191,7 +206,15 @@ class Resume:
             elif rec.get("reset_at") and rec["reset_at"] > now:
                 self.wait(task, rec, "usage", rec["reset_at"] + 5)
             else:
-                ok, why = await asyncio.to_thread(self.check)
+                if self.check is not None:
+                    ok, why = await asyncio.to_thread(self.check)
+                else:
+                    # A retained assignment keeps its provider after the owner's selection changes.
+                    selected = self.core.tasks.get(task["id"]).get("worker_route")
+                    worker = model_settings.saved(self.db, task["project_id"]).get("worker") or {}
+                    provider = provider_of(selected["model"]) if selected else (
+                        worker.get("provider") or provider_of(worker.get("model")))
+                    ok, why = await asyncio.to_thread(probe, provider, self.core.settings)
                 if ok:
                     continue  # the claim below starts it; started() counts the attempt
                 self.wait(task, rec, why or "connection")
