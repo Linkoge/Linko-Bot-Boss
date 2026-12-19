@@ -62,3 +62,8 @@ Do: keep `SYNCHRONOUS_ENV` (`ai_manager/db.py`) and `WEAK_HASH_ENV` (`ai_manager
 When: you add an `<article class="panel">` to `#view-settings` that instances (office mode) must show.
 Symptom: works on Main, invisible on an instance; only `tests/test_restricted_browser.py` notices.
 Do: add the panel's id to the `:not(...)` whitelist in `ai_manager/static/style.css` and its heading to that test's list.
+
+### Project-menu browser tests flake on late async re-renders (last helped 2026-11-28; archived 2026-12-19)
+When: a Playwright test opens `#project-menu` on a fresh page and reads or clicks its entries (`tests/test_github_projects_browser.py`).
+Symptom: "Element is not attached to the DOM" / `nextElementSibling` null, about half the runs.
+Do: preload `/api/machines`, `loadVersion()` and `loadMachineVersions(true)` in the `page` fixture; any new async fetch that re-renders the menu needs the same.

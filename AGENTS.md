@@ -30,11 +30,6 @@ When: a deploy repair round arrives and main's last commit is "Merge task; prese
 Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
 Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
 
-### Project-menu browser tests flake on late async re-renders (last helped 2026-11-28)
-When: a Playwright test opens `#project-menu` on a fresh page and reads or clicks its entries (`tests/test_github_projects_browser.py`).
-Symptom: "Element is not attached to the DOM" / `nextElementSibling` null, about half the runs.
-Do: preload `/api/machines`, `loadVersion()` and `loadMachineVersions(true)` in the `page` fixture; any new async fetch that re-renders the menu needs the same.
-
 ### Typing into a settings field races its status reload (last helped 2026-11-28)
 When: a Playwright test opens a Settings panel (`openGithubSettings`) and `fill()`s a field loaded from the server.
 Symptom: the saved value is the OLD one (`Actual value: acme`) under load.
