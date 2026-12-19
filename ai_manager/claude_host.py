@@ -480,9 +480,10 @@ class Host:
                      '--agents', json.dumps({'explorer': explorer(params.get('explorerModel'))})]
         elif thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread):
             # No built-in tool at all (no Read, shell or web), no user/project settings, no Claude-in-Chrome.
-            args += ['--tools', '', '--setting-sources=', '--no-chrome', '--disable-slash-commands']
+            args += ['--tools', '']
             if thread['tools']:
                 args += ['--allowedTools', *[f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']]]
+            args += ['--setting-sources=', '--no-chrome', '--disable-slash-commands']
         else:
             # Manager: Read for repository files/attachments, plus read/search application actions; no execution/editing.
             allowed = ['Read'] + [f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']]
