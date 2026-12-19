@@ -10,6 +10,11 @@ Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to 
 
 ## Known pitfalls
 
+### Claude tool flags can move in the argument list (last helped 2026-12-19)
+When: Claude CLI flags are reordered in `ai_manager/claude_host.py`.
+Symptom: `test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets` reads an empty allowlist.
+Do: read `--allowedTools` values up to the next flag and assert the complete allowlist.
+
 ### Fresh SQLite tables are pinned by name (last helped 2026-12-19)
 When: you add or remove a table in `ai_manager/db.py`.
 Symptom: smoke fails at `test_fresh_schema_contains_only_current_storage` with extra or missing tables.

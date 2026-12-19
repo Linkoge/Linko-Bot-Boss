@@ -4,6 +4,7 @@ No browser here (the real Chromium run is tests/test_browser_driver_browser.py).
 
 import asyncio
 import json
+from itertools import takewhile
 from pathlib import Path
 
 import pytest
@@ -241,8 +242,9 @@ def test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets(tmp_path
     args = host.turn_args(thread, {})
     assert args[args.index("--tools") + 1] == "" and "Read" not in args and "--no-chrome" in args
     assert "--setting-sources=" in args and "--permission-mode" not in args
-    allowed_tools = args[args.index("--allowedTools") + 1:args.index("--setting-sources=")]
-    assert set(allowed_tools) == {"mcp__linko__" + n for n in browser_agent.TOOL_NAMES}
+    assert args.count("--allowedTools") == 1
+    allowed_tools = takewhile(lambda arg: not arg.startswith("--"), args[args.index("--allowedTools") + 1:])
+    assert sorted(allowed_tools) == sorted("mcp__linko__" + name for name in browser_agent.TOOL_NAMES)
     names = ("AI_MANAGER_GITHUB_ADMIN_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN")
     for name in names:
         monkeypatch.setenv(name, "value-" + name.lower())
