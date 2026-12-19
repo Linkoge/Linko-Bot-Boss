@@ -1,0 +1,300 @@
+import asyncio
+import os
+import time
+
+import pytest
+from fake_codex import FakeServer
+from test_web import sign_in
+from test_wikilinko import decide, environment, latest_card, message, send, version
+
+from ai_manager import browser_driver, taint, wiki_files
+from ai_manager.wikilinko import CHAT_TOOL
+
+
+class WikiServer(FakeServer):
+    operations = ()
+    before_tools = None
+
+    async def thread(self, cwd, instructions, thread_id=None, model=None, dynamic_tools=None):
+        self.tools = {tool["name"] for tool in dynamic_tools}
+        return await super().thread(cwd, instructions, thread_id, model, dynamic_tools)
+
+    async def request(self, method, params, timeout=30):
+        if method != "turn/start":
+            return {}
+        thread = params["threadId"]
+        self.prompts.append(params["input"][0]["text"])
+        self.results = []
+
+        async def emit():
+            if self.before_tools:
+                self.before_tools()
+            for operation in self.operations:
+                arguments = {key: self.results[-1]["version"] if value == "CURRENT" else value
+                             for key, value in operation.items()}
+                try:
+                    result = await self.tool_handlers[thread](
+                        {"tool": CHAT_TOOL, "arguments": arguments, "turnId": "wiki-test"})
+                except ValueError as error:
+                    result = {"error": str(error)}
+                self.results.append(result)
+            self.queues[thread].put_nowait({
+                "method": "turn/completed",
+                "params": {"threadId": thread, "turn": {"id": "wiki-test", "status": "completed"}},
+            })
+
+        asyncio.create_task(emit())
+        return {"turn": {"id": "wiki-test"}}
+
+
+@pytest.fixture
+def writable_world(tmp_path):
+    yield from environment(tmp_path, writable=True, server=WikiServer)
+
+
+def finished(app, execution_id):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        row = app.state.db.one("SELECT status,finished_at FROM executions WHERE id=?", (execution_id,))
+        if row["finished_at"] is not None:
+            assert row["status"] == "completed", row
+            return
+        time.sleep(0.01)
+    pytest.fail("Manager response did not finish")
+
+
+def natural(world, content, *operations, **extra):
+    app = world[1]
+    server = app.state.chat.server
+    server.operations = operations
+    receipt = send(world, content, **extra)
+    finished(app, receipt["execution_id"])
+    return server
+
+
+def test_natural_owner_chat_updates_markdown_and_restores_history(writable_world):
+    client, app, settings, project, _, folder = writable_world
+    sign_in(client, app, settings)
+    note = folder / "handbook.md"
+    note.write_text("# Hiring\nInterview in pairs.\n", encoding="utf-8")
+    read = {"operation": "read", "path": note.name}
+    server = natural(writable_world, "Please add a reminder to take notes to handbook.md.", read,
+                     {"operation": "append", "path": note.name, "version": "CURRENT", "content": "Take notes.\n"})
+    original = server.results[0]["version"]
+    assert CHAT_TOOL in server.tools
+    assert server.results[1]["status"].startswith("Wikilinko saved version")
+    assert note.read_text() == "# Hiring\nInterview in pairs.\nTake notes.\n"
+    assert not app.state.db.all("SELECT * FROM tasks")
+    assert not app.state.db.all("SELECT * FROM wiki_pending")
+    assert "Interview in pairs." not in str(server.results)
+    assert "Interview in pairs." not in str(app.state.chat.history(project))
+
+    server = natural(writable_world, "In handbook.md, add a paragraph after 'Interview in pairs.'.", read,
+                     {"operation": "insert", "path": note.name, "version": "CURRENT",
+                      "anchor": "Interview in pairs.", "content": "\nUse the scorecard."})
+    assert "Use the scorecard.\nTake notes." in note.read_text()
+    edited = server.results[1]["status"].split("`")[1]
+
+    natural(writable_world, "Please restore the first version of handbook.md.",
+            {"operation": "restore", "path": note.name, "version": edited, "target": original})
+    card = latest_card(writable_world)
+    assert "Take notes." in note.read_text()
+    assert decide(writable_world, card, True)["status"] == "done"
+    assert note.read_text() == "# Hiring\nInterview in pairs.\n"
+    send(writable_world, f"/wiki read handbook.md {edited}")
+    assert "Use the scorecard." in message(writable_world)
+
+
+def test_file_approval_is_single_use_and_bound_to_external_state(writable_world):
+    client, app, settings, _, _, folder = writable_world
+    sign_in(client, app, settings)
+    note = folder / "handbook.md"
+    natural(writable_world, "Create handbook.md with a hiring checklist.",
+            {"operation": "create", "path": note.name, "content": "Hiring checklist\n"})
+    assert note.read_text() == "Hiring checklist\n"
+    first = version(writable_world, note.name)
+    natural(writable_world, "Replace handbook.md with the new summary.",
+            {"operation": "update", "path": note.name, "version": first, "content": "New summary\n"})
+    replacement = latest_card(writable_world)
+    assert note.read_text() == "Hiring checklist\n"
+    note.write_text("An external edit\n", encoding="utf-8")
+    assert "version changed" in decide(writable_world, replacement, True)["error"]
+    assert note.read_text() == "An external edit\n"
+    current = version(writable_world, note.name)
+    natural(writable_world, "Delete handbook.md.",
+            {"operation": "archive", "path": note.name, "version": current})
+    deletion = latest_card(writable_world)
+    assert note.exists()
+    assert decide(writable_world, deletion, True)["status"] == "done"
+    assert not note.exists()
+    decide(writable_world, deletion, True, 400)
+    archived = version(writable_world, note.name)
+    natural(writable_world, "Restore the last edit to handbook.md.",
+            {"operation": "restore", "path": note.name, "version": archived, "target": current})
+    assert note.read_text() == "An external edit\n"
+    assert not app.state.db.all("SELECT * FROM wiki_file_pending")
+
+
+def test_writes_refuse_read_only_browser_internal_tainted_and_ambiguous_requests(tmp_path):
+    for world in environment(tmp_path, server=WikiServer):
+        client, app, settings, project, _, folder = world
+        sign_in(client, app, settings)
+        note = folder / "handbook.md"
+        note.write_text("Existing")
+        operation = {"operation": "create", "path": "new.md", "content": "New"}
+        server = natural(world, "Create new.md.", operation)
+        assert "disabled" in server.results[0]["error"]
+        assert not (folder / "new.md").exists()
+        assert app.state.db.all("SELECT * FROM wiki_versions") == []
+
+        app.state.chat.wiki.writable[project] = folder.name  # disposable test activation only
+        server = natural(world, "Write a new note.", operation)
+        assert "name the Markdown path" in server.results[0]["error"]
+
+        server.operations = (operation,)
+        started = client.post("/api/chat", json={"project_id": project, "content": "Create new.md."},
+                              headers={browser_driver.BROWSER_ORIGIN_HEADER: "1"}).json()
+        finished(app, started["execution_id"])
+        assert CHAT_TOOL not in server.tools
+        assert "Unknown manager action" in server.results[0]["error"]
+
+        async def internal():
+            return await app.state.chat.submit(project, "Create new.md.")
+        started = client.portal.call(internal)
+        finished(app, started["execution_id"])
+        assert CHAT_TOOL not in server.tools
+        assert "Unknown manager action" in server.results[0]["error"]
+
+        def taint_active_turn():
+            active = app.state.db.one("SELECT id FROM executions WHERE status='running'")
+            taint.mark_turn(app.state.db, active["id"], "untrusted", project)
+        server.before_tools = taint_active_turn
+        server = natural(world, "Create new.md.", operation)
+        assert "direct owner message" in server.results[0]["error"]
+        assert not (folder / "new.md").exists()
+
+
+def test_file_publication_retains_external_edit_racing_atomic_rename(writable_world, monkeypatch):
+    client, app, settings, _, _, folder = writable_world
+    sign_in(client, app, settings)
+    note = folder / "handbook.md"
+    note.write_text("Original\n")
+    initial = version(writable_world, note.name)
+    rename = wiki_files.rename
+
+    def race(source_dir, source, dest_dir, dest, flags):
+        arrival = folder / "incoming.md"
+        arrival.write_text("Concurrent external edit\n")
+        os.replace(arrival, note)
+        rename(source_dir, source, dest_dir, dest, flags)
+
+    monkeypatch.setattr(wiki_files, "rename", race)
+    send(writable_world, f"/wiki append {note.name} {initial}\nNew paragraph.")
+    assert "external edit during publication" in message(writable_world)
+    assert note.read_text() == "Original\nNew paragraph."
+    saved = app.state.db.one("SELECT version FROM wiki_versions WHERE content='Concurrent external edit\n'")
+    send(writable_world, f"/wiki read {note.name} {saved['version']}")
+    assert "Concurrent external edit" in message(writable_world)
+
+
+def test_edit_on_displaced_open_inode_stays_recoverable(writable_world):
+    client, app, settings, _, _, folder = writable_world
+    sign_in(client, app, settings)
+    note = folder / "handbook.md"
+    note.write_text("Original\n")
+    initial = version(writable_world, note.name)
+    with note.open("a") as editor:
+        send(writable_world, f"/wiki append {note.name} {initial}\nPublished.")
+        published = message(writable_world).split("`")[1]
+        editor.write("A late external edit.\n")
+    assert note.read_text() == "Original\nPublished."
+    assert (folder / ".wikilinko" / published).read_text() == "Original\nA late external edit.\n"
+
+
+def test_publication_rechecks_scope_after_recording_intent(writable_world, monkeypatch):
+    client, app, settings, project, _, folder = writable_world
+    sign_in(client, app, settings)
+    files = app.state.chat.wiki.files
+    pending = files.pending
+
+    def archive_project(conn, key):
+        plan = pending(conn, key)
+        if plan:
+            conn.execute("UPDATE projects SET status='archived' WHERE id=?", (project,))
+        return plan
+
+    monkeypatch.setattr(files, "pending", archive_project)
+    send(writable_world, "/wiki create handbook.md\nPrepared content")
+    assert "active or paused project" in message(writable_world)
+    assert not (folder / "handbook.md").exists()
+    assert not app.state.db.all("SELECT * FROM wiki_file_pending")
+
+
+def test_file_mode_adopts_disk_and_retains_previous_seed_overlay(tmp_path):
+    for world in environment(tmp_path):
+        client, app, settings, project, _, folder = world
+        sign_in(client, app, settings)
+        note = folder / "handbook.md"
+        note.write_text("Initial content")
+        first = version(world, note.name)
+        send(world, f"/wiki append {note.name} {first}\nEarlier overlay")
+        overlay = version(world, note.name)
+        note.write_text("External current content")
+        app.state.chat.wiki.writable[project] = folder.name
+        initial_file_version = version(world, note.name)
+        assert "External current content" in message(world)
+        send(world, f"/wiki read {note.name} {overlay}")
+        assert "Earlier overlay" in message(world)
+        send(world, f"/wiki append {note.name} {initial_file_version}\nPublished.")
+        assert note.read_text() == "External current content\nPublished."
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_interrupted_publication_recovers_without_replaying_rename(writable_world, monkeypatch, published):
+    client, app, settings, _, _, folder = writable_world
+    sign_in(client, app, settings)
+    note = folder / "handbook.md"
+    note.write_text("Original\n")
+    initial = version(writable_world, note.name)
+    send(writable_world, f"/wiki archive {note.name} {initial}")
+    card = latest_card(writable_world)
+    rename = wiki_files.rename
+    calls = []
+
+    def interrupted(*arguments):
+        calls.append(arguments)
+        if published:
+            rename(*arguments)
+        raise RuntimeError("simulated interruption")
+
+    monkeypatch.setattr(wiki_files, "rename", interrupted)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        decide(writable_world, card, True)
+    assert len(app.state.db.all("SELECT * FROM wiki_file_pending")) == 1
+    recovered = version(writable_world, note.name)
+    assert len(calls) == 1
+    assert (recovered != initial) is published
+    assert note.exists() is not published
+    assert latest_card(writable_world)["status"] == ("done" if published else "failed")
+    assert not app.state.db.all("SELECT * FROM wiki_file_pending")
+
+
+def test_file_scope_rejects_links_and_preserves_file_authority_after_disabling_writes(writable_world, tmp_path):
+    client, app, settings, _, _, folder = writable_world
+    sign_in(client, app, settings)
+    outside = tmp_path / "outside.md"
+    outside.write_text("Outside")
+    (folder / "symlink.md").symlink_to(outside)
+    os.link(outside, folder / "hardlink.md")
+    for path in ("symlink.md", "hardlink.md", "../outside.md"):
+        send(writable_world, f"/wiki create {path}\nUnsafe", 409)
+    assert outside.read_text() == "Outside"
+
+    send(writable_world, "/wiki create handbook.md\nSaved")
+    note = folder / "handbook.md"
+    app.state.chat.wiki.writable.clear()
+    note.write_text("External")
+    current = version(writable_world, note.name)
+    assert "External" in message(writable_world)
+    send(writable_world, f"/wiki append {note.name} {current}\nWrite", 409)
+    assert note.read_text() == "External"

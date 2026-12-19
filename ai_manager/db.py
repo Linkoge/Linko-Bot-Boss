@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS wiki_pending(
  card_id TEXT PRIMARY KEY, content TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS wiki_chat(
  message_id TEXT PRIMARY KEY, content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS wiki_file_roots(
+ project_id TEXT NOT NULL REFERENCES projects(id), root TEXT NOT NULL, PRIMARY KEY(project_id,root));
+CREATE TABLE IF NOT EXISTS wiki_file_heads(
+ project_id TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, disk_version TEXT,
+ PRIMARY KEY(project_id,root,path), FOREIGN KEY(project_id,root) REFERENCES wiki_file_roots(project_id,root));
+CREATE TABLE IF NOT EXISTS wiki_file_pending(
+ project_id TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, plan TEXT NOT NULL,
+ PRIMARY KEY(project_id,root,path), FOREIGN KEY(project_id,root) REFERENCES wiki_file_roots(project_id,root));
+CREATE TABLE IF NOT EXISTS wiki_turn_edits(
+ execution_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(execution_id,path));
 CREATE TABLE IF NOT EXISTS todos(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
  details TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'ready',

@@ -130,8 +130,9 @@ def context():
 
 
 class HostHelper:
-    def __init__(self, db, caller=call):
+    def __init__(self, db, caller=call, *, record_result=None):
         self.db, self.call = db, caller
+        self.record_result = record_result
 
     def _validate(self, name, args, kind):
         helper = catalog()
@@ -215,6 +216,8 @@ class HostHelper:
             self._save(conn, card)
             self.db.event(conn, 'host.result', {'id': card['id'], 'action': card['action'], 'status': card['status'],
                                                 'error': card['error'][:500]})
+            if self.record_result:
+                self.record_result(conn, card)
         return card
 
 

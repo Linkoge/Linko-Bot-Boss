@@ -1,4 +1,4 @@
-"""Read-only access to owner-designated, in-project Markdown seed directories."""
+"""Descriptor-relative access to owner-designated Markdown directories."""
 import ctypes
 import hashlib
 import os
@@ -139,6 +139,36 @@ class Seed:
 
     def note(self, path, *, metadata_only=False):
         names = parts(path, note=True)
+        return self._note(path, names, metadata_only)
+
+    @contextmanager
+    def parent(self, path):
+        names = parts(path, note=True)
+        self._parents(names)
+        parent = "/".join(names[:-1]) or "."
+        with opened(self.fd, parent, DIRECTORY) as fd:
+            yield fd, names[-1]
+
+    @contextmanager
+    def recovery_directory(self, create=False):
+        name = ".wikilinko"
+        if create:
+            try:
+                os.mkdir(name, 0o700, dir_fd=self.fd)
+                os.fsync(self.fd)
+            except FileExistsError:
+                pass
+        with opened(self.fd, name, DIRECTORY) as fd:
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise ValueError(UNSAFE)
+            yield fd
+
+    def recovery_note(self, parent, name):
+        # The caller supplies an application-generated name and the private recovery directory descriptor.
+        return Seed(parent)._note(name, [name], False)
+
+    def _note(self, path, names, metadata_only):
         before = None
         try:
             self._parents(names)
@@ -171,7 +201,8 @@ class Seed:
             raise ValueError("Wikilinko requires UTF-8 Markdown") from None
         version = "seed-" + hashlib.sha256(repr(fingerprint(before)).encode() + raw).hexdigest()
         return {"version": version, "content": content, "archived": False, "operation": "source",
-                "created_at": before.st_mtime}
+                "created_at": before.st_mtime, "identity": inode(before),
+                "file_state": (*inode(before), before.st_mode, before.st_size, before.st_mtime_ns)}
 
     def paths(self):
         """Enumerate a bounded candidate set. Every result is reopened and checked before use."""

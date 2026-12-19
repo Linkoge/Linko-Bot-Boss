@@ -52,7 +52,7 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, browser_agent, browser_driver, flaky, host_helper, sensitive, wikilinko
+from . import admin_api, browser_agent, browser_driver, flaky, host_helper, host_incidents, sensitive, wikilinko
 from .todos import Todos
 
 
@@ -299,6 +299,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     worker_factory = worker_factory or provider_factory
     chat = Chat(db, registry, server or provider_factory(settings))
     wiki = wikilinko.Wikilinko(db, chat, settings)
+    chat.wiki = wiki
     if wiki.directories:
         # Send the exclusion through the existing protocol, including to an older installed Browser driver.
         chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
@@ -340,6 +341,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     # Bot Boss's own version (self_update.py): derived from git once at startup, like release_commit.
     updater = SelfUpdate(db, registry, pipeline, restricted)
     pipeline.self_update = updater
+    incidents = None if restricted else host_incidents.HostIncidents(chat, updater.main)
+    chat.host_incidents = incidents
     discovery = Discovery(updater.main, settings.port)
     pipeline.discovery = discovery
     if not restricted:
@@ -378,6 +381,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @asynccontextmanager
     async def lifespan(app):
         lock_file, watcher = (settings.data_dir / "manager.lock").open("a"), None
+        incident_watcher = None
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             auth.bootstrap()
@@ -388,10 +392,15 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                                     restricted)
             await asyncio.to_thread(publish)
             watcher = asyncio.create_task(watch_access()) if gate else None
+            if incidents:
+                incident_watcher = asyncio.create_task(incidents.run())
             yield
         finally:
             if watcher:
                 watcher.cancel()
+            if incident_watcher:
+                incident_watcher.cancel()
+                await asyncio.gather(incident_watcher, return_exceptions=True)
             await reviews.close()
             await scheduler.close()
             await core.close()
@@ -634,7 +643,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post('/api/host-helper/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def host_helper_decide(card_id: str, body: dict):
-        return await asyncio.to_thread(host_helper.HostHelper(db).decide, card_id, body.get('approve'))
+        def decide():
+            record = incidents.record_action if incidents and incidents.enabled() else None
+            return host_helper.HostHelper(db, record_result=record).decide(card_id, body.get('approve'))
+
+        return await asyncio.to_thread(decide)
 
     # Machine access on the always-ask list (ai_manager/sensitive.py, RULES.md rule 14): a card until Approve.
     @app.post('/api/machine-actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1619,7 +1632,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                                            body.content)
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
-            attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel
+            attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel,
+            wiki_owner=(browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
+                        and wiki.accept_chat_grant(body.project_id))
         )
 
     @app.patch("/api/tasks/{task_id}", dependencies=[Depends(require_owner)])

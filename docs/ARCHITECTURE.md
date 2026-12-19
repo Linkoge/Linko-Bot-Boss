@@ -52,7 +52,7 @@ Other components worth knowing:
 | Auto mode and follow-ups | `auto_mode.py`, `followups.py` |
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
-| Owner-directed Wikilinko commands, versions and seed reads | `wikilinko.py`, `wiki_source.py` |
+| Owner-directed Wikilinko chat, version history and Markdown publication | `wikilinko.py`, `wiki_source.py`, `wiki_files.py` |
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
@@ -174,7 +174,7 @@ Secrets are masked before text reaches either model. README: [Data and history](
   and temporary working folders (for example `chat-compaction-workspace`).
 - **SQLite database**: `manager.sqlite3` in that directory (`ai_manager/db.py`, schema migrations run once at start).
   Projects, chat messages, tasks, task events, To-Dos, conversations and chat archives, and the `memory` and
-  `settings` tables live there, along with Wikilinko note versions, staged approvals and owner-only chat display
+  `settings` tables live there, along with Wikilinko note versions, staged approvals, file publication intents and owner-only chat display
   text. History is kept with lossless compression only.
 - **Settings records**: key/value JSON rows in `settings` (for example `chat_compaction`, `model_choice`, `machines`,
   harness choices, `chat_compaction_notice:<chat>` and `chat_autocompact:<conversation>` state, and in office mode

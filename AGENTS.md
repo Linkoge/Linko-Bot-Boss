@@ -3,16 +3,23 @@ Bot Boss (ai_manager): a FastAPI + SQLite web app where an owner chats with an A
 Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.py` (manager), `pipeline.py` (merge, deploy), `harness.py` (prompts; Main-only Admin and Browser harnesses, `browser_agent.py`; `risk.py` cards, one-way Admin→Browser handoff).
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
 Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
-Wikilinko is an opt-in owner chat Markdown service with SQLite versions and read-only directory seeds (`wikilinko.py`).
+Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
+Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
+Wikilinko serves owner chat knowledge notes with read-only seeds by default and separately opt-in Markdown publication with SQLite history (`wikilinko.py`, `wiki_files.py`).
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 
 ## Known pitfalls
 
-### New Settings panel is invisible on instances (last helped 2026-11-27)
-When: you add an `<article class="panel">` to `#view-settings` that instances (office mode) must show.
-Symptom: works on Main, invisible on an instance; only `tests/test_restricted_browser.py` notices.
-Do: add the panel's id to the `:not(...)` whitelist in `ai_manager/static/style.css` and its heading to that test's list.
+### Claude tool flags can move in the argument list (last helped 2026-12-19)
+When: Claude CLI flags are reordered in `ai_manager/claude_host.py`.
+Symptom: `test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets` reads an empty allowlist.
+Do: read `--allowedTools` values up to the next flag and assert the complete allowlist.
+
+### Fresh SQLite tables are pinned by name (last helped 2026-12-19)
+When: you add or remove a table in `ai_manager/db.py`.
+Symptom: smoke fails at `test_fresh_schema_contains_only_current_storage` with extra or missing tables.
+Do: update the exact expected table set in `tests/test_minimal_flow.py`.
 
 ### Manager tool text is pinned by digest (last helped 2026-12-08)
 When: you edit `MANAGER_TOOL` in `ai_manager/orchestration.py` (description or schema).
@@ -23,11 +30,6 @@ Do: tell the manager through data it already gets (`result_notice`, manager cont
 When: a deploy repair round arrives and main's last commit is "Merge task; preserve user files and save AI versions".
 Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
 Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
-
-### Project-menu browser tests flake on late async re-renders (last helped 2026-11-28)
-When: a Playwright test opens `#project-menu` on a fresh page and reads or clicks its entries (`tests/test_github_projects_browser.py`).
-Symptom: "Element is not attached to the DOM" / `nextElementSibling` null, about half the runs.
-Do: preload `/api/machines`, `loadVersion()` and `loadMachineVersions(true)` in the `page` fixture; any new async fetch that re-renders the menu needs the same.
 
 ### Typing into a settings field races its status reload (last helped 2026-11-28)
 When: a Playwright test opens a Settings panel (`openGithubSettings`) and `fill()`s a field loaded from the server.

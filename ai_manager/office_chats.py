@@ -53,15 +53,16 @@ def clean_title(text):
     return " ".join(words[:TITLE_WORDS + 2])[:TITLE_CHARS].strip()
 
 
-async def ask(server, workspace, instructions, text, route, timeout, images=()):
-    """One tool-less model turn; returns the reply text. Raises on failure or timeout. images: local image paths."""
+async def ask(server, workspace, instructions, text, route, timeout, images=(), *, no_tools=False):
+    """One model turn without application tool handlers. Explicitly disable built-in tools when requested."""
     thread = turn_id = None
     done = False
 
     async def run():
         nonlocal thread, turn_id, done
         await server.start()
-        thread = await server.thread(workspace, instructions, None, route["model"])
+        kwargs = {"dynamic_tools": []} if no_tools else {}
+        thread = await server.thread(workspace, instructions, None, route["model"], **kwargs)
         queue = asyncio.Queue()
         server.queues[thread] = queue
         turn = await server.request("turn/start", {"threadId": thread, "input": [{"type": "text", "text": text}, *(
