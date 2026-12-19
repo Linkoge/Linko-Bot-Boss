@@ -299,6 +299,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     worker_factory = worker_factory or provider_factory
     chat = Chat(db, registry, server or provider_factory(settings))
     wiki = wikilinko.Wikilinko(db, chat, settings)
+    chat.wiki = wiki
     if wiki.directories:
         # Send the exclusion through the existing protocol, including to an older installed Browser driver.
         chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
@@ -1631,7 +1632,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                                            body.content)
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
-            attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel
+            attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel,
+            wiki_owner=(browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
+                        and wiki.accept_chat_grant(body.project_id))
         )
 
     @app.patch("/api/tasks/{task_id}", dependencies=[Depends(require_owner)])

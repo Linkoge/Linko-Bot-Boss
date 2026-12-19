@@ -4,11 +4,16 @@ Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
 Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
-Wikilinko is an opt-in owner chat Markdown service with SQLite versions and read-only directory seeds (`wikilinko.py`).
+Wikilinko serves owner chat knowledge notes with read-only seeds by default and separately opt-in Markdown publication with SQLite history (`wikilinko.py`, `wiki_files.py`).
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 
 ## Known pitfalls
+
+### Fresh SQLite tables are pinned by name (last helped 2026-12-19)
+When: you add or remove a table in `ai_manager/db.py`.
+Symptom: smoke fails at `test_fresh_schema_contains_only_current_storage` with extra or missing tables.
+Do: update the exact expected table set in `tests/test_minimal_flow.py`.
 
 ### New Settings panel is invisible on instances (last helped 2026-11-27)
 When: you add an `<article class="panel">` to `#view-settings` that instances (office mode) must show.

@@ -24,7 +24,8 @@ def world(tmp_path):
     yield from environment(tmp_path)
 
 
-def environment(tmp_path, *, restricted=False, configured=True, directory="linko-files"):
+def environment(tmp_path, *, restricted=False, configured=True, directory="linko-files",
+                writable=False, server=FakeServer):
     projects = tmp_path / "projects"
     project_path, other_path = projects / "company", projects / "other"
     source = project_path / "linko-files"
@@ -37,7 +38,8 @@ def environment(tmp_path, *, restricted=False, configured=True, directory="linko
     project = registry.add(project_path)["id"]
     other = registry.add(other_path)["id"] if not restricted else None
     settings.wiki_directories = json.dumps({project: directory}) if configured else ""
-    app = create_app(settings, FakeServer(settings))
+    settings.wiki_writable_directories = json.dumps({project: directory}) if writable else ""
+    app = create_app(settings, server(settings))
     with TestClient(app, base_url="http://localhost") as client:
         yield client, app, settings, project, other, source
 

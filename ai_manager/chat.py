@@ -11,6 +11,7 @@ from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
 from . import admin_api, browser_agent, delivery, harness as harnesses, host_helper
 from . import dependencies, lessons, resume, taint, usage_cost
+from .wikilinko import CHAT_TOOL as WIKI_TOOL, NOTE_TOOL, OWNER_TURN
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
@@ -88,6 +89,7 @@ PROCESS_LOST_NOTE = "\n\n(The manager's process stopped before the turn finished
 
 class Chat:
     def __init__(self, db: Database, registry: Registry, server: AppServer):
+        self.wiki = None
         self.db, self.registry, self.server = db, registry, server
         self.jobs = {}
         self.resumed = False
@@ -623,7 +625,7 @@ class Chat:
         yield False
 
     async def submit(self, project_id, content, conversation_id=None, delivery=None, request_id=None,
-                     attachment_ids=None, todos=None, parallel=False, handoff=None):
+                     attachment_ids=None, todos=None, parallel=False, handoff=None, wiki_owner=False):
         display_content = content
         if parallel and (self.restricted or delivery or not project_id):
             raise ValueError("Parallel send is available only in a project chat on Main")
@@ -719,6 +721,8 @@ class Chat:
                              (taint.TURN_KEY + execution_id, json.dumps("job handed over by Admin (Browser harness)")))
                 self.db.event(conn, "chat.handoff", {"to": browser_agent.HARNESS}, project_id,
                               execution_id=execution_id)
+            if wiki_owner and not (delivery or handoff or items or todos or parallel):
+                conn.execute("INSERT INTO settings VALUES(?, 'true')", (OWNER_TURN + execution_id,))
             if fenced:
                 self._queue(conn, execution_id, project_id, route, now, conversation["id"], content)
             else:
@@ -869,6 +873,10 @@ class Chat:
             extra = self.autonomy.tools() if self.autonomy and not self.restricted and not admin else []
             if browsing:  # its own tools only: no manager tool, so no delegate, deploy, admin or host_helper
                 tool, *extra = browser_agent.tools()
+            wiki_enabled = self.wiki and not browsing and self.wiki.chat_enabled(
+                conversation["project_id"], execution_id, harness)
+            if wiki_enabled:
+                extra = [*extra, NOTE_TOOL]
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
                                      + (json.dumps(extra, sort_keys=True) if extra else "")).encode()).hexdigest()
             prior = conversation["thread_id"]
@@ -884,6 +892,9 @@ class Chat:
                         "execution_id": execution_id, "conversation_id": conversation["id"],
                         "project_id": conversation["project_id"],
                         "internal": not owner_authored(self.db, execution_id)})
+                if wiki_enabled and params.get("tool") == WIKI_TOOL:
+                    return asyncio.to_thread(self.wiki.chat_call, execution_id, params.get("turnId"),
+                                             harness, params.get("arguments"))
                 if self.autonomy and not admin and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],

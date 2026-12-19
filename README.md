@@ -320,7 +320,7 @@ in 12,000-character pages (including files over 100KB). Paths may be relative or
 repository; traversal and symlinks escaping it are rejected. Listing/search pages have 50 entries. Search skips binary
 files and generated/dependency directories (`.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `vendor`, `build`,
 `dist`) and has a five-second budget; narrow `path` when needed. Explicit reads/listings can still inspect these
-directories. Manager tools cannot edit files, commit, or execute project code. Codex uses its read-only sandbox with
+directories. These repository actions provide read access. Codex uses its read-only sandbox with
 shell and patch tools disabled; Claude exposes only Read (also used for attachments) and the application tools.
 The project brief and repository path travel together. The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
@@ -335,8 +335,36 @@ dedicated directory containing only distributable business notes. Configuration 
 start. Each project needs its own entry. All Projects, restricted instances, and Admin and Browser chats have no
 Wikilinko access.
 
-In the regular project chat, send `/wiki` for help or enter one of these commands. Quote paths or search phrases
-that contain spaces. Use the current version returned by `read`.
+Ask in the regular project chat, for example “Find notes about interviewing” or “Show me handbook.md.” To change
+a file, name its path relative to the knowledge directory, as in “Append a reminder to take notes to handbook.md”
+or “In handbook.md, insert a reminder after ‘Interview in pairs.’” Use the built-in regular manager for natural
+requests. Wikilinko performs the operation in the app and displays note contents and history in the owner chat.
+
+To enable file writes, also set `AI_MANAGER_WIKILINKO_WRITABLE_DIRECTORIES='{"your-project-id":"linko-files"}'`.
+The project ID and directory must match the seed configuration exactly. Keep both settings empty on installations
+where Wikilinko is unused. New installations start with both settings empty.
+
+Append and insertion preserve the existing text. Creation, append, insertion and restoration of an archived note
+can run directly. Replacement, removal and restoration over an active note use the existing **Approve / No** card.
+Each card covers one project, chat, directory, path and current version for 15 minutes. If the version changes,
+read the note and submit a fresh request. Archive removes the active file and retains its content for restoration.
+
+With file writes enabled, the Markdown file is authoritative. Wikilinko captures observed external edits in SQLite
+and uses atomic publication with a durable intent. If an external editor changes a file before publication,
+Wikilinko refuses the stale edit. An atomic rename that races with an external editor preserves the displaced inode
+in the private `.wikilinko` directory. Wikilinko reports the conflict and preserves the displaced content in
+history when it can read it safely. If an editor continues writing through an already open descriptor after
+publication, those writes remain in `.wikilinko/<published-version>` for recovery. Keep that directory with the
+knowledge directory when backing it up. An interrupted edit is resolved on the next access without replaying its
+file operation. If a directory with a pending edit was moved, put it back before accessing that note.
+
+Without the second setting, seed files are read-only. The explicit commands can create and edit SQLite-managed
+notes for seed-only directories. On first access after enabling file mode, Wikilinko uses the file as the current
+note and retains any prior managed copy in history. Removing the writable setting leaves file-backed notes available
+for reading and history.
+
+The literal commands remain available. Quote paths or search phrases that contain spaces. Use the current
+version returned by `read`.
 
 | Command | Result |
 | --- | --- |
@@ -345,23 +373,13 @@ that contain spaces. Use the current version returned by `read`.
 | `/wiki create handbook.md` | Create a note with the Markdown supplied on the following lines |
 | `/wiki append handbook.md CURRENT_VERSION` | Append the Markdown supplied on the following lines |
 | `/wiki update handbook.md CURRENT_VERSION` | Propose replacing the note with the Markdown supplied on the following lines |
-| `/wiki archive handbook.md CURRENT_VERSION` | Propose hiding the note from search |
+| `/wiki archive handbook.md CURRENT_VERSION` | Propose archiving the note |
 | `/wiki history handbook.md [BEFORE_GENERATION]` | List retained versions, including archived versions |
 | `/wiki restore handbook.md CURRENT_VERSION SAVED_VERSION` | Save a retained version as the active note |
 
-Replacement, archive, and restoration over an active note require the existing **Approve / No** card. Each card
-covers that project's note and current version for 15 minutes. If its version changes, read the note and submit a
-fresh request. Archive is reversible. Every committed version is retained and permanent deletion is unavailable.
-The app processes commands directly and saves the reply in the chat without running a manager turn or worker.
-
-The configured directory supplies read-only seed notes. After the first edit, Wikilinko serves its managed copy
-from the private SQLite database and retains the original seed as a recoverable version. New notes and edits live
-in that database and are included in its backups. Files on disk, Git, and external Wikilinko clients receive no
-updates. Changes to an adopted seed on disk do not replace its managed copy. Back up the source directory as well
-if you want to keep unadopted seed notes.
-
 Wikilinko accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
-ARM64. Hidden, reserved, linked, mounted and non-regular entries are excluded. Paths support letters, digits,
+ARM64 and a filesystem with atomic `renameat2` support for file writes. Hidden, reserved, linked, mounted and
+non-regular entries are excluded. Paths support letters, digits,
 spaces, hyphens and underscores with up to eight components. Search is bounded and warns when results may be
 incomplete. The application rejects known credential shapes, so keep credentials and other private material out of
 the configured folder. [Wikilinko security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
