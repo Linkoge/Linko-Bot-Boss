@@ -98,6 +98,7 @@ class Chat:
         self.autonomy_level = None  # autonomy_level.Level, set by create_app: Full and the per-machine limits
         self.attachments = None
         self.remote_note = dict  # set by create_app on Main: remote.manager_note (reachable VMs), else nothing
+        self.host_incidents = None  # Main's host-helper incident snapshots, set by create_app
         self.workspace = db.path.parent / "chat-workspace"
         self.workspace.mkdir(exist_ok=True, mode=0o700)
         self.compactor = Compactor(self)
@@ -522,6 +523,10 @@ class Chat:
             context['chat_files'] = {'note': 'Files the owner sent in this chat. Read a file (text_path for DOCX, '
                                      'path otherwise) only when the question needs it.', 'files': files}
         saved = self.db.setting("manager_context:" + conversation["id"], {})
+        from_owner = owner_authored(self.db, execution_id)
+        if from_owner and not self.restricted and self.host_incidents:
+            if (incidents := self.host_incidents.context()) is not None:
+                context['host_incidents'] = incidents
         source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
         from .auto_mode import AutoMode
         auto = AutoMode(self.db, level=self.autonomy_level)
@@ -549,7 +554,7 @@ class Chat:
                       "task_cost": usage_cost.task_cost(self.db, source["task_id"])}
             prompt["worker_result"] = self.result_notice(source, self.repeated_failures(source), resume.note(self.db, source["task_id"]),
                                                          self.safety(source["task_id"]))
-        elif owner_authored(self.db, execution_id) and (morning := auto.morning(execution_id)):
+        elif from_owner and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
         if prior and saved.get("thread_id") == thread_id:
             updates = {k: v for k, v in context.items() if saved.get("context", {}).get(k) != v}
@@ -576,14 +581,13 @@ class Chat:
             )
             if owner and owner["id"] not in {r["id"] for r in rows}:
                 rows.append(owner)
-            internal = not owner_authored(self.db, execution_id)
             prompt["conversation_history"] = [
                 {
                     **r,
                     # An automatic turn can act without the owner: it never sees what a browsed page may have planted.
                     **taint.label(self.db, r),
                     "content": taint.shown(self.db, r, r["content"]) if r["role"] == "user"
-                    else "[omitted: untrusted browser reply]" if internal and taint.label(self.db, r)
+                    else "[omitted: untrusted browser reply]" if not from_owner and taint.label(self.db, r)
                     else r["content"][-8000:],
                     "content_truncated": r["role"] != "user" and len(r["content"]) > 8000,
                     **({'attachments': self.db.setting('execution_attachments:' + str(r.get('execution_id')), [])}
@@ -591,6 +595,10 @@ class Chat:
                 }
                 for r in reversed(rows)
             ]
+        if not from_owner and prior and saved.get('thread_id') == thread_id:
+            # Keep the last owner snapshot in the context cache without sending it on internal turns.
+            if 'host_incidents' in saved.get('context', {}):
+                context = {**context, 'host_incidents': saved['context']['host_incidents']}
         return prompt, context
 
     def request_receipt(self, conn, request_id, payload_hash):

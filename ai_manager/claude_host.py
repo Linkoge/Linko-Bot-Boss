@@ -435,6 +435,7 @@ class Host:
                       model=params.get('model'), native=self.native)
         if tools is not None or 'tools' not in thread:
             thread['tools'] = tools or []
+            thread['tools_disabled'] = tools == []
         self.save(thread)
         return {'thread': {'id': thread['id']}}
 
@@ -477,10 +478,11 @@ class Host:
             args += ['--disable-slash-commands']  # no worker prompt uses skills; their listing was ~6k tokens per step
             args += ['--settings', json.dumps({'env': {'ENABLE_PROMPT_CACHING_1H': '1'}}),
                      '--agents', json.dumps({'explorer': explorer(params.get('explorerModel'))})]
-        elif browser_thread(thread) or admin_thread(thread):
+        elif thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread):
             # No built-in tool at all (no Read, shell or web), no user/project settings, no Claude-in-Chrome.
-            args += ['--tools', '', '--allowedTools', *[f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']],
-                     '--setting-sources=', '--no-chrome', '--disable-slash-commands']
+            args += ['--tools', '', '--setting-sources=', '--no-chrome', '--disable-slash-commands']
+            if thread['tools']:
+                args += ['--allowedTools', *[f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']]]
         else:
             # Manager: Read for repository files/attachments, plus read/search application actions; no execution/editing.
             allowed = ['Read'] + [f"mcp__{MCP_SERVER}__{t['name']}" for t in thread['tools']]
@@ -500,7 +502,8 @@ class Host:
         token = self.stage_token(name) if self.worker_prefix else None
         login = None if token or not self.worker_prefix else self.stage_login(name)  # a token replaces the copied login
         try:
-            env = {'env': scrubbed_env()} if browser_thread(thread) or admin_thread(thread) else {}
+            private = thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread)
+            env = {'env': scrubbed_env()} if private else {}
             process = await asyncio.create_subprocess_exec(
                 *self.command(self.turn_args(thread, params), thread['cwd'], login, token), cwd=thread['cwd'], **env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,

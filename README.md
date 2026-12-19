@@ -1561,13 +1561,24 @@ A small fixed set of host checks and repairs that would otherwise mean the owner
   `POST /api/host-helper/actions/ID/decision`. Every check, request, decision and result is an event
   (`host.check`, `host.requested`, `host.approved`/`host.declined`, `host.result`); the helper also logs each request
   to its journal.
+- **Internal manager notices** run on Main even when no chat is open. The app checks the installed manifest and
+  records newly failed approved actions as they finish. A private, tool-free manager turn receives bounded notices
+  without posting to chat. The app records one notice per continuous version mismatch or failed action and target.
+  An up-to-date manifest closes the version incident, and a successful run of the same action on the same target
+  closes its failed-attempt incident. A later occurrence gets a new notice. Past failures describe attempts and say
+  nothing about current service health. Existing cards and events are kept as history and are never backfilled.
+  Incident state survives a restart. Provider startup and model selection failures get up to three attempts with five
+  minutes between attempts. A submitted turn with a failed or unknown outcome is not replayed. Unresolved observations remain
+  available as data on owner turns, with no action arguments or helper output. Approval cards and the outdated
+  warning keep their existing behavior. Restricted instances do not collect or receive these notices.
 - **Limits**: Approve is the app's gate; a process running as the app user could talk to the socket directly, which is
   why every action is narrow and self-checking. With the separate worker user installed, workers cannot reach the
   socket at all. Restricted instances never offer it.
 
 Permanent coverage: `tests/test_host_helper.py` (allowlist, preconditions, real mountinfo lines, socket mode and peer
-check, install snapshot, Approve flow, manager action) and `tests/test_host_helper_browser.py` (card, Approve,
-outdated notice), all with fakes: no real mount, chown or systemctl.
+check, install snapshot, Approve flow, manager action), `tests/test_host_incidents.py` (background delivery, recovery,
+deduplication, and isolation), and `tests/test_host_helper_browser.py` (card, Approve, outdated notice). These use
+fakes in place of mount, chown and systemctl.
 
 
 ## Admin harness
