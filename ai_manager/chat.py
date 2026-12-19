@@ -16,7 +16,7 @@ from .db import Database, new_id
 from .history import CHAT_WINDOW
 from .model_settings import manager_route, worker_context
 from .office_chats import OfficeChats
-from .providers import owns_pid
+from .providers import ProviderServer, owns_pid, provider_of
 from .recovery import (
     Failure,
     limit_failure,
@@ -827,13 +827,18 @@ class Chat:
         new_output = False
         usage = TurnUsage()
         try:
-            await self.server.start()
             # The scope's manager harness, read at each turn start: a change applies from the next turn. A changed
             # prompt or tool changes the schema below, so the turn starts a fresh thread with the recent history.
             harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
             if self.db.setting(taint.HANDOFF_KEY + execution_id):  # whatever the chat's choice is by now
                 harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
-            route = self.server.route(**harnesses.opus_route(harness, route))
+            route = harnesses.opus_route(harness, route)
+            if isinstance(self.server, ProviderServer):
+                provider = provider_of(route["model"]) if route.get("model") else self.server.active()
+                await self.server.start_for(provider)
+            else:
+                await self.server.start()
+            route = self.server.route(**route)
             browsing = harness.id == browser_agent.HARNESS
             if browsing:
                 if self.restricted:

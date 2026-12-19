@@ -9,6 +9,7 @@ import os
 import pwd
 import shutil
 import signal
+import stat
 import sqlite3
 import subprocess
 import tempfile
@@ -282,8 +283,11 @@ class Repair:
                 args += ['resume', row['session']]
             if row.get('effort'):
                 model += ['-c', 'model_reasoning_effort="' + row['effort'] + '"']
-            return args + ['--json', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', *model,
-                           '--output-last-message', str(output), '-']
+            # Root must never open an output pathname supplied from the caller's spool.
+            # Codex emits the same final agent message in its JSON stream.
+            result = [] if self.invoker else ['--output-last-message', str(output)]
+            return args + ['--json', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check',
+                           *model, *result, '-']
         args = [binary, '-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config',
                 '--permission-mode', 'bypassPermissions', *model]
         if row.get('session'):
@@ -336,6 +340,8 @@ class Repair:
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=5)
+        row['returncode'] = process.returncode
+        self.save(row)
         return self.outcome(row, log, output, process.returncode)
 
     def outcome(self, row, log, output, returncode):
@@ -353,6 +359,10 @@ class Repair:
                 row['session'] = event['session_id']
             if event.get('type') in {'result', 'turn.completed'}:
                 completed = True
+            if event.get('type') == 'item.completed':
+                item = event.get('item') or {}
+                if isinstance(item, dict) and item.get('type') == 'agent_message' and isinstance(item.get('text'), str):
+                    text = item['text']
             if event.get('type') == 'result':
                 text = event.get('result', '')
                 if event.get('is_error'):
@@ -360,19 +370,32 @@ class Repair:
             if event.get('type') in {'error', 'turn.failed'}:
                 error = str(event.get('message') or event.get('error') or event)
         self.save(row)
-        if output.exists():
-            text = output.read_text()
         diagnostics = (error or log.read_text(errors='replace')[-4000:]).lower()
         limit = any(word in diagnostics for word in LIMIT_WORDS)
-        if (returncode or error) and any(word in diagnostics for word in AUTH_WORDS):
+        if (returncode or error or not completed) and any(word in diagnostics for word in AUTH_WORDS):
             row['auth_expired'] = True  # the provider login on this host needs the owner; retrying cannot help
             self.save(row)
-            raise ProviderFailure('Agent login expired - run claude /login (or codex login) as the host agent user. '
-                                  + (error or diagnostics)[-500:], False)
+            provider = row.get('provider') or self.config.get('provider')
+            login = 'codex login' if provider == 'codex' else 'claude /login'
+            raise ProviderFailure(f'Agent login expired - run {login} as the host agent user.', False)
         retryable = limit or any(word in diagnostics for word in (
             'connection', 'network', 'overloaded', '503', '502', 'timed out'))
         if returncode or error:
             raise ProviderFailure(error or diagnostics, retryable, limit)
+        if completed and not text.strip():
+            # Legacy attempts may have kept the only final message in this file.
+            # Read as the spool owner and never follow a symlink or block on a FIFO.
+            try:
+                fd = os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise UnreadableResult('Provider finished; retained result is unreadable. Review the receipt before retrying.') from exc
+            else:
+                with os.fdopen(fd, errors='replace') as retained:
+                    if not stat.S_ISREG(os.fstat(retained.fileno()).st_mode):
+                        raise UnreadableResult('Provider finished; retained result is not a regular file.')
+                    text = retained.read()
         if not completed or not text.strip():
             raise ProviderFailure('Provider returned no final result', False)
         if 'RESULT: FAILED' in text:
@@ -413,8 +436,20 @@ class Repair:
                     # A log from before a provider switch was already handled; replaying it would restore its session.
                     if previous_log.exists() and row.get('switched_after') != row['attempts']:
                         try:
-                            result = self.outcome(row, previous_log, directory / f"{row['attempts']}.txt", 0)
-                        except ProviderFailure:
+                            result = self.outcome(row, previous_log, directory / f"{row['attempts']}.txt", row.get('returncode', 0))
+                        except UnreadableResult as error:
+                            row['status'], row['result'], row['error'] = 'failed', str(error), str(error)
+                            self.notice(row, 'Emergency repair requires result review: ' + str(error))
+                            self.deliver(row)
+                            blocked = False
+                            continue
+                        except ProviderFailure as error:
+                            if row.get('auth_expired'):
+                                row['status'], row['result'], row['error'] = 'failed', str(error), str(error)
+                                self.notice(row, 'Emergency repair failed: ' + str(error))
+                                self.deliver(row)
+                                blocked = False
+                                continue
                             pass  # Session identity was retained; next turn explicitly reconciles effects.
                         else:
                             row['status'], row['result'] = 'succeeded', result
@@ -429,6 +464,7 @@ class Repair:
                         self.deliver(row)
                         blocked = False
                         continue
+                    row.pop('returncode', None)
                     row['attempts'] += 1
                     row['status'] = 'running'
                     row.setdefault('activated_at', time.time())
@@ -485,6 +521,10 @@ class ProviderFailure(RuntimeError):
         self.retryable = retryable
         self.limit = limit  # usage/rate/quota exhaustion, which another provider may not share
 
+
+class UnreadableResult(ProviderFailure):
+    def __init__(self, message):
+        super().__init__(message, False)
 
 def main(argv=None):
     os.umask(0o077)

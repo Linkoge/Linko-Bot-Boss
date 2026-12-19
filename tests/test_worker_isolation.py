@@ -161,6 +161,7 @@ def test_settings_api_shows_the_same_user_warning(tmp_path, monkeypatch):
 
 
 def test_detect_requires_a_root_owned_unwritable_launcher_and_this_service_user(tmp_path, monkeypatch):
+    monkeypatch.delenv("AI_MANAGER_WORKER_ISOLATION", raising=False)
     launcher = tmp_path / 'worker-launcher.py'
     launcher.write_text('#')
     launcher.chmod(0o755)

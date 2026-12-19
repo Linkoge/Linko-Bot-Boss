@@ -1,0 +1,14 @@
+[Unit]
+Description=Linko isolated worker Unix socket
+
+[Socket]
+ListenSequentialPacket=/run/linko-worker/launcher.sock
+Accept=yes
+SocketUser=@SERVICE_USER@
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+MaxConnections=32
+
+[Install]
+WantedBy=sockets.target

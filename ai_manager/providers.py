@@ -34,6 +34,8 @@ class ClaudeServer(AppServer):
         if self.isolation:
             # The host keeps its thread files in the data directory; each `claude` turn runs as the worker user.
             args += ['--worker-prefix', json.dumps(self.isolation.prefix()), '--worker-tag', self.worker_tag]
+            if self.isolation.socket_client:
+                args += ['--worker-own-login']
         return args + ['--native'] if self.native else args
 
 
@@ -100,6 +102,11 @@ class ProviderServer:
 
     def owns_pid(self, pid):
         return any(b.process and b.process.pid == pid for b in self.backends.values())
+
+    async def start_for(self, provider):
+        """Start only the backend that will execute the selected model."""
+        await self.backend(provider).start()
+        self.current = provider
 
     async def start(self):
         failures, now = {}, time.monotonic()

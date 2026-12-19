@@ -7,9 +7,9 @@ It needs no chat and no owner message. A tick (once a second, from the scheduler
      work of a removed project, and reports an idle queue that has eligible work but does not start it;
   3. starts, for every project with nothing running, its oldest eligible queued task (not held, not waiting for its
      retry time, project active): one task at a time per project, different projects in parallel.
-A provider usage limit or a lost connection never fails a task: it goes back in the queue and is tried again indefinitely
-(a connection loss after 2s, backing off to 30s; a usage limit every 5 minutes; a limit that resets early is picked up by the next try). Repair-round counters live on the task
-row and are never touched here.
+Provider usage limits wait five minutes between checks. Explicit transport interruptions use the
+autonomy resume policy. Other transient connection errors retry with bounded backoff. Repair-round
+counters live on the task row and are never touched here.
 """
 import asyncio
 import logging
@@ -17,7 +17,6 @@ import time
 from datetime import datetime, timezone
 
 from . import fence, resume
-from .codex import CodexError
 from .recovery import RETRY_SECONDS, classify, connection_delay, owned_alive, reap_orphan, usage_limit
 
 WATCHDOG_SECONDS, STALL_SECONDS, IDLE_STALL_SECONDS = 60, 1800, 300
@@ -103,9 +102,21 @@ class Runner:
             return self.core.resume.interrupt(task, eid, kind, plain(error))
         if not (limit or classify(error)):
             log.warning("task %s failed: %s", task["id"], error)
+            if (record := resume.load(self.core.db, task["id"])).get("pending"):
+                self.core.resume.save(task["id"], {**record, "pending": False, "stopped": plain(error)})
             return self.core.end(eid, "failed", plain(error))
         row = self.core.db.one("SELECT connection_waits FROM tasks WHERE id=?", (task["id"],))
         waits = (row["connection_waits"] if row else 0) + 1
+        if not limit:
+            record = resume.load(self.core.db, task["id"])
+            since = record.get("connection_since") if waits > 1 else None
+            if since is None:
+                self.core.resume.save(task["id"], {**record, "connection_since": time.time()})
+            elif time.time() - since >= resume.WAIT_LIMIT:
+                return self.core.end(eid, "failed", f"Connection retries stopped after 24 hours: {plain(error)}")
+        self.core.event(task, eid, "worker.retry_scheduled", {
+            "kind": "usage_limit" if limit else "connection", "reason": plain(error),
+        })
         seconds = RETRY_SECONDS if limit else connection_delay(waits)
         retry_at = time.time() + seconds
         when = datetime.fromtimestamp(retry_at, timezone.utc).strftime("%H:%M:%S UTC" if seconds < 60 else "%H:%M UTC")

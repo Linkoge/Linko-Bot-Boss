@@ -650,3 +650,48 @@ def test_waiting_head_keeps_the_line_and_timeout_releases_it(repair):
     assert rows['a']['status'] == 'failed' and 'timed out' in rows['a']['result']
     assert 'timed out' in rows['a']['notices'][-1]
     assert rows['b']['status'] == 'succeeded' and rows['b']['result'] == 'ok b'
+
+
+def test_privileged_codex_command_and_recovered_json_result(repair):
+    row = request(repair, provider='codex', model='gpt-6-luna')
+    row.update(status='running', attempts=1)
+    repair.save(row)
+    directory = repair.root / 'runs' / row['id']
+    directory.mkdir(parents=True)
+    output = directory / '1.txt'
+    output.symlink_to(directory / 'unavailable')
+    repair.invoker = (1000, 1000)
+    assert '--output-last-message' not in repair.command(row, output)
+    (directory / '1.jsonl').write_text(
+        '{"type":"thread.started","thread_id":"codex-thread"}\n'
+        '{"type":"item.completed","item":{"type":"agent_message","text":"PONG"}}\n'
+        '{"type":"turn.completed"}\n')
+    repair.run(lambda *a: pytest.fail('Completed request must not be replayed'))
+    assert current(repair)['result'] == 'PONG'
+
+
+def test_legacy_unreadable_result_cannot_hide_login_or_trigger_replay(repair):
+    row = request(repair, provider='codex')
+    row.update(status='running', attempts=1, returncode=1)
+    repair.save(row)
+    directory = repair.root / 'runs' / row['id']
+    directory.mkdir(parents=True)
+    (directory / '1.txt').symlink_to('/dev/null')
+    (directory / '1.jsonl').write_text('Error: Not logged in. Run codex login.\n')
+    repair.run(lambda *a: pytest.fail('Missing login does not become a retry'))
+    result = current(repair)
+    assert result['status'] == 'failed' and result['auth_expired']
+    assert 'codex login' in result['result']
+
+
+def test_legacy_completed_attempt_with_unsafe_result_requires_review(repair):
+    row = request(repair, provider='codex')
+    row.update(status='running', attempts=1)
+    repair.save(row)
+    directory = repair.root / 'runs' / row['id']
+    directory.mkdir(parents=True)
+    (directory / '1.txt').symlink_to('/dev/null')
+    (directory / '1.jsonl').write_text('{"type":"turn.completed"}\n')
+    repair.run(lambda *a: pytest.fail('Unreadable result must not trigger a replay'))
+    assert current(repair)['status'] == 'failed'
+    assert 'Review the receipt' in current(repair)['result']

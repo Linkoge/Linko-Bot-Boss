@@ -5,21 +5,17 @@ without a result. (A provider usage limit never fails a task: runner.py already 
 scope's autonomy on Finish request, or the machine on Full, an interrupted task goes back in the queue instead of
 ending failed. With Ask nothing resumes: the task fails as before and the result notice says why.
 
-Free pre-checks gate every resume (no model call, no tokens): the provider endpoint is reachable, the worker login is
-present, and no known usage-limit reset time is still ahead. A failing pre-check counts nothing: the task keeps waiting
-("Waiting for connection") and is checked again every few minutes (backoff up to CHECK_CAP) for WAIT_LIMIT, then one
-plain line goes to the owner and the task stops. Only an attempt whose worker really began a turn counts: at most
-MAX_RESUMES per task, one `task.auto_resumed` event each (it counts toward the autonomy daily job limit,
-autonomy_level.used), and the same interruption twice in a row from started attempts stops and reports.
+The queue checks autonomy and known usage limits before a retry. Provider readiness is checked by
+the selected worker's normal startup, using its launch identity and credentials. A bounded wait
+also covers attempts that fail before a turn starts. Started attempts count toward the autonomy
+daily job limit, and the same interruption twice in a row from started attempts stops and reports.
 State lives in the `resume:<task id>` setting; the manager is told through the result notice, never the tool text.
 """
 import asyncio
-import json
-import socket
 import time
 from datetime import datetime, timezone
 
-from . import autonomy_level, claude_host, harness as harnesses
+from . import autonomy_level, harness as harnesses
 
 MAX_RESUMES = 2
 FIRST_DELAY = 180  # a few minutes before the first try after a connection loss or crash
@@ -27,7 +23,6 @@ CHECK_STEPS = (300, 600, 900)  # re-check after a failed pre-check: backoff, nev
 WAIT_LIMIT = 24 * 3600
 EVENT = "task.auto_resumed"
 SETTING = "resume:"
-HOST, PORT, CONNECT_SECONDS = "api.anthropic.com", 443, 4
 LABELS = {"connection": "worker connection lost", "crash": "worker process crashed or stalled"}
 WAITING = {"connection": "Waiting for connection", "login": "Waiting for worker login",
            "usage": "Waiting for usage limit reset"}
@@ -43,34 +38,6 @@ def kind_of(error):
         return None
     text = str(details.get("message") or error).lower()
     return "crash" if "process" in text else "connection"
-
-
-def reachable():
-    """(ok, why): a short TCP connect to the provider endpoint. No request is sent."""
-    try:
-        socket.create_connection((HOST, PORT), CONNECT_SECONDS).close()
-        return True, ""
-    except OSError:
-        return False, "connection"
-
-
-def login_ok():
-    """(ok, why): the worker login exists. Reads the local credentials only; never calls the model."""
-    if claude_host.owner_token():
-        return True, ""
-    try:
-        oauth = json.loads(claude_host.owner_login().read_text())["claudeAiOauth"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return False, "login"
-    return (True, "") if oauth.get("accessToken") or oauth.get("refreshToken") else (False, "login")
-
-
-def probe():
-    for check in (reachable, login_ok):
-        ok, why = check()
-        if not ok:
-            return False, why
-    return True, ""
 
 
 def load(db, task_id):
@@ -92,7 +59,7 @@ def note(db, task_id):
 
 
 class Resume:
-    def __init__(self, core, check=probe):
+    def __init__(self, core, check=None):
         self.core, self.check = core, check  # check() -> (ok, "connection"|"login"|"usage"|"")
         self.level = None  # autonomy_level.Level, set by create_app (None: only the scope's own autonomy counts)
 
@@ -129,9 +96,10 @@ class Resume:
         rec.update(last=kind, stopped="")
         if self.began(eid):
             rec["kinds"] = (rec.get("kinds") or []) + [kind]
+        self.core.event(task, eid, "worker.interrupted", {"kind": kind, "reason": why})
         stop = self.stop_reason(task, rec)
         if stop:
-            rec["stopped"] = stop
+            rec.update(pending=False, stopped=stop)
             self.save(task["id"], rec)
             self.core.end(eid, "failed", why)
             self.report(task, kind, stop)
@@ -145,6 +113,8 @@ class Resume:
     def stop_reason(self, task, rec):
         if not self.active(task["project_id"]):
             return "autonomy is Ask, so nothing resumes on its own"
+        if rec.get("waiting_since") and time.time() - rec["waiting_since"] >= WAIT_LIMIT:
+            return "worker startup or connection has been interrupted for 24 hours"
         kinds = rec.get("kinds") or []
         if rec.get("resumes", 0) >= MAX_RESUMES:
             return f"it was already resumed {MAX_RESUMES} times"
@@ -190,7 +160,7 @@ class Resume:
                 self.give_up(task, rec, reason)
             elif rec.get("reset_at") and rec["reset_at"] > now:
                 self.wait(task, rec, "usage", rec["reset_at"] + 5)
-            else:
+            elif self.check is not None:
                 ok, why = await asyncio.to_thread(self.check)
                 if ok:
                     continue  # the claim below starts it; started() counts the attempt

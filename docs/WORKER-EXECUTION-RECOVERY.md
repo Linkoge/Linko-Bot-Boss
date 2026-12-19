@@ -1,0 +1,125 @@
+# Worker execution on a hardened Main host
+
+The web service keeps `NoNewPrivileges=yes`. The ordinary worker keeps its existing
+Linux account, project ACLs, provider home, and environment scrubbing. A systemd
+system socket at `/run/linko-worker/launcher.sock` replaces sudo in the worker
+launch path when installed. The root-owned directory is mode 0755. The Unix
+socket is mode 0600 and belongs to the web service account.
+
+Systemd starts a separate socket service instance for each connection. The
+instance and all of its children run with the worker UID and GID and
+`NoNewPrivileges=yes`. The service checks the kernel-reported peer UID against
+the service UID in `/etc/linko/worker.json` before reading the request. Only the
+registered Codex stdio App Server, Claude stream turn, tagged signal, and fixed
+isolation probe are accepted. A request carries the three stdio descriptors.
+The launcher uses the existing installed worker programs and clean environment.
+Closing the client connection stops its child. Systemd clears the instance
+cgroup on exit. The socket protocol has no TCP listener.
+
+The socket path accepts no credential hand-off arguments. Claude uses its own
+worker login on this path. The existing sudo worker transport remains available
+on other installations. When this service has `NoNewPrivileges` and only that
+transport is available, it reports the launch configuration error.
+
+A worker with a recorded model starts that provider even after Settings change.
+New assignments use the effective global or project worker selection. Recovery
+uses the same startup and account checks as the first attempt. There is no
+manager-side cross-provider network or credential probe. The worker's connection
+and launch errors remain in task history.
+
+## Host repair
+
+The host repair timer and its privileges are independent of ordinary workers.
+Privileged Codex emits its final answer through the already-open JSONL stream.
+It no longer opens a result pathname in the application-owned spool. Receipts
+and logs stay owned by the application account. Recovery can read an old result
+under the spool identity if it is a regular file, and a completed attempt whose
+result is unreadable requires review before retrying. Provider login failures
+are evaluated before legacy output retrieval.
+
+The existing privileged Claude command asks for bypass permissions, which the
+Claude CLI rejects under root. Claude remains available for the manager,
+ordinary workers, and unprivileged repair. A privileged Claude design needs a
+separate, reviewed permission model. The existing privileged host agent also
+uses provider binary and PATH values sourced from its installed configuration.
+Before authorizing a root agent login, review which identities can alter that
+configuration, the provider executables and their dependency paths.
+
+## Activation and rollback
+
+Activation and authentication require a separate owner approval. Before
+activation, verify the service and worker account names against
+`/etc/linko/worker.json`. Confirm that the worker has no privileged groups.
+Review pending assignments and host receipts. Hold the queued host-repair
+assignment through the app until its owner reviews whether it is still needed.
+Take the normal Bot Boss release and SQLite backups, plus copies and hashes of
+the installed worker and repair launchers, repair configuration, and systemd
+units. Keep the existing package versions for rollback.
+
+Render the unit templates with the existing service and worker account names.
+Install the rendered files as root-owned 0644 files in `/etc/systemd/system`,
+and install `scripts/worker_socket.py` as a root-owned 0755 file at
+`/usr/local/lib/linko/worker-socket.py`. Run `systemd-analyze verify` before
+enabling `linko-worker-launch.socket`. Retain the existing worker script and ACLs.
+Deploy the app through its normal test, backup, restart, and release health
+checks. Refresh both repair launcher copies separately through the documented
+repair installation procedure, preserving the installed options and checking
+their hashes against the deployed source. Use the existing service unit
+settings throughout.
+
+After approved authentication, check account and model availability under each
+execution identity. Verify the socket owner and mode, effective process IDs
+and `NoNewPrivs`, a denied caller, the isolation probe, and a harmless PONG from
+both Coding and Zero worker. Send one new read-only host request and inspect its
+receipt after the app restarts. Avoid replaying old host requests. Confirm
+normal dispatch and both providers with the configured accounts or the local
+provider mocks.
+
+For rollback, hold the affected queued tasks and let active tests finish.
+Stop and disable only `linko-worker-launch.socket` and stop its remaining
+connection instances. Restore the backed-up units and launcher files and
+reload systemd. Follow the normal release rollback and verify the service's
+running commit. Keep task and receipt history. Restore a SQLite backup only
+if the deployment rollback requires it, after preserving current writes.
+The earlier release still has the documented sudo versus `NoNewPrivileges`
+conflict on this host.
+
+## Authentication plan
+
+Provision fresh sessions interactively only after approval. The worker uses
+the `linko-worker` home. The privileged host agent uses a separate provider
+identity in its approved host-agent home. The manager retains its existing
+session. Check login status and model availability for each identity separately.
+Do not stage or copy Main credentials. The worker account's own provider state
+belongs to that isolated account.
+
+Codex is included in ChatGPT plans that include Free. A separate paid subscription
+is not inherently required for separate logins. Different accounts have their
+own entitlements and limits. Confirm access to the selected models and adequate
+quota before paying for anything. If using a Business workspace, check the seat
+and role entitlements for each identity. The app requires a ChatGPT account for
+ordinary Codex workers. API-key usage is billed separately and is outside this
+plan.
+
+[OpenAI Codex plan and usage details](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
+
+## Provider routing audit
+
+| Entry point | Resolution and dispatch |
+| --- | --- |
+| Manager chat | Project or global manager pair through `Chat._run` into the selected App Server. Built-in Opus-only manager harnesses retain their explicit model requirement. Manager account and model catalog maintenance can query both providers independently. |
+| Coding | Delegation records the resolved pair in `task.model_selected`. `Core.work` starts that provider under isolation, then sends the recorded model and effort. |
+| Zero worker | Same assignment, launcher and dispatch. The harness changes the prompt and tools. |
+| Visual | Same assignment and launcher on Main. The existing built-in Full-control VM case can use the owner’s display and identity. |
+| Office, Humanizer and custom worker harnesses | Same worker route. File-delivery harnesses change the delivery stage. Claude Haiku can be upgraded within Claude for untrusted tasks. |
+| Host administration | Both app entry points use `repair_route` with the effective worker choice. The independent unattended repair timer uses its configured default. Each receipt records provider, model and effort. |
+| Interrupted work | Workers re-enter their recorded route. Manager reconciliation uses the provider that owns the retained thread. Host recovery reads the retained receipt and attempt stream under the spool identity. |
+| Automatic retries | Native worker interruptions follow autonomy and retry limits. Other transient worker connection failures back off within a 24-hour window. Provider usage limits have their own waiting policy. |
+| Provider fallback | Ordinary workers retain their provider. The existing host agent can change providers on a usage limit within its attempt budget, recording the switch and dropping the old native session. |
+| Existing tasks | The recorded selection or an older execution's model takes precedence over current Settings. Legacy tasks with neither resolve from the current scope. |
+
+Codex startup checks its own ChatGPT account via the stdio App Server. Claude's
+bridge handles its own stream and login errors. The Claude usage endpoint is
+Anthropic-specific and is used by Claude account usage, outside the worker
+recovery gate. Provider network access follows the provider CLI in its assigned
+identity. The worker socket introduces no provider domain or network rule.

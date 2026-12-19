@@ -133,13 +133,11 @@ and worker each omit sections marked only for the other role (manager-only: rule
    different projects run in parallel. Not eligible: held, project paused, waiting for its retry time, or a
    deploy request pending (for at most 30 minutes, see Deploy). On service start, whatever was running is resumed
    without penalty (same branch, same worker thread, repair counters untouched) and retry times are forgotten, so a restart or reboot always retries at
-   once; every task that was running (in any project) is resumed this way. A provider usage limit or a lost connection
-   never fails a task: it goes back in the queue with a visible retry
-   time, indefinitely. A lost connection (network or provider unreachable, HTTP 408/5xx) retries fast: after 2 seconds,
-   doubling up to a 30-second cap (per-task wait counter, reset when the run ends). A usage limit keeps the fixed 5-minute
-   interval (no backoff, the provider's reset time is not consulted, so a limit that resets early is picked up by the next try),
-   because retrying faster only burns requests. Only real errors fail a task. Manager chat turns behave the
-   same way: a connection loss waits 2s, 4s, ... up to 30s ("Waiting for connection · Next attempt"); a usage or rate limit (Codex or Claude)
+   once; every task that was running (in any project) is resumed this way. A transient worker connection failure goes back in the queue with a visible retry
+   time. Network errors and HTTP 408/5xx retry after 2 seconds, doubling up to 30 seconds for up to 24 hours.
+   A usage limit keeps the fixed 5-minute interval because retrying faster only burns requests. Permission,
+   authentication and CLI configuration failures are shown immediately. Manager chat connection loss waits
+   2s, 4s, ... up to 30s ("Waiting for connection · Next attempt"); a usage or rate limit (Codex or Claude)
    shows `waiting` with "Waiting for the
    provider usage limit; retrying at HH:MM UTC" and is retried every 5 minutes. Both retry indefinitely,
    at once after a service restart or deploy, and Stop cancels them. A reply cut off by the service stopping itself
@@ -171,10 +169,9 @@ and worker each omit sections marked only for the other role (manager-only: rule
    stays queued and is retried as above. With the scope's Autonomy on Finish request, or the machine on Full (never Ask;
    Main too, it only continues requested work), the same task goes back in the queue after about 3 minutes and continues in
    its workspace and thread; the worker is told to inspect the workspace and git log first, run tests in the foreground and
-   not wait idle on background jobs. Free pre-checks (no model call) gate every resume: the provider endpoint accepts a TCP
-   connect, the worker login exists, no known usage-limit reset time is ahead. A failing pre-check counts nothing: the task
-   shows "Waiting for connection" / "Waiting for worker login" / "Waiting for usage limit reset" and is checked again every
-   5, 10, then 15 minutes for up to 24 hours, then one plain line goes to the chat and the task fails. Only an attempt whose
+   not wait idle on background jobs. The queue checks autonomy and known usage-limit reset times. The selected
+   provider starts through the normal worker launcher, using that worker's environment and login. A persistent
+   interruption before the turn starts stops after 24 hours. Only an attempt whose
    worker began a turn counts: at most 2 resumes per task (state in setting `resume:<task id>`, one `task.auto_resumed` event
    each, which counts toward the autonomy jobs per 24 hours; when that limit is reached nothing resumes and the owner is
    told), and the same interruption twice in a row from started attempts stops with one chat line. The result notice carries
@@ -270,6 +267,9 @@ error output); injected instructions must not reach root, keys or the host agent
   and `/etc/sudoers.d/linko-worker` (checked with `visudo -cf` before it is put in place). It also sets the directory
   ACLs: search-only on the way to workspaces, project roots and toolchain, and an explicit no-access entry for every
   other entry there, including the repair spool.
+- **Hardened service.** A service with `NoNewPrivileges=yes` uses the dedicated
+  [local worker socket](docs/WORKER-EXECUTION-RECOVERY.md) to start the same isolated worker.
+  The socket service runs as the worker and uses the worker's own provider login.
 - **Fallback.** Without the installation (or with `AI_MANAGER_WORKER_ISOLATION=off`), workers run as the service user
   exactly as before. The queue never stalls, but the Tasks view shows "Workers run with your user's rights" and every
   run records a `worker.isolation` event with that warning (an isolated run records the worker user). Activate it when

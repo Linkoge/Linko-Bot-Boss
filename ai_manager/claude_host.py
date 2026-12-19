@@ -218,12 +218,13 @@ def socket_dir(data=None):
 
 
 class Host:
-    def __init__(self, data, claude, native, worker_prefix=None, worker_tag=None):
+    def __init__(self, data, claude, native, worker_prefix=None, worker_tag=None, worker_own_login=False):
         self.dir = Path(data) / 'claude-threads'
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.claude, self.native = claude, native
         # Isolated worker (ai_manager/isolation.py): turns run as the worker user through the fixed launcher argv.
         self.worker_prefix, self.worker_tag = worker_prefix, worker_tag
+        self.worker_own_login = worker_own_login
         self.socket = socket_dir(data) / 'host.sock'
         self.bridge_server = None
         self.running = {}  # thread_id -> {'turn', 'process', 'interrupted'}
@@ -254,17 +255,17 @@ class Host:
     def stage_token(self, name):
         """Hand the long-lived token to the launcher through a per-turn 0600 file (sudo drops the environment, and
         argv would leak it). Returns the file or None (no token, same-user mode, old launcher, ACLs unavailable)."""
-        token = owner_token()
-        if not token or not self.worker_prefix or not self.launcher_takes_token():
+        if self.worker_own_login or not self.worker_prefix or not self.launcher_takes_token():
             return None
-        return self.stage(f'{name}.token', token)
+        token = owner_token()
+        return self.stage(f'{name}.token', token) if token else None
 
     def stage_login(self, name):
         """Copy the service user's current Claude login to a per-turn file only the worker user may also read; the
         root-owned launcher installs it in the worker's home before `claude` starts (newest login wins). Claude rotates
         refresh tokens, so a worker login copied once goes stale as soon as the owner's login refreshes. Returns the
         file, or None (same-user mode, no owner login, an old launcher, ACLs unavailable). Never logs the contents."""
-        if not self.worker_prefix or not self.launcher_syncs_login():
+        if self.worker_own_login or not self.worker_prefix or not self.launcher_syncs_login():
             return None
         try:
             return self.stage(f'{name}.json', owner_login().read_text())
@@ -596,7 +597,10 @@ class Host:
             status, error = 'completed', None
         elif result:
             status, error = 'failed', failure(result)
-            if self.native and again and stale_login(error) and owner_token():
+            if self.worker_own_login and stale_login(error):
+                error = {**error, 'message': 'Claude login is missing or invalid in the isolated worker account.',
+                         'codexErrorInfo': 'unauthorized'}
+            elif self.native and again and stale_login(error) and owner_token():
                 error = {**error, 'message': STALE_TOKEN}  # a copied login is not involved: nothing to re-sync
             elif self.native and again and stale_login(error):
                 text, params, retried = again
@@ -696,8 +700,10 @@ def main():
     parser.add_argument('--native', action='store_true')
     parser.add_argument('--worker-prefix', type=json.loads)
     parser.add_argument('--worker-tag')
+    parser.add_argument('--worker-own-login', action='store_true')
     options = parser.parse_args()
-    asyncio.run(Host(options.data, options.claude, options.native, options.worker_prefix, options.worker_tag).serve())
+    asyncio.run(Host(options.data, options.claude, options.native, options.worker_prefix, options.worker_tag,
+                     options.worker_own_login).serve())
 
 
 if __name__ == '__main__':

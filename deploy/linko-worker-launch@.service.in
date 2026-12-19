@@ -1,0 +1,13 @@
+[Unit]
+Description=Linko isolated worker connection
+
+[Service]
+User=@WORKER_USER@
+NoNewPrivileges=yes
+UMask=0077
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+ExecStart=/usr/bin/python3 -I /usr/local/lib/linko/worker-socket.py serve
+KillMode=control-group
+TimeoutStopSec=5s

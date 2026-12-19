@@ -125,6 +125,8 @@ class AppServer:
         self.reader = None
         self.stderr_reader = None
         self.start_lock = asyncio.Lock()
+        self.startup_failure = None
+        self.initializing = False
         self.write_lock = asyncio.Lock()
         self.native = native
         self.config = safe_config(native)
@@ -163,9 +165,10 @@ class AppServer:
                 limit=8 * 1024 * 1024,
             )
             self.process_identity = process_start(self.process.pid)
-            self.reader = asyncio.create_task(self._read(self.process))
-            # Drain stderr without storing arbitrary inherited diagnostics or credentials.
+            self.startup_failure = None
+            self.initializing = True
             self.stderr_reader = asyncio.create_task(self._drain(self.process.stderr))
+            self.reader = asyncio.create_task(self._read(self.process))
             try:
                 await self.request(
                     "initialize",
@@ -178,11 +181,14 @@ class AppServer:
                 account = await self.request("account/read", {"refreshToken": False})
                 self.account_type = (account.get("account") or {}).get("type")
                 if self.account_type != self.account_required:
-                    raise CodexError("A Codex ChatGPT login is required. API-key providers are disabled.")
+                    raise CodexError("A Codex ChatGPT login is required. API-key providers are disabled.",
+                                     {"codexErrorInfo": "unauthorized"})
                 await self.refresh_catalog(force=True)
             except BaseException:
                 await self.close()
                 raise
+            finally:
+                self.initializing = False
 
     async def refresh_catalog(self, force=False):
         """Metadata only; atomic complete snapshots and bounded stale-cache use."""
@@ -211,8 +217,23 @@ class AppServer:
                 raise
 
     async def _drain(self, stream):
-        while await stream.read(65536):
-            pass
+        # Match known startup errors and retain only fixed text. Never persist raw stderr.
+        tail = b""
+        while chunk := await stream.read(8192):
+            if not self.initializing:
+                continue
+            seen = tail + chunk.lower()
+            if b"no new privileges" in seen:
+                self.startup_failure = ("permissionDenied", "sudo is blocked by NoNewPrivileges")
+            elif b"permission denied" in seen and not self.startup_failure:
+                self.startup_failure = ("permissionDenied", "the CLI or launcher reported permission denied")
+            elif any(marker in seen for marker in (b"not logged in", b"authentication failed", b"401 unauthorized")):
+                if not self.startup_failure:
+                    self.startup_failure = ("unauthorized", "the provider login is missing or invalid")
+            elif any(marker in seen for marker in (b"no such file or directory", b"command not found")):
+                if not self.startup_failure:
+                    self.startup_failure = ("launchFailed", "the CLI or launcher executable could not be found")
+            tail = seen[-128:]
 
     async def send(self, message):
         async with self.write_lock:
@@ -292,14 +313,29 @@ class AppServer:
             reason = type(error).__name__
         else:
             reason = "connection closed"
+        if self.initializing:
+            try:
+                await asyncio.wait_for(process.wait(), 1)
+            except TimeoutError:
+                pass
+            if self.stderr_reader and self.stderr_reader.done():
+                await asyncio.gather(self.stderr_reader, return_exceptions=True)
+        provider = "Claude" if self.account_required == "claude" else "Codex"
+        message = f"The {provider} process stopped unexpectedly ({reason})"
+        details = {"codexErrorInfo": "transportLost"}
+        exit_status = getattr(process, "returncode", None)
+        if exit_status is not None:
+            details["exitStatus"] = exit_status
+            message += f"; exit status {exit_status}"
+        if self.initializing and self.startup_failure:
+            code, diagnostic = self.startup_failure
+            details["codexErrorInfo"] = code
+            message += f"; {diagnostic}"
+        elif self.initializing and self.native:
+            details["codexErrorInfo"] = "launchFailed"
         for future in list(self.pending.values()):
             if not future.done():
-                future.set_exception(
-                    CodexError(
-                        f"The Codex process stopped unexpectedly ({reason})",
-                        {"codexErrorInfo": "transportLost"},
-                    )
-                )
+                future.set_exception(CodexError(message, details))
         for thread_id, queue in list(self.queues.items()):
             # Another provider's turn is unaffected (an idle Codex that fails its login check on every start
             # used to break each running Claude manager turn here).

@@ -10,17 +10,27 @@ import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 CONFIG = Path('/etc/linko/worker.json')
 SUDO, PYTHON = '/usr/bin/sudo', '/usr/bin/python3'
+SOCKET = Path('/run/linko-worker/launcher.sock')
+SOCKET_CLIENT = Path('/usr/local/lib/linko/worker-socket.py')
 WARNING = ("Workers run with your user's rights: the separate worker user is not installed "
            "(run scripts/install_worker_user.py install as root; see README \"How work runs\").")
 SIGNAL_SECONDS, ACL_SECONDS = 15, 600
 # `sudo -l` lines granting every command without a password, e.g. "(ALL : ALL) NOPASSWD: ALL".
 BLANKET = re.compile(r'^\s*\(\s*(ALL|root)\s*(:\s*\w+\s*)?\)\s*NOPASSWD:\s*ALL\s*$', re.M)
+
+
+def no_new_privileges():
+    try:
+        return 'NoNewPrivs:\t1' in Path('/proc/self/status').read_text().splitlines()
+    except OSError:
+        return False
 
 
 def blanket_nopasswd(listing):
@@ -36,8 +46,12 @@ class Isolation:
     python: str = PYTHON
     toolchain: tuple = ()  # directories the worker always reads (the installer opened them); never closed
 
+    socket_client: tuple = ()
+
     def prefix(self):
         """The only command the sudoers rule allows: the root-owned launcher, as the worker user, no shell."""
+        if self.socket_client:
+            return list(self.socket_client)
         return [SUDO, '-n', '-u', self.user, self.python, '-I', self.launcher]
 
     def wrap(self, program, args, tag, cwd=None):
@@ -127,7 +141,16 @@ def detect(path=CONFIG, root_uid=0):
     # A launcher the service or worker user could change is no boundary; another service user's install is not ours.
     if info.st_uid != root_uid or info.st_mode & 0o022 or service != me or user == me:
         return None
-    return Isolation(user, launcher, service, config.get('python', PYTHON), tuple(config.get('toolchain', ())))
+    try:
+        client, directory, listener = SOCKET_CLIENT.stat(), SOCKET.parent.lstat(), SOCKET.lstat()
+        ready = (stat.S_ISREG(client.st_mode) and stat.S_ISDIR(directory.st_mode) and stat.S_ISSOCK(listener.st_mode)
+                 and client.st_uid == directory.st_uid == root_uid
+                 and not (client.st_mode | directory.st_mode) & 0o022
+                 and listener.st_uid == os.getuid() and stat.S_IMODE(listener.st_mode) == 0o600)
+    except OSError:
+        ready = False
+    prefix = (PYTHON, '-I', str(SOCKET_CLIENT), 'client', str(SOCKET)) if ready else ()
+    return Isolation(user, launcher, service, config.get('python', PYTHON), tuple(config.get('toolchain', ())), prefix)
 
 
 def status(path=CONFIG):

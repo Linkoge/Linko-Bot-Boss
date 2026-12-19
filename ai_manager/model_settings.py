@@ -393,15 +393,33 @@ def worker_context(db, server, project_id=None):
     return worker
 
 
-def assignment_route(db, server, task):
-    """The pair this task runs on, recorded when it is first resolved; a continued task keeps it."""
+def retained_assignment(db, task):
     row = db.one("SELECT payload FROM events WHERE task_id=? AND kind='task.model_selected' ORDER BY seq DESC LIMIT 1", (task['id'],))
     if row:
-        selected = json.loads(row['payload'])
-    else:
-        prior = db.one("SELECT model,effort FROM executions WHERE task_id=? AND model IS NOT NULL ORDER BY started_at LIMIT 1", (task['id'],))
+        return json.loads(row['payload'])
+    prior = db.one("SELECT model,effort FROM executions WHERE task_id=? AND model IS NOT NULL ORDER BY started_at LIMIT 1",
+                   (task['id'],))
+    return dict(prior) if prior else None
+
+
+def assignment_provider(db, task):
+    if selected := retained_assignment(db, task):
+        return provider_of(selected['model'])
+    scope = saved(db, task['project_id'])
+    worker = scope['worker']
+    if automatic(worker):
+        return worker['provider']
+    model = (worker or scope.get('manual') or {}).get('model')
+    return provider_of(model or scope['manager'].get('model'))
+
+
+def assignment_route(db, server, task):
+    """The pair this task runs on, recorded when it is first resolved; a continued task keeps it."""
+    selected = retained_assignment(db, task)
+    existing = db.one("SELECT 1 FROM events WHERE task_id=? AND kind='task.model_selected' LIMIT 1", (task['id'],))
+    if not existing:
         try:
-            selected = prior or delegation(db, server, project_id=task['project_id'])
+            selected = selected or delegation(db, server, project_id=task['project_id'])
         except ValueError as error:
             raise RouteBlocked(str(error)) from error
         with db.transaction() as conn:
