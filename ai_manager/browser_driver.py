@@ -37,6 +37,7 @@ from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 NOT_WHITELISTED = "site not whitelisted"
+BROWSER_ORIGIN_HEADER = "x-linko-browser-harness"
 DEFAULT_PORTS = {"http": 80, "https": 443}
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$|^::1$")
@@ -434,8 +435,13 @@ class Session:
         if request.resource_type == "eventsource":
             self.block(url, "event streams are not supported")
             return await route.abort()
-        response = await route.fetch(max_redirects=0)
-        headers, current = None, url
+        headers = None
+        if method not in ("GET", "HEAD", "OPTIONS"):
+            headers = {k: v for k, v in (await request.all_headers()).items()
+                       if k.lower() != BROWSER_ORIGIN_HEADER and not k.startswith(":")}
+            headers[BROWSER_ORIGIN_HEADER] = "1"
+        response = await route.fetch(headers=headers, max_redirects=0)
+        current = url
         for _ in range(10):
             location = response.headers.get("location")
             if response.status not in (301, 302, 303, 307, 308) or not location:

@@ -52,7 +52,7 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, browser_agent, flaky, host_helper, sensitive
+from . import admin_api, browser_agent, browser_driver, flaky, host_helper, sensitive, wikilinko
 from .todos import Todos
 
 
@@ -298,6 +298,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     worker_factory = worker_factory or provider_factory
     chat = Chat(db, registry, server or provider_factory(settings))
+    wiki = wikilinko.Wikilinko(db, chat, settings)
+    if wiki.directories:
+        # Send the exclusion through the existing protocol, including to an older installed Browser driver.
+        chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
     usage_backends = getattr(chat.server, 'backends', {'codex': chat.server})
     account_usage = {name: AccountUsage(backend, provider=name) for name, backend in usage_backends.items()}
 
@@ -464,6 +468,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if restricted:
             raise HTTPException(403, RESTRICTED)
 
+    def owner_wiki_request(request):
+        unrestricted()
+        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
+            raise HTTPException(403, "Wikilinko commands and approvals require the owner's own chat")
+
     def publish():
         """Main's global settings apply to every instance (instance_sync.py); an instance never writes them."""
         if not restricted:
@@ -629,10 +638,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     # Machine access on the always-ask list (ai_manager/sensitive.py, RULES.md rule 14): a card until Approve.
     @app.post('/api/machine-actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def machine_action_decide(card_id: str, body: dict):
+    async def machine_action_decide(card_id: str, body: dict, request: Request):
         card = next((c for c in sensitive.MachineActions(db).list() if c['id'] == card_id), None)
         owner_of = chat.browser if card and card['tool'].startswith(browser_agent.PREFIX) else autonomy_switch
         try:
+            if card and card['tool'] == wikilinko.TOOL:
+                owner_wiki_request(request)
+                return await asyncio.to_thread(wiki.decide, card_id, body.get('approve'))
             return await owner_of.decide(card_id, body.get('approve'))
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
@@ -861,7 +873,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.get("/api/history", dependencies=[Depends(require_owner)])
     def history(project_id: str | None = None, search: str = "", before: str | None = None,
                 since: str | None = None, watch: str = ""):
-        return chat.history(scope(project_id), search, before, since, watch.split(',') if watch else ())
+        return wiki.owner_display(chat.history(scope(project_id), search, before, since, watch.split(',') if watch else ()))
 
     @app.get("/api/chat-history", dependencies=[Depends(require_owner)])
     def search_history(
@@ -878,7 +890,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         before: str | None = None,
         search: str = Query(default="", max_length=500),
     ):
-        return chat.saved_history(conversation_id, scope(project_id), before, search)
+        return wiki.owner_display(chat.saved_history(conversation_id, scope(project_id), before, search))
 
     @app.post("/api/chat/message/delete", dependencies=[Depends(require_owner)])
     def delete_chat_message(body: ChatMessageDeleteBody):
@@ -1095,7 +1107,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.put("/api/model-settings", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def save_model_settings(body: dict, project_id: str | None = None, locked: bool | None = None):
         from .model_settings import save
-        await chat.server.start()
+        if isinstance(chat.server, ProviderServer):
+            await chat.server.start(allow_partial=True)
+        else:
+            await chat.server.start()
         result = save(db, chat.server, body, project_id, locked)
         await asyncio.to_thread(publish)
         invalidate_usage()
@@ -1390,9 +1405,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
         task = receipt()
         if not task:
-            from .model_settings import delegation
+            from .model_settings import delegation, start_worker
 
-            await chat.server.start()
+            entry = db.one("SELECT * FROM todos WHERE id=? AND archived_at IS NULL", (entry_id,))
+            if not entry:
+                raise ValueError("To-Do not found (it may be archived); refresh before starting")
+            await start_worker(db, chat.server, entry["project_id"])
             task = receipt()
             if not task:
                 entry = db.one("SELECT * FROM todos WHERE id=? AND archived_at IS NULL", (entry_id,))
@@ -1589,10 +1607,16 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return memory.rollback(project_id, body.version, body.revision)
 
     @app.post("/api/chat", dependencies=[Depends(require_owner)])
-    async def submit(body: MessageBody):
+    async def submit(body: MessageBody, request: Request):
         if body.parallel and restricted:
             raise HTTPException(403, RESTRICTED)  # parallel send exists on Main only
         body.project_id = scope(body.project_id)
+        if wikilinko.PREFIX.match(body.content):
+            owner_wiki_request(request)
+            if body.attachment_ids or body.todos or body.parallel:
+                raise ValueError("Send Wikilinko commands on their own")
+            return await asyncio.to_thread(wiki.submit, body.project_id, body.conversation_id, body.request_id,
+                                           body.content)
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
             attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel

@@ -298,9 +298,20 @@ class Deploy:
     def service(self, action):
         if self.setup and action == 'start' and self.setup.get('deploy_command'):
             return self.hook('deploy_command')
-        result = run(self.commands[action], cwd=self.repo, timeout=120)
-        for instance in self.instances:
-            run(instance['cmds'][action], cwd=self.repo, timeout=120)
+        result, failures = None, []
+        commands = [('Main', self.commands[action]), *((i['name'], i['cmds'][action]) for i in self.instances)]
+        for name, argv in commands:
+            try:
+                response = run(argv, cwd=self.repo, timeout=120)
+                if result is None and not failures:
+                    result = response
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                if action != 'start' or self.setup:
+                    raise
+                detail = 'start command timed out' if isinstance(error, subprocess.TimeoutExpired) else str(error)
+                failures.append(f'{name}: {detail}')
+        if failures:
+            raise RuntimeError('service start failed for ' + '; '.join(failures))
         return result
 
     def databases(self):
@@ -690,6 +701,7 @@ class Deploy:
                     skip = session_env.installer_skip(self.setup.get(hook) or [])
                     if skip:  # nothing has changed yet; the owner must ask for a desktop install explicitly
                         raise Stop('failed', f'{hook} {skip}')
+            self.code_views()
             tests = None if self.setup else test_command(self.config.get('test_cmd'))
             if tests and not request.get('skip_tests') and gate_kind(
                     machine_role(self.config), target, self.git('rev-parse', '-q', '--verify', 'refs/remotes/origin/main',
@@ -716,7 +728,6 @@ class Deploy:
                     raise Stop('failed', 'full backend suite failed: ' + report, repairable=True)
                 if 'Full suite passed with' in report:
                     self.flaky_note = report  # deployed anyway; the receipt records the flaky tests that passed on rerun
-            self.code_views()
             if request.get('emergency'):
                 emergency_stop()
             self.state('waiting_idle', commit=target)

@@ -34,9 +34,8 @@ from .fence import Busy, main_branch
 from . import harness as harnesses
 from .harness import builtin
 from .listing import CARD_WINDOW, bounded_listing
-from .model_settings import RouteBlocked, assignment_provider, assignment_route
+from .model_settings import RouteBlocked, assignment_route, pinned_assignment, start_worker
 from .pipeline import IDENTITY, MainMoved, git, merge_tree
-from .providers import ProviderServer
 from .push_diagnosis import precheck
 from .real_capture import RealCapture
 from .recovery import turn_error
@@ -611,12 +610,7 @@ class Core:
         await self.open_workspace(eid, server, root, project)
         if self.tasks.get(task["id"])["workspace"]:  # a Git worktree only: never write into the shared project folder
             await asyncio.to_thread(self.captures.issue, task, eid, root)
-        if isinstance(server, ProviderServer):
-            provider = assignment_provider(self.db, task)
-            server.active = lambda: provider
-            await server.start_for(provider)
-        else:
-            await server.start()
+        await start_worker(self.db, server, task["project_id"], pinned_assignment(self.db, task))
         route = assignment_route(self.db, server, task)
         try:
             harness = harnesses.task_harness(self.db, task)  # recorded once: every round runs the same harness

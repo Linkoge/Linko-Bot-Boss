@@ -45,6 +45,7 @@ class Isolation:
     service_user: str
     python: str = PYTHON
     toolchain: tuple = ()  # directories the worker always reads (the installer opened them); never closed
+    codex_bin: str = None  # the launcher's configured executable, independent of AI_MANAGER_CODEX
 
     socket_client: tuple = ()
 
@@ -150,7 +151,8 @@ def detect(path=CONFIG, root_uid=0):
     except OSError:
         ready = False
     prefix = (PYTHON, '-I', str(SOCKET_CLIENT), 'client', str(SOCKET)) if ready else ()
-    return Isolation(user, launcher, service, config.get('python', PYTHON), tuple(config.get('toolchain', ())), prefix)
+    return Isolation(user, launcher, service, config.get('python', PYTHON), tuple(config.get('toolchain', ())),
+                     codex_bin=(config.get('programs') or {}).get('codex'), socket_client=prefix)
 
 
 def status(path=CONFIG):

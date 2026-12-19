@@ -16,6 +16,7 @@ profile keeps the session. Page tools are refused while that window is open.
 """
 
 import asyncio
+from fnmatch import fnmatchcase
 import base64
 import json
 import os
@@ -282,6 +283,15 @@ class Browser:
         self.lock = asyncio.Lock()
         self.data = db.path.parent / "browser"
         self.signing, self.watcher = False, None
+        self.excluded_hosts = ()
+
+    def allowed_sites(self):
+        sites = whitelist(self.db)
+        if not self.excluded_hosts:
+            return sites
+        return [entry for entry in sites if not any(
+            fnmatchcase(browser_driver.parse_entry(entry)[1], host) for host in self.excluded_hosts
+        )]
 
     @property
     def workspace(self):
@@ -312,7 +322,7 @@ class Browser:
                     stderr=asyncio.subprocess.DEVNULL, env=self.environment(), cwd="/", start_new_session=True,
                     limit=32 * 1024 * 1024)
             self.serial += 1
-            request = {**values, "op": op, "id": self.serial, "whitelist": whitelist(self.db), "folder": str(box),
+            request = {**values, "op": op, "id": self.serial, "whitelist": self.allowed_sites(), "folder": str(box),
                        "display": display()}
             try:
                 self.process.stdin.write((json.dumps(request) + "\n").encode())
@@ -499,7 +509,7 @@ class Browser:
             return await self.send(action)
         if action == "open":
             url = args["url"] if "://" in args["url"] else "https://" + args["url"]
-            if not browser_driver.allowed(url, whitelist(self.db)):
+            if not browser_driver.allowed(url, self.allowed_sites()):
                 raise Refused(browser_driver.refusal_text(url))
             if why := categories("open", url=url):
                 return self._ask("open", {"url": url}, why, f"Open {url[:300]}", ctx)

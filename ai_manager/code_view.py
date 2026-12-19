@@ -210,6 +210,20 @@ def member(user, group):
     return entry.pw_gid == group.gr_gid or user in group.gr_mem
 
 
+CODEX_TARGET = '/opt/linko-codex/bin'
+
+
+def codex_runtime_ready(source):
+    # Keep in sync with the standalone root adapter. Never follow a bin-directory alias to a wider tree.
+    directory = Path(source)
+    binary = directory / 'codex'
+    try:
+        return (directory.resolve(strict=True) == directory and binary.resolve(strict=True).is_relative_to(directory)
+                and binary.is_file() and os.access(binary, os.X_OK))
+    except (OSError, RuntimeError):
+        return False
+
+
 def inspect(repo, name, adapter=None, repair=False):
     """The one code-view check of an instance (deploy before a restart, doctor, ``instance_adapter.py check``)."""
     adapter = str(adapter or ADAPTER.format(name=name))
@@ -217,6 +231,21 @@ def inspect(repo, name, adapter=None, repair=False):
     if not Path(adapter).exists():
         return report  # no adapter: the instance reads the checkout itself (same user)
     settings = adapter_settings(adapter)
+    for source, target in (adapter_mounts(adapter) or []):
+        if target != CODEX_TARGET or codex_runtime_ready(source):
+            continue
+        reason = f'Codex runtime unavailable at {source}/codex; re-run: {MIGRATE.format(repo=repo, name=name)}'
+        # An older adapter needs its bind source to exist, even if the executable itself is missing. Use stat
+        # so a directory only root can traverse doesn't get mistaken for a missing source.
+        missing_source = False
+        try:
+            Path(source).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            missing_source = True
+        except OSError:
+            pass
+        optional = settings and settings.get('OPTIONAL_CODEX') is True
+        (report.problems if missing_source and not optional else report.notes).append(reason)
     if not settings or settings.get("LAYOUT") != WHOLE:
         report.layout = "legacy"
         gaps, _, readable = check(repo, name, adapter)

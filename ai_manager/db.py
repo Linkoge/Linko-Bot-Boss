@@ -81,6 +81,15 @@ CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id,cre
 CREATE TABLE IF NOT EXISTS chat_requests(
  owner_id INTEGER NOT NULL, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
  receipt TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(owner_id,request_id));
+CREATE TABLE IF NOT EXISTS wiki_versions(
+ project_id TEXT NOT NULL REFERENCES projects(id), root TEXT NOT NULL, path TEXT NOT NULL,
+ generation INTEGER NOT NULL, version TEXT NOT NULL, content TEXT NOT NULL,
+ archived INTEGER NOT NULL CHECK(archived IN (0,1)), operation TEXT NOT NULL, created_at REAL NOT NULL,
+ PRIMARY KEY(project_id,root,path,generation), UNIQUE(project_id,root,path,version));
+CREATE TABLE IF NOT EXISTS wiki_pending(
+ card_id TEXT PRIMARY KEY, content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS wiki_chat(
+ message_id TEXT PRIMARY KEY, content TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS todos(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
  details TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'ready',

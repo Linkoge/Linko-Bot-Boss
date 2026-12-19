@@ -14,8 +14,8 @@ from test_core import world  # noqa: F401
 from ai_manager import recovery, resume
 from ai_manager.codex import AppServer, CodexError
 from ai_manager.config import Settings
-from ai_manager.model_settings import assignment_provider
-from ai_manager.providers import ProviderServer
+from ai_manager.model_settings import pinned_assignment
+from ai_manager.providers import ProviderServer, provider_of, start_for
 
 spec = importlib.util.spec_from_file_location(
     'worker_socket', Path(__file__).resolve().parents[1] / 'scripts/worker_socket.py')
@@ -49,7 +49,7 @@ async def test_recovery_uses_pinned_worker_and_does_not_run_owner_probes(world, 
     task = world.tasks.add(world.project['id'], 'continue', model_route={'model': 'gpt-6-luna', 'effort': 'high'})
     world.db.set_setting('model_choice', {'manager': {'model': 'claude-sonnet-5-5', 'effort': 'low'},
                                          'worker': {'model': 'claude-sonnet-5-5', 'effort': 'low'}})
-    assert assignment_provider(world.db, task) == 'codex'
+    assert provider_of(pinned_assignment(world.db, task)['model']) == 'codex'
     world.core.resume.save(task['id'], {'pending': True})
     await world.core.resume.gate()
     assert world.tasks.claim()['id'] == task['id']
@@ -70,7 +70,7 @@ async def test_exact_provider_start_is_independent(name, tmp_path):
         backend.name = key
     server = ProviderServer(Settings(data_dir=tmp_path), backends=backends,
                             active=lambda: 'codex' if name == 'claude' else 'claude')
-    await server.start_for(name)
+    await start_for(server, name)
     assert calls == [name]
 
 

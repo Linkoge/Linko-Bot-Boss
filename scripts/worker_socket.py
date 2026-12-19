@@ -33,7 +33,7 @@ def validate(args, config, home):
         if args[split - 1] == 'codex' and cli[:3] == ['app-server', '--listen', 'stdio://'] and len(head) == 2:
             options = {'forced_login_method="chatgpt"', 'features.shell_tool=true',
                        'features.unified_exec=true', 'features.apply_patch_freeform=true',
-                       'features.request_user_input=true', 'approvals_reviewer="user"'}
+                       'approvals_reviewer="user"'}
             values = cli[3:]
             if len(values) % 2 == 0 and all(flag == '-c' and value in options
                                             for flag, value in zip(values[::2], values[1::2])):

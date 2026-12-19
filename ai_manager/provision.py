@@ -480,11 +480,13 @@ class SystemdUnit(Step):
     def content(self):
         p = self.plan
         return (
-            f"[Unit]\nDescription=Linko Bot Boss restricted instance {p.name}\nAfter=network-online.target\nWants=network-online.target\n\n"
+            f"[Unit]\nDescription=Linko Bot Boss restricted instance {p.name}\nAfter=network-online.target\nWants=network-online.target\n"
+            "StartLimitIntervalSec=300\nStartLimitBurst=3\n\n"
             f"[Service]\nType=simple\nUser={p.name}\nWorkingDirectory={p.repo}\n"
             f"ExecStart={p.python} -m ai_manager.cli serve\nEnvironment=PYTHONUNBUFFERED=1\n"
             f"EnvironmentFile={p.env_file}\nUMask=0077\nNoNewPrivileges=yes\nMemoryMax={p.memory_max}\n"
-            "Restart=on-failure\nRestartSec=5\nTimeoutStopSec=30\nKillMode=control-group\n\n[Install]\nWantedBy=multi-user.target\n"
+            "Restart=on-failure\nRestartSec=5\nTimeoutStartSec=60\nTimeoutStopSec=30\nKillMode=control-group\n\n"
+            "[Install]\nWantedBy=multi-user.target\n"
         )
 
     def check(self):

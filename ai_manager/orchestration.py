@@ -312,8 +312,8 @@ class Scheduler:
         if action == "delegate":
             if args.get("task_id"):
                 raise ValueError("Use continue to add instructions to an existing task")
-            from .model_settings import delegation
-            await self.chat.server.start()
+            from .model_settings import delegation, start_worker
+            await start_worker(self.db, self.chat.server, project_id)
             route = delegation(self.db, self.chat.server, args.get("model"), args.get("effort"), project_id, brief={
                 "objective": args["objective"], "acceptance": args.get("acceptance", ""),
                 "haiku_ok": taint.haiku_ok(args["objective"], args.get("harness"), selected)})

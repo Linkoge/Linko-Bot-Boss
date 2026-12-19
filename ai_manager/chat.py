@@ -16,7 +16,7 @@ from .db import Database, new_id
 from .history import CHAT_WINDOW
 from .model_settings import manager_route, worker_context
 from .office_chats import OfficeChats
-from .providers import ProviderServer, owns_pid, provider_of
+from .providers import owns_pid, provider_of, start_for
 from .recovery import (
     Failure,
     limit_failure,
@@ -833,11 +833,7 @@ class Chat:
             if self.db.setting(taint.HANDOFF_KEY + execution_id):  # whatever the chat's choice is by now
                 harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
             route = harnesses.opus_route(harness, route)
-            if isinstance(self.server, ProviderServer):
-                provider = provider_of(route["model"]) if route.get("model") else self.server.active()
-                await self.server.start_for(provider)
-            else:
-                await self.server.start()
+            await start_for(self.server, provider_of(route["model"]) if route.get("model") else None)
             route = self.server.route(**route)
             browsing = harness.id == browser_agent.HARNESS
             if browsing:

@@ -15,7 +15,7 @@ from pathlib import Path
 from . import isolation
 from .codex import CodexError, process_start
 from .db import new_id
-from .providers import ProviderServer
+from .providers import ProviderServer, start_for
 
 
 RETRY_SECONDS = 300  # usage and rate limits: retrying faster only burns requests
@@ -242,7 +242,7 @@ async def inspect(server, row):
     if not row["thread_id"] or row["status"] == "queued":
         return None
     if isinstance(server, ProviderServer):
-        await server.start_for(server.thread_provider(row["thread_id"]))
+        await start_for(server, server.thread_provider(row["thread_id"]))
     else:
         await server.start()
     saved = await server.request("thread/read", {"threadId": row["thread_id"], "includeTurns": True}, timeout=10)

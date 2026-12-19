@@ -325,6 +325,47 @@ shell and patch tools disabled; Claude exposes only Read (also used for attachme
 The project brief and repository path travel together. The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
 
+## Wikilinko knowledge editing
+
+Wikilinko is off by default. To enable it for a business project, the owner sets
+`AI_MANAGER_WIKILINKO_DIRECTORIES` in the service's local environment to a JSON object that maps registered project
+IDs to existing project-relative knowledge directories. For example, use
+`AI_MANAGER_WIKILINKO_DIRECTORIES='{"your-project-id":"linko-files"}'` for an existing `linko-files` folder. Use a
+dedicated directory containing only distributable business notes. Configuration takes effect on the next service
+start. Each project needs its own entry. All Projects, restricted instances, and Admin and Browser chats have no
+Wikilinko access.
+
+In the regular project chat, send `/wiki` for help or enter one of these commands. Quote paths or search phrases
+that contain spaces. Use the current version returned by `read`.
+
+| Command | Result |
+| --- | --- |
+| `/wiki search "staff handbook"` | Find active notes by filename or Markdown text |
+| `/wiki read handbook.md [VERSION]` | Read the current note or one retained version |
+| `/wiki create handbook.md` | Create a note with the Markdown supplied on the following lines |
+| `/wiki append handbook.md CURRENT_VERSION` | Append the Markdown supplied on the following lines |
+| `/wiki update handbook.md CURRENT_VERSION` | Propose replacing the note with the Markdown supplied on the following lines |
+| `/wiki archive handbook.md CURRENT_VERSION` | Propose hiding the note from search |
+| `/wiki history handbook.md [BEFORE_GENERATION]` | List retained versions, including archived versions |
+| `/wiki restore handbook.md CURRENT_VERSION SAVED_VERSION` | Save a retained version as the active note |
+
+Replacement, archive, and restoration over an active note require the existing **Approve / No** card. Each card
+covers that project's note and current version for 15 minutes. If its version changes, read the note and submit a
+fresh request. Archive is reversible. Every committed version is retained and permanent deletion is unavailable.
+The app processes commands directly and saves the reply in the chat without running a manager turn or worker.
+
+The configured directory supplies read-only seed notes. After the first edit, Wikilinko serves its managed copy
+from the private SQLite database and retains the original seed as a recoverable version. New notes and edits live
+in that database and are included in its backups. Files on disk, Git, and external Wikilinko clients receive no
+updates. Changes to an adopted seed on disk do not replace its managed copy. Back up the source directory as well
+if you want to keep unadopted seed notes.
+
+Wikilinko accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
+ARM64. Hidden, reserved, linked, mounted and non-regular entries are excluded. Paths support letters, digits,
+spaces, hyphens and underscores with up to eight components. Search is bounded and warns when results may be
+incomplete. The application rejects known credential shapes, so keep credentials and other private material out of
+the configured folder. [Wikilinko security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
+
 ## Worker token economy
 
 - **Counting.** A Claude worker's usage is the CLI's own run total (`result` event: every step and sub-agent, from

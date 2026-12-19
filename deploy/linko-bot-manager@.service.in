@@ -2,6 +2,8 @@
 Description=Linko Bot Boss restricted work instance %i (one fixed project, own data directory and port)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=simple
@@ -15,6 +17,7 @@ UMask=0077
 NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=5
+TimeoutStartSec=60
 TimeoutStopSec=30
 KillMode=control-group
 
