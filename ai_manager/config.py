@@ -23,6 +23,7 @@ class Settings:
     project_path: Path | None = field(
         default_factory=lambda: Path(p).expanduser() if (p := os.getenv("AI_MANAGER_PROJECT")) else None
     )
+    wiki_directories: str = field(default_factory=lambda: os.getenv("AI_MANAGER_WIKILINKO_DIRECTORIES", ""))
     port: int = field(default_factory=lambda: int(os.getenv("AI_MANAGER_PORT", "8787")))
     # Ignored KEY=VALUE credentials for the Add User screen (Tailscale API key, Cloudflare/Syncthing tokens); outside git.
     onboarding_config: Path = field(

@@ -231,15 +231,20 @@ class MachineActions:
         for card in self.list(conversation_id):
             if card["status"] == "pending" and card["tool"] == tool and card["args"] == args:
                 return {**card, "note": "Already waiting for the owner"}
+        with self.db.transaction() as conn:
+            card = self.record(conn, tool, args, categories, conversation_id, source, description, risk)
+        self._trim()
+        return card
+
+    def record(self, conn, tool, args, categories, conversation_id, source, description=None, risk=None, *, card_id=None):
+        """Store an approval request within the caller's transaction."""
         what = args.get("command") if tool == "machine_shell" else f"write {args.get('path')}"
-        card = {"id": new_id(), "tool": tool, "args": args, "categories": categories, "risk": risk,
+        card = {"id": card_id or new_id(), "tool": tool, "args": args, "categories": categories, "risk": risk,
                 "description": description or f"Run on this machine: {str(what)[:300]} ({describe(categories)})",
                 "conversation_id": conversation_id, "source": source, "status": "pending", "created_at": time.time()}
-        with self.db.transaction() as conn:
-            conn.execute("INSERT INTO settings(key,value) VALUES(?,?)", (PREFIX + card["id"], json.dumps(card)))
-            self.db.event(conn, "machine.requested", {k: card[k] for k in ("id", "tool", "categories", "source",
-                                                                          "conversation_id")})
-        self._trim()
+        conn.execute("INSERT INTO settings(key,value) VALUES(?,?)", (PREFIX + card["id"], json.dumps(card)))
+        self.db.event(conn, "machine.requested", {k: card[k] for k in ("id", "tool", "categories", "source",
+                                                                      "conversation_id")})
         return card
 
     def list(self, conversation_id=None):
@@ -258,25 +263,31 @@ class MachineActions:
 
     def claim(self, card_id, approve):
         """Record the owner's decision; returns the card (status running when approved, declined otherwise)."""
+        with self.db.transaction() as conn:
+            return self.claim_in(conn, card_id, approve)
+
+    def claim_in(self, conn, card_id, approve):
         if not isinstance(approve, bool):
             raise ValueError("Choose Approve or No")
-        with self.db.transaction() as conn:
-            row = conn.execute("SELECT value FROM settings WHERE key=?", (PREFIX + str(card_id),)).fetchone()
-            if not row:
-                raise ValueError("Unknown machine action")
-            card = json.loads(row["value"])
-            if card["status"] != "pending":
-                raise ValueError("This machine action was already decided")
-            card.update(status="running" if approve else "declined", decided_at=time.time())
-            self._save(conn, card)
-            self.db.event(conn, "machine.approved" if approve else "machine.declined",
-                          {"id": card["id"], "tool": card["tool"]})
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (PREFIX + str(card_id),)).fetchone()
+        if not row:
+            raise ValueError("Unknown machine action")
+        card = json.loads(row["value"])
+        if card["status"] != "pending":
+            raise ValueError("This machine action was already decided")
+        card.update(status="running" if approve else "declined", decided_at=time.time())
+        self._save(conn, card)
+        self.db.event(conn, "machine.approved" if approve else "machine.declined",
+                      {"id": card["id"], "tool": card["tool"]})
         return card
 
     def finish(self, card, ok, result=None, error=""):
-        card.update(status="done" if ok else "failed", finished_at=time.time(), result=result, error=str(error)[-1000:])
         with self.db.transaction() as conn:
-            self._save(conn, card)
-            self.db.event(conn, "machine.result", {"id": card["id"], "status": card["status"],
-                                                   "error": card["error"][:500]})
+            return self.finish_in(conn, card, ok, result, error)
+
+    def finish_in(self, conn, card, ok, result=None, error=""):
+        card.update(status="done" if ok else "failed", finished_at=time.time(), result=result, error=str(error)[-1000:])
+        self._save(conn, card)
+        self.db.event(conn, "machine.result", {"id": card["id"], "status": card["status"],
+                                               "error": card["error"][:500]})
         return card

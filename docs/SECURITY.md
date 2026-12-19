@@ -118,6 +118,16 @@ Summary of RULES.md 12-18, enforced in code:
 - No secrets where browsing happens (`safe_env.py`).
 - **Models**: an untrusted task, or any harness that reads outside content (Office), never runs on a Haiku model; the
   app moves it to the cheapest allowed non-Haiku model. Admin and Browser always run on Opus.
+- **Wikilinko** dispatches literal `/wiki` commands only at the authenticated, CSRF-protected owner chat endpoint.
+  It offers no model tool. Notes and command text stay out of manager history and compaction, and read replies
+  display Markdown literally. The process configuration fixes each project's seed directory. Descriptor-relative
+  opens reject symlinks, cross-mount traversal, nested repositories and hardlinked files. The filesystem is a
+  read-only source. SQLite serializes changes against the current version and retains previous content. Replacement,
+  archive and restore over an active note require the existing owner approval endpoint. Cards bind the project,
+  chat, directory identity, path and version, and the app consumes each decision once. The Browser harness excludes
+  this app's accepted hosts when Wikilinko is configured. The command and approval endpoints also refuse requests
+  marked by the Browser driver. Events record access, changes and decisions without storing note bodies.
+  [Setup and limitations](../README.md#wikilinko-knowledge-editing)
 
 ## 7. Not done yet / known gaps
 

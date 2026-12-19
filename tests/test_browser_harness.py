@@ -138,6 +138,14 @@ def test_a_form_post_navigation_passes_only_when_approved():
     assert route.aborted and route.sent == []
     _, route = routed(Request("https://a.test/pay", method="POST"), approved=True)
     assert not route.aborted and route.sent
+    assert route.sent[0][1][browser_driver.BROWSER_ORIGIN_HEADER] == "1"
+
+
+def test_browser_background_mutations_are_marked_across_redirects():
+    _, route = routed(Request("https://a.test/", method="POST", navigation=False),
+                      {"https://a.test/": Response(307, "https://b.test/x")})
+    assert [headers[browser_driver.BROWSER_ORIGIN_HEADER] for _, headers in route.sent] == ["1", "1"]
+    assert "cookie" not in route.sent[-1][1]
 
 
 # ---- the box folder -------------------------------------------------------------------------------------------------
