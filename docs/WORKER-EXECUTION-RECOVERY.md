@@ -37,13 +37,31 @@ under the spool identity if it is a regular file, and a completed attempt whose
 result is unreadable requires review before retrying. Provider login failures
 are evaluated before legacy output retrieval.
 
-The existing privileged Claude command asks for bypass permissions, which the
-Claude CLI rejects under root. Claude remains available for the manager,
-ordinary workers, and unprivileged repair. A privileged Claude design needs a
-separate, reviewed permission model. The existing privileged host agent also
-uses provider binary and PATH values sourced from its installed configuration.
-Before authorizing a root agent login, review which identities can alter that
-configuration, the provider executables and their dependency paths.
+Privileged repair uses the pinned standalone Codex executable at
+`/usr/local/lib/linko/host-codex/codex`. Its SHA-256 and an explicit enable flag
+live in root-owned mode 0600 `/etc/linko/host-repair.json`. The launcher checks
+ownership and write permissions on every path component, checks the binary
+digest, and starts in `/var/lib/linko-host-repair/work` with a restricted
+environment. Codex uses the runtime's own home and disables hooks and plugins.
+The root launcher keeps app configuration for spool and request context. It
+never takes its privileged executable, PATH, working directory, or credential
+home from that configuration. App access to the spool continues to be a trust
+assumption. Repository commands and Git run under the application user's
+identity when the agent follows the repair instructions.
+
+The privileged runtime fails closed if disabled or unverified. Install the
+official standalone Codex asset for the host architecture after verifying its
+published digest. Set the runtime JSON to `{"enabled": false, "codex_sha256":
+"<sha256 of installed executable>"}`. Create the root-owned `0700` runtime
+home and its `work`, `.codex`, and `tmp` directories. Run the installed
+launcher with the `runtime-check` command as root to validate the trust path
+without logging in or making a model request. Privileged authentication and
+enabling execution require owner approval. Keep the original launcher backup
+and restore it only with privileged authentication disabled.
+
+Claude remains available for the manager, ordinary workers, and unprivileged
+repair. Privileged Claude would need a separate permissions design because
+the Claude CLI rejects bypass permissions when run as root.
 
 ## Activation and rollback
 

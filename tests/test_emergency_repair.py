@@ -695,3 +695,67 @@ def test_legacy_completed_attempt_with_unsafe_result_requires_review(repair):
     repair.run(lambda *a: pytest.fail('Unreadable result must not trigger a replay'))
     assert current(repair)['status'] == 'failed'
     assert 'Review the receipt' in current(repair)['result']
+
+
+@pytest.mark.parametrize('mode,owner', [(0o777, 0), (0o755, 1000), (0o755, 997)])
+def test_privileged_runtime_rejects_untrusted_ancestor(monkeypatch, mode, owner):
+    import stat
+    from types import SimpleNamespace
+
+    from scripts import emergency_repair as launcher
+
+    def metadata(path):
+        if path == Path('/runtime'):
+            return SimpleNamespace(st_uid=owner, st_mode=stat.S_IFDIR | mode)
+        return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+
+    monkeypatch.setattr(Path, 'lstat', metadata)
+    with pytest.raises(ValueError, match='untrusted path'):
+        launcher.trusted_path(Path('/runtime/codex'))
+
+
+def test_privileged_runtime_is_explicit_verified_and_disabled_until_approved(monkeypatch, tmp_path):
+    import hashlib
+
+    from scripts import emergency_repair as launcher
+
+    binary = tmp_path / 'codex'
+    binary.write_bytes(b'\x7fELF placeholder for offline validation')
+    binary.chmod(0o700)
+    runtime = tmp_path / 'host.json'
+    runtime.write_text(json.dumps({'enabled': False, 'codex_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}))
+    monkeypatch.setattr(launcher, 'HOST_CODEX', binary)
+    monkeypatch.setattr(launcher, 'HOST_HOME', tmp_path / 'isolated')
+    monkeypatch.setattr(launcher, 'HOST_RUNTIME', runtime)
+    accessed = []
+    monkeypatch.setattr(launcher, 'trusted_path', lambda path, **kwargs: accessed.append(path))
+    monkeypatch.setenv('CODEX_HOME', '/owner/.codex')
+    monkeypatch.setenv('GIT_CONFIG_GLOBAL', '/owner/.gitconfig')
+    monkeypatch.setenv('PATH', '/owner/bin')
+    with pytest.raises(launcher.ProviderFailure, match='disabled'):
+        launcher.privileged_runtime()
+    cwd, options = launcher.privileged_runtime(require_enabled=False)
+    assert cwd == tmp_path / 'isolated' / 'work'
+    assert options['user'] == options['group'] == 0 and not options['extra_groups']
+    assert options['env']['CODEX_HOME'] == str(tmp_path / 'isolated' / '.codex')
+    assert options['env']['PATH'] == launcher.HOST_PATH
+    assert 'GIT_CONFIG_GLOBAL' not in options['env']
+    assert binary in accessed and cwd in accessed
+    binary.write_bytes(b'\x7fELF updated placeholder')
+    with pytest.raises(launcher.ProviderFailure, match='missing or invalid'):
+        launcher.privileged_runtime(require_enabled=False)
+
+
+def test_privileged_command_stays_on_trusted_codex_without_provider_fallback(repair, tmp_path):
+    from scripts import emergency_repair as launcher
+
+    repair.invoker = (1000, 1000)
+    repair.config['codex_bin'] = '/owner/bin/codex'
+    row = request(repair, provider='codex', model='gpt-6-luna')
+    command = repair.command(row, tmp_path / 'unused.txt')
+    assert command[0] == str(launcher.HOST_CODEX)
+    assert 'features.hooks=false' in command
+    assert 'features.plugins=false' in command
+    assert repair.alternative(row) is None
+    with pytest.raises(launcher.ProviderFailure, match='configured Codex'):
+        repair.command({**row, 'provider': 'claude'}, tmp_path / 'unused.txt')
