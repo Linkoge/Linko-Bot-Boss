@@ -15,11 +15,6 @@ When: changing Claude CLI tool arguments for tool-free, Browser, or Admin turns.
 Symptom: `assert set() == ...` in `test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets` after flag reordering.
 Do: keep the Browser and Admin `--allowedTools` block before `--setting-sources=` in `ai_manager/claude_host.py` and run `tests/test_browser_harness.py`.
 
-### New Settings panel is invisible on instances (last helped 2026-11-27)
-When: you add an `<article class="panel">` to `#view-settings` that instances (office mode) must show.
-Symptom: works on Main, invisible on an instance; only `tests/test_restricted_browser.py` notices.
-Do: add the panel's id to the `:not(...)` whitelist in `ai_manager/static/style.css` and its heading to that test's list.
-
 ### Manager tool text is pinned by digest (last helped 2026-12-08)
 When: you edit `MANAGER_TOOL` in `ai_manager/orchestration.py` (description or schema).
 Symptom: `tests/test_harness.py::test_default_harnesses_are_byte_for_byte_todays_prompts_and_tools` fails on `digest(...) == TOOL_BEFORE`.
