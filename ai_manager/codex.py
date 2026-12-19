@@ -1,6 +1,7 @@
 """JSON-RPC stdio transport. Only processes created here are supervised."""
 
 import asyncio
+import errno
 import json
 import os
 import re
@@ -145,6 +146,16 @@ class AppServer:
         base = safe_env.scrub() if self.native else dict(os.environ)
         return {**base, **scratch.env(getattr(self, "scratch", None))}
 
+    def executable_error(self, binary):
+        plain_path = Path(binary).is_absolute() and re.fullmatch(r"[/\w.+-]+", binary)
+        location = binary if binary == "codex" or plain_path else "the configured executable"
+        fix = ("restore the worker executable or run scripts/install_worker_user.py install with --codex"
+               if self.isolation else "restore the executable or update AI_MANAGER_CODEX in the service configuration")
+        self.catalog_error = f"Codex unavailable: cannot execute {location}. Check the runtime and {fix}."
+        self.catalog.clear()
+        self.catalog_at = 0.0
+        return CodexError(self.catalog_error)
+
     async def start(self):
         async with self.start_lock:
             if self.process and self.process.returncode is None and self.reader and not self.reader.done():
@@ -152,15 +163,29 @@ class AppServer:
                 return
             await self.close()
             args = self.command()
-            self.process = await asyncio.create_subprocess_exec(
-                *args,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=self.environment(),
-                start_new_session=True,
-                limit=8 * 1024 * 1024,
-            )
+            codex = self.account_required == "chatgpt"
+            isolated_binary = getattr(self.isolation, "codex_bin", None)
+            if codex and isolated_binary and os.path.isabs(isolated_binary):
+                try:
+                    os.stat(isolated_binary)
+                except (FileNotFoundError, NotADirectoryError):
+                    raise self.executable_error(isolated_binary) from None
+                except OSError:
+                    pass  # The isolated user may have access to paths the service user cannot see.
+            try:
+                self.process = await asyncio.create_subprocess_exec(
+                    *args,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=self.environment(),
+                    start_new_session=True,
+                    limit=8 * 1024 * 1024,
+                )
+            except OSError as error:
+                if codex and not self.isolation and error.errno in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC):
+                    raise self.executable_error(self.settings.codex_bin) from None
+                raise
             self.process_identity = process_start(self.process.pid)
             self.reader = asyncio.create_task(self._read(self.process))
             # Drain stderr without storing arbitrary inherited diagnostics or credentials.
@@ -312,7 +337,7 @@ class AppServer:
             else next((m for m in self.catalog if m.get("isDefault")), self.catalog[0] if self.catalog else None)
         )
         if not candidate:
-            raise ValueError("Model is not in the installed Codex catalog")
+            raise ValueError(self.catalog_error or "Model is not in the installed Codex catalog")
         efforts = [e["reasoningEffort"] for e in candidate["supportedReasoningEfforts"]]
         effort = effort or candidate["defaultReasoningEffort"]
         if effort not in efforts:

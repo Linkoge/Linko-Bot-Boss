@@ -70,10 +70,10 @@ def main():
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     home = Path.home()
-    codex = shutil.which(os.getenv("AI_MANAGER_CODEX", "codex"))
-    if not codex and not shutil.which(os.getenv("AI_MANAGER_CLAUDE", "claude")):
-        raise SystemExit("Install at least one provider CLI (Claude Code or Codex), or set AI_MANAGER_CLAUDE / AI_MANAGER_CODEX")
-    codex = codex or "codex"  # Claude-only host: the unit keeps a placeholder; Codex simply stays unavailable
+    requested_codex = os.getenv("AI_MANAGER_CODEX") or "codex"
+    codex = shutil.which(requested_codex) or requested_codex
+    if not shutil.which(codex) and not shutil.which(os.getenv("AI_MANAGER_CLAUDE") or "claude"):
+        print("Neither provider CLI was found. The service can start. Configure AI_MANAGER_CODEX or AI_MANAGER_CLAUDE for turns.")
     if any(ch in codex for ch in '\n\r"% '):
         raise SystemExit("Provider path contains unsafe characters")
     # This known repository has no spaces. Refuse ambiguous systemd path interpolation.

@@ -7,7 +7,7 @@ import copy
 import json
 import re
 
-from .providers import provider_of
+from .providers import provider_of, start_for
 
 KEY = 'model_choice'
 
@@ -249,9 +249,14 @@ def selection_models(settings):
 
 def picker_providers(server, extra=()):
     """Family choices and retained extras, plus all independent provider catalog effort toggles."""
-    return {p: {'choices': choices(server, p, extra),
-                'efforts': list(dict.fromkeys(e for m in provider_catalog(server, p) for e in _levels(m)))}
-            for p in FAMILIES}
+    providers = {}
+    for provider in FAMILIES:
+        providers[provider] = {'choices': choices(server, provider, extra),
+                               'efforts': list(dict.fromkeys(e for m in provider_catalog(server, provider) for e in _levels(m)))}
+        backend = getattr(server, 'backends', {}).get(provider)
+        if backend and backend.catalog_error:
+            providers[provider]['error'] = backend.catalog_error
+    return providers
 
 
 def validate_pair(server, pair):
@@ -393,15 +398,36 @@ def worker_context(db, server, project_id=None):
     return worker
 
 
-def assignment_route(db, server, task):
-    """The pair this task runs on, recorded when it is first resolved; a continued task keeps it."""
+def pinned_assignment(db, task):
     row = db.one("SELECT payload FROM events WHERE task_id=? AND kind='task.model_selected' ORDER BY seq DESC LIMIT 1", (task['id'],))
     if row:
-        selected = json.loads(row['payload'])
+        return json.loads(row['payload'])
+    return db.one("SELECT model,effort FROM executions WHERE task_id=? AND model IS NOT NULL ORDER BY started_at LIMIT 1",
+                  (task['id'],))
+
+
+async def start_worker(db, server, project_id, selection=None):
+    """Load the catalog the worker will use, even when the manager uses a different provider."""
+    if selection:
+        provider = provider_of(selection['model'])
     else:
-        prior = db.one("SELECT model,effort FROM executions WHERE task_id=? AND model IS NOT NULL ORDER BY started_at LIMIT 1", (task['id'],))
+        choice = saved(db, project_id)
+        worker = choice['worker']
+        if automatic(worker):
+            provider = worker['provider']
+        elif worker is None:
+            provider = provider_of((choice.get('manual') or {}).get('model') or choice['manager'].get('model'))
+        else:
+            provider = provider_of(worker['model']) if worker.get('model') else None
+    await start_for(server, provider)
+
+
+def assignment_route(db, server, task):
+    """The pair this task runs on, recorded when it is first resolved; a continued task keeps it."""
+    selected = pinned_assignment(db, task)
+    if not selected:
         try:
-            selected = prior or delegation(db, server, project_id=task['project_id'])
+            selected = delegation(db, server, project_id=task['project_id'])
         except ValueError as error:
             raise RouteBlocked(str(error)) from error
         with db.transaction() as conn:

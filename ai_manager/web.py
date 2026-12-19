@@ -1095,7 +1095,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.put("/api/model-settings", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def save_model_settings(body: dict, project_id: str | None = None, locked: bool | None = None):
         from .model_settings import save
-        await chat.server.start()
+        if isinstance(chat.server, ProviderServer):
+            await chat.server.start(allow_partial=True)
+        else:
+            await chat.server.start()
         result = save(db, chat.server, body, project_id, locked)
         await asyncio.to_thread(publish)
         invalidate_usage()
@@ -1390,9 +1393,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
         task = receipt()
         if not task:
-            from .model_settings import delegation
+            from .model_settings import delegation, start_worker
 
-            await chat.server.start()
+            entry = db.one("SELECT * FROM todos WHERE id=? AND archived_at IS NULL", (entry_id,))
+            if not entry:
+                raise ValueError("To-Do not found (it may be archived); refresh before starting")
+            await start_worker(db, chat.server, entry["project_id"])
             task = receipt()
             if not task:
                 entry = db.one("SELECT * FROM todos WHERE id=? AND archived_at IS NULL", (entry_id,))

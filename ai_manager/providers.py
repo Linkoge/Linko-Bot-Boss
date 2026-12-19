@@ -19,6 +19,13 @@ def provider_of(model):
     return 'claude' if str(model or '').startswith('claude-') else 'codex'
 
 
+async def start_for(server, provider=None):
+    if isinstance(server, ProviderServer):
+        await server.backend(provider).start()
+    else:
+        await server.start()
+
+
 class ClaudeServer(AppServer):
     account_required = 'claude'
 
@@ -101,11 +108,11 @@ class ProviderServer:
     def owns_pid(self, pid):
         return any(b.process and b.process.pid == pid for b in self.backends.values())
 
-    async def start(self):
+    async def start(self, *, allow_partial=False):
         failures, now = {}, time.monotonic()
         retry = self.inactive_retry
         for name, backend in self.backends.items():
-            if name != self.active() and retry.get(name, 0) > now:
+            if not allow_partial and name != self.active() and retry.get(name, 0) > now:
                 continue  # A failing unused provider is retried at most once a minute, not on every tool call.
             try:
                 await backend.start()
@@ -113,7 +120,7 @@ class ProviderServer:
             except Exception as error:
                 failures[name] = error  # An unused provider must not block the active one.
                 retry[name] = now + INACTIVE_RETRY_SECONDS
-        if self.active() in failures:
+        if self.active() in failures and (not allow_partial or len(failures) == len(self.backends)):
             raise failures[self.active()]
 
     def route(self, model=None, effort=None):

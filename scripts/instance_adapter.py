@@ -36,10 +36,13 @@ from ai_manager import code_view  # noqa: E402
 NAME = re.compile(r'[a-z][a-z0-9-]{0,30}')
 SAFE_PATH = re.compile(r'/[A-Za-z0-9/._+-]*')  # nothing systemd or a shell would interpret
 BEGIN, END = '# --- settings (written by scripts/instance_adapter.py) ---\n', '# --- end settings ---\n'
-PYTHON_TARGET, VENV_TARGET, CODEX_TARGET = '/opt/linko-runtime/python', '/opt/linko-runtime/venv', '/opt/linko-codex/bin'
+PYTHON_TARGET, VENV_TARGET = '/opt/linko-runtime/python', '/opt/linko-runtime/venv'
+CODEX_TARGET = code_view.CODEX_TARGET
 BATCH = 400  # paths per chgrp/chmod command
 SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 SYSTEM = Path('/')  # the real prefix: apply/add there need root
+START_LIMIT = 'StartLimitIntervalSec=300\nStartLimitBurst=3\n'
+START_TIMEOUT = 'TimeoutStartSec=60'
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,7 @@ class Config:
     def settings(self):
         return {'LAYOUT': code_view.WHOLE, 'NAME': self.name, 'USER': self.user, 'OWNER': self.owner,
                 'GROUP': self.group, 'CHECKOUT': self.checkout, 'CODE': self.code, 'STATE': self.state,
-                'DATA': self.data, 'PORT': self.port, 'MASK': list(code_view.MASKED),
+                'DATA': self.data, 'PORT': self.port, 'MASK': list(code_view.MASKED), 'OPTIONAL_CODEX': True,
                 'mounts': [(self.checkout, self.code)] + [tuple(m) for m in self.runtime]}
 
 
@@ -85,6 +88,7 @@ class Step:
     content: str = None
     mode: int = 0o644
     changes: bool = True  # False: idempotent upkeep (ACLs); does not by itself need a restart
+    optional_runtime: str = None  # Codex can disappear between preflight and ACL upkeep
 
 
 class Failed(SystemExit):
@@ -119,7 +123,8 @@ def legacy_config(path, name, entry, checkout):
     """The settings of an old per-path adapter (its mounts list and the literals in its code)."""
     text = Path(path).read_text()
     mounts = code_view.adapter_mounts(path) or []
-    code_mounts = [(s, t) for s, t in mounts if Path(s).parent == Path(checkout) and Path(t).parent != Path('/')]
+    code_mounts = [(s, t) for s, t in mounts if t != CODEX_TARGET and Path(s).parent == Path(checkout)
+                   and Path(t).parent != Path('/')]
     code = str(Path(code_mounts[0][1]).parent) if code_mounts else f'/opt/linko-{name}/code'
     runtime = [(s, t) for s, t in mounts if (s, t) not in code_mounts]
     user = re.search(r"getpwnam\(['\"]([^'\"]+)", text)
@@ -176,6 +181,8 @@ def resolve(command, name, layout, args):
         if not port:
             raise Failed(f'no port for {name}: pass --port (the AI_MANAGER_PORT of its env file)')
         if args.like:
+            if not NAME.fullmatch(args.like):
+                raise Failed('--like requires a valid instance name')
             like = code_view.adapter_settings(layout.adapter(args.like)) or {}
             other = (whole_config(like) if like.get('LAYOUT') == code_view.WHOLE else
                      legacy_config(layout.adapter(args.like), args.like, {}, checkout))
@@ -203,6 +210,9 @@ def resolve(command, name, layout, args):
         config.user = args.user
     if args.port:
         config.port = args.port
+    if args.codex:
+        replacement = (str(Path(args.codex)), CODEX_TARGET)
+        config.runtime = [m for m in config.runtime if m[1] != CODEX_TARGET] + [replacement]
     if not config.port or not config.data:
         raise Failed(f'cannot tell the port/data directory of {name}: pass --port (and register it in the deploy)')
     return config, kind, notes
@@ -217,6 +227,30 @@ def validate(config):
             raise Failed(f'unsupported user or group name {value!r}')
     if within(config.code, config.checkout) or within(config.checkout, config.code):
         raise Failed(f'code view {config.code} must lie outside the checkout {config.checkout}')
+    if sum(target == CODEX_TARGET for _, target in config.runtime) > 1:
+        raise Failed(f'multiple sources for {CODEX_TARGET}; review the adapter mounts')
+
+
+def codex_note(config, source):
+    return (f'Codex unavailable: {source}/codex is missing, not executable, or outside its runtime directory. '
+            f'The app can start. Restore that directory or run apply {config.name} --codex /path/to/release/bin.')
+
+
+def preflight(config, explicit_codex=False):
+    notes = []
+    for source, target in config.runtime:
+        if target == CODEX_TARGET:
+            if not code_view.codex_runtime_ready(source):
+                note = codex_note(config, source)
+                if explicit_codex:
+                    raise Failed(note)
+                notes.append(note)
+        else:
+            try:
+                os.stat(source)
+            except OSError as error:
+                raise Failed(f'required runtime {source} -> {target}: {error.strerror}; restore it before applying') from None
+    return notes
 
 
 def render(config):
@@ -229,8 +263,8 @@ def render(config):
 
 
 def dropin_text(config):
-    return ('# Written by scripts/instance_adapter.py: read the shared checkout through the code group.\n'
-            f'[Service]\nSupplementaryGroups={config.group}\n')
+    return ('# Written by scripts/instance_adapter.py.\n'
+            f'[Unit]\n{START_LIMIT}\n[Service]\nSupplementaryGroups={config.group}\n{START_TIMEOUT}\n')
 
 
 def unit_text(config, layout):
@@ -238,7 +272,7 @@ def unit_text(config, layout):
     adapter = '/' + str(layout.adapter(config.name).relative_to(layout.root))
     python = next((t for s, t in config.runtime if t == PYTHON_TARGET or Path(s, 'bin/python3').exists()), None)
     site = next((t for _, t in config.runtime if t.endswith('site-packages')), None)
-    codex = next((t for _, t in config.runtime if 'codex' in t), None)
+    codex = next((t for _, t in config.runtime if t == CODEX_TARGET), None)
     if not python:
         raise Failed('no Python runtime to mount: create the checkout venv (uv sync) or pass --like OTHER')
     try:
@@ -247,7 +281,7 @@ def unit_text(config, layout):
         home = f'/home/{config.user}'
     lines = ['[Unit]', f'Description=Linko Bot Boss instance {config.name} (user {config.user}, whole-checkout code '
              'view; written by scripts/instance_adapter.py add)', 'After=network-online.target',
-             'Wants=network-online.target', '', '[Service]', 'Type=simple', f'User={config.user}',
+             'Wants=network-online.target', *START_LIMIT.splitlines(), '', '[Service]', 'Type=simple', f'User={config.user}',
              f'Group={config.user}', f'SupplementaryGroups={config.group}', f'WorkingDirectory={config.code}',
              f'ExecStartPre=+{adapter} pre', f'ExecStart={python}/bin/python3 -m ai_manager.cli serve',
              f'ExecStartPost=+{adapter} post', 'Environment=PYTHONUNBUFFERED=1']
@@ -256,7 +290,7 @@ def unit_text(config, layout):
     if codex:
         lines.append(f'Environment=AI_MANAGER_CODEX={codex}/codex')
     lines += ['Environment=AI_MANAGER_SECURE_COOKIE=1', f'EnvironmentFile={home}/.config/linko-bot-manager-{config.name}.env',
-              'UMask=0077', 'NoNewPrivileges=yes', 'Restart=on-failure', 'RestartSec=5', 'TimeoutStopSec=30',
+              'UMask=0077', 'NoNewPrivileges=yes', 'Restart=on-failure', 'RestartSec=5', START_TIMEOUT, 'TimeoutStopSec=30',
               'KillMode=control-group', '', '[Install]', 'WantedBy=multi-user.target', '']
     return '\n'.join(lines)
 
@@ -341,9 +375,13 @@ def steps(config, layout, kind, mountinfo=None):
     plan.append(Step(f'checkout root: access + default ACL {acl}', ['setfacl', '-P', '-m', acl, checkout], changes=False))
     plan.append(Step(f'checkout entries ({len(entries)}, recursive; never {", ".join(hidden) or "-"}): ACL {acl}',
                      ['setfacl', '-P', '-R', '-m', acl, *entries], changes=False))
-    for source, _ in config.runtime:
+    for source, target in config.runtime:
         if not within(source, checkout):
-            plan.append(Step(f'runtime {source}: ACL {acl}', ['setfacl', '-P', '-R', '-m', acl, source], changes=False))
+            optional = source if target == CODEX_TARGET else None
+            if optional and not code_view.codex_runtime_ready(source):
+                continue
+            plan.append(Step(f'runtime {source}: ACL {acl}', ['setfacl', '-P', '-R', '-m', acl, source], changes=False,
+                             optional_runtime=optional))
     adapter, text = layout.adapter(config.name), render(config)
     if kind == 'legacy' and not Path(str(adapter) + '.legacy').exists():
         plan.append(Step(f'keep the old adapter as {adapter}.legacy', ['cp', '-p', str(adapter), str(adapter) + '.legacy']))
@@ -370,52 +408,55 @@ def write(path, content, mode):
     os.replace(temporary, path)
 
 
-def execute(plan, output):
+def execute(plan, output, config, explicit_codex=None, adapter=None):
     for step in plan:
         output(f'- {step.text}')
         if step.path is not None:
+            if explicit_codex and step.path == adapter and not code_view.codex_runtime_ready(explicit_codex):
+                raise Failed(codex_note(config, explicit_codex))
             write(step.path, step.content, step.mode)
         else:
-            subprocess.run(step.argv, check=True)
+            source = step.optional_runtime
+            try:
+                if not source or code_view.codex_runtime_ready(source):
+                    subprocess.run(step.argv, check=True, timeout=60)
+                    continue
+            except subprocess.CalledProcessError:
+                if not source or code_view.codex_runtime_ready(source):
+                    raise
+            output(codex_note(config, source))
 
 
 def service(name):
     return f'linko-bot-manager@{name}.service'
 
 
-def journal(unit, output, lines=30):
-    """The unit's last journal lines, so a failed restart shows its cause without another command."""
-    command = ['journalctl', '-u', unit, '-n', str(lines), '--no-pager', '-o', 'short-iso']
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-        text = (result.stdout or result.stderr).rstrip()
-    except (OSError, subprocess.TimeoutExpired) as error:
-        text = f'({" ".join(command)} failed: {error})'
-    output(f'--- last {lines} journal lines of {unit} ---')
-    for line in text.splitlines()[-lines:] or ['(empty)']:
-        output(line)
-    output('--- end of journal ---')
+def recovery_hint(unit, output):
+    # The host helper returns this output to the app. Keep the service journal and environment on the host.
+    output(f'Inspect journalctl -u {unit} -n 30. After fixing the cause, run '
+           f'systemctl reset-failed {unit} and systemctl start {unit}.')
 
 
-def restart(config, layout, kind, output, dropin_before=None):
-    """Restart a running instance on the new adapter; when it fails, show the journal, put the old adapter (and the
-    unit drop-in as it was before this apply) back and restart again."""
+def restart(config, layout, output, adapter_before, dropin_before):
+    """Restart a running instance, restoring the immediately previous files if that restart fails."""
     unit = service(config.name)
-    if subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode:
+    if subprocess.run(['systemctl', 'is-active', '--quiet', unit], timeout=30).returncode:
         output(f'{unit} is not running: the new layout applies at its next start')
+        recovery_hint(unit, output)
         return 0
     output(f'- systemctl restart {unit}')
-    if not subprocess.run(['systemctl', 'restart', unit]).returncode:
+    try:
+        restarted = subprocess.run(['systemctl', 'restart', unit], timeout=100).returncode == 0
+    except subprocess.TimeoutExpired:
+        restarted = False
+    if restarted:
         output(f'{unit} restarted healthy on the whole-checkout code view')
         return 0
-    journal(unit, output)
-    legacy = Path(str(layout.adapter(config.name)) + '.legacy')
-    if kind != 'legacy' or not legacy.exists():
-        output(f'{unit} failed to restart; see journalctl -u {unit}')
-        return 1
-    output(f'{unit} failed to restart: restoring {legacy}')
-    subprocess.run(['umount', '-R', config.code])
-    write(layout.adapter(config.name), legacy.read_text(), 0o755)
+    output(f'{unit} failed to restart: restoring the previous adapter and drop-in')
+    recovery_hint(unit, output)
+    subprocess.run(['systemctl', 'stop', unit], check=True, timeout=40)
+    subprocess.run(['umount', '-R', config.code], timeout=30)
+    write(layout.adapter(config.name), adapter_before, 0o755)
     dropin = layout.dropin(config.name)
     if current(dropin) != dropin_before:
         if dropin_before is None:
@@ -424,10 +465,15 @@ def restart(config, layout, kind, output, dropin_before=None):
         else:
             output(f'- restore {dropin}')
             write(dropin, dropin_before, 0o644)
-    subprocess.run(['systemctl', 'daemon-reload'], check=True)
-    if subprocess.run(['systemctl', 'restart', unit]).returncode:
+    subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=30)
+    subprocess.run(['systemctl', 'reset-failed', unit], timeout=30)
+    try:
+        restored = subprocess.run(['systemctl', 'start', unit], timeout=100).returncode == 0
+    except subprocess.TimeoutExpired:
+        restored = False
+    if not restored:
         output(f'{unit} also failed on the restored adapter')
-        journal(unit, output)
+        subprocess.run(['systemctl', 'stop', unit], check=True, timeout=40)
         return 1
     output(f'restored the old adapter ({unit} running); see journalctl -u {unit}')
     return 1
@@ -477,7 +523,7 @@ def main(argv=None, output=print):
     parser.add_argument('--user', help='Linux user of the instance (default: NAME, or what the old adapter says)')
     parser.add_argument('--port', type=int, help='instance port (add; default from the deploy registry)')
     parser.add_argument('--like', help='add: copy the runtime mounts of this existing instance')
-    parser.add_argument('--codex', help='add without --like: directory holding the codex binary to mount')
+    parser.add_argument('--codex', help='directory holding the codex binary to mount (apply, or add without --like)')
     parser.add_argument('--for', dest='target', choices=['apply', 'add'], help='plan: plan an add instead of apply')
     parser.add_argument('--repair', action='store_true', help='check: re-grant group read on owned tracked files')
     args = parser.parse_args(argv)
@@ -488,9 +534,14 @@ def main(argv=None, output=print):
             parser.error(f'{args.command} needs NAME')
         layout = Layout(Path(args.root))
         command = args.target or ('add' if args.command == 'add' else 'apply')
+        if args.codex and args.like:
+            raise Failed('choose either --codex or --like')
         config, kind, notes = resolve(command, args.name, layout, args)
         config.group = args.group or config.group
         validate(config)
+        if args.codex and Path(args.codex).name != 'bin':
+            raise Failed('--codex requires the specific release bin directory holding the executable')
+        notes.extend(preflight(config, explicit_codex=bool(args.codex)))
         if layout.root == SYSTEM:
             os.environ['PATH'] = SYSTEM_PATH  # mount, umount, runuser: never from the caller's PATH
         plan = steps(config, layout, kind)
@@ -507,8 +558,9 @@ def main(argv=None, output=print):
         if layout.root == SYSTEM and os.geteuid() != 0:
             raise Failed(f'{args.command} needs root: sudo python3 {REPO}/scripts/instance_adapter.py '
                          f'{args.command} {args.name}')
+        adapter_before = current(layout.adapter(config.name))
         dropin_before = current(layout.dropin(config.name))
-        execute(plan, output)
+        execute(plan, output, config, str(Path(args.codex)) if args.codex else None, layout.adapter(config.name))
         if args.command == 'add':
             output(f'next: env file, setup-owner, then systemctl enable --now {service(config.name)} and '
                    f'python3 scripts/install_deploy.py --instance {config.name} (docs/INSTALL.md section 6)')
@@ -516,9 +568,12 @@ def main(argv=None, output=print):
         if not any(s.changes for s in plan):
             output('nothing changed: no restart')
             return 0
-        return restart(config, layout, kind, output, dropin_before)
+        return restart(config, layout, output, adapter_before, dropin_before)
     except subprocess.CalledProcessError as error:
         output(f'failed: {" ".join(map(str, error.cmd[:6]))} exited {error.returncode}')
+        return 1
+    except (OSError, subprocess.TimeoutExpired) as error:
+        output(f'apply/plan failed: {error}')
         return 1
     except Failed as error:
         output(str(error))

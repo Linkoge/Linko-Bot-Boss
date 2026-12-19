@@ -418,21 +418,46 @@ Layout (“whole-checkout”, adapter template `deploy/instance-adapter.py`):
   mode 600 drops the ACL mask: the deploy re-grants `g:linko-code:rX` on such files (it
   owns them) before any restart. The instance database's chmod (`fsmode.private`) only
   touches the data directory, never the checkout.
-- **apply** is idempotent. It keeps the old adapter as `linko-NAME-instance.legacy`. It
-  restarts a running instance. When the restart fails it prints the unit's last 30
-  journal lines, restores the old adapter and the unit drop-in as they were (a drop-in
-  that this run wrote is removed), and restarts again. Group, membership and ACLs stay;
-  they are harmless to the old adapter. A second run changes nothing and does not
-  restart. The adapter runs commands from its own fixed system PATH (with `/usr/sbin`
-  for `runuser`), never from the unit's `Environment=PATH`.
+- **apply** checks the required runtime sources before changing groups, mounts or ACLs.
+  It keeps the first legacy adapter as `linko-NAME-instance.legacy` and restarts a running
+  instance when its adapter or drop-in changes. On failure it stops the failed start,
+  restores the immediately previous adapter and drop-in, clears the start counter, and
+  attempts to start the restored instance. It prints the local journal command for
+  diagnostics. A repeated apply with the same configuration only refreshes ACLs and
+  leaves the service running. The adapter uses a fixed system PATH that includes `runuser`.
+- **Optional Codex runtime.** When the configured release `bin` directory or its
+  executable disappears, plan and apply report its exact path. The adapter keeps
+  that source in its configuration, detaches a stale bind at `/opt/linko-codex/bin`
+  during startup, and starts the app with any other configured provider. Only
+  the selected release directory receives runtime ACLs and a read-only mount.
+  After a Codex upgrade, run `plan NAME --codex /absolute/path/to/new/release/bin`
+  and then `apply NAME --codex /absolute/path/to/new/release/bin` as root. Use the
+  actual release directory. For an existing bind, the instance executable stays
+  `/opt/linko-codex/bin/codex`. If you restore the old directory in place, restart
+  the instance to rebind it. An assignment keeps its selected provider and model.
   **add** needs the Linux user to exist and a port. It writes the adapter and, when
   missing, a system unit. Then finish steps 1–4 above.
+
+**Recover an already failing unit.** On the host, review the plan, then apply the
+updated adapter. If the unit is down, the owner can inspect
+`journalctl -u linko-bot-manager@NAME.service -n 30`, run
+`sudo systemctl reset-failed linko-bot-manager@NAME.service`, and start it with
+`sudo systemctl start linko-bot-manager@NAME.service`. Generated app units and the
+adapter drop-in cap rapid startup attempts at three in five minutes. The root host
+helper runs an installed snapshot. Reinstall that helper from the reviewed
+checkout before using its approved adapter action, or apply directly on the host.
+Existing user units receive the restart limits when reinstalled from the updated
+templates. Review an existing Main user unit before using
+`install_service.py --replace-manager-unit`.
 
 Before anything stops, the deploy checks every registered instance's adapter
 (`code_view.inspect`). A whole-checkout adapter must mount this checkout, its user must
 be in the group, and every tracked file must be group-readable. Otherwise it fails with
 “instance NAME …” and the fix, instead of restarting into a broken instance and rolling
-back. Doctor reports the same. Until an adapter is migrated, its old per-path `mounts`
+back. A stale Codex source on an adapter that requires it also blocks deploy
+preflight. With the updated adapter the same condition is reported as a warning,
+and mandatory release, scheduler and authentication checks still run. Doctor
+reports the same code-view findings. Until an adapter is migrated, its old per-path `mounts`
 list must still contain every path in `RUNTIME_PATHS` (`ai_manager/code_view.py`). The
 deploy and doctor name the `apply` command for it. `tests/test_code_view.py` keeps
 `RUNTIME_PATHS` complete. `tests/test_instance_adapter.py` covers the script, the
@@ -603,6 +628,8 @@ but the passphrase is still required to read the backup.
 | No env file, unset provider/audio settings | Main unit's optional `EnvironmentFile=-…` silently ignored a missing file | Create `~/.config/linko-bot-manager.env`, owner-only mode 600; fill it and restart |
 | Claude missing in model picker | Service cannot resolve Claude executable | Set absolute `AI_MANAGER_CLAUDE`, include `~/.local/bin` as an absolute path in PATH, log in as service user; restart |
 | Codex “App Server transport lost” under systemd | npm/nvm Codex starts without node on the service PATH | Include installed nvm version's bin directory in PATH; verify node and codex paths; restart |
+| Codex unavailable after an upgrade | Configured executable or versioned bind source disappeared | For a cross-user instance, reapply its adapter with the new release `bin`. On Main, check `AI_MANAGER_CODEX` and the isolated worker's separately installed executable path |
+| Main's queue waits during an instance deploy | A pending deploy holds new work while registered instances become idle | Check Settings > Version and `DATA/deploy/deploy.log` for the current phase and instance-labelled blockers. Resolve the named startup issue before retrying the deploy |
 | Provider executable works but requests fail | Wrong Linux user's login, expired authorization or provider limit | Authenticate provider as service user; inspect provider's actual error; doctor startup is not a login check |
 | Audio unavailable | Missing `XAI_API_KEY` or ffprobe/ffmpeg | Put key in protected service env, install ffmpeg, restart; use HTTPS on phones |
 | Invalid host / request rejected | Browser hostname absent from allowed hosts | Add it to `AI_MANAGER_ALLOWED_HOSTS` without scheme/port; retain localhost; restart |

@@ -35,6 +35,7 @@ class Isolation:
     service_user: str
     python: str = PYTHON
     toolchain: tuple = ()  # directories the worker always reads (the installer opened them); never closed
+    codex_bin: str = None  # the launcher's configured executable, independent of AI_MANAGER_CODEX
 
     def prefix(self):
         """The only command the sudoers rule allows: the root-owned launcher, as the worker user, no shell."""
@@ -127,7 +128,8 @@ def detect(path=CONFIG, root_uid=0):
     # A launcher the service or worker user could change is no boundary; another service user's install is not ours.
     if info.st_uid != root_uid or info.st_mode & 0o022 or service != me or user == me:
         return None
-    return Isolation(user, launcher, service, config.get('python', PYTHON), tuple(config.get('toolchain', ())))
+    return Isolation(user, launcher, service, config.get('python', PYTHON), tuple(config.get('toolchain', ())),
+                     (config.get('programs') or {}).get('codex'))
 
 
 def status(path=CONFIG):

@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -34,20 +35,55 @@ STATE = '/var/lib/linko-example'
 DATA = '/home/example/.local/share/linko-bot-manager-example'
 PORT = 8788
 MASK = ['.git', '.env', '.data', 'secrets', '.linko-runtime']
+OPTIONAL_CODEX = True
 mounts = [('/home/owner/projects/Linko-Bot-Manager', '/opt/linko-example/code')]
 # --- end settings ---
 
 # Root resolves every command here, never from the unit's PATH: an instance unit may set PATH without /usr/sbin
 # (runuser) and with a non-root-writable directory such as the codex bind first.
 SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+CODEX_TARGET = '/opt/linko-codex/bin'
 
 
 def run(*argv):
-    subprocess.run([str(a) for a in argv], check=True)
+    subprocess.run([str(a) for a in argv], check=True, timeout=60)
 
 
 def mounted(path):
-    return subprocess.run(['mountpoint', '-q', str(path)]).returncode == 0
+    return subprocess.run(['mountpoint', '-q', str(path)], timeout=10).returncode == 0
+
+
+def codex_runtime_ready(source):
+    directory = Path(source)
+    binary = directory / 'codex'
+    try:
+        return (directory.resolve(strict=True) == directory and binary.resolve(strict=True).is_relative_to(directory)
+                and binary.is_file() and os.access(binary, os.X_OK))
+    except (OSError, RuntimeError):
+        return False
+
+
+def mount_runtime(source, target):
+    if mounted(target):
+        run('umount', target)
+    optional = target == CODEX_TARGET
+    try:
+        if not optional or codex_runtime_ready(source):
+            if os.path.isdir(source):
+                os.makedirs(target, mode=0o755, exist_ok=True)
+            else:
+                os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+                Path(target).touch(exist_ok=True)
+            run('setfacl', '-P', '-R', '-m', f'g:{GROUP}:rX', source)
+            bind_ro(source, target)
+            return
+    except (OSError, subprocess.CalledProcessError):
+        if not optional or codex_runtime_ready(source):
+            raise
+        if mounted(target):
+            run('umount', target)
+    print(f'{NAME}: Codex unavailable at {source}/codex; restore it or re-apply the adapter '
+          'with --codex /path/to/release/bin.', file=sys.stderr)
 
 
 def bind_ro(source, target):
@@ -72,13 +108,19 @@ def fake_git():
         (git / 'config').write_text('[core]\n\trepositoryformatversion = 0\n\tbare = false\n')
     env = {**os.environ, 'PATH': SYSTEM_PATH, 'HOME': pwd.getpwnam(OWNER).pw_dir}
     commit = subprocess.check_output(['runuser', '-u', OWNER, '--', 'git', '-C', CHECKOUT, 'rev-parse', 'HEAD'],
-                                     text=True, env=env).strip()
+                                     text=True, env=env, timeout=30).strip()
     (git / 'HEAD').write_text(commit + '\n')
     run('chown', '-R', f'{USER}:{USER}', git)
     return git
 
 
 def pre():
+    for source, target in mounts[1:]:
+        if target != CODEX_TARGET:
+            try:
+                os.stat(source)
+            except OSError as error:
+                raise RuntimeError(f'required runtime {source} -> {target}: {error.strerror}') from None
     if mounted(CODE):
         run('umount', '-R', CODE)  # the previous layout, whatever it was (also the old per-path bind list)
     os.makedirs(CODE, mode=0o755, exist_ok=True)
@@ -95,29 +137,25 @@ def pre():
             run('mount', '-t', 'tmpfs', '-o', 'ro,nosuid,nodev,noexec,size=4k,mode=0555', 'tmpfs', target)
         else:
             bind_ro('/dev/null', target)
-    for source, target in mounts[1:]:  # runtime outside the code view: interpreter, venv packages, provider CLI
-        if not os.path.exists(source):
-            raise RuntimeError(f'runtime mount source missing: {source}')
-        if mounted(target):
-            run('umount', target)
-        if os.path.isdir(source):
-            os.makedirs(target, mode=0o755, exist_ok=True)
-        else:
-            os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
-            Path(target).touch(exist_ok=True)
-        run('setfacl', '-P', '-R', '-m', f'g:{GROUP}:rX', source)  # outside the checkout: no inherited default ACL
-        bind_ro(source, target)
+    for source, target in mounts[1:]:
+        mount_runtime(source, target)
 
 
 def post():
-    for _ in range(60):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/auth-status', timeout=1) as response:
                 if response.status == 200:
                     return
+        except urllib.error.HTTPError as error:
+            with error:
+                if error.code == 503 and error.read(len(b'Error 69') + 1) == b'Error 69':
+                    return  # An owner-disabled instance is up and enforcing its access boundary.
         except OSError:
-            time.sleep(0.25)
-    raise RuntimeError(f'{NAME} did not become healthy')
+            pass
+        time.sleep(0.25)
+    raise RuntimeError(f'{NAME}: /api/auth-status on port {PORT} did not become healthy')
 
 
 def data_access():
