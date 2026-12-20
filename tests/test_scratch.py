@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from ai_manager import core, scratch
 
 KEYS = ('TMPDIR', 'TMP', 'TEMP', 'CLAUDE_CODE_TMPDIR')
@@ -63,6 +65,8 @@ def test_codex_spawn_gets_scratch_env(tmp_path, monkeypatch):
     from ai_manager.codex import AppServer
     from ai_manager.config import Settings
     monkeypatch.setenv('AI_MANAGER_TMPDIR', str(tmp_path / 'scratch'))
+    binary = tmp_path / 'codex'
+    binary.touch(mode=0o700)
     captured = {}
 
     async def fake(*args, **kwargs):
@@ -70,12 +74,10 @@ def test_codex_spawn_gets_scratch_env(tmp_path, monkeypatch):
         raise RuntimeError('stop')
 
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', fake)
-    server = AppServer(Settings())
+    server = AppServer(Settings(data_dir=tmp_path, codex_bin=str(binary)))
     server.scratch = 'exec1'
-    try:
+    with pytest.raises(RuntimeError, match='^stop$'):
         asyncio.run(server.start())
-    except RuntimeError:
-        pass
     assert all(captured['env'][k] == str(tmp_path / 'scratch' / 'exec1') for k in KEYS)
 
 

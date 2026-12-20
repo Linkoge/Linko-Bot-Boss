@@ -239,10 +239,11 @@ class AppServer:
                 await self.close()
                 if isinstance(error, Exception) and not self.catalog_error:
                     if self.startup_failure and self.startup_failure[0] == "unauthorized":
-                        raise self.login_error() from None
-                    name = self.provider.title()
-                    self.unavailable(f"{name} could not start. Check the CLI and its dependencies as the "
-                                     "service user, then retry.")
+                        self.login_error()  # Store the Settings hint and preserve the process error below.
+                    else:
+                        name = self.provider.title()
+                        self.unavailable(f"{name} could not start. Check the CLI and its dependencies as the "
+                                         "service user, then retry.")
                 raise
             finally:
                 self.initializing = False
