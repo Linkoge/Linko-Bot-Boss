@@ -32,6 +32,7 @@ uvicorn.run(create_app(s, server, CatalogServer), host='127.0.0.1', port=PORT, l
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ['Luna', 'Sol', 'Astra', 'Low', 'Medium', 'High', 'Haiku', 'Sonnet', 'Opus', 'Low', 'Medium', 'High']
 LUNA, SOL, SONNET = 'gpt-6-luna', 'gpt-6.1-sol', 'claude-sonnet-5-5'
+CODEX_AUTO = {'mode': 'automatic', 'provider': 'codex', 'favor_savings': False}
 
 
 @pytest.fixture(scope='module')
@@ -128,36 +129,17 @@ def test_menu_has_the_known_good_layout_at_desktop_and_narrow_widths(page, width
     assert page.evaluate("()=>modelDialog.scrollWidth<=modelDialog.clientWidth")
     heads = page.locator('.model-section-head h2:visible, .model-favorites h2:visible').all_inner_texts()
     assert heads == ['Manager', 'Worker', 'Privileged Administration', 'Favorites']
-    for section in ('#manager-choices', '#worker-choices'):  # a model row and an effort row per provider, Low/Medium/High
-        assert page.locator(f'{section} .model-choice-row button').all_inner_texts() == FAMILIES
-        assert page.locator(f'{section} .model-choice-row').count() == 4
-        columns = page.locator(f'{section} .model-choice-row').first.evaluate("n=>getComputedStyle(n).gridTemplateColumns.split(' ').length")
-        assert columns == 3
-    for section in ('#manager-choices', '#worker-choices'):
-        cards = page.locator(f'{section} .provider-card')
-        assert cards.count() == 2
-        assert cards.nth(0).evaluate('n=>getComputedStyle(n).backgroundColor') != cards.nth(1).evaluate('n=>getComputedStyle(n).backgroundColor')
-        for card in cards.all():
-            logo = card.locator('.provider-logo')
-            assert logo.locator('svg').count() == 1
-            bounds, first, last = (loc.bounding_box() for loc in (logo, card.locator('.model-choice-row').first, card.locator('.model-choice-row').last))
-            assert bounds['width'] == 38 and bounds['y'] == first['y']
-            assert bounds['y'] + bounds['height'] == last['y'] + last['height']
-            assert bounds['x'] > first['x'] + first['width']
-            assert logo.is_disabled()  # label only in manager/manual
+    assert page.locator('#manager-choices .model-choice-row button').all_inner_texts() == FAMILIES
+    assert page.locator('#manager-choices .model-choice-row').count() == 4
+    assert page.locator('#worker-mode button').count() == 0
+    assert page.locator('#worker-choices .codex-worker').inner_text().splitlines() == ['Automatic', 'Favor savings']
+    assert page.locator('#worker-choices .model-family, #worker-choices .effort-choice').count() == 0
+    control = page.get_by_role('button', name='Favor savings', exact=True)
+    assert control.is_visible() and control.get_attribute('aria-pressed') == 'false'
     assert page.locator('.favorite-row').count() == 2
-    # The Manual | Automatic switch: two equal buttons in the Worker heading row, right-aligned with the close button.
-    switch = page.locator('#worker-mode')
-    assert switch.locator('button').all_inner_texts() == ['Manual', 'Automatic']
-    sw, close, head = switch.bounding_box(), page.locator('#model-close').bounding_box(), page.locator('#worker-heading').bounding_box()
-    assert abs((sw['x'] + sw['width']) - (close['x'] + close['width'])) <= 1
-    assert sw['width'] == (240 if width > 320 else sw['width']) and sw['width'] <= 240
-    assert abs((sw['y'] + sw['height'] / 2) - (head['y'] + head['height'] / 2)) <= 3  # same line as the heading
-    left, right = (switch.locator('button').nth(i).bounding_box() for i in (0, 1))
-    assert abs(left['width'] - right['width']) <= 1 and left['height'] == right['height'] == 38
-    # Same look as every other segment: neutral fill, accent text only on the pressed one, no gradient.
-    style = switch.locator('button').first.evaluate("n=>{const s=getComputedStyle(n);return [s.backgroundColor,s.fontWeight,s.boxShadow]}")
-    assert style == ['rgb(32, 39, 52)', '400', 'none']
+    if evidence := os.environ.get('LINKO_VISUAL_OUTPUT'):
+        if width in (1200, 390):
+            page.locator('#model-dialog').screenshot(path=str(Path(evidence) / f'worker-settings-{width}.png'))
     page.locator('#model-close').click()
 
 
@@ -166,35 +148,18 @@ def test_manager_and_worker_are_independent_and_automatic_persists(page, browser
     open_panel(page)
     choose(page, 'manager-Sonnet')
     choose(page, 'manager-claude-high')
-    choose(page, 'worker-Luna')
-    choose(page, 'worker-codex-high')
     assert saved(page)['manager'] == {'model': SONNET, 'effort': 'high'}
-    assert saved(page)['worker'] == {'model': LUNA, 'effort': 'high'}  # a Claude manager with a Codex worker
-    assert pressed(page, '#manager-choices') == ['Sonnet', 'High'] and pressed(page, '#worker-choices') == ['Luna', 'High']
-    assert pressed(page, '#worker-mode') == ['Manual']
-    choose(page, 'worker-automatic')
-    auto = saved(page)['worker']
-    assert auto['mode'] == 'automatic' and auto['provider'] == 'codex'
-    assert saved(page)['manual'] == {'model': LUNA, 'effort': 'high'}
-    assert pressed(page, '#worker-mode') == ['Automatic']
-    assert page.locator('[data-choice="worker-codex-provider"]').get_attribute('aria-pressed') == 'true'
-    # Max is supported only by an older catalog model; its independent toggle remains visible even unlit.
-    assert page.locator('[data-choice="worker-codex-max"]').get_attribute('aria-pressed') == 'false'
-    assert page.locator('[data-choice="worker-codex-max"]').is_enabled()
-    choose(page, 'worker-Astra')
-    choose(page, 'worker-codex-medium')
-    auto = saved(page)['worker']
-    assert 'gpt-6-astra' not in auto['allowed_models'] and 'medium' not in auto['allowed_efforts']
-    assert pressed(page, '#worker-choices') == ['Luna', 'Sol', 'Low', 'High']
-    assert page.locator('#worker-choices [data-provider=claude] .model-family:enabled').count() == 0
-    assert pressed(page, '#manager-choices') == ['Sonnet', 'High']
+    assert saved(page)['worker'] == CODEX_AUTO
+    repair = page.evaluate("()=>modelPanel.privileged_administration.settings")
+    choose(page, 'worker-favor-savings')
+    assert page.evaluate("()=>modelPanel.privileged_administration.settings") == repair
+    auto = {**CODEX_AUTO, 'favor_savings': True}
+    assert saved(page)['worker'] == auto
     page.locator('#model-close').click()
     page.reload()
     page.wait_for_function('()=>state.ready&&!!state.history')
     open_panel(page)
-    assert saved(page)['worker'] == auto
-    assert pressed(page, '#worker-mode') == ['Automatic']
-    assert page.locator('[data-choice="worker-Astra"]').get_attribute('aria-pressed') == 'false'
+    assert saved(page)['worker'] == auto and pressed(page, '#worker-choices') == ['Favor savings']
     # The manager choice and favorites keep working while the worker is Automatic.
     choose(page, 'favorite-insert-0')
     choose(page, 'manager-Opus')
@@ -218,18 +183,12 @@ def test_manager_and_worker_are_independent_and_automatic_persists(page, browser
     with sqlite3.connect(root / 'data/manager.sqlite3') as connection:
         route = connection.execute("SELECT model,effort FROM executions WHERE task_id IS NULL ORDER BY started_at DESC LIMIT 1").fetchone()
     assert route == (SONNET, 'high')
-    # Manual restores the fixed worker; pool model buttons remain toggles while Automatic is selected.
+    # Claude still offers a configurable pool and a Manual pair.
     open_panel(page)
-    choose(page, 'worker-manual')
-    assert saved(page)['worker'] == {'model': LUNA, 'effort': 'high'} and pressed(page, '#worker-mode') == ['Manual']
-    choose(page, 'worker-automatic')
-    choose(page, 'worker-Astra')
-    assert pressed(page, '#worker-mode') == ['Automatic']
-    assert 'gpt-6-astra' not in saved(page)['worker']['allowed_models']
     choose(page, 'worker-claude-provider')
     pool = saved(page)['worker']
     assert pool['provider'] == 'claude' and all(m.startswith('claude-') for m in pool['allowed_models'])
-    assert page.locator('[data-choice="worker-codex-provider"]').get_attribute('aria-pressed') == 'false'
+    assert page.locator('[data-choice="worker-codex-automatic"]').is_enabled()
     choose(page, 'worker-Opus')
     choose(page, 'worker-Sonnet')
     choose(page, 'worker-claude-low')
@@ -239,24 +198,17 @@ def test_manager_and_worker_are_independent_and_automatic_persists(page, browser
     assert saved(page)['worker']['allowed_efforts'] == ['high']
     assert saved(page)['manager'] == {'model': SONNET, 'effort': 'high'}
     page.locator('#model-close').click()
-    # Restore the fixed worker for independent subsequent tests.
     open_panel(page)
     choose(page, 'worker-manual')
+    choose(page, 'worker-Sonnet')
+    choose(page, 'worker-claude-high')
+    assert saved(page)['worker'] == {'model': SONNET, 'effort': 'high'}
+    choose(page, 'worker-codex-automatic')
+    assert saved(page)['worker'] == CODEX_AUTO
     page.locator('#model-close').click()
 
 
-def test_picker_stays_compact_with_the_real_catalog_shape(page):
-    """Manual stays compact: only the newest known families, with three basic effort buttons."""
-    open_panel(page)
-    for section in ('#manager-choices', '#worker-choices'):
-        assert page.locator(f'{section} button').count() == 14
-    assert page.locator('#repair-choices button').count() == 14
-    # Three provider sections, two selection switches, two favorites, the repo lock and two visibility controls.
-    assert page.locator('#model-dialog button[data-choice]').count() == 14 * 3 + 2 * 2 + 2 * 2 + 1 + 2
-    page.locator('#model-close').click()
-
-
-def test_saved_non_family_model_stays_pressed_but_is_not_added_to_a_fresh_pool(page):
+def test_saved_terra_stays_pressed_in_manager_picker_without_a_worker_model_button(page):
     original = saved(page)
     terra = {'model': 'gpt-5.6-terra', 'effort': 'ultra'}
     try:
@@ -264,13 +216,8 @@ def test_saved_non_family_model_stays_pressed_but_is_not_added_to_a_fresh_pool(p
                       {**original, 'manager': terra, 'worker': terra})
         open_panel(page)
         assert pressed(page, '#manager-choices') == ['gpt-5.6-terra', 'Ultra']
-        assert pressed(page, '#worker-choices') == ['gpt-5.6-terra', 'Ultra']
-        choose(page, 'worker-automatic')
-        assert set(saved(page)['worker']['allowed_models']) == {LUNA, SOL, 'gpt-6-astra'}
-        assert saved(page)['manual'] == terra
-        assert page.locator('[data-choice="worker-gpt-5.6-terra"]').get_attribute('aria-pressed') == 'false'
-        choose(page, 'worker-manual')
-        assert pressed(page, '#worker-choices') == ['gpt-5.6-terra', 'Ultra']
+        assert saved(page)['worker'] == CODEX_AUTO
+        assert page.locator('#worker-choices .model-family').count() == 0
         page.locator('#model-close').click()
     finally:
         now = saved(page)
@@ -307,11 +254,9 @@ def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_co
     assert panel(one)['settings'] == saved(page)
     choose(page, 'manager-Sonnet')
     choose(page, 'manager-claude-high')
-    choose(page, 'worker-Luna')
-    choose(page, 'worker-codex-high')
-    choose(page, 'worker-automatic')
-    assert panel(one)['settings']['worker']['mode'] == 'automatic'
-    assert saved(page)['worker'] == {'model': SOL, 'effort': 'medium'}
+    choose(page, 'worker-favor-savings')
+    assert panel(one)['settings']['worker'] == {**CODEX_AUTO, 'favor_savings': True}
+    assert saved(page)['worker'] == CODEX_AUTO
     assert saved(page)['manager'] == {'model': SOL, 'effort': 'low'}
     page.locator('#model-close').click()
     page.reload()
@@ -319,9 +264,7 @@ def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_co
     select(one)
     assert toggle.get_attribute('aria-pressed') == 'true'
     assert pressed(page, '#manager-choices') == ['Sonnet', 'High']
-    assert pressed(page, '#worker-mode') == ['Automatic']
-    choose(page, 'worker-manual')
-    assert pressed(page, '#worker-choices') == ['Luna', 'High']
+    assert pressed(page, '#worker-choices') == ['Favor savings']
     choose(page, 'favorite-insert-1')
     choose(page, 'manager-Sol')
     choose(page, 'favorite-recall-1')
@@ -341,8 +284,7 @@ def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_co
     assert toggle.inner_text() == 'lock-two' and toggle.get_attribute('aria-pressed') == 'false'
     choose(page, 'manager-Opus')
     choose(page, 'manager-claude-low')
-    choose(page, 'worker-Astra')
-    choose(page, 'worker-codex-low')
+    choose(page, 'worker-favor-savings')
     assert panel(one)['settings']['manager']['model'] == SONNET
     assert panel(two)['settings'] == saved(page)
     page.locator('#model-close').click()
@@ -350,7 +292,7 @@ def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_co
     choose(page, 'repo-lock')
     assert toggle.get_attribute('aria-pressed') == 'false'
     assert pressed(page, '#manager-choices') == ['Opus', 'Low']
-    assert pressed(page, '#worker-choices') == ['Astra', 'Low']
+    assert pressed(page, '#worker-choices') == ['Favor savings']
     choose(page, 'repo-lock')
     assert panel(one)['settings'] == saved(page)  # no previous local manager, worker or Manual is restored
     choose(page, 'repo-lock')
@@ -378,7 +320,7 @@ def test_environment_selector_edits_that_instance_and_shows_unreachable(page, br
     manifest = root / 'data' / 'deploy' / 'installed.json'
     manifest.parent.mkdir(exist_ok=True)
     import json
-    entries = [{'name': 'Writer <one>', 'data': str(data), 'url': 'http://127.0.0.1:1', 'service': 'offline.service'},
+    entries = [{'name': 'Kaxa', 'data': str(data), 'url': 'http://127.0.0.1:1', 'service': 'offline.service'},
                {'name': 'Missing', 'data': str(tmp_path / 'missing'), 'url': 'http://127.0.0.1:2', 'service': 'missing.service'}]
     manifest.write_text(json.dumps({'instances': entries}))
     original = saved(page)
@@ -387,17 +329,21 @@ def test_environment_selector_edits_that_instance_and_shows_unreachable(page, br
         open_panel(page)
         select = page.locator('#model-environment')
         page.wait_for_function('()=>!document.getElementById("model-environment").hidden')
-        assert select.locator('option').all_inner_texts() == ['Main', 'Writer <one>', 'Missing']
+        assert select.locator('option').all_inner_texts() == ['Main', 'Kaxa', 'Missing']
         assert select.bounding_box()['y'] < page.locator('#manager-heading').bounding_box()['y']  # on top
         assert page.locator('#instance-models').count() == 0  # the separate Users section is gone
-        select_environment(page, 'Writer <one>')
+        select_environment(page, 'Kaxa')
         # The same controls as Main, without Main-only favorites and the repository toggle.
         assert page.locator('#manager-choices .model-choice-row button').all_inner_texts() == FAMILIES
-        assert page.locator('#worker-choices .model-choice-row button').all_inner_texts() == FAMILIES
-        assert page.locator('#worker-mode button').all_inner_texts() == ['Manual', 'Automatic']
+        assert page.locator('#worker-mode button').count() == 0
+        choose(page, 'worker-favor-savings')
+        assert user_db.setting('model_choice')['worker'] == {**CODEX_AUTO, 'favor_savings': True}
+        assert saved(page) == original
         assert page.locator('#favorites-section').is_hidden() and page.locator('#repo-lock-container button').count() == 0
         choose(page, 'manager-Luna')
         choose(page, 'manager-codex-high')
+        choose(page, 'worker-claude-provider')
+        choose(page, 'worker-manual')
         choose(page, 'worker-Sonnet')
         choose(page, 'worker-claude-high')
         expected = user_db.setting('model_choice')
@@ -411,7 +357,7 @@ def test_environment_selector_edits_that_instance_and_shows_unreachable(page, br
         page.wait_for_function('()=>state.ready&&!!state.history')
         open_panel(page)
         page.wait_for_function('()=>!document.getElementById("model-environment").hidden')
-        select_environment(page, 'Writer <one>')
+        select_environment(page, 'Kaxa')
         lit = ', '.join(f'{c} button[aria-pressed=true]:not(.provider-logo)' for c in controls.split(', '))
         assert page.locator(lit).all_inner_texts() == ['Luna', 'High', 'Automatic', 'Haiku', 'Sonnet', 'Opus', 'Low', 'Medium', 'High']
         choose(page, 'worker-manual')
@@ -458,8 +404,9 @@ def test_provider_show_hide_is_display_only_and_persists(page, browser_context):
         assert page.locator('[data-choice="show-codex"]').get_attribute('aria-pressed') == 'true'
         page.locator('[data-choice="show-codex"]').click()
         page.wait_for_function("()=>modelPanel.provider_visibility.saved&&!modelSaving")
-        for section in ('#manager-choices', '#worker-choices'):
-            assert page.locator(f'{section} .provider-card').evaluate_all('ns=>ns.map(n=>n.dataset.provider)') == ['claude']
+        assert page.locator('#manager-choices .provider-card').evaluate_all('ns=>ns.map(n=>n.dataset.provider)') == ['claude']
+        assert page.locator('#worker-choices .codex-worker').count() == 0
+        assert page.get_by_role('button', name='Use Claude').is_visible()
         assert page.locator('.favorite-row').count() == 1  # the ChatGPT favorite is hidden, the empty slot stays
         # At least one provider stays visible: the last shown one cannot be hidden.
         assert page.locator('[data-choice="show-claude"]').is_disabled()

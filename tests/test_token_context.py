@@ -10,6 +10,7 @@ from test_minimal_flow import system as system_fixture
 from ai_manager.chat import Chat
 from ai_manager.codex import TurnUsage
 from ai_manager.core import Core, Tasks
+from ai_manager.model_settings import codex_worker, current, save
 from ai_manager.orchestration import Scheduler
 from ai_manager.pipeline import Pipeline
 
@@ -35,17 +36,21 @@ async def test_context_updates_survive_restart_and_clear_removed_constraints(sys
     db.set_setting("global_instructions", "Preserve customer data")
     await chat.submit(project["id"], "Hello")
     await asyncio.gather(*list(chat.jobs.values()))
-    assert json.loads(chat.server.prompts[0])["context"]["instructions"] == "Preserve customer data"
+    context = json.loads(chat.server.prompts[0])["context"]
+    assert context["instructions"] == "Preserve customer data"
+    assert context["worker"]["favor_savings"] is False
     restored = Chat(db, registry, chat.server)
     await restored.submit(project["id"], "Keep talking")
     await asyncio.gather(*list(restored.jobs.values()))
     followup = json.loads(chat.server.prompts[-1])
-    assert followup.pop('worker')['effort'] in {'low', 'medium', 'high'}
     assert followup == {"message": "Keep talking"}
     db.set_setting("global_instructions", "")
-    await restored.submit(project["id"], "The constraint changed")
+    save(db, chat.server, {**current(db, chat.server), "worker": codex_worker(True)})
+    await restored.submit(project["id"], "The settings changed")
     await asyncio.gather(*list(restored.jobs.values()))
-    assert json.loads(chat.server.prompts[-1])["context_updates"] == {"instructions": ""}
+    assert json.loads(chat.server.prompts[-1])["context_updates"] == {
+        "instructions": "", "worker": {**context["worker"], "favor_savings": True},
+    }
 
 
 @pytest.mark.asyncio

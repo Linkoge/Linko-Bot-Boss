@@ -207,6 +207,12 @@ input,textarea,select{accent-color:var(--accent-solid)}
 .automatic-pool .model-choice-row button.effort-choice[aria-pressed=true]{background:var(--accent-bg);border-color:var(--accent-border);box-shadow:inset 0 0 0 1px var(--accent-border);font-weight:700}
 .provider-card button:disabled[aria-pressed=true]{opacity:1}
 .bot-settings,.model-favorites{margin-top:10px}
+#worker-mode:empty{display:none}
+.codex-worker .model-choice-row{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px}
+.codex-worker .model-choice-row span{padding-inline:6px;font-size:13px}
+.codex-worker p{grid-column:1 / -1;margin:0 6px 4px}
+.worker-provider-switch{grid-template-columns:1fr}
+.codex-worker .provider-logo{display:grid;place-items:center;grid-row:1;border-radius:8px}
 #worker-mode,#repair-mode{grid-template-columns:1fr 1fr;margin:0;flex:0 1 240px}
 #repair-settings .model-section-head{gap:8px}
 .favorite-row{display:flex;gap:5px;margin-top:5px;min-width:0}

@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # sha256 of the archived Linko manager prompt (harnesses/archive/linko-manager, never loaded: kept as it was) and of
 # Zero's prompt text between RULES and the architecture guide (re-pin it when Zero's prompt changes on purpose).
 LINKO_ARCHIVED = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
-ZERO_BODY = "2dd3215ede50d6dd06d386310e64af49c9e1e0a70c9c00544806dcd1a72aa42d"
+ZERO_BODY = "2d5fbeedef510061c39118757e599e36b5ed403c88126f7fdab7745c26eafb04"
 # sha256 of the manager tools with the optional delegate harness field omitted.
 TOOL_BEFORE = "30e0270c6d99eb06f99b8cc8bac59e7a5cf38246cb31a4e2f1d7093662cd70bf"
 RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"
@@ -100,7 +100,7 @@ def test_zero_is_the_one_manager_with_the_full_action_set_and_a_short_essential_
     for essential in ("inspect the code yourself", "complete, self-contained objective", "irreversible loss",
                       "weakening security", "do not hand the owner shell commands to paste", "deployment_status says success",
                       "grants no permission", "followup_trigger", "At most 3 per owner-typed", "kind \"idea\"", "kind \"ready\"",
-                      "allowed_models"):
+                      "choose a supported model and effort"):
         assert essential in text
 
 

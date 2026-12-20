@@ -223,8 +223,7 @@ class Database:
                 migrate_kind(conn)
                 conn.execute("INSERT INTO schema_version VALUES(17)")
             if not conn.execute("SELECT 1 FROM schema_version WHERE version=18").fetchone():
-                from .model_settings import migrate_stray_models
-                migrate_stray_models(conn)
+                # The ID once treated as stray (gpt-6.1-sol) is now advertised by Codex.
                 conn.execute("INSERT INTO schema_version VALUES(18)")
             # Idempotent (checks table_info first), so it also adds columns to databases already at 19.
             from .todos import migrate_lifecycle

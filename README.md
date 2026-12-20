@@ -390,7 +390,7 @@ the note folder. [WikiLinko security boundaries](docs/SECURITY.md#6-prompt-injec
   sub-agent (Haiku, Sonnet for untrusted or outside-content work; read-only tools plus Bash) the worker may use for broad
   searches and long test runs (optional; it reports tool errors first); `--settings` sets `ENABLE_PROMPT_CACHING_1H=1` so the cache outlives long test runs;
   `--disable-slash-commands` drops the skills listing (about 6k tokens a step). The manager never gets these.
-- **Automatic model picks** (`model_settings.job_size`, `size_order`): when the worker pool is Automatic and the manager
+- **Automatic model picks** (`model_settings.job_size`, `size_order`): when the Claude worker pool is Automatic and the manager
   names no model, small routine edits start on the lowest Claude tier (Haiku, low effort), normal work on Sonnet and
   large or safety-critical work on Opus (high effort), inside the saved pool. Haiku is never picked for untrusted or
   outside-content work (rule 13). Permanent coverage: `tests/test_model_routing.py`, `tests/test_usage_accounting.py`.
@@ -664,7 +664,7 @@ Deliberately removed machinery and its replacements:
 - **Model restrictions / permitted pairs; Pin/Global:** hidden pair policies and overlapping controls could reject or
   misrepresent a saved choice. Manager and worker are independent; any installed catalog model/effort is valid.
   One global manager/worker record remains. A repo lock owns a complete copy; unlocked repos follow global.
-  Manual fixes the worker; Automatic limits the manager to one provider and the model/effort pool lit by the owner. A task retains its first execution pair.
+  Codex workers use Automatic with a savings preference. Claude workers support a fixed pair or a configurable Automatic pool. A task retains its first execution pair.
 - **Auto-deploy toggle:** a second delivery policy could strand passing work. Passing Git branches always merge;
   every project with one saved deploy setup requests deployment automatically. Without a setup the application
   queues a Create deploy setup task; the owner is never asked to approve a deploy. Explicit deploy uses the same backup, mandatory health check and rollback path, including this manager.
@@ -1792,7 +1792,7 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   clearly highlighted when ON. ON creates `model_choice:<project_id>` as a copy of current global `model_choice`;
   OFF deletes it completely. Re-enabling copies global again, with no prior repo state restored.
   One resolution rule applies everywhere: use the repo record if it exists, otherwise global. Every manager model/effort,
-  worker Manual/Automatic and worker model/effort pick edits that scope. Unlocked repos share global changes; locked repos
+  worker provider, and worker preference or Claude selection edit that scope. Unlocked repos share global changes; locked repos
   keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
   even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
   `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
@@ -1801,33 +1801,26 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
   and scope checks. `PUT /api/projects/{id}/model-lock` accepts `{revision, locked}`. The old worker override API and UI
   are removed. Favorites store manager pairs; Insert reads the current scope and Recall edits the current scope.
-  Manager and worker can use different providers. Each provider has a subtly colored card containing its model and
-  effort rows, plus the OpenAI or Anthropic logo at the right spanning both rows. Manager and Manual worker use one
-  exact model/effort; their logos are labels. The picker shows only each provider's three known families, using
-  each family's newest installed model; saved, pooled or favorited catalog models also stay visible, including older
-  versions and non-family models. A saved id the catalog does not list never adds a button (a favorite with it shows
-  Unavailable). Missing families are disabled. Schema 18 removes the stray `gpt-6.1-sol` (the test suite's fixture id,
-  never a real catalog model) from saved favorites and model choices once at startup
-  (`model_settings.migrate_stray_models`).
-  **Provider show/hide.** The logo buttons at the top of the picker show or hide each provider (ChatGPT, Claude): a
-  hidden provider's manager and worker cards and favorites are not drawn. It is display only and never changes a saved
-  choice. The choice is a saved setting (`settings.model_picker_hidden_providers`, `PUT /api/model-picker/providers`
-  with `{hidden: [...]}`), so it is the same on every device; `GET /api/model-settings` returns it as
-  `provider_visibility`. Until the owner saves one, providers without an available model are hidden. At least one
-  provider always stays visible. Fresh automatic pools include only the newest family models.
-  **Manual | Automatic** remains in the Worker heading. In Automatic, clicking a logo selects exactly one provider;
-  model and effort buttons in that card independently toggle membership. At least one model and one effort must stay
-  lit. The effective `model_choice` record stores `worker: {mode: "automatic", provider, allowed_models, allowed_efforts}`;
-  `manual` remembers the last fixed pair. There are no model/effort pair policies or cross-provider routing.
-  The manager context names this provider and pool and asks for the cheapest fit within it. Explicit out-of-pool
-  delegate arguments are rejected with the pool in the error. Omitted arguments resolve deterministically in saved
-  pool order to the first catalog-supported pair; provider defaults never widen the pool. An explicitly unsupported
-  combination is an error. Empty or unavailable pools produce actionable errors rather than a fallback.
-  Legacy Automatic (`worker: null`, including older settings and repo overrides) freezes the newest known family models
-  and their catalog efforts of the remembered worker's provider on first catalog-backed load, falling back to the manager's provider when no
-  worker model is known. The migration persists in the same global or repo-lock record; if the catalog is unavailable,
-  migration waits and dispatch reports the empty pool. New catalog models and efforts stay off in saved pools and
-  remain available for exact selections. Manual selections continue to win over delegate arguments.
+  Manager and worker can use different providers. The Manager picker shows each provider's three established
+  family buttons and keeps saved or favorited catalog pairs visible, including older versions and other models.
+  Missing catalog models cannot be selected. Privileged Administration has its own saved Manual or Automatic selection.
+  **Provider show/hide.** The top logo buttons show or hide each provider's cards and favorites. The preference is
+  saved across devices and leaves model choices alone. Until saved, providers with no available model are hidden.
+  **Codex Worker.** Automatic gives the manager access to the live Codex text-model catalog, including Luna, Terra,
+  Sol, and Astra when advertised. `Favor savings` defaults to off. When on, the manager prefers lower cost where
+  it fits the task, with Luna for straightforward, verifiable work, Terra for routine coding, Sol for complex or
+  consequential work, and Astra for exceptional cases. The preference leaves every catalog pair available.
+  Ask in chat for exact model and effort choices, including comparisons across separately delegated tasks with each pair named in its task objective. The app
+  validates each explicit pair against that model's advertised efforts. For direct tasks without a model or effort
+  choice, it uses the provider's default pair. The installed Codex catalog determines availability. The savings
+  preference is stored with the worker in `model_choice` as `{mode: "automatic", provider: "codex", favor_savings}`.
+  Legacy Codex fixed pairs and pools resolve to Automatic with savings off until edited. Settings reads preserve
+  those records and the usual global, repository, and instance scopes.
+  **Claude Worker.** Manual uses the saved fixed pair. In Automatic, model and effort buttons independently toggle
+  membership in the saved pool and at least one of each must stay selected. The manager chooses within that pool.
+  Omitted picks resolve to a supported combination from the pool. A legacy Claude Automatic setting
+  (`worker: null`) freezes the newest selectable families and their efforts on first catalog-backed load.
+  Catalog additions stay outside existing Claude pools until selected.
   Tasks retain their first selected execution pair across later settings changes and record the actual model/effort
   used. Permanent coverage in `tests/test_model_settings.py`, `tests/test_model_picker_ui.py`,
   `tests/test_model_picker_browser.py` and `tests/test_project_worker_models.py` checks cards at mobile/desktop sizes,
@@ -1930,7 +1923,7 @@ confirmation behavior).
 To-Do **Start** uses authenticated, CSRF-protected `POST /api/todos/{id}/start` to queue
 one task directly with its full title and details verbatim in the worker objective,
 including multi-paragraph text and whitespace at the maximum saved length. The backend resolves the
-source project’s effective worker selection (Automatic selects deterministically within its saved provider pool),
+source project’s effective worker selection (the Codex default pair, the Claude fixed pair, or a pair from the Claude pool),
 retains the original conversation and complete source, and marks the entry in progress
 (`todos.task_id`, schema 19; hidden from the list) in the same transaction that accepts the task.
 The scheduler tick (`Todos.reconcile`) then follows the task: done archives the entry

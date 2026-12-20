@@ -5,6 +5,7 @@ Workers run in git worktrees; the app runs the checks, merges and deploys. Rules
 Workers use focused development checks with optional light-gate reproduction. Same-execution repairs send compact diagnostics on the native thread.
 Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
+Ordinary Codex workers use the installed catalog with an optional savings preference; new tasks pin the manager’s selected pair.
 Privileged Administration pins a model and effort per host repair. The separate launcher tracks liveness, progress and per-attempt usage, and sends uncertain privileged outcomes to review.
 Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).

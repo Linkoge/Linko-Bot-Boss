@@ -64,13 +64,11 @@ def test_client_uses_one_settings_write_path_and_one_repo_toggle():
     assert 'worker-model' not in js and 'project_worker' not in js and 'worker-default' not in js
 
 
-def test_automatic_exists_only_as_the_manual_automatic_switch():
-    for path in STATIC.glob('*.js'):
-        text = path.read_text()
-        assert 'worker-auto' not in text and "'Automatic'" not in text, path.name  # no stray "Automatic" row or button
+def test_codex_automatic_has_its_own_preference_and_keeps_other_mode_switches():
     js = _js()
+    assert "'worker-favor-savings'" in js and "'worker-codex-automatic'" in js
+    assert "if(role==='worker'&&isCodexWorker(settings.worker))return;" in js
     assert js.count("['manual','automatic']") == 1 and "`${label} ${titleLevel(value)}`" in js
-    assert "label='Worker',prefix='worker'" in js
 
 
 def test_no_overlapping_pin_global_or_permitted_pairs_controls():

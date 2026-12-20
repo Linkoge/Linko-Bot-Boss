@@ -91,6 +91,8 @@ function addEffort(row,e,label,selected,run,disabled,key){
 function selectModel(pair,m){pair.model=m.model;if(!m.levels.includes(pair.effort))pair.effort=m.levels[0];}
 const PICKER_LEVELS=['low','medium','high'];
 function isAutomatic(worker){return worker?.mode==='automatic';}
+function isCodexWorker(worker){return isAutomatic(worker)&&worker.provider==='codex'&&typeof worker.favor_savings==='boolean';}
+function codexWorker(){return {mode:'automatic',provider:'codex',favor_savings:false};}
 function newPool(panel,provider){
   // The API puts the three newest family choices first; retained extras never opt themselves in.
   const choices=panel.providers[provider].choices.slice(0,3).filter(m=>m.levels.length);
@@ -108,6 +110,7 @@ function renderMode(mode=$('worker-mode'),settings=modelPanel.settings,change=ch
     selectedProvider&&providers.includes(selectedProvider)&&panel.providers[selectedProvider].choices.some(m=>m.levels.length)
       ?selectedProvider:providers.find(p=>panel.providers[p].choices.some(m=>m.levels.length));
   mode.replaceChildren();
+  if(role==='worker'&&isCodexWorker(settings.worker))return;
   for(const value of ['manual','automatic']){
     const selected=automatic===(value==='automatic');
     const b=addChoice(mode,modelButton(titleLevel(value),`${label} ${titleLevel(value)}`,selected,()=>{
@@ -127,7 +130,34 @@ function renderPair(container,role,label,panel=modelPanel,change=role==='worker'
   const lock=role==='manager'?panel.manager_lock:null;
   const pair=lock?lock.pair:panel.settings[role],automatic=role!=='manager'&&isAutomatic(pair);
   if(lock)container.append(element('p',`The ${lock.harness} harness runs only on Opus.`,'harness-description'));
-  for(const provider of lock?['claude']:(panel.shownProviders||shownProviders())){
+  const providers=panel.shownProviders||shownProviders();
+  for(const provider of lock?['claude']:providers){
+    if(role==='worker'&&provider==='codex'){
+      const card=element('div',undefined,'provider-card codex-worker');card.dataset.provider=provider;
+      const row=modelRow('Codex worker');
+      if(isCodexWorker(pair)){
+        row.append(element('span','Automatic'));
+        addChoice(row,modelButton('Favor savings','Favor savings',pair.favor_savings,
+          ()=>change(c=>{c.worker.favor_savings=!c.worker.favor_savings;})), 'worker-favor-savings');
+      }else{
+        addChoice(row,modelButton('Automatic','Use Codex Automatic',false,
+          ()=>change(c=>{c.worker=codexWorker();})), 'worker-codex-automatic');
+      }
+      const logo=element('span',undefined,'provider-logo');logo.innerHTML=PROVIDER_LOGOS.codex;logo.title='OpenAI';
+      card.append(row,logo);
+      if(!panel.providers.codex.efforts.length){
+        card.append(element('p','Codex catalog unavailable','harness-description'));
+      }
+      container.append(card);
+      continue;
+    }
+    if(role==='worker'&&isCodexWorker(pair)){
+      const row=modelRow('Claude worker');row.classList.add('worker-provider-switch');
+      addChoice(row,modelButton('Use Claude','Use Claude',false,()=>change(c=>{c.worker=newPool(panel,provider);}),
+        !panel.providers[provider].choices.some(m=>m.levels.length)), 'worker-claude-provider');
+      container.append(row);
+      continue;
+    }
     const {efforts}=panel.providers[provider],active=automatic&&pair.provider===provider;
     const choices=lock?lock.choices:[...panel.providers[provider].choices];
     if(role==='repair'&&active){

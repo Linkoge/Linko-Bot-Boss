@@ -122,7 +122,7 @@ async def test_privileged_administration_context_survives_restart_and_tracks_cha
     assert first['context']['privileged_administration']['available'] is False
     restored = Chat(db, registry, server)
     repeated = await prompt(restored, 'Keep talking')
-    assert repeated == {'message': 'Keep talking', 'worker': first['worker']}
+    assert repeated == {'message': 'Keep talking'}
 
     repair = installed(settings.data_dir)
     candidates = pool([SOL], ['low', 'high'])

@@ -64,7 +64,8 @@ def test_manager_picker_offers_only_opus_with_any_effort(url_and_root):
         assert manager.locator('.model-family').all_inner_texts() == ['Opus']
         assert 'The Browser harness runs only on Opus.' in manager.inner_text()
         assert manager.locator('.provider-card').count() == 1
-        assert page.locator('#worker-choices .provider-card').count() == 2  # workers are not narrowed
+        assert page.get_by_role('button', name='Favor savings').is_visible()
+        assert page.get_by_role('button', name='Use Claude').is_enabled()
         assert saved(page)['manager'] == before  # showing the lock changes nothing
         choose(page, 'manager-claude-high')
         assert saved(page)['manager'] == {'model': 'claude-opus-5-5', 'effort': 'high'}

@@ -5,14 +5,14 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from test_model_settings import MODELS, SOL, CatalogServer
+from test_model_settings import MODELS, SOL, TERRA, CatalogServer
 from test_restricted import sign_in
 
 from ai_manager.config import Settings
 from ai_manager.core import Tasks
 from ai_manager.db import Database
 from ai_manager.instance_models import ExistingDatabase, read
-from ai_manager.model_settings import assignment_route, current, delegation, initial_pool, manager_route
+from ai_manager.model_settings import assignment_route, codex_worker, current, delegation, manager_route
 from ai_manager.providers import ProviderServer
 from ai_manager.web import create_app
 
@@ -77,7 +77,7 @@ def test_saved_pairs_are_used_by_next_live_chat_and_worker_and_survive_restart(p
     before = current(app.state.db)
     shown = owner.get('/api/instance-model-settings?name=Writer').json()
     choice = {**shown['settings'], 'manager': {'model': MODELS['Luna'], 'effort': 'high'},
-              'worker': {'model': SOL, 'effort': 'high'}}
+              'worker': codex_worker(True)}
     response = owner.put('/api/instance-model-settings?name=Writer', json=choice)
     assert response.status_code == 200
     confirmed = response.json()['settings']
@@ -93,7 +93,7 @@ def test_saved_pairs_are_used_by_next_live_chat_and_worker_and_survive_restart(p
     reopened = Database(user.db_path)
     assert current(reopened, user_app.state.chat.server) == confirmed
     assert manager_route(reopened) == confirmed['manager']
-    assert delegation(reopened, user_app.state.chat.server) == confirmed['worker']
+    assert confirmed['worker'] == codex_worker(True)
     project = user_app.state.registry.list()[0]['id']
     CatalogServer.turns.clear()
     receipt = client.post('/api/chat', json={'content': 'Hello from the owner-selected manager'}).json()
@@ -108,7 +108,7 @@ def test_saved_pairs_are_used_by_next_live_chat_and_worker_and_survive_restart(p
     assert any(t['model'] == MODELS['Luna'] and t['effort'] == 'high' for t in CatalogServer.turns)
     params = {'tool': 'manager_action', 'callId': 'dispatch', 'manager_execution_id': 'manager-test',
               'conversation_id': user_app.state.chat.conversation(project)['id'],
-              'arguments': {'action': 'delegate', 'objective': 'Use the owner-selected worker'}}
+              'arguments': {'action': 'delegate', 'objective': 'Use the owner-selected worker', 'model': TERRA, 'effort': 'ultra'}}
     async def dispatch():
         task = await user_app.state.scheduler.manager_action(project, params)
         claimed = Tasks(reopened).claim()
@@ -116,11 +116,12 @@ def test_saved_pairs_are_used_by_next_live_chat_and_worker_and_survive_restart(p
         return task, claimed
 
     task, claimed = client.portal.call(dispatch)
-    assert task['worker_route'] == confirmed['worker']
-    assert assignment_route(reopened, user_app.state.chat.server, task) == confirmed['worker']
+    selected = {'model': TERRA, 'effort': 'ultra'}
+    assert task['worker_route'] == selected
+    assert assignment_route(reopened, user_app.state.chat.server, task) == selected
     execution = reopened.one('SELECT * FROM executions WHERE id=?', (claimed['lease_owner'],))
-    assert (execution['model'], execution['effort']) == (SOL, 'high')
-    assert any(t['model'] == SOL and t['effort'] == 'high' for t in CatalogServer.turns)
+    assert (execution['model'], execution['effort']) == (TERRA, 'ultra')
+    assert any(t['model'] == TERRA and t['effort'] == 'ultra' for t in CatalogServer.turns)
     keys = reopened.all("SELECT key FROM settings WHERE key LIKE 'model%'")
     assert keys == [{'key': 'model_choice'}]  # no shadow source
 
@@ -169,7 +170,7 @@ def test_missing_bad_registry_and_unknown_instance_fail_clearly(pair, tmp_path):
     assert not (tmp_path / 'unreachable').exists()
 
 
-def test_stopped_instance_migrates_legacy_automatic_and_dispatches_the_same_pool(tmp_path):
+def test_stopped_instance_projects_legacy_automatic_and_dispatches_catalog_pairs(tmp_path):
     main = tmp_path / 'main'
     main.mkdir()
     user = tmp_path / 'stopped'
@@ -180,8 +181,8 @@ def test_stopped_instance_migrates_legacy_automatic_and_dispatches_the_same_pool
     path.mkdir()
     (path / 'installed.json').write_text(json.dumps({'instances': [{'name': 'Offline', 'data': str(user)}]}))
     shown = read(main, server, 'Offline')['settings']
-    assert shown['manager'] == {'model': MODELS['Astra'], 'effort': 'high'} and shown['worker'] == initial_pool(server, 'codex')
-    assert db.setting('model_choice')['worker'] == shown['worker']
+    assert shown['manager'] == {'model': MODELS['Astra'], 'effort': 'high'} and shown['worker'] == codex_worker()
+    assert db.setting('model_choice') is None
     from ai_manager.instance_models import save
     confirmed = save(main, server, 'Offline', {**shown, 'manager': {'model': SOL, 'effort': 'low'}})['settings']
     assert confirmed['worker'] == shown['worker']
@@ -206,5 +207,5 @@ def test_implicit_defaults_follow_the_user_provider_even_when_main_uses_claude(t
     from ai_manager.instance_models import panel
     shown = panel({'name': 'Default', 'data': str(data)}, server)['settings']
     assert shown['manager'] == {'model': SOL, 'effort': 'low'}
-    assert shown['worker'] == {'model': SOL, 'effort': 'medium'}
+    assert shown['worker'] == codex_worker()
     assert db.setting('model_choice') is None and server.current is None

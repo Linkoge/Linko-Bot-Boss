@@ -15,9 +15,9 @@ from .wikilinko import CHAT_TOOL as WIKI_TOOL, NOTE_TOOL, OWNER_TURN
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
-from .model_settings import manager_route, repair_context, worker_context
+from .model_settings import codex_automatic, current, manager_route, repair_context, worker_context
 from .office_chats import OfficeChats
-from .providers import owns_pid, resolve_route, thread_process
+from .providers import ProviderServer, owns_pid, resolve_route, thread_process
 from .recovery import (
     Failure,
     LIMIT_LABELS,
@@ -533,6 +533,8 @@ class Chat:
             if (incidents := self.host_incidents.context()) is not None:
                 context['host_incidents'] = incidents
         source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
+        context['worker'] = worker_context(self.db, self.server,
+                                           source['project_id'] if source else conversation['project_id'])
         from .auto_mode import AutoMode
         auto = AutoMode(self.db, level=self.autonomy_level)
         context['auto_mode'] = {k: v for k, v in auto.state().items() if k != 'used_24h'}
@@ -950,12 +952,17 @@ class Chat:
             if browsing:
                 prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
             else:
+                if isinstance(self.server, ProviderServer) and not self.server.backend('codex').catalog:
+                    source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
+                    project_id = source['project_id'] if source else conversation['project_id']
+                    if codex_automatic(current(self.db, project_id=project_id)['worker']):
+                        try:
+                            await self.server.start()
+                        except Exception:
+                            pass  # The manager can still chat when its worker catalog is unavailable.
                 repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
                 prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior,
                                               admin=admin, repair_enabled=repair_enabled)
-                source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
-                prompt['worker'] = worker_context(self.db, self.server,
-                                                  source['project_id'] if source else conversation['project_id'])
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
             if execution["retry_count"]:
                 prompt["recovery"] = (

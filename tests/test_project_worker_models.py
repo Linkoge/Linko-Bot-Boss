@@ -12,6 +12,7 @@ from ai_manager.core import Tasks
 from ai_manager.db import Database
 from ai_manager.model_settings import (
     assignment_route,
+    codex_worker,
     current,
     delegation,
     initial_pool,
@@ -53,19 +54,19 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
     one, two = two_projects(system)
     pick(db, server, manager=GLOBAL, worker=GLOBAL)
     toggle(db, one, True)
-    pick(db, server, one, manager=MANAGER, worker=LOCAL)
-    for project, manager, worker in ((one, MANAGER, LOCAL), (two, GLOBAL, GLOBAL), (None, GLOBAL, GLOBAL)):
+    pick(db, server, one, manager=MANAGER, worker=codex_worker(True))
+    for project, manager, savings in ((one, MANAGER, True), (two, GLOBAL, False), (None, GLOBAL, False)):
         receipt = await chat.submit(project, 'Explain the selected worker')
         await asyncio.wait_for(asyncio.gather(*chat.jobs.values()), timeout=5)
         assert db.one('SELECT model,effort FROM executions WHERE id=?', (receipt['execution_id'],)) == manager
         assert {k: CatalogServer.turns[-1][k] for k in ('model', 'effort')} == manager
-        assert json.loads(server.prompts[-1])['worker'] == worker
-        assert worker_context(db, server, project) == worker
+        assert json.loads(server.prompts[-1])['context']['worker'] == worker_context(db, server, project)
+        assert worker_context(db, server, project)['favor_savings'] is savings
     origin = None if global_origin else one
     delegated = await scheduler.manager_action(origin, {
         'tool': 'manager_action', 'callId': 'locked', 'manager_execution_id': 'locked',
         'conversation_id': chat.conversation(origin)['id'],
-        'arguments': {'project_id': one, 'action': 'delegate', 'objective': 'repo task', 'model': SOL, 'effort': 'low'},
+        'arguments': {'project_id': one, 'action': 'delegate', 'objective': 'repo task', **LOCAL},
     })
     assert delegated['worker_route'] == LOCAL
     toggle(db, one, False)
@@ -86,7 +87,8 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
     delivery = db.one('SELECT delivery_execution FROM executions WHERE id=?', (task['lease_owner'],))
     assert delivery['delivery_execution']
     assert db.one('SELECT model,effort FROM executions WHERE id=?', (delivery['delivery_execution'],)) == MANAGER
-    assert json.loads(server.prompts[-1])['worker'] == MANAGER
+    prompt = json.loads(server.prompts[-1])
+    assert (prompt.get('context') or prompt.get('context_updates'))['worker'] == MANAGER
 
 
 def test_lock_copy_delete_reload_and_all_picks_share_one_scope(system):
@@ -105,9 +107,9 @@ def test_lock_copy_delete_reload_and_all_picks_share_one_scope(system):
     # An unlocked repo edits global; a lock's manager, worker and remembered Manual stay isolated.
     pick(db, server, two, manager=LOCAL, worker=MANAGER)
     assert manager_route(db) == manager_route(db, two) == LOCAL
-    assert current(db, server, one)['worker'] == pool()
+    assert current(db, server, one)['worker'] == codex_worker()
     pick(db, server, one, worker=current(db, server, one)['manual'])
-    task = Tasks(db).add(one, 'direct task')
+    task = Tasks(db).add(one, 'direct task', model_route=LOCAL)
     assert assignment_route(db, server, task) == LOCAL
     toggle(db, one, False)
     assert db.setting('model_choice:' + one) is None
@@ -134,7 +136,7 @@ def test_schema16_migrates_worker_overrides_once_into_full_locks(system, automat
     reloaded = Database(settings.db_path)
     assert locked(reloaded, one) and not locked(reloaded, two)
     assert manager_route(reloaded, one) == MANAGER
-    assert current(reloaded, server, one)['worker'] == (initial_pool(server, 'codex') if automatic else LOCAL)
+    assert current(reloaded, server, one)['worker'] == codex_worker()
     assert current(reloaded, server, one)['manual'] == LOCAL
     assert reloaded.all("SELECT key FROM settings WHERE key GLOB 'project_worker:*'") == []
     toggle(reloaded, one, False)
@@ -158,17 +160,17 @@ def test_repo_api_revision_scope_favorites_and_removed_worker_endpoint(system):
         assert client.put(endpoint, json=body, headers={'X-CSRF-Token': 'bad'}).status_code == 403
         local = client.put(endpoint, json=body).json()
         assert local['locked'] and local['settings'] == original['settings']
-        choice = {**local['settings'], 'manager': MANAGER, 'worker': LOCAL}
+        choice = {**local['settings'], 'manager': MANAGER, 'worker': codex_worker(True)}
         url = f'/api/model-settings?project_id={one}&locked=true'
         assert client.put(url, json=choice).status_code == 200
         assert client.put(url, json=choice).status_code == 409
         assert panel(two)['settings'] == original['settings']
-        assert panel()['settings']['worker'] == LOCAL
+        assert panel()['settings']['worker'] == codex_worker(True)
         client.put(f'/api/manager-favorites/0?project_id={one}')
         new = panel()['settings']
         client.put(url, json={**new, 'manager': GLOBAL})
         recalled = client.post(f'/api/manager-favorites/0/recall?project_id={one}&locked=true').json()
-        assert recalled['settings']['manager'] == MANAGER and recalled['settings']['worker'] == LOCAL
+        assert recalled['settings']['manager'] == MANAGER and recalled['settings']['worker'] == codex_worker(True)
         assert panel(two)['settings']['manager'] == GLOBAL
         assert client.put(endpoint, json={'revision': recalled['settings']['revision'], 'locked': False}).json()['locked'] is False
         # A stale local editor cannot accidentally save to global after an unlock.
@@ -192,7 +194,7 @@ def test_repo_pair_validation_is_atomic_and_all_catalog_pairs_are_accepted(syste
                            'supportedReasoningEfforts': [{'reasoningEffort': 'ultra'}], 'defaultReasoningEffort': 'ultra'})
     custom = {'model': 'custom-worker', 'effort': 'ultra'}
     pick(db, server, one, manager=custom, worker=custom)
-    assert manager_route(db, one) == delegation(db, server, project_id=one) == custom
+    assert manager_route(db, one) == delegation(db, server, **custom, project_id=one) == custom
 
 
 def test_repo_api_exposes_only_saved_extra_models_in_each_scope(system):
@@ -240,5 +242,5 @@ def test_lock_migrates_legacy_global_automatic_and_keeps_its_pool_after_catalog_
     server.catalog.append({**server.catalog[-1], 'model': 'claude-fable-9', 'displayName': 'Fable'})
     reloaded = Database(settings.db_path)
     assert current(reloaded, server, one)['worker'] == pool
-    assert current(reloaded, server, two)['worker'] == GLOBAL
+    assert current(reloaded, server, two)['worker'] == codex_worker()
     assert 'claude-fable-9' not in worker_context(reloaded, server, one)['allowed_models']

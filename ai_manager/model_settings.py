@@ -1,7 +1,7 @@
-"""Exact manager/manual pairs and provider-scoped automatic worker pools.
+"""Exact manager pairs, automatic Codex workers, and Claude worker selections.
 
-The repo record, when locked, overrides the global record. Automatic pools contain explicit model and effort
-lists, so catalog additions never opt themselves in. A task keeps the pair it first ran on.
+The repo record, when locked, overrides the global record. Claude automatic pools contain explicit model and effort
+lists. A task keeps the pair it first ran on.
 """
 import copy
 import json
@@ -62,47 +62,6 @@ def migrate_repo_locks(conn):
             choice = {**global_settings, **override, 'revision': 0}
             conn.execute('INSERT OR IGNORE INTO settings VALUES(?,?)', (KEY + ':' + project_id, json.dumps(choice)))
         conn.execute('DELETE FROM settings WHERE key=?', (key,))
-
-
-# Ids that were never real catalog models: the test suite's fixture Sol leaked into a live database as a favorite.
-STRAY_MODELS = frozenset({'gpt-6.1-sol'})
-
-
-def migrate_stray_models(conn, stray=STRAY_MODELS):
-    """Schema 18: drop stray non-catalog ids from saved favorites and model choices, once, at startup.
-
-    A favorite slot holding one is emptied; a saved pair falls back to its provider's default model at the same
-    effort (resolved by the next read); a pool loses the id (an emptied pool restarts from the newest families)."""
-    def load(key):
-        row = conn.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
-        return json.loads(row[0]) if row else None
-
-    def store(key, value):
-        conn.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(value), key))
-
-    slots = load('manager_favorites')
-    if isinstance(slots, list):
-        cleaned = [None if isinstance(s, dict) and (s.get('pair') or {}).get('model') in stray else s for s in slots]
-        if cleaned != slots:
-            store('manager_favorites', cleaned)
-    keys = [KEY] + [r[0] for r in conn.execute("SELECT key FROM settings WHERE key GLOB ?", (KEY + ':*',))]
-    for key in keys:
-        value = load(key)
-        if not isinstance(value, dict):
-            continue
-        before = json.dumps(value, sort_keys=True)
-        for role in ('manager', 'worker', 'manual'):
-            pair = value.get(role)
-            if not isinstance(pair, dict):
-                continue
-            if automatic(pair):
-                pair['allowed_models'] = [m for m in pair.get('allowed_models', []) if m not in stray]
-                if not pair['allowed_models']:
-                    value[role] = None  # current() rebuilds the pool from the catalog
-            elif pair.get('model') in stray:
-                value[role] = None if role == 'manual' else {'effort': pair.get('effort') or DEFAULT[role]['effort']}
-        if json.dumps(value, sort_keys=True) != before:
-            store(key, value)
 
 
 FAMILIES = {'codex': ('Luna', 'Sol', 'Astra'), 'claude': ('Haiku', 'Sonnet', 'Opus')}
@@ -176,6 +135,23 @@ def automatic(worker):
     return isinstance(worker, dict) and worker.get('mode') == 'automatic'
 
 
+def codex_automatic(worker):
+    return automatic(worker) and worker.get('provider') == 'codex' and 'favor_savings' in worker
+
+
+def codex_worker(favor_savings=False):
+    return {'mode': 'automatic', 'provider': 'codex', 'favor_savings': favor_savings}
+
+
+def worker_provider(choice):
+    worker = choice['worker']
+    if automatic(worker):
+        return worker['provider']
+    if worker is None:
+        return provider_of((choice.get('manual') or {}).get('model') or choice['manager'].get('model'))
+    return provider_of(worker['model']) if worker.get('model') else None
+
+
 def provider_catalog(server, provider):
     return [m for m in server.catalog if not m.get('hidden') and provider_of(m['model']) == provider
             and 'text' in m.get('inputModalities', ['text', 'image'])]
@@ -191,25 +167,26 @@ def initial_pool(server, provider):
 
 
 def current(db, server=None, project_id=None):
-    """Resolve exact pairs and freeze legacy null Automatic once a provider catalog is available."""
+    """Resolve ordinary Codex settings and adopt legacy Claude pools when their catalog is available."""
     value = copy.deepcopy(saved(db, project_id))
     value['manual'] = value.get('manual') or (None if automatic(value['worker']) else value['worker']) or DEFAULT['worker']
-    legacy_provider = provider_of(value['manual'].get('model') or value['manager'].get('model'))
+    provider = worker_provider(value) or active(db)
     for role in ('manager', 'worker', 'manual'):
         if server and value[role] and not automatic(value[role]) and not value[role].get('model'):
             try:
                 value[role] = server.route(None, value[role]['effort'])
             except ValueError:
                 pass
+    if provider == 'codex' and not codex_automatic(value['worker']):
+        value['worker'] = codex_worker()
     if value['worker'] is None and server:
-        value['worker'] = initial_pool(server, legacy_provider)
+        value['worker'] = initial_pool(server, provider)
         # Persist only the migration, without adopting implicit defaults or widening this pool on later reads.
         if value['worker']['allowed_models']:
             with db.transaction() as conn:
                 before = saved(db, project_id)
-                if before['worker'] is None:
-                    provider = provider_of((before.get('manual') or {}).get('model') or before['manager'].get('model'))
-                    pool = initial_pool(server, provider)
+                if before['worker'] is None and worker_provider(before) == 'claude':
+                    pool = initial_pool(server, 'claude')
                     if not pool['allowed_models']:
                         return {**value, 'worker': pool}
                     key = repo_key(db, project_id) if locked(db, project_id) else KEY
@@ -244,7 +221,7 @@ def selection_models(settings):
     """Keep every saved model visible, including older automatic pool members."""
     result = {p['model'] for k in ('manager', 'worker', 'manual') if (p := settings.get(k)) and p.get('model')}
     if automatic(settings['worker']):
-        result.update(settings['worker']['allowed_models'])
+        result.update(settings['worker'].get('allowed_models', []))
     return result
 
 
@@ -289,8 +266,19 @@ def save(db, server, value, project_id=None, expected_locked=None):
             or type(value['revision']) is not int or value['revision'] < 0):
         raise ValueError('Invalid model settings')
     check_harness_model(db, server, value['manager'], project_id)
-    new = {'revision': value['revision'] + 1, 'manager': validate_pair(server, value['manager']),
-           'worker': validate_pool(server, value['worker']) if automatic(value['worker']) else validate_pair(server, value['worker'])}
+    worker = value['worker']
+    legacy_manual = None
+    if codex_automatic(worker):
+        if set(worker) != set(codex_worker()) or type(worker['favor_savings']) is not bool:
+            raise ValueError('Favor savings must be true or false')
+    else:
+        # Accept legacy clients' valid selections, projecting Codex to its new settings shape.
+        worker = validate_pool(server, worker) if automatic(worker) else validate_pair(server, worker)
+        if (worker['provider'] if automatic(worker) else provider_of(worker['model'])) == 'codex':
+            if not automatic(worker):
+                legacy_manual = worker
+            worker = codex_worker()
+    new = {'revision': value['revision'] + 1, 'manager': validate_pair(server, value['manager']), 'worker': worker}
     with db.transaction() as conn:
         is_locked = locked(db, project_id)
         if expected_locked is not None and is_locked != expected_locked:
@@ -298,8 +286,13 @@ def save(db, server, value, project_id=None, expected_locked=None):
         before = saved(db, project_id)
         if before['revision'] != value['revision']:
             raise ValueError('Settings changed; reopen the panel before editing')
-        manual = (before.get('manual') or (None if automatic(before['worker']) else before['worker']) or DEFAULT['worker']
+        manual = (legacy_manual or before.get('manual') or (None if automatic(before['worker']) else before['worker']) or DEFAULT['worker']
                   if automatic(new['worker']) else new['worker'])
+        if (automatic(new['worker']) and new['worker']['provider'] == 'claude'
+                and (worker_provider(before) or active(db)) == 'codex'
+                and provider_of(manual.get('model')) != 'claude'):
+            entry = next(m for m in provider_catalog(server, 'claude') if m['model'] == new['worker']['allowed_models'][0])
+            manual = {'model': entry['model'], 'effort': entry['defaultReasoningEffort']}
         try:
             new['manual'] = manual if manual.get('model') else server.route(None, manual['effort'])
         except ValueError:
@@ -355,12 +348,37 @@ def size_order(models, efforts, size, haiku_ok=True):
     return ranked + others, levels
 
 
-def delegation(db, server, model=None, effort=None, project_id=None, brief=None):
-    """Validate explicit picks; deterministically fill omissions from the saved pool only.
+def codex_worker_entries(server):
+    return [entry for entry in provider_catalog(server, 'codex') if _levels(entry)]
 
-    `brief` ({'objective','acceptance','haiku_ok'}) sizes an Automatic pick: small edits go to the cheapest Claude tier,
+
+def codex_delegation(server, model, effort):
+    entries = codex_worker_entries(server)
+    if not entries:
+        raise ValueError('The Codex worker catalog is unavailable')
+    if model is not None:
+        entry = next((entry for entry in entries if entry['model'] == model), None)
+        if entry is None:
+            raise ValueError(f'{model} is not in the Codex worker catalog')
+        if effort is not None and effort not in _levels(entry):
+            raise ValueError(f'Reasoning effort {effort} is not supported by {model}')
+        return server.route(model, effort)
+    # Direct tasks and older callers can omit a pair. Use the provider default where it supports the effort.
+    candidates = [entry for entry in entries if effort is None or effort in _levels(entry)]
+    if not candidates:
+        raise ValueError(f'Reasoning effort {effort} is not in the Codex worker catalog')
+    entry = next((entry for entry in candidates if entry.get('isDefault')), candidates[0])
+    return server.route(entry['model'], effort)
+
+
+def delegation(db, server, model=None, effort=None, project_id=None, brief=None):
+    """Validate explicit picks and fill omissions within the configured provider.
+
+    `brief` ({'objective','acceptance','haiku_ok'}) sizes an Automatic Claude pick: small edits go to the cheapest Claude tier,
     normal work to Sonnet, large or safety-critical work to Opus (inside the pool; explicit picks always win)."""
     worker = current(db, server, project_id)['worker']
+    if codex_automatic(worker):
+        return codex_delegation(server, model, effort)
     if not automatic(worker):
         return server.route(worker.get('model'), worker['effort'])
     models, efforts = worker['allowed_models'], worker['allowed_efforts']
@@ -397,9 +415,14 @@ def repair_choice(db, server):
             manual = server.route(None, manual['effort'])
         except ValueError:
             manual = None
-    if selection is None:
-        provider = provider_of((legacy.get('manual') or {}).get('model') or legacy['manager'].get('model'))
-        pool = initial_pool(server, provider)
+    if codex_automatic(selection):
+        if manual and provider_of(manual.get('model')) == 'codex':
+            selection = manual
+        else:
+            pool = initial_pool(server, 'codex')
+            selection = pool if pool['allowed_models'] else None
+    elif selection is None:
+        pool = initial_pool(server, worker_provider(legacy))
         selection = pool if pool['allowed_models'] else None
     elif not automatic(selection) and not selection.get('model'):
         selection = manual
@@ -537,6 +560,14 @@ def repair_context(db, server, repair):
 
 def worker_context(db, server, project_id=None):
     worker = current(db, server, project_id)['worker']
+    if codex_automatic(worker):
+        return {**worker, 'supported_efforts_by_model': {
+            entry['model']: _levels(entry) for entry in codex_worker_entries(server)
+        }, 'automatic': 'Pass a catalog model and supported effort to delegate. Honor owner-requested pairs, '
+            'including comparisons. Give each comparison task a distinct objective naming its pair. Choose for task '
+            'complexity and risk. When Favor savings is on, '
+            'prefer lower cost when it fits: Luna for straightforward, verifiable tasks; Terra for routine coding; '
+            'Sol for complex or consequential work; Astra for exceptional cases. Every catalog pair remains available.'}
     if automatic(worker):
         return {**worker, 'automatic': 'Pick the cheapest fit from this provider and allowed pool only; pass model and '
                 'effort to delegate. Omitted picks are filled deterministically from this pool.'}
@@ -556,14 +587,7 @@ async def start_worker(db, server, project_id, selection=None):
     if selection:
         provider = provider_of(selection['model'])
     else:
-        choice = saved(db, project_id)
-        worker = choice['worker']
-        if automatic(worker):
-            provider = worker['provider']
-        elif worker is None:
-            provider = provider_of((choice.get('manual') or {}).get('model') or choice['manager'].get('model'))
-        else:
-            provider = provider_of(worker['model']) if worker.get('model') else None
+        provider = worker_provider(saved(db, project_id))
     await start_for(server, provider)
 
 
