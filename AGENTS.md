@@ -42,10 +42,10 @@ When: you position something in `.composer-footer` / `.composer-input` in `ai_ma
 Symptom: `tests/test_audio_continuity.py` fails (`.composer-input` intercepts pointer events); `.composer-audio .audio-panel` is absolute against `.composer`.
 Do: lay the element out in flow (see `#send-parallel`); never make a composer ancestor positioned.
 
-### Fixed sleep after core.launch hides a not-yet-started worker (last helped 2026-11-29)
-When: a test launches a worker (`core.launch()`) then `asyncio.sleep(n)`s before acting on "mid-turn" state.
-Symptom: fails on a slow host: no `continuation` in the last turn, empty `native_thread`.
-Do: poll until the fake lab has recorded a turn and `native_thread` set, as in `test_restart_mid_task_resumes_...`.
+### Fixed sleep after core.launch hides a not-yet-started worker (last helped 2026-12-20)
+When: a test launches a runner and uses a fixed sleep before acting on mid-turn state.
+Symptom: `KeyError: None` reading fake native history, empty `native_thread` or missing `continuation`.
+Do: wait for the persisted thread and turn IDs to match the fake history, as in `running_turn` in `tests/test_chat_reliability.py`.
 
 ### New harness-menu control breaks pinned labels and tab order (last helped 2026-11-30)
 When: you add a label, switch or focusable control to `#harness-menu` (`ai_manager/static/index.html`).

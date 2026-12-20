@@ -18,6 +18,20 @@ from ai_manager.recovery import SilentObserver
 system = system_fixture
 
 
+async def running_turn(db, faults, execution_id):
+    """Wait until the observer can find the exact running turn in native history."""
+    async with asyncio.timeout(5):
+        while True:
+            row = db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
+            if row:
+                assert row["finished_at"] is None, row
+                if row["status"] == "running":
+                    for turn in faults.turns.get(row["thread_id"], ()):
+                        if turn["id"] == row["turn_id"]:
+                            return row, turn
+            await asyncio.sleep(0.01)
+
+
 @pytest.mark.asyncio
 async def test_lost_acceptance_retry_after_completion_restart_and_clear(system):
     db, registry, chat, settings = system
@@ -81,9 +95,7 @@ async def test_silent_manager_observation_preserves_or_reconciles(system, native
     faults = Faults(["hold"])
     chat.server = faults.factory(settings)
     receipt = await chat.submit(None, "Wait", request_id="silent-request-001")
-    await asyncio.sleep(0.02)
-    row = db.one("SELECT * FROM executions WHERE id=?", (receipt["execution_id"],))
-    turn = faults.turns[row["thread_id"]][0]
+    row, turn = await running_turn(db, faults, receipt["execution_id"])
     turn["status"] = "inProgress" if native_status == "inspection_failed" else native_status
     turn["items"] = [{"type": "agentMessage", "text": "Exact native final text"}]
     if native_status == "failed":
@@ -100,7 +112,8 @@ async def test_silent_manager_observation_preserves_or_reconciles(system, native
         conn.execute("UPDATE events SET created_at=? WHERE execution_id=?", (time.time() - 61, row["id"]))
     observer = SilentObserver(db)
     await observer.observe({row["id"]: chat.server})
-    await asyncio.sleep(0.02)
+    if native_status in {"completed", "failed", "interrupted"}:
+        await settle(chat)
     result = db.one("SELECT * FROM executions WHERE id=?", (row["id"],))
     if native_status in {"inProgress", "inspection_failed"}:
         assert result["status"] == "running" and result["finished_at"] is None
@@ -128,9 +141,8 @@ async def test_recent_tools_and_pending_approval_are_not_silent_failures(system,
     faults = Faults(["hold"])
     chat.server = faults.factory(settings)
     receipt = await chat.submit(None, "Long tool")
-    await asyncio.sleep(0.02)
-    row = db.one("SELECT * FROM executions WHERE id=?", (receipt["execution_id"],))
-    faults.turns[row["thread_id"]][0]["status"] = "inProgress"
+    row, turn = await running_turn(db, faults, receipt["execution_id"])
+    turn["status"] = "inProgress"
     with db.transaction() as conn:
         conn.execute("UPDATE executions SET started_at=? WHERE id=?", (time.time() - 61, row["id"]))
         if activity == "approval":
@@ -156,9 +168,7 @@ async def test_silent_worker_completion_uses_owned_runner_cleanup(system):
     task = scheduler.tasks.add(project["id"], "Silent worker", chat.conversation(project["id"])["id"])
     claimed = scheduler.tasks.claim()
     workers.launch(claimed)
-    await asyncio.sleep(0.02)
-    row = db.one("SELECT * FROM executions WHERE id=?", (claimed["lease_owner"],))
-    turn = faults.turns[row["thread_id"]][0]
+    row, turn = await running_turn(db, faults, claimed["lease_owner"])
     turn["status"] = "completed"
     with db.transaction() as conn:
         conn.execute("UPDATE executions SET started_at=? WHERE id=?", (time.time() - 61, row["id"]))
