@@ -67,3 +67,8 @@ Do: add the panel's id to the `:not(...)` whitelist in `ai_manager/static/style.
 When: a Playwright test opens `#project-menu` on a fresh page and reads or clicks its entries (`tests/test_github_projects_browser.py`).
 Symptom: "Element is not attached to the DOM" / `nextElementSibling` null, about half the runs.
 Do: preload `/api/machines`, `loadVersion()` and `loadMachineVersions(true)` in the `page` fixture; any new async fetch that re-renders the menu needs the same.
+
+### Typing into a settings field races its status reload (last helped 2026-11-28; archived 2026-12-20)
+When: a Playwright test opens a Settings panel (`openGithubSettings`) and `fill()`s a field loaded from the server.
+Symptom: the saved value is the OLD one (`Actual value: acme`) under load.
+Do: wait for the status response (`page.expect_response(...)`) and for the field to equal it before filling.
