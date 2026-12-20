@@ -72,3 +72,8 @@ Do: preload `/api/machines`, `loadVersion()` and `loadMachineVersions(true)` in 
 When: a Playwright test opens a Settings panel (`openGithubSettings`) and `fill()`s a field loaded from the server.
 Symptom: the saved value is the OLD one (`Actual value: acme`) under load.
 Do: wait for the status response (`page.expect_response(...)`) and for the field to equal it before filling.
+
+### Editing an old test file makes it a targeted gate suite (last helped 2026-12-01; archived 2026-12-20)
+When: you touch a large existing test file (e.g. `tests/test_core.py`) to adjust one test.
+Symptom: self-check fails on an unrelated old test (`'NoneType' object is not subscriptable` after `git merge`); the gate runs with a throwaway HOME.
+Do: give git calls `-c user.name=... -c user.email=...`; with the default autonomy "Finish request", failure tests set `harness_selection:<project>` to `{"autonomy": "ask"}`.
