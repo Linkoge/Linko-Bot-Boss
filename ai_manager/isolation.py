@@ -152,17 +152,17 @@ class Isolation:
             except OSError:
                 continue
 
-    def open(self, root, shared=None):
+    def open(self, root, shared=None, *, exclude_workspace=None):
         """Give the worker its task workspace (read/write) and, for a Git worktree, the project's checkout (read) and
         Git directory (read/write). Files either user creates stay usable by both through default ACLs."""
-        targets = [(Path(root), True)]
+        targets = [(Path(root), True, exclude_workspace)]
         if shared and Path(shared).resolve() != Path(root).resolve():
-            targets = [(Path(shared), False), (Path(shared) / '.git', True), *targets]
-        for path, writable in targets:
-            self.grant_tree(path, writable, exclude=None if writable else '.git')
-        for path, _ in targets:
+            targets = [(Path(shared), False, '.git'), (Path(shared) / '.git', True, None), *targets]
+        for path, writable, exclude in targets:
+            self.grant_tree(path, writable, exclude=exclude)
+        for path, _, _ in targets:
             self.traverse(path)
-        for path, writable in targets:  # after every traversal entry, which would narrow a gate it passes through
+        for path, writable, _ in targets:  # after every traversal entry, which would narrow a gate it passes through
             self.setfacl('-m', f'u:{self.user}:' + ('rwx' if writable else 'r-x'), str(path))
 
     def close(self, *paths):

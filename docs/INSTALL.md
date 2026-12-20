@@ -338,7 +338,10 @@ Queue workers then run as `linko-worker` with no sudo and no privileged groups. 
 cannot read the service env file, `~/.ssh`, the database or other projects, and cannot
 write the repair spool. Workspace grants apply only to service-owned entries. Existing worker-owned Git
 entries must already give the service user effective access through inherited ACLs. Missing required
-access stops the task before the provider starts. Only the root-owned repair launcher runs as root, through one
+access stops the task before the provider starts. At the root of an assignment worktree, a Git-ignored,
+untracked `.pytest_cache/` is kept in place and excluded from permission grants on every open. Pytest can
+mask inherited service ACLs while creating this cache, and the manager's checks run with caching disabled.
+Only the root-owned repair launcher runs as root, through one
 sudoers rule. `--worker-user NAME` picks another name at the first install. If the provider
 executables are not found, pass `--codex PATH` / `--claude PATH`. Pass `--toolchain DIR`
 for any other directory under your home that workers must read. After that, remove any

@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -625,7 +626,21 @@ class Core:
         shared = Path(self.registry.allowed_path(project["path"]))
         paths = [root] if shared.resolve() == Path(root).resolve() else [root, shared]
         self.gates[eid] = (found, paths)
-        await asyncio.to_thread(found.open, root, shared)
+        await asyncio.to_thread(self.grant_workspace, found, root, shared, len(paths) == 2)
+
+    @staticmethod
+    def grant_workspace(found, root, shared, worktree):
+        # The gate disables pytest's cache provider. Leave an ignored, untracked cache with its creator.
+        # Pytest's chmod on its temporary directory can mask the service ACL before it renames the cache.
+        exclude = None
+        if worktree:
+            cache = Path(root) / ".pytest_cache"
+            with contextlib.suppress(FileNotFoundError):
+                if (stat.S_ISDIR(cache.lstat().st_mode)
+                        and git(root, "check-ignore", "--quiet", "--", ".pytest_cache/", check=False).returncode == 0
+                        and not git(root, "ls-files", "--cached", "-z", "--", ".pytest_cache")):
+                    exclude = cache.name
+        found.open(root, shared, exclude_workspace=exclude)
 
     async def work(self, task, eid, server):
         continuing = bool(task["native_thread"] or task["workspace"])
