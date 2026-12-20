@@ -79,8 +79,13 @@ class Runtime:
         self.repo, self.data, self.state = tmp_path / 'live', tmp_path / 'data', tmp_path / 'service'
         self.repo.mkdir()
         self.state.mkdir()
-        listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-co', '--exclude-standard'], capture_output=True,
-                                text=True, check=True).stdout.splitlines()
+        # The gate uses a disposable HOME, so an isolated worker cannot inherit the Git
+        # settings for an owner-owned source worktree. Trust only this fixture's source
+        # for the duration of the file listing.
+        listed = subprocess.run(
+            ['git', '-C', str(ROOT), '-c', f'safe.directory={ROOT}', 'ls-files', '-co', '--exclude-standard'],
+            capture_output=True, text=True, check=True, timeout=60,
+        ).stdout.splitlines()
         for name in listed:
             source = ROOT / name
             if source.is_file():
