@@ -8,8 +8,7 @@ FastAPI + SQLite + plain JavaScript; Codex or Claude does the thinking and codin
 `https://coding.tail5ebb9d.ts.net:8787/`). Repository: `Linkoge/Linko-Bot-Boss`.
 
 New here? Start with the short overview in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
-
-
+See the [living harness audit](docs/HARNESS_AUDIT.md) for design evidence, Bot Boss guidance and the worker efficiency baseline.
 
 ## Install on a new machine (for AI agents)
 
@@ -659,6 +658,12 @@ and adds no model or routing restrictions. Proceed with the owner's requested wo
 Prefer deletion and one clear path. Add no new gate without a concrete incident it prevents; speculative safeguards
 create their own failure modes. Keep one source per setting and **shown = saved = dispatched** across reload and execution.
 No feature should stall a project queue; keep waits visible, bounded and recoverable.
+
+**Design for rapid model improvement.** Plan for major capability gains every few months. Use stable goals,
+general tools, clear outcomes and model discretion so stronger models benefit immediately without recurring
+architecture edits. Keep workarounds for demonstrated current limits narrow, replaceable and documented with
+removal criteria. Preserve code-enforced safety, permissions, isolation, mandatory tests, visual verification
+and rollback. Keep guidance concise within the existing prompt.
 
 Deliberately removed machinery and its replacements:
 

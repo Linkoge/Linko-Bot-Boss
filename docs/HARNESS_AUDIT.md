@@ -1,4 +1,76 @@
-# Harness audit against "Unhobbling agent harnesses" (Anthropic, Dec 2026)
+# Harness design audit and evidence
+
+This living page records source notes, Bot Boss design guidance and local measurements. It supports the
+[README architecture design principles](../README.md#architecture-design-principles).
+
+- [Source notes, 2026-12-20](#source-notes-2026-12-20)
+- [Bot Boss guidance](#bot-boss-guidance)
+- [Worker efficiency baseline and comparison](#worker-efficiency-baseline-and-comparison)
+- [Historical audit, 2026-12-12](#historical-audit-2026-12-12) and [December 13 updates](#status-j4-and-j5-done-2026-12-13)
+
+## Source notes, 2026-12-20
+
+Source: the owner's summary of Lance Martin's *Unhobbling agent harnesses* (Anthropic, 2026-12-08), figures 1–10.
+The summary gives the findings below without individual figure captions. These are unverified Claude examples.
+Their effects on Sol and Bot Boss remain empirical questions.
+
+| Topic | What the owner summary reports |
+|---|---|
+| Capability and scaffolding | As models become more capable, they need less scaffolding. Revisit instructions that compensate for a specific model limitation. |
+| Redundant verification and per-call review | Redundant verification raised cost by 23%, and review after every call raised cost by 89%, with no gain on the 44-ticket set. |
+| Fixed steps versus goals | Expressing the goal in place of a fixed sequence cut prompt length by more than 80%. |
+| General tools | In the FLT example, general tools used a third of the output tokens. |
+| Forced specialists | Mandatory specialist delegation raised cost by 55%. |
+| Visible, realistic budgets | The late-ticket example reports 37/90 completions at 6k tokens and 90/90 at 40k. Show the actual budget so the model can plan around it. |
+| Effort boosters | Prompt wording intended to boost effort raised cost by 11%. |
+| Audits | The audit example reports cost dropping from 2.23 cents to about 1.72 cents and accuracy rising by 0.8 percentage points. |
+
+## Bot Boss guidance
+
+Plan for major capability gains every few months. Stable goals, general tools, clear completion criteria and
+room for model judgment let a stronger model deliver better work as soon as it is selected through the existing
+settings. A workaround should identify the current limitation it addresses, where it applies and the evidence
+that would justify retiring it, such as equivalent completion and gate results on the cases that prompted it.
+Keep each workaround replaceable and the injected guidance concise in the existing README section.
+
+- Give Sol discretion over the work and use a flexible effort range through High, including for infrastructure
+  work. Base effort on the task's difficulty and observed results within the owner's available choices.
+- Keep Astra brainstorming optional. Consider it for a stuck problem or a concrete critical trust boundary
+  where an independent view has a defined purpose.
+- Keep permissions, isolation, mandatory checks, visual evidence and rollback enforced by the application.
+  Required evidence and checks define completion. The Claude verification examples concern discretionary
+  repetition. Existing routing and prompt assembly carry the guidance without a new prompt layer or automatic
+  model switching.
+
+## Worker efficiency baseline and comparison
+
+The owner's partial observation for Visual task `55216022` includes unrelated fixture repair. Treat it as a
+baseline for the observed workload, with the visual work and fixture repair still mixed in the totals.
+
+| Usage field | Tokens |
+|---|---:|
+| Cumulative input | 9,518,747 |
+| Cached input included in cumulative input | 9,363,657 |
+| Cumulative output | 39,491 |
+| Latest reported input | 164,830 |
+
+Cumulative counts span requests and can count the same cached context repeatedly. Latest input is a single
+request snapshot within that observation. Provider subscription quota accounting, cache treatment and marginal
+cost are unknown. The partial record also leaves final usage, elapsed time, completed quality and the share
+attributable to fixture repair open.
+
+For a future comparison, use matched Visual tasks from the same base with the same model, effort, tools,
+completion criteria, screenshot evidence and application gates. Compare the current harness with one concise
+goal-oriented variant at a time. Record completion and evidence quality, gate failures and repair rounds,
+wall time, cumulative input (cached and uncached), output and latest-request size. Record unrelated fixture
+repair separately, or mark contaminated totals when they cannot be split. Repeat across representative tasks,
+and compare effort levels in a separate set of runs. Report token usage separately from subscription consumption
+until provider accounting is available. Open gaps include the original figure captions and methods, complete
+local run records and comparable Sol measurements.
+
+## Historical audit, 2026-12-12
+
+### Harness audit against "Unhobbling agent harnesses" (Anthropic, Dec 2026)
 
 Status: **report only**, written 2026-12-12. Nothing in a prompt, rule, tool or code path was changed. The owner decides
 each item; section 3 lists them as small independent jobs.

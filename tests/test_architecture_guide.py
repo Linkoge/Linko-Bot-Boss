@@ -11,9 +11,11 @@ from test_model_settings import system as system_fixture
 
 from ai_manager.codex import ARCHITECTURE_GUIDE, MANAGER_INSTRUCTIONS, RULES, WORKER_RULES
 from ai_manager.core import WORKER_INSTRUCTIONS, Tasks
+from ai_manager.harness import builtins
 from ai_manager.orchestration import MANAGER_TOOL
 
 system = system_fixture
+RAPID_IMPROVEMENT_HEADING = '**Design for rapid model improvement.**'
 
 
 @pytest.mark.smoke
@@ -89,6 +91,24 @@ def test_manager_guide_is_the_single_concise_readme_section():
 
 
 @pytest.mark.smoke
+def test_rapid_model_improvement_guidance_reaches_only_the_zero_builtin():
+    guidance, = (paragraph for paragraph in ARCHITECTURE_GUIDE.split('\n\n')
+                 if paragraph.startswith(RAPID_IMPROVEMENT_HEADING))
+    normalized = ' '.join(guidance.split())
+    for advice in (
+        'major capability gains every few months',
+        'stable goals, general tools, clear outcomes and model discretion',
+        'stronger models benefit immediately without recurring architecture edits',
+        'workarounds for demonstrated current limits narrow, replaceable and documented with removal criteria',
+        'code-enforced safety, permissions, isolation, mandatory tests, visual verification and rollback',
+    ):
+        assert advice in normalized
+    for name, harness in builtins().items():
+        assert harness.instructions().count(RAPID_IMPROVEMENT_HEADING) == (1 if name == 'zero' else 0)
+    assert MANAGER_INSTRUCTIONS.count(guidance) == 1
+
+
+@pytest.mark.smoke
 @pytest.mark.asyncio
 @pytest.mark.parametrize('manager,project_chat,automatic', [(SOL, False, False), (SONNET, True, True)])
 async def test_guide_refreshes_existing_manager_threads_and_delegation_stays_ungated(
@@ -104,6 +124,11 @@ async def test_guide_refreshes_existing_manager_threads_and_delegation_stays_ung
     conversation = chat.conversation(scope)
     db.run('UPDATE conversations SET thread_id=? WHERE id=?', ('old-thread', conversation['id']))
     previous = MANAGER_INSTRUCTIONS.removesuffix('\n' + ARCHITECTURE_GUIDE)
+    if project_chat:
+        # The README can change even when a thread already had the architecture guide.
+        previous_guide = '\n\n'.join(paragraph for paragraph in ARCHITECTURE_GUIDE.split('\n\n')
+                                     if not paragraph.startswith(RAPID_IMPROVEMENT_HEADING))
+        previous += '\n' + previous_guide
     db.set_setting('manager_tool_schema:' + conversation['id'],
                    hashlib.sha256((previous + json.dumps(MANAGER_TOOL, sort_keys=True)).encode()).hexdigest())
     calls = []
