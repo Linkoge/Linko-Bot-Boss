@@ -15,7 +15,7 @@ from .wikilinko import CHAT_TOOL as WIKI_TOOL, NOTE_TOOL, OWNER_TURN
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
-from .model_settings import manager_route, worker_context
+from .model_settings import manager_route, repair_context, worker_context
 from .office_chats import OfficeChats
 from .providers import owns_pid, resolve_route, thread_process
 from .recovery import (
@@ -510,7 +510,7 @@ class Chat:
         raise admin_api.Refused("No Browser chat: the owner first sets the manager of another chat (All Projects or a "
                                 "project) to Browser, then asks again")
 
-    def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None):
+    def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None, *, repair_enabled=False):
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
         context['deployment'] = Pipeline(self.db, self.registry).summary(conversation['project_id'])
@@ -545,6 +545,10 @@ class Chat:
         unseen = " AND NOT " + taint.browser_sql() if admin else ""
         if admin_api.available(self.restricted) and admin:
             context['admin'] = admin_api.context(self.db)  # only under the Admin harness, on Main
+        if repair_enabled:
+            from scripts.emergency_repair import Repair
+
+            context['privileged_administration'] = repair_context(self.db, self.server, Repair(self.db.path.parent))
         if (self.autopilot and not source and not self.restricted and AUTOPILOT_WORD.search(content or '')
                 and self.autopilot.level() != 'full'):
             # "set up autopilot": the manager cannot sudo before setup, so it hands the owner the one setup command.
@@ -944,16 +948,12 @@ class Chat:
             if browsing:
                 prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
             else:
-                prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior, admin=admin)
-            if not browsing:
+                repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
+                prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior,
+                                              admin=admin, repair_enabled=repair_enabled)
                 source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
                 prompt['worker'] = worker_context(self.db, self.server,
                                                   source['project_id'] if source else conversation['project_id'])
-            if not browsing and 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']:
-                from scripts.emergency_repair import Repair
-
-                from .model_settings import repair_context
-                prompt['privileged_administration'] = repair_context(self.db, self.server, Repair(self.db.path.parent))
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
             if execution["retry_count"]:
                 prompt["recovery"] = (

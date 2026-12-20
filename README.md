@@ -1449,6 +1449,8 @@ Privileged Administration section. The choice applies across all projects and ch
 On first use, it copies the global Worker selection, including its Automatic pool or exact Manual pair. If the
 legacy selection needs a catalog to resolve, initialization waits until it can resolve that selection. Later changes
 to Manager, Worker or a repository lock have no effect on the host selection.
+The manager sees the current selection and launcher compatibility in new threads and when either changes in a
+resumed thread.
 
 - **Manual** uses the exact saved model and effort. An unavailable app provider can still be used through the
   independent host login with an exact saved pair. If the loaded catalog reports that pair unavailable, choose another

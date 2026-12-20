@@ -14,6 +14,7 @@ from test_model_settings import system as system_fixture
 from test_project_worker_models import GLOBAL, pick, toggle, two_projects
 from test_web import sign_in
 
+from ai_manager.chat import Chat
 from ai_manager.db import Database
 from ai_manager.model_settings import REPAIR_KEY, RouteBlocked, repair_choice, save_repair_choice
 from ai_manager.repair_agent import compact_summary
@@ -92,7 +93,7 @@ async def test_automatic_dispatch_and_manager_context_use_allowed_pair_and_reaso
     assert not repair.records()
     await chat.submit(None, 'Explain a host repair')
     await asyncio.wait_for(asyncio.gather(*chat.jobs.values()), timeout=5)
-    context = json.loads(server.prompts[-1])['privileged_administration']
+    context = json.loads(server.prompts[-1])['context']['privileged_administration']
     assert {k: context[k] for k in candidates} == candidates
     assert context['supported_efforts_by_model'][MODELS['Astra']] == ['low', 'high']
     assert 'complexity and risk' in context['instruction']
@@ -106,6 +107,43 @@ async def test_automatic_dispatch_and_manager_context_use_allowed_pair_and_reaso
     await choose(system, CLAUDE)
     assert (await ask(system, 'automatic'))['selection'] == row['selection']
     assert db.setting(REPAIR_KEY)['selection'] == CLAUDE
+
+
+@pytest.mark.asyncio
+async def test_privileged_administration_context_survives_restart_and_tracks_changes(system):
+    db, registry, settings, server, chat, *_ = system
+
+    async def prompt(manager, message):
+        await manager.submit(None, message)
+        await asyncio.wait_for(asyncio.gather(*manager.jobs.values()), timeout=5)
+        return json.loads(server.prompts[-1])
+
+    first = await prompt(chat, 'Hello')
+    assert first['context']['privileged_administration']['available'] is False
+    restored = Chat(db, registry, server)
+    repeated = await prompt(restored, 'Keep talking')
+    assert repeated == {'message': 'Keep talking', 'worker': first['worker']}
+
+    repair = installed(settings.data_dir)
+    candidates = pool([SOL], ['low', 'high'])
+    await choose(system, candidates)
+    updated = await prompt(restored, 'Select a pair for a host repair')
+    automatic = updated['context_updates']['privileged_administration']
+    assert {k: automatic[k] for k in candidates} == candidates
+    assert automatic['supported_efforts_by_model'] == {SOL: ['low', 'high']}
+
+    await choose(system, CLAUDE)
+    updated = await prompt(restored, 'What is the current host selection?')
+    manual = updated['context_updates']['privileged_administration']
+    assert {k: manual[k] for k in ('mode', 'model', 'effort')} == {'mode': 'manual', **CLAUDE}
+    assert 'allowed_models' not in manual
+
+    (repair.root / 'launcher.py').write_text('old launcher')
+    updated = await prompt(restored, 'Can the host launcher accept a request?')
+    unavailable = updated['context_updates']['privileged_administration']
+    assert unavailable['available'] is False and 'first tick' in unavailable['instruction']
+    assert 'model' not in unavailable
+    assert not repair.records()
 
 
 @pytest.mark.asyncio
