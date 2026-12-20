@@ -51,15 +51,17 @@ def installation(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor, 'health', lambda *a: {'release_commit': head, 'scheduler_running': True})
     output = []
     check = doctor.Doctor(home=home, repo=tmp_path, output=output.append,
+                          isolation_config=tmp_path / 'worker.json',
                           adapter_template=str(tmp_path / 'adapters/linko-{name}-instance'))
     return check, env, binaries, secret, calls
 
 
 def test_all_good(installation):
     check, _, _, secret, calls = installation
-    assert check.run() == 0
+    assert check.run() == 0, check.output.__self__
     assert all(line.startswith(('PASS ', 'WARN ')) for line in check.output.__self__)
     assert any(argv[-1] == '--version' for argv in calls)
+    assert not any('probe' in argv for argv in calls)
     assert secret not in '\n'.join(check.output.__self__)
 
 

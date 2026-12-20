@@ -12,6 +12,11 @@ Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to 
 
 ## Known pitfalls
 
+### Doctor fixtures can pick up installed worker isolation (last helped 2026-12-20)
+When: a doctor test supplies a temporary home and repo while running as a service user with worker isolation installed.
+Symptom: `test_all_good` or `test_cli_does_not_prepare_data` fails on the launcher match or isolation probe.
+Do: pass a disposable `isolation_config` to `Doctor` and test installed launchers and probes with controlled fixtures.
+
 ### Claude tool flags can move in the argument list (last helped 2026-12-19)
 When: Claude CLI flags are reordered in `ai_manager/claude_host.py`.
 Symptom: `test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets` reads an empty allowlist.
