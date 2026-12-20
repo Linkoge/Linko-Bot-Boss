@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
 from . import code_view, isolation
+from .config import provider_binary
 
 TIMEOUT = 3
 SERVICE = 'linko-bot-manager.service'
@@ -159,12 +160,15 @@ class Doctor:
         path = env.get('PATH', os.defpath)
         child_env = {**env, 'PATH': path, 'HOME': str(self.home)}
         for provider in ('claude', 'codex'):
-            configured = env.get('AI_MANAGER_' + provider.upper(), provider)
-            binary = shutil.which(configured, path=path)
-            if provider == 'claude' and not binary and 'AI_MANAGER_CLAUDE' not in env:
-                binary = shutil.which(str(self.home / '.local/bin/claude'), path=path)
-            self.report(bool(binary), label + ' ' + provider + ' executable',
-                        f'set AI_MANAGER_{provider.upper()} to its absolute executable path and restart')
+            key = f'AI_MANAGER_{provider.upper()}'
+            configured = env.get(key) or provider
+            binary = provider_binary(provider, configured, self.home, path)
+            if configured == 'off':
+                self.report(False, f'{label} {provider} disabled',
+                            f'remove {key}=off from the instance environment and restart to enable it', warning=True)
+                continue
+            self.report(bool(binary), f'{label} {provider} executable',
+                        f'install it for the service user or set {key} to a stable executable and restart', warning=True)
             if provider == 'codex' and binary:
                 # nvm's npm launcher uses /usr/bin/env node, which needs the service PATH.
                 try:
@@ -174,10 +178,10 @@ class Doctor:
                     launcher = b''
                 needs_node = b'node' in launcher.split(b'\n', 1)[0]
                 self.report(not needs_node or bool(shutil.which('node', path=path)),
-                            label + ' Codex node runtime', 'add the nvm version bin directory to PATH in the env file and restart')
+                            label + ' Codex node runtime', 'include a working node on the service PATH and restart')
                 code, _ = command([binary, '--version'], env=child_env)
                 self.report(code == 0, label + ' Codex startup',
-                            'install a working Codex runtime; include node/nvm bin in service PATH and restart')
+                            'install a working Codex runtime; include node in service PATH and restart')
 
     def run(self):
         _, expected = command(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'])

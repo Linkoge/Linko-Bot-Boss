@@ -484,3 +484,26 @@ def test_model_opens_with_legacy_privileged_payload_missing_capabilities(page):
     choose(page, 'show-claude')
     choose(page, 'show-claude')
     page.unroute('**/api/model-settings', legacy)
+
+
+def test_manager_displays_the_provider_diagnostic_inside_the_picker(page):
+    diagnostic = "Codex unavailable. Set AI_MANAGER_CODEX to a stable executable for the instance user."
+
+    def unavailable(route):
+        response = route.fetch()
+        panel = response.json()
+        provider = panel["providers"]["codex"]
+        provider["error"] = diagnostic
+        provider["efforts"] = []
+        for choice in provider["choices"]:
+            choice["levels"] = []
+        route.fulfill(response=response, json=panel)
+
+    page.route("**/api/model-settings", unavailable)
+    page.set_viewport_size({"width": 320, "height": 640})
+    open_panel(page)
+    message = page.locator('#manager-choices [data-provider="codex"] .provider-error')
+    assert message.inner_text() == diagnostic
+    assert page.locator('#manager-choices [data-choice="manager-Luna"]').is_disabled()
+    assert page.locator('#manager-choices [data-choice="manager-Sonnet"]').is_enabled()
+    assert page.evaluate("()=>modelDialog.scrollWidth<=modelDialog.clientWidth")

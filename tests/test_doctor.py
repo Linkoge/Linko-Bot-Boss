@@ -221,3 +221,12 @@ def test_worker_login_line_names_the_login_type(installation):
     check.run()
     lines = check.output.__self__
     assert 'PASS Worker login: long-lived token' in lines and token not in '\n'.join(lines)
+
+
+def test_disabled_and_missing_provider_are_actionable_warnings(installation):
+    check, _, binaries, _, _ = installation
+    (binaries / 'claude').unlink()
+    check.providers({'PATH': str(binaries), 'AI_MANAGER_CODEX': 'off'}, 'kaxa')
+    assert not check.failed
+    assert any('WARN kaxa codex disabled' in line and 'AI_MANAGER_CODEX=off' in line for line in check.output.__self__)
+    assert any('WARN kaxa claude executable' in line and 'AI_MANAGER_CLAUDE' in line for line in check.output.__self__)

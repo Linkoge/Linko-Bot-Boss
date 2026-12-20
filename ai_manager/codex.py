@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 from . import safe_env, scratch
-from .config import Settings
+from .config import Settings, provider_binary
 from .tool_content import ImageResult
 
 _RULES_SOURCE = (Path(__file__).resolve().parents[1] / "RULES.md").read_text()
@@ -102,11 +102,12 @@ def safe_config(native=False) -> dict:
 
 
 class AppServer:
+    provider = "codex"
     account_required = "chatgpt"
     canonical_dynamic_tools = True
 
     def command(self):
-        args = [self.settings.codex_bin, "app-server", "--listen", "stdio://"]
+        args = [self.settings.codex_bin if self.isolation else self.local_binary(), "app-server", "--listen", "stdio://"]
         for key, value in self.config.items():
             args += ["-c", f"{key}={json.dumps(value)}"]
         # Isolated worker: the whole App Server (and every command it runs) belongs to the worker user.
@@ -149,15 +150,38 @@ class AppServer:
         base = safe_env.scrub() if self.native else dict(os.environ)
         return {**base, **scratch.env(getattr(self, "scratch", None))}
 
-    def executable_error(self, binary):
-        plain_path = Path(binary).is_absolute() and re.fullmatch(r"[/\w.+-]+", binary)
-        location = binary if binary == "codex" or plain_path else "the configured executable"
-        fix = ("restore the worker executable or run scripts/install_worker_user.py install with --codex"
-               if self.isolation else "restore the executable or update AI_MANAGER_CODEX in the service configuration")
-        self.catalog_error = f"Codex unavailable: cannot execute {location}. Check the runtime and {fix}."
+    def unavailable(self, message, info="launchFailed"):
+        self.catalog_error = message
         self.catalog.clear()
         self.catalog_at = 0.0
-        return CodexError(self.catalog_error)
+        return CodexError(message, {"codexErrorInfo": info})
+
+    def local_binary(self):
+        configured = getattr(self.settings, self.provider + "_bin")
+        binary = provider_binary(self.provider, configured, Path.home(), os.environ.get("PATH", os.defpath))
+        if not binary:
+            raise self.executable_error(configured)
+        return binary
+
+    def executable_error(self, binary):
+        name = self.provider.title()
+        key = f"AI_MANAGER_{self.provider.upper()}"
+        if binary == "off":
+            return self.unavailable(f"{name} is disabled. Remove {key}=off from this instance's service configuration "
+                                    "and restart to enable it.")
+        plain_path = Path(binary).is_absolute() and re.fullmatch(r"[/\w.+-]+", binary)
+        location = binary if binary == self.provider or plain_path else "the configured executable"
+        fix = ("restore the worker executable or run scripts/install_worker_user.py install with --codex"
+               if self.isolation else f"restore it or set {key} to a stable executable for the instance user")
+        return self.unavailable(f"{name} unavailable: cannot execute {location}. Check the runtime and {fix}.")
+
+    def login_error(self):
+        if self.provider == "claude":
+            fix = "A Claude login is required. Run claude auth login as the instance user."
+        else:
+            user = "isolated worker user" if self.isolation else "instance user"
+            fix = f"A Codex ChatGPT login is required. Run codex login as the {user}. API-key providers are disabled."
+        return self.unavailable(fix, "unauthorized")
 
     async def start(self):
         async with self.start_lock:
@@ -165,6 +189,9 @@ class AppServer:
                 await self.refresh_catalog()
                 return
             await self.close()
+            self.catalog_error = ""
+            if getattr(self.settings, self.provider + "_bin") == "off":
+                raise self.executable_error("off")
             args = self.command()
             codex = self.account_required == "chatgpt"
             isolated_binary = getattr(self.isolation, "codex_bin", None)
@@ -187,7 +214,7 @@ class AppServer:
                 )
             except OSError as error:
                 if codex and not self.isolation and error.errno in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC):
-                    raise self.executable_error(self.settings.codex_bin) from None
+                    raise self.executable_error(args[0]) from None
                 raise
             self.process_identity = process_start(self.process.pid)
             self.startup_failure = None
@@ -203,17 +230,25 @@ class AppServer:
                     },
                 )
                 await self.send({"method": "initialized", "params": {}})
-                account = await self.request("account/read", {"refreshToken": False})
+                account = await self.read_account()
                 self.account_type = (account.get("account") or {}).get("type")
                 if self.account_type != self.account_required:
-                    raise CodexError("A Codex ChatGPT login is required. API-key providers are disabled.",
-                                     {"codexErrorInfo": "unauthorized"})
+                    raise self.login_error()
                 await self.refresh_catalog(force=True)
-            except BaseException:
+            except BaseException as error:
                 await self.close()
+                if isinstance(error, Exception) and not self.catalog_error:
+                    if self.startup_failure and self.startup_failure[0] == "unauthorized":
+                        raise self.login_error() from None
+                    name = self.provider.title()
+                    self.unavailable(f"{name} could not start. Check the CLI and its dependencies as the "
+                                     "service user, then retry.")
                 raise
             finally:
                 self.initializing = False
+
+    async def read_account(self):
+        return await self.request("account/read", {"refreshToken": False})
 
     async def refresh_catalog(self, force=False):
         """Metadata only; atomic complete snapshots and bounded stale-cache use."""

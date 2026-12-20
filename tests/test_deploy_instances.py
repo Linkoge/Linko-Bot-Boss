@@ -198,14 +198,14 @@ def test_service_installer_installs_the_template_and_enables_one_instance(tmp_pa
     calls = []
     monkeypatch.setattr(module.subprocess, 'run', lambda argv, **kwargs: calls.append(argv))
     with pytest.raises(SystemExit, match='Create'):
-        module.install_instance(repo, home, units, '/usr/bin/codex', 'work', True)
+        module.install_instance(repo, home, units, 'work', True)
     (home / '.config/linko-bot-manager-work.env').write_text('AI_MANAGER_RESTRICTED=1\n')
-    module.install_instance(repo, home, units, '/usr/bin/codex', 'work', True)
+    module.install_instance(repo, home, units, 'work', True)
     text = (units / 'linko-bot-manager@.service').read_text()
-    assert f'WorkingDirectory={repo}' in text and 'AI_MANAGER_CODEX=/usr/bin/codex' in text and '@REPO@' not in text
+    assert f'WorkingDirectory={repo}' in text and 'AI_MANAGER_CODEX=' not in text and '@CODEX@' not in text and '@REPO@' not in text
     assert ['systemctl', '--user', 'enable', '--now', 'linko-bot-manager@work.service'] in calls
     with pytest.raises(SystemExit, match='lowercase'):
-        module.install_instance(repo, home, units, '/usr/bin/codex', '../x', True)
+        module.install_instance(repo, home, units, '../x', True)
 
 
 def test_stale_instance_restarts_even_when_main_already_runs_target(runtime, work):

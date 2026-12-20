@@ -209,55 +209,38 @@ def test_a_failed_reapply_restores_the_previous_whole_adapter_and_drop_in(tmp_pa
     assert instance_adapter.main(["apply", "work", *args(tmp_path, repo)], [].append) == 0
     original = layout.adapter("work").read_text()
     layout.dropin("work").write_text("[Service]\nSupplementaryGroups=old\n")
-    release = tmp_path / "release" / "bin"
-    release.mkdir(parents=True)
-    (release / "codex").touch(mode=0o755)
     monkeypatch.setenv("FAKE_ACTIVE", "1")
     monkeypatch.setenv("FAKE_RESTART_FAILS", "1")
-    assert instance_adapter.main(["apply", "work", *args(tmp_path, repo, "--codex", str(release))], [].append) == 1
+    assert instance_adapter.main(["apply", "work", *args(tmp_path, repo)], [].append) == 1
     assert layout.adapter("work").read_text() == original
     assert layout.dropin("work").read_text() == "[Service]\nSupplementaryGroups=old\n"
 
 
-def test_reapply_missing_legacy_codex_keeps_its_exact_source_and_can_update_it(tmp_path, fake):
+def test_apply_removes_a_missing_legacy_codex_bind(tmp_path, fake):
     repo = checkout(tmp_path)
     layout = instance_adapter.Layout(tmp_path / "root")
-    missing = tmp_path / "releases" / "old" / "bin"
+    missing = tmp_path / "node" / "v22.0.0" / "bin"
     target = instance_adapter.CODEX_TARGET
-    adapter = legacy_adapter(layout.adapter("work"), repo, ME, runtime=[(str(missing), target)])
-    assert any(str(missing) in problem for problem in code_view.inspect(repo, "work", adapter).problems)
+    adapter = legacy_adapter(layout.adapter("kaxa"), repo, ME, runtime=[(str(missing), target)])
+    assert any(str(missing) in problem for problem in code_view.inspect(repo, "kaxa", adapter).problems)
     old = adapter.read_text()
     out = []
-    assert instance_adapter.main(["plan", "work", *args(tmp_path, repo)], out.append) == 0
+    assert instance_adapter.main(["plan", "kaxa", *args(tmp_path, repo)], out.append) == 0
     assert fake() == [] and adapter.read_text() == old
-    assert any(f"Codex unavailable: {missing}/codex" in line for line in out)
-    assert instance_adapter.main(["apply", "work", *args(tmp_path, repo)], out.append) == 0
-    assert code_view.adapter_mounts(adapter)[-1] == (str(missing), target)
+    assert any("remove the legacy Codex bind" in line for line in out)
+    assert instance_adapter.main(["apply", "kaxa", *args(tmp_path, repo)], out.append) == 0
+    assert target not in adapter.read_text() and str(missing) not in adapter.read_text()
     assert not any(str(missing) in call for call in fake())
-    assert "StartLimitBurst=3" in layout.dropin("work").read_text()
-    assert any(str(missing) in note for note in code_view.inspect(repo, "work", adapter).notes)
+    assert "StartLimitBurst=3" in layout.dropin("kaxa").read_text()
+    report = code_view.inspect(repo, "kaxa", adapter)
+    assert report.layout == code_view.WHOLE
+    assert not any("Codex" in line for line in report.problems + report.notes)
+    assert Path(str(adapter) + ".legacy").read_text() == old
 
     before = tree(layout.root)
     fake.log.write_text("")
-    assert instance_adapter.main(["apply", "work", *args(tmp_path, repo)], out.append) == 0
+    assert instance_adapter.main(["apply", "kaxa", *args(tmp_path, repo)], out.append) == 0
     assert tree(layout.root) == before and not any(c[0] == "systemctl" for c in fake())
-    fake.log.write_text("")
-    assert instance_adapter.main(["apply", "work", *args(tmp_path, repo, "--codex", str(missing))], out.append) == 2
-    assert fake() == [] and tree(layout.root) == before
-
-    new = tmp_path / "releases" / "new" / "bin"
-    new.mkdir(parents=True)
-    binary = new / "codex"
-    binary.touch(mode=0o755)
-    alias = tmp_path / "alias" / "bin"
-    alias.parent.mkdir()
-    alias.symlink_to(new, target_is_directory=True)
-    assert instance_adapter.main(["apply", "work", *args(tmp_path, repo, "--codex", str(alias))], out.append) == 2
-    assert fake() == [] and tree(layout.root) == before
-    assert instance_adapter.main(["apply", "work", *args(tmp_path, repo, "--codex", str(new))], out.append) == 0
-    assert code_view.adapter_mounts(adapter)[-1] == (str(new), target)
-    assert [c[-1] for c in fake() if c[0] == "setfacl" and str(new.parent) in c[-1]] == [str(new)]
-    assert Path(str(adapter) + ".legacy").read_text() == old
 
 
 def test_missing_required_runtime_fails_preflight_before_any_changes(tmp_path, fake):
@@ -379,35 +362,30 @@ def test_adapter_template_masks_what_the_deploy_check_expects():
     assert instance_adapter.BEGIN in source and instance_adapter.END in source
 
 
-def test_startup_skips_a_disappeared_codex_mount_but_keeps_the_required_mount(tmp_path, fake, monkeypatch, capsys):
+def test_adapter_restart_has_only_required_runtime_mounts_after_codex_removal(tmp_path, fake, monkeypatch):
     repo = checkout(tmp_path)
-    source = tmp_path / "release" / "bin"
+    source = tmp_path / "node" / "v22.0.0" / "bin"
     source.mkdir(parents=True)
-    binary = source / "codex"
-    binary.touch(mode=0o755)
+    (source / "codex").touch(mode=0o755)
     required = tmp_path / "site-packages"
     required.mkdir()
-    target = str(tmp_path / "opt" / "codex")
     py_target = str(tmp_path / "opt" / "site-packages")
-    config = instance_adapter.Config(name="work", user=ME, owner=ME, checkout=str(repo), code=str(tmp_path / "code"),
+    config = instance_adapter.Config(name="kaxa", user=ME, owner=ME, checkout=str(repo), code=str(tmp_path / "code"),
                                      state=str(tmp_path / "state"), data=str(tmp_path / "data"), port=1,
-                                     runtime=[(str(required), py_target), (str(source), target)], group=MY_GROUP)
+                                     runtime=[(str(required), py_target)], group=MY_GROUP)
     namespace = {}
     exec(rendered(config, fake.bin), namespace)
-    namespace["CODEX_TARGET"] = target
     monkeypatch.setenv("PATH", str(fake.bin))
     namespace["pre"]()
-    assert ["mount", "--bind", str(source), target] in fake()
     assert ["mount", "--bind", str(required), py_target] in fake()
-    binary.unlink()
+    (source / "codex").unlink()
     source.rmdir()
     fake.log.write_text("")
-    namespace["mounted"] = lambda path: path == target  # a bind from the previous start
+    namespace["mounted"] = lambda path: path in (config.code, py_target)
     namespace["pre"]()
-    assert ["umount", target] in fake()
+    assert ["umount", "-R", config.code] in fake()
     assert ["mount", "--bind", str(required), py_target] in fake()
     assert not any(str(source) in call for call in fake())
-    assert f"Codex unavailable at {source}/codex" in capsys.readouterr().err
 
 
 def test_post_accepts_only_the_access_disabled_health_response(monkeypatch):

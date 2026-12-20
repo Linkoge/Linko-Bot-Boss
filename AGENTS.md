@@ -4,7 +4,7 @@ Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
 Workers use focused development checks with optional light-gate reproduction. Same-execution repairs send compact diagnostics on the native thread.
 Isolated assignment worktrees retain Git-ignored, untracked root pytest caches outside the workspace ACL walk.
-Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
+Cross-user code-view adapters mount required Python and checkout paths. Optional provider CLIs resolve as the instance user, and queued assignments keep their saved provider when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
 Ordinary Codex workers use the installed catalog with an optional savings preference; new tasks pin the manager’s selected pair.
 Privileged Administration pins a model and effort per host repair; missing capability lists leave its provider controls unavailable. The separate launcher tracks liveness, progress and per-attempt usage, and sends uncertain privileged outcomes to review.

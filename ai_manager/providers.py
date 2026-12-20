@@ -4,12 +4,13 @@ The owner picks the active provider for new work. Existing assignments and manag
 their exact model, so a pinned Codex assignment still runs on Codex after switching to Claude.
 """
 
+import asyncio
 import json
 import sys
 import time
 from pathlib import Path
 
-from .codex import AppServer
+from .codex import AppServer, CodexError
 
 
 INACTIVE_RETRY_SECONDS = 60
@@ -33,6 +34,7 @@ async def resolve_route(server, pair):
 
 
 class ClaudeServer(AppServer):
+    provider = 'claude'
     account_required = 'claude'
     canonical_dynamic_tools = False
 
@@ -43,14 +45,22 @@ class ClaudeServer(AppServer):
     def command(self):
         # "app-server" in argv lets orphan recovery recognize this owned process group.
         host = Path(__file__).with_name('claude_host.py')  # Self-contained; independent of cwd/sys.path.
-        args = [sys.executable, '-I', str(host), 'app-server',
-                '--data', str(self.settings.data_dir), '--claude', self.settings.claude_bin]
+        binary = self.settings.claude_bin if self.isolation else self.local_binary()
+        args = [sys.executable, '-I', str(host), 'app-server', '--data', str(self.settings.data_dir), '--claude', binary]
         if self.isolation:
             # The host keeps its thread files in the data directory; each `claude` turn runs as the worker user.
             args += ['--worker-prefix', json.dumps(self.isolation.prefix()), '--worker-tag', self.worker_tag]
             if self.isolation.socket_client:
                 args += ['--worker-own-login']
         return args + ['--native'] if self.native else args
+
+    async def read_account(self):
+        try:
+            return await super().read_account()
+        except CodexError as error:
+            if str(error).startswith('Claude login status could not be checked.'):
+                self.unavailable(str(error))
+            raise
 
 
 class ProviderServer:
@@ -131,6 +141,17 @@ class ProviderServer:
                 retry[name] = now + INACTIVE_RETRY_SECONDS
         if self.active() in failures and (not allow_partial or len(failures) == len(self.backends)):
             raise failures[self.active()]
+
+    async def refresh_for_settings(self):
+        async def refresh(backend):
+            try:
+                await asyncio.wait_for(backend.start(), timeout=6)
+            except Exception:
+                if isinstance(backend, AppServer) and not backend.catalog_error and not backend.catalog:
+                    backend.unavailable(f'{backend.provider.title()} did not respond. Check the CLI as the '
+                                        'service user, then reopen Settings.')
+
+        await asyncio.gather(*(refresh(backend) for backend in self.backends.values()))
 
     def route(self, model=None, effort=None):
         self.current = provider_of(model) if model else self.active()

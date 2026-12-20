@@ -32,9 +32,9 @@ the human exactly what it says and re-run the helper afterwards (it is idempoten
    then have the human run `sudo tailscale up` and approve the machine in the admin console. If the backup holds a
    Tailscale auth key the helper prints the exact `--auth-key=file:...` form after restoring; the device approval is
    still the owner's. Verify: `tailscale status --json | grep -c '"BackendState": "Running"'` prints `1`.
-3. **Provider CLI** - install at least one of Claude Code or Codex (npm/nvm Codex needs node; keep that node version
-   installed). Their file-based logins come from the backup; if `claude --version` / `codex --version` work but the
-   login was device-bound, **HUMAN STEP**: the human runs `claude auth login` and/or `codex login`.
+3. **Provider CLI** - install Claude Code or Codex (or both) for the users who will run turns. The app and Settings
+   can open without either CLI. If a restored login is device-bound, **HUMAN STEP**: the human runs
+   `claude auth login` and/or `codex login` as the instance user.
 4. Clone (location `~/projects/Linko-Bot-Boss`; the default project root is `~/projects`):
    ```bash
    mkdir -p ~/projects && cd ~/projects
@@ -130,10 +130,9 @@ Install `uv` using your trusted package source or the upstream installer at
 [docs.astral.sh/uv/getting-started/installation](https://docs.astral.sh/uv/getting-started/installation/).
 `uv sync` supplies the Python >=3.12 environment required by `pyproject.toml`;
 the independent repair launcher also needs the host's `python3`.
-Install the Codex CLI and, to use Claude, Claude Code using their provider's
-installation instructions. If Codex is installed through npm/nvm, install and
-select a Node version first. Keep that version installed: systemd does not source
-`.bashrc`, initialize nvm, or follow changes to your shell's default Node version.
+Install the providers you plan to use under the service user. For npm/nvm Codex,
+provide stable launch paths for both Codex and Node. Systemd does not initialize nvm
+from shell startup files.
 
 Verify in this user's terminal:
 
@@ -174,9 +173,7 @@ ${EDITOR:-nano} ~/.config/linko-bot-manager.env
 Example contents (placeholders only; replace them, including the API key):
 
 ```ini
-AI_MANAGER_CLAUDE=/home/USER/.local/bin/claude
-AI_MANAGER_CODEX=/home/USER/.nvm/versions/node/NODE_VERSION/bin/codex
-PATH=/home/USER/.nvm/versions/node/NODE_VERSION/bin:/home/USER/.local/bin:/usr/local/bin:/usr/bin:/bin
+PATH=/home/USER/.local/bin:/usr/local/bin:/usr/bin:/bin
 XAI_API_KEY=REPLACE_WITH_YOUR_XAI_KEY
 AI_MANAGER_ALLOWED_HOSTS=localhost,127.0.0.1,HOSTNAME
 AI_MANAGER_DATA=/home/USER/.local/share/linko-bot-manager
@@ -185,11 +182,15 @@ AI_MANAGER_PROJECT_ROOTS=/home/USER/projects
 AI_MANAGER_SECURE_COOKIE=1
 ```
 
-For a standalone Codex installation, replace its path and omit the nvm directory
-if it needs no Node runtime. For npm/nvm Codex, **both codex and node must be
-reachable with this PATH**. Keep `~/.local/bin` as an absolute path in PATH so
-Claude and uv are available. After a Node upgrade, update the versioned paths here
-and restart the services.
+Each provider launch looks in the service user's `~/.local/bin` and then its
+service PATH. Use `AI_MANAGER_CODEX` or `AI_MANAGER_CLAUDE` in that instance's
+env file to set an explicit stable executable path. When upgrading a versioned
+installation, update its stable launcher or symlink. For npm/nvm Codex, also
+keep a working `node` reachable on the service PATH. Reopen Settings to retry
+an unavailable provider, or restart the unit to reload an already running CLI.
+Set either provider variable to `off` and restart to disable that provider for
+the instance. Manager and worker selections stay saved. The model picker shows
+the provider's startup or login diagnostic when it cannot load its options.
 
 Use plain `KEY=VALUE`, one assignment per line, absolute paths, no `export`, `$HOME`,
 `~`, shell substitutions or references to other variables: systemd does not expand
@@ -262,7 +263,7 @@ systemctl --user status linko-bot-manager.service
 
 The installer writes `~/.config/systemd/user/linko-bot-manager.service` from
 `deploy/linko-bot-manager.service.in`, using the checkout's `.venv/bin/python`,
-working directory and detected Codex path. It also enables the daily backup timer.
+and working directory. It also enables the daily backup timer.
 Supplying `--hostname` avoids requiring Tailscale auto-detection. If a unit already
 differs, review it before using the installer's `--replace-manager-unit` option.
 Linger keeps the user manager alive after logout and starts it at boot; if local
@@ -420,8 +421,8 @@ Layout (“whole-checkout”, adapter template `deploy/instance-adapter.py`):
   release commit; the app reads it with `safe.directory` for its own code directory).
   `.env`, any `*.env`/`.env*` file, `.data/`, `secrets/` and `.linko-runtime/` get
   `/dev/null` (files) or an empty read-only tmpfs (directories). Symlinks are never
-  mounted over. The runtime outside the checkout (interpreter, venv packages, codex)
-  keeps its separate read-only mounts.
+  mounted over. The Python interpreter and venv packages
+  keep their separate read-only mounts.
 - **Read access that survives git rewrites.** Instance users are in the system group
   `linko-code` (`usermod -aG` plus a `SupplementaryGroups=` drop-in). The checkout's
   directories are group `linko-code` with setgid and carry `g:linko-code:rX` plus the
@@ -437,16 +438,13 @@ Layout (“whole-checkout”, adapter template `deploy/instance-adapter.py`):
   attempts to start the restored instance. It prints the local journal command for
   diagnostics. A repeated apply with the same configuration only refreshes ACLs and
   leaves the service running. The adapter uses a fixed system PATH that includes `runuser`.
-- **Optional Codex runtime.** When the configured release `bin` directory or its
-  executable disappears, plan and apply report its exact path. The adapter keeps
-  that source in its configuration, detaches a stale bind at `/opt/linko-codex/bin`
-  during startup, and starts the app with any other configured provider. Only
-  the selected release directory receives runtime ACLs and a read-only mount.
-  After a Codex upgrade, run `plan NAME --codex /absolute/path/to/new/release/bin`
-  and then `apply NAME --codex /absolute/path/to/new/release/bin` as root. Use the
-  actual release directory. For an existing bind, the instance executable stays
-  `/opt/linko-codex/bin/codex`. If you restore the old directory in place, restart
-  the instance to rebind it. An assignment keeps its selected provider and model.
+- **Provider runtimes.** Configure the executable and login for each instance user.
+  The adapter mounts the code and required Python runtime. An existing unit's
+  `AI_MANAGER_CODEX=/opt/linko-codex/bin/codex` resolves through the instance
+  user's `~/.local/bin` and service PATH after migration. Install a stable
+  launcher for that user, or set an executable path in its own env file.
+  Applying the adapter once drops the legacy versioned bind from its startup
+  configuration. Subsequent upgrades use the same executable entry point.
   **add** needs the Linux user to exist and a port. It writes the adapter and, when
   missing, a system unit. Then finish steps 1–4 above.
 
@@ -466,10 +464,9 @@ Before anything stops, the deploy checks every registered instance's adapter
 (`code_view.inspect`). A whole-checkout adapter must mount this checkout, its user must
 be in the group, and every tracked file must be group-readable. Otherwise it fails with
 “instance NAME …” and the fix, instead of restarting into a broken instance and rolling
-back. A stale Codex source on an adapter that requires it also blocks deploy
-preflight. With the updated adapter the same condition is reported as a warning,
-and mandatory release, scheduler and authentication checks still run. Doctor
-reports the same code-view findings. Until an adapter is migrated, its old per-path `mounts`
+back. A stale Codex bind on an adapter that still requires it blocks deploy
+preflight until the administrator applies the updated adapter. Doctor reports the
+same code-view findings and warns when an optional provider is missing or disabled. Until an adapter is migrated, its old per-path `mounts`
 list must still contain every path in `RUNTIME_PATHS` (`ai_manager/code_view.py`). The
 deploy and doctor name the `apply` command for it. `tests/test_code_view.py` keeps
 `RUNTIME_PATHS` complete. `tests/test_instance_adapter.py` covers the script, the
@@ -540,8 +537,8 @@ uv run python -m ai_manager.cli doctor
 ```
 
 Pulling code alone does not update a running Python process. A second instance
-(such as `kaxa`) can keep serving the old commit until restarted. Repeat provider
-path checks when nvm versions change. The deploy path is preferred for coordinated
+(such as `kaxa`) can keep serving the old commit until restarted. Check the service
+user's stable launchers after upgrading a provider. The deploy path is preferred for coordinated
 checks/backups/rollback; a manual pull and restart does not provide those safeguards.
 
 ## 9. Encrypted secrets backup and restore
@@ -638,9 +635,9 @@ but the passphrase is still required to read the backup.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | No env file, unset provider/audio settings | Main unit's optional `EnvironmentFile=-…` silently ignored a missing file | Create `~/.config/linko-bot-manager.env`, owner-only mode 600; fill it and restart |
-| Claude missing in model picker | Service cannot resolve Claude executable | Set absolute `AI_MANAGER_CLAUDE`, include `~/.local/bin` as an absolute path in PATH, log in as service user; restart |
-| Codex “App Server transport lost” under systemd | npm/nvm Codex starts without node on the service PATH | Include installed nvm version's bin directory in PATH; verify node and codex paths; restart |
-| Codex unavailable after an upgrade | Configured executable or versioned bind source disappeared | For a cross-user instance, reapply its adapter with the new release `bin`. On Main, check `AI_MANAGER_CODEX` and the isolated worker's separately installed executable path |
+| Claude missing in model picker | CLI is unavailable or the instance user is signed out | Check the provider message in Settings. Install the CLI for the service user and run `claude auth login` as that user if prompted |
+| Codex “App Server transport lost” under systemd | npm/nvm Codex starts without node on the service PATH | Put a working Node executable on the service PATH and reopen Settings |
+| Codex unavailable after an upgrade | Configured executable or versioned bind source disappeared | Update the instance user’s stable launcher or `AI_MANAGER_CODEX`. Apply the updated adapter once if the unit still uses a legacy bind. For an isolated worker, check its separately installed executable path |
 | Main's queue waits during an instance deploy | A pending deploy holds new work while registered instances become idle | Check Settings > Version and `DATA/deploy/deploy.log` for the current phase and instance-labelled blockers. Resolve the named startup issue before retrying the deploy |
 | Provider executable works but requests fail | Wrong Linux user's login, expired authorization or provider limit | Authenticate provider as service user; inspect provider's actual error; doctor startup is not a login check |
 | Audio unavailable | Missing `XAI_API_KEY` or ffprobe/ffmpeg | Put key in protected service env, install ffmpeg, restart; use HTTPS on phones |

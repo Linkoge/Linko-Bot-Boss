@@ -55,9 +55,11 @@ PREFIX = ['/usr/bin/sudo', '-n', '-u', 'linko-worker', '/usr/bin/python3', '-I',
 # ---- launching through the fixed-argv helper ----------------------------------------------------------------------
 @pytest.mark.smoke
 def test_isolated_codex_worker_runs_through_the_fixed_launcher_as_the_worker_user(tmp_path):
-    server = AppServer(Settings(data_dir=tmp_path), native=True)
+    binary = tmp_path / "codex"
+    binary.touch(mode=0o700)
+    server = AppServer(Settings(data_dir=tmp_path, codex_bin=str(binary)), native=True)
     plain = server.command()
-    assert plain[0] == server.settings.codex_bin and 'sudo' not in plain[0]  # same-user mode is unchanged
+    assert plain[0] == str(binary)
     server.isolate(Recorder(), 'exec-1')
     argv = server.command()
     assert argv[:len(PREFIX)] == PREFIX

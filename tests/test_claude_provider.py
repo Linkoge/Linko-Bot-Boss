@@ -222,6 +222,9 @@ async def test_claude_manager_has_only_read_tools_in_the_real_project_directory(
     fake.write_text(f'''#!{sys.executable}
 import json, os, pathlib, subprocess, sys
 args = sys.argv[1:]
+if args == ['auth', 'status', '--json']:
+    print(json.dumps({{'loggedIn': True}}))
+    sys.exit(0)
 sys.stdin.read()
 mcp = json.loads(args[args.index('--mcp-config') + 1])['mcpServers']['linko']
 requests = [

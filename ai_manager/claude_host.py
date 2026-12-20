@@ -410,6 +410,20 @@ class Host:
         return {'serverInfo': {'name': 'linko-claude-host'}}
 
     async def rpc_account_read(self, params):
+        if not self.native:
+            try:
+                result = await asyncio.to_thread(
+                    subprocess.run, [self.claude, 'auth', 'status', '--json'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4,
+                )
+                status = json.loads(result.stdout)
+                if status.get('loggedIn') is False:
+                    return {'account': None}
+                if result.returncode or status.get('loggedIn') is not True:
+                    raise ValueError('Unexpected login status')
+            except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+                raise RuntimeError('Claude login status could not be checked. Run claude auth status as the instance '
+                                   'user and verify the CLI and its dependencies.') from None
         return {'account': {'type': 'claude'}}
 
     async def rpc_model_list(self, params):

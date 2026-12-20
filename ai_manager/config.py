@@ -3,9 +3,25 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .code_view import CODEX_TARGET
 from .fsmode import private
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def provider_binary(provider, configured, home, path):
+    """Resolve on each launch under the service user's home and PATH."""
+    if configured == "off":
+        return None
+    if provider == "codex":
+        if configured == f"{CODEX_TARGET}/codex":
+            configured = provider  # Existing cross-user unit after its adapter is migrated.
+        path = os.pathsep.join(part for part in path.split(os.pathsep) if part.rstrip("/") != CODEX_TARGET)
+    if configured == provider:
+        local = shutil.which(str(home / ".local/bin" / provider))
+        if local:
+            return local
+    return shutil.which(configured, path=path)
 
 
 @dataclass
@@ -32,10 +48,8 @@ class Settings:
     onboarding_config: Path = field(
         default_factory=lambda: Path(os.getenv("AI_MANAGER_ONBOARDING_CONFIG", "~/.config/linko-onboarding.env")).expanduser()
     )
-    codex_bin: str = field(default_factory=lambda: os.getenv("AI_MANAGER_CODEX", "codex"))
-    # Services often lack ~/.local/bin on PATH, where the Claude Code installer puts it.
-    claude_bin: str = field(default_factory=lambda: os.getenv("AI_MANAGER_CLAUDE") or shutil.which("claude")
-                            or str(Path.home() / ".local/bin/claude"))
+    codex_bin: str = field(default_factory=lambda: os.getenv("AI_MANAGER_CODEX") or "codex")
+    claude_bin: str = field(default_factory=lambda: os.getenv("AI_MANAGER_CLAUDE") or "claude")
     secure_cookie: bool = field(default_factory=lambda: os.getenv("AI_MANAGER_SECURE_COOKIE", "1") == "1")
     # Audio-only external provider; secrets never go through SQLite/browser settings.
     xai_api_key: str = field(default_factory=lambda: os.getenv("XAI_API_KEY", ""), repr=False)

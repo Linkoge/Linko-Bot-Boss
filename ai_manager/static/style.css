@@ -200,6 +200,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 .provider-card[data-provider=claude]{background:#302931}
 .provider-card .model-choice-row{grid-column:1;margin:0}
 .provider-card .provider-logo{grid-column:2;grid-row:1 / 3;width:38px;min-width:0;padding:8px;color:var(--muted);background:#202734}
+.provider-card .provider-error{grid-column:1 / -1;margin:0;overflow-wrap:anywhere}
 .provider-card .model-family{overflow-wrap:anywhere}
 .provider-logo svg{display:block;width:100%;height:24px}
 .provider-logo[aria-pressed=true]{color:var(--accent);border-color:var(--accent-border);background:var(--accent-bg);box-shadow:inset 0 0 0 1px var(--accent-border)}

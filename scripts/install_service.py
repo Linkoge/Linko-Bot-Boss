@@ -3,13 +3,12 @@
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 
-def install_instance(repo, home, directory, codex, name, start):
+def install_instance(repo, home, directory, name, start):
     """The shared template unit plus one enabled instance; the instance's settings live in its own env file."""
     if not name or any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789-" for ch in name):
         raise SystemExit("Instance names use lowercase letters, digits and dashes")
@@ -21,12 +20,11 @@ def install_instance(repo, home, directory, codex, name, start):
         .read_text()
         .replace("@REPO@", str(repo))
         .replace("@PYTHON@", str(repo / ".venv/bin/python"))
-        .replace("@CODEX@", codex)
     )
     (directory / "linko-bot-manager@.service").write_text(unit)
     service = f"linko-bot-manager@{name}.service"
-    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", *(["--now"] if start else []), service], check=True)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=60)
+    subprocess.run(["systemctl", "--user", "enable", *(["--now"] if start else []), service], check=True, timeout=60)
     print(f"Installed {service}. Add it to the deploy list: python3 scripts/install_deploy.py --instance {name}")
 
 
@@ -70,26 +68,20 @@ def main():
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     home = Path.home()
-    requested_codex = os.getenv("AI_MANAGER_CODEX") or "codex"
-    codex = shutil.which(requested_codex) or requested_codex
-    if not shutil.which(codex) and not shutil.which(os.getenv("AI_MANAGER_CLAUDE") or "claude"):
-        print("Neither provider CLI was found. The service can start. Configure AI_MANAGER_CODEX or AI_MANAGER_CLAUDE for turns.")
-    if any(ch in codex for ch in '\n\r"% '):
-        raise SystemExit("Provider path contains unsafe characters")
     # This known repository has no spaces. Refuse ambiguous systemd path interpolation.
     if any(ch in str(repo) + str(home) for ch in '\n\r"%') or " " in str(repo) + str(home):
         raise SystemExit("Use a repository/home path without spaces or systemd escape characters")
     directory = home / ".config/systemd/user"
     directory.mkdir(parents=True, exist_ok=True)
     if args.instance:
-        install_instance(repo, home, directory, codex, args.instance, args.start)
+        install_instance(repo, home, directory, args.instance, args.start)
         return
     if args.role:
         set_role(home, args.role)
     hostname = args.hostname
     if not hostname:
         status = json.loads(
-            subprocess.run(["tailscale", "status", "--json"], check=True, capture_output=True, text=True).stdout
+            subprocess.run(["tailscale", "status", "--json"], check=True, capture_output=True, text=True, timeout=60).stdout
         )
         hostname = status["Self"]["DNSName"].rstrip(".")
     if not hostname or any(
@@ -103,7 +95,6 @@ def main():
         .replace("@PYTHON@", str(repo / ".venv/bin/python"))
         .replace("@HOME@", str(home))
         .replace("@HOST@", hostname)
-        .replace("@CODEX@", codex)
     )
     destination = directory / "linko-bot-manager.service"
     if destination.exists() and destination.read_text() != unit and not args.replace_manager_unit:
@@ -121,11 +112,11 @@ def main():
         if target.exists() and target.read_text() != template:
             raise SystemExit("Existing backup unit differs; review before replacement")
         target.write_text(template)
-    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "--now", "linko-bot-manager-backup.timer"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "linko-bot-manager.service"], check=True)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=60)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "linko-bot-manager-backup.timer"], check=True, timeout=60)
+    subprocess.run(["systemctl", "--user", "enable", "linko-bot-manager.service"], check=True, timeout=60)
     if args.start:
-        subprocess.run(["systemctl", "--user", "start", "linko-bot-manager.service"], check=True)
+        subprocess.run(["systemctl", "--user", "start", "linko-bot-manager.service"], check=True, timeout=60)
     print("Installed dedicated private manager user service")
     install_deploy_step(repo, home)
 

@@ -81,14 +81,15 @@ def test_guide_commands_and_paths_match_real_scripts():
     assert "--generate-password" in cli and "/api/auth-status" in (ROOT / "ai_manager/web.py").read_text()
 
 
-def test_claude_only_passes_and_no_provider_stops(tmp_path):
+def test_install_can_proceed_with_claude_or_without_any_provider(tmp_path):
     result, _ = run(tmp_path, "--dry-run")  # stubs hold claude and no codex
     assert result.returncode == 0 and "provider CLI" in result.stdout
     only = tmp_path / "only"
     stubs(only)
     (only / "claude").unlink()
     result, _ = run(tmp_path, "--dry-run", path=str(only))
-    assert result.returncode == 2 and "at least one provider CLI" in result.stdout
+    assert result.returncode == 0 and "No provider CLI found" in result.stdout
+    assert "health check: GET" in result.stdout
 
 
 def test_serve_prints_sudo_command_and_guide_agrees(tmp_path):
