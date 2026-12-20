@@ -777,17 +777,17 @@ def limited_by(details):
 
 
 @pytest.mark.asyncio
-async def test_usage_limit_waits_five_minutes_in_order_and_never_fails_the_task(world):
+async def test_usage_limit_honors_reset_and_never_fails_the_task(world):
     world.deployable(False)  # no deploy request between the runs
     first, second = world.tasks.add(world.project["id"], "first"), world.tasks.add(world.project["id"], "second")
-    # A long limit (the provider says "in 10 hours") is no reason to wait longer than 5 minutes: it may reset early.
-    long_limit = {"codexErrorInfo": "usageLimitExceeded", "retryAfter": 36000, "resetsAt": time.time() + 36000}
+    # The documented reset keeps repeated provider failures from causing five-minute inference retries.
+    long_limit = {"codexErrorInfo": "usageLimitExceeded", "resetsAt": time.time() + 36000}
     for attempt in range(25):
         world.lab.actions = [limited_by(long_limit)]
         world.db.run("UPDATE tasks SET retry_at=NULL WHERE id=?", (first["id"],))
         waiting = await run_next(world)
         assert waiting["id"] == first["id"] and waiting["state"] == "queued" and "usage limit" in waiting["blocker"]
-        assert 290 < waiting["retry_at"] - time.time() <= 300
+        assert waiting["retry_at"] == long_limit["resetsAt"]
         assert "waits" not in waiting and waiting["rounds"] == 0 and waiting["requeues"] == 0
     assert world.db.one("SELECT delivery FROM executions WHERE task_id=?", (first["id"],))["delivery"] is None  # not a result
     ran = await run_next(world)  # a task waiting for its retry time is skipped like a hold: the next one runs
@@ -832,15 +832,16 @@ async def test_a_crashed_cli_fails_the_task_instead_of_waiting_for_the_connectio
 
 
 @pytest.mark.asyncio
-async def test_a_restart_forgets_the_retry_time_and_a_real_error_still_fails(world):
+async def test_a_restart_preserves_the_retry_time_and_a_real_error_still_fails(world):
     task = world.tasks.add(world.project["id"], "limited")
     world.lab.actions = [limited_by({"codexErrorInfo": "usageLimitExceeded", "resetsAt": time.time() + 5400})]
     waiting = await run_next(world)
-    assert waiting["state"] == "queued" and waiting["retry_at"] < time.time() + 301
+    assert waiting["state"] == "queued" and waiting["retry_at"] > time.time() + 5300
     core = Core(world.db, world.registry, world.settings, world.pipeline, world.lab.factory, gate=world.lab.gate)
-    await core.runner.tick()  # first tick after a service restart: limits may have reset meanwhile
-    await asyncio.gather(*list(core.jobs.values()))
-    assert world.tasks.get(task["id"])["state"] == "done"
+    await core.runner.tick()
+    assert not core.jobs and world.tasks.get(task["id"])["retry_at"] == waiting["retry_at"]
+    world.db.run("UPDATE tasks SET retry_at=? WHERE id=?", (time.time() - 1, task["id"]))
+    assert (await run_next(world))["state"] == "done"
     bad = world.tasks.add(world.project["id"], "unauthorized")
     world.lab.actions = [limited_by({"codexErrorInfo": "unauthorized", "message": "login required"})]
     failed = await run_next(world)
@@ -1219,3 +1220,21 @@ def test_result_notice_always_has_a_summary():
 
 async def _say(text):
     return text
+
+
+@pytest.mark.asyncio
+async def test_restart_keeps_a_persisted_terminal_worker_limit_before_requeue(world):
+    task = world.tasks.add(world.project["id"], "interrupted after a provider rejection")
+    claim = world.tasks.claim()
+    eid = claim["lease_owner"]
+    reset = int(time.time()) + 7200
+    world.db.run("UPDATE executions SET turn_id=?,status='running' WHERE id=?", ("known-turn", eid))
+    world.core.event(task, eid, "turn/completed", {"turn": {
+        "id": "known-turn", "status": "failed",
+        "error": {"codexErrorInfo": "usageLimitExceeded", "resetsAt": reset},
+    }})
+    reopened = Core(world.db, world.registry, world.settings, world.pipeline, world.lab.factory, gate=world.lab.gate)
+    await reopened.runner.tick()
+    waiting = world.tasks.get(task["id"])
+    assert waiting["state"] == "queued" and waiting["retry_at"] == reset
+    assert waiting["rounds"] == 0 and not reopened.jobs

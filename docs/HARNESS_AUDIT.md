@@ -404,7 +404,7 @@ weakened and no authority is added: `PROBLEM:` lines are data (rule 15) and gran
 | Failure list capped at 20 lines and 2,500 characters of output | `Core.prompt` repair | No (silent truncation) |
 | Parallel workers per project (3, Main) | `MAX_PARALLEL` | No (not needed by the worker) |
 | Objective length 24,202 characters | `MAX_OBJECTIVE_CHARS` | Manager only, as an error |
-| Usage-limit retry every 300 s | `recovery.RETRY_SECONDS` | Not needed |
+| Provider retry after a known reset, one hour for subscription exhaustion, or five minutes for throttling | `recovery.py` | Queue and chat status |
 | **Total time or tokens for one task** | none | There is no cap. `claude_host.turn_args` passes no `--max-turns` and no budget flag. The only backstops are the stall rule (does not catch a worker that keeps working), repair rounds, and the manager's Full-mode daily token limit (`autonomy_level`). |
 | Office: budget estimate and cap (`STOP:`) | `office.py` | **Yes**, and it is the model to copy |
 

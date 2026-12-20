@@ -12,7 +12,7 @@ import pytest
 
 from ai_manager.config import Settings
 from ai_manager.providers import ClaudeServer, ProviderServer, owns_pid
-from ai_manager.recovery import classify
+from ai_manager.recovery import classify, limit_failure
 
 
 class Backend:
@@ -84,8 +84,13 @@ def out(event):
 out({{'type': 'system', 'subtype': 'init', 'session_id': session}})
 if 'SLEEP' in prompt:
     time.sleep(30)
+if 'REJECTED' in prompt:
+    out({{'type': 'rate_limit_event', 'rate_limit_info': {{
+        'status': 'rejected', 'rateLimitType': 'seven_day', 'resetsAt': 4102444800}}}})
+    sys.exit(1)
 if 'LIMIT' in prompt:
-    out({{'type': 'result', 'is_error': True, 'result': "You've hit your usage limit", 'session_id': session}})
+    out({{'type': 'result', 'is_error': True, 'subtype': 'error_during_execution',
+          'errors': ["You've hit your usage limit"], 'session_id': session}})
     sys.exit(1)
 for text in ('first', 'second'):
     out({{'type': 'stream_event', 'event': {{'type': 'content_block_start', 'content_block': {{'type': 'text'}}}}}})
@@ -150,7 +155,10 @@ async def test_claude_host_translates_turns_resume_interrupt_and_limits(tmp_path
         _, events = await run_turn(server, thread, 'LIMIT')
         error = events[-1]['params']['turn']['error']
         assert events[-1]['params']['turn']['status'] == 'failed'
-        assert error['codexErrorInfo'] == 'usageLimitExceeded' and classify(error) is None
+        assert limit_failure(error).kind == 'usage_limit' and classify(error) is None
+        _, events = await run_turn(server, thread, 'REJECTED')
+        failure = limit_failure(events[-1]['params']['turn']['error'])
+        assert failure.kind == 'usage_limit' and failure.retry_at == 4102444800
 
         queue = asyncio.Queue()
         server.queues[thread] = queue

@@ -20,11 +20,13 @@ from .office_chats import OfficeChats
 from .providers import owns_pid, resolve_route, thread_process
 from .recovery import (
     Failure,
-    limit_failure,
+    LIMIT_LABELS,
     defer,
     inspect,
     launching,
+    limit_failure,
     owned_alive,
+    persisted_turn_event,
     reap_orphan,
     turn_error,
     turn_output,
@@ -82,7 +84,7 @@ def quiet_recovery(row, now):
     """True while an interrupted reply is being resumed quickly: no usage-limit wait, the current recovery streak
     is younger than RECOVERY_QUIET_SECONDS and the next attempt is due within that long."""
     since = row.get('recovering_since')
-    return (row.get('recovery_reason') != 'usage_limit' and since is not None
+    return (row.get('recovery_reason') not in LIMIT_LABELS and since is not None
             and now - since < RECOVERY_QUIET_SECONDS
             and (not row.get('retry_at') or row['retry_at'] - now <= RECOVERY_QUIET_SECONDS))
 PROCESS_LOST_NOTE = "\n\n(The manager's process stopped before the turn finished; later steps may be missing.)"
@@ -1229,11 +1231,10 @@ class Chat:
     async def recover(self):
         self.release_held()
         if not self.resumed:
-            # A restart or deploy resumes every waiting reply at once (interrupted by the stop itself, usage limit):
-            # the stored retry time belongs to the previous process. Connection-loss waits keep their backoff.
+            # A service interruption can resume immediately. Provider and connection waits survive restarts.
             self.resumed = True
             self.db.run("UPDATE executions SET retry_at=NULL WHERE agent_id='manager' AND finished_at IS NULL "
-                        "AND status='recovering' AND recovery_reason IN ('usage_limit','interrupted')")
+                        "AND status='recovering' AND recovery_reason='interrupted'")
         for row in self.db.all(
             "SELECT * FROM executions WHERE agent_id='manager' AND finished_at IS NULL ORDER BY rowid"
         ):
@@ -1264,13 +1265,19 @@ class Chat:
                     continue
                 if turn and turn["status"] == "failed":
                     error = turn_error(self.db, row["id"], turn)
-                    failure = limit_failure(error)
+                    event = persisted_turn_event(self.db, row["id"], turn["id"])
+                    failure = limit_failure(error, event["created_at"] if event else None)
                     if not failure:
                         self._finish(
                             row["id"], response_id, "failed", error.get("message", "Manager failed"), turn_output(turn)
                         )
                         continue
-                    if not row["retry_count"]:
+                    unscheduled = row["status"] != "recovering" or row["retry_at"] is None
+                    later_reset = (
+                        failure.kind in LIMIT_LABELS and failure.retry_at and failure.retry_at > time.time()
+                        and event and row["retry_at"] and failure.retry_at > row["retry_at"]
+                    )
+                    if unscheduled or later_reset:
                         defer(self.db, row["id"], failure, error.get("message", ""))
                         continue
                 conversation = self.db.one(

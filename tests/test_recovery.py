@@ -20,8 +20,7 @@ from ai_manager.core import Core, Tasks
 from ai_manager.db import Database
 from ai_manager.orchestration import Scheduler
 from ai_manager.pipeline import Pipeline
-from ai_manager.recovery import classify, delay, limit_failure
-from ai_manager.runner import usage_limit
+from ai_manager.recovery import classify, delay, limit_failure, usage_limit
 
 system = system_fixture
 
@@ -79,6 +78,8 @@ class FaultServer(FakeServer):
             "claude": {"message": "You have reached your usage limit"},
             "permanent": {"message": "Invalid model configuration", "codexErrorInfo": "badRequest"},
         }.get(outcome)
+        if outcome == "usage" and f.reset is not None:
+            error["resetsAt"] = f.reset
         text = f"Result {len(f.calls)}"
         turn = {
             "id": turn_id,
@@ -316,7 +317,8 @@ def test_chat_backoff_bounds_authoritative_retry_after_and_usage_limit_detection
     failure = classify({"codexErrorInfo": "httpConnectionFailed", "retryAfter": 30})
     assert before + 30 <= failure.retry_at <= time.time() + 30
     assert usage_limit(CodexError("limited", {"data": {"codexErrorInfo": "usageLimitExceeded", "retryAfter": 3600}}))
-    assert usage_limit({"status": 429})
+    assert not usage_limit({"status": 429})
+    assert limit_failure({"status": 429}).kind == "throttled"
     assert usage_limit({"message": "You have reached your usage limit"})
     assert not usage_limit({"codexErrorInfo": "badRequest", "message": "rate limit is not valid"})
     assert not usage_limit(ValueError("Bad objective"))
@@ -631,7 +633,7 @@ async def test_close_never_signals_recycled_parent_pid(system, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["usage", "http429", "claude"])
-async def test_manager_usage_limit_waits_five_minutes_then_reruns(system, outcome):
+async def test_manager_provider_limit_waits_then_reruns(system, outcome):
     db, registry, chat, settings = system
     faults = Faults([outcome])
     chat.server = faults.factory(settings)
@@ -639,8 +641,9 @@ async def test_manager_usage_limit_waits_five_minutes_then_reruns(system, outcom
     await settle(chat)
     row = db.one("SELECT * FROM executions WHERE id=?", (request["execution_id"],))
     assert row["status"] == "recovering" and row["finished_at"] is None
-    assert 295 <= row["retry_at"] - time.time() <= 300
-    assert "provider usage limit" in row["error"]
+    reason, seconds = ("rate limit", 300) if outcome == "http429" else ("usage limit", 3600)
+    assert seconds - 5 <= row["retry_at"] - time.time() <= seconds
+    assert f"provider {reason}" in row["error"]
     assert db.one("SELECT status FROM messages WHERE id=?", (request["message_id"],))["status"] == "waiting"
     chat.resumed = True
     await chat.recover()  # not yet due
@@ -653,16 +656,18 @@ async def test_manager_usage_limit_waits_five_minutes_then_reruns(system, outcom
 
 
 @pytest.mark.asyncio
-async def test_manager_usage_limit_wait_can_be_stopped_and_restart_retries_at_once(system):
+async def test_manager_usage_limit_wait_survives_restart_and_can_be_stopped(system):
     db, registry, chat, settings = system
     faults = Faults(["usage", "usage"])
     chat.server = faults.factory(settings)
     request = await chat.submit(registry.list()[0]["id"], "Answer me")
     await settle(chat)
+    deadline = db.one("SELECT retry_at FROM executions WHERE id=?", (request["execution_id"],))["retry_at"]
     restored = Chat(Database(db.path), registry, faults.factory(settings))
-    await restored.recover()  # first pass after a restart ignores the stored retry time
+    await restored.recover()
     await settle(restored)
-    assert len(faults.calls) == 2
+    assert len(faults.calls) == 1
+    assert db.one("SELECT retry_at FROM executions WHERE id=?", (request["execution_id"],))["retry_at"] == deadline
     assert db.one("SELECT status FROM executions WHERE id=?", (request["execution_id"],))["status"] == "recovering"
     await restored.interrupt(request["execution_id"])
     row = db.one("SELECT * FROM executions WHERE id=?", (request["execution_id"],))
@@ -678,15 +683,16 @@ async def test_manager_non_limit_error_still_fails(system):
     assert db.one("SELECT status FROM executions WHERE id=?", (request["execution_id"],))["status"] == "failed"
 
 
-def test_connection_backoff_is_2s_doubling_to_a_30s_cap_and_usage_limits_stay_at_5_minutes():
+def test_connection_backoff_and_distinct_provider_limit_fallbacks():
     from ai_manager.recovery import connection_delay
 
     assert [connection_delay(n) for n in range(1, 9)] == [2, 4, 8, 16, 30, 30, 30, 30]
     assert connection_delay(10**6) == 30
     assert [delay(n, "connection") for n in (1, 2, 3)] == [2, 4, 8]
-    assert delay(1, "usage_limit") == delay(50, "usage_limit") == 300
+    assert delay(1, "usage_limit") == delay(50, "usage_limit") == 3600
+    assert delay(1, "throttled") == 300
     before = time.time()
-    assert before + 299 <= limit_failure({"status": 429}).retry_at <= time.time() + 300
+    assert before + 299 <= limit_failure({"status": 429, "retryAfter": 300}).retry_at <= time.time() + 300
 
 
 @pytest.mark.parametrize(
@@ -818,3 +824,41 @@ async def test_reader_survives_oversized_and_garbage_lines(system):
     await server._read(SimpleNamespace(stdout=stream))
     assert (await server.queues["t"].get())["method"] == "a"
     assert (await server.queues["t"].get())["method"] == "transport/lost"
+
+
+def test_provider_limit_distinguishes_account_rejections_and_transient_rate_limits():
+    reset = int(time.time()) + 7200
+    cases = [
+        ({"data": {"codexErrorInfo": "usageLimitExceeded", "resetsAt": reset}}, "usage_limit"),
+        ({"status": 429, "message": f'{{"type":"usage_limit_reached","resets_at":{reset}}}'}, "usage_limit"),
+        ({"status": 429, "code": "rate_limit_error", "resetsAt": reset}, "throttled"),
+        ({"message": "You’ve hit your usage limit. Try again in 2 hours."}, "usage_limit"),
+    ]
+    for error, kind in cases:
+        failure = limit_failure(error)
+        assert failure.kind == kind
+        assert reset <= failure.retry_at <= reset + 2
+    assert limit_failure({"status": 403, "message": "usage limit reached"}) is None
+    assert limit_failure({"message": "Disk quota exceeded"}) is None
+
+
+@pytest.mark.asyncio
+async def test_manager_recovers_known_reset_without_resending_prompt_on_restart(system):
+    db, registry, chat, settings = system
+    faults = Faults(["usage", "success"])
+    reset = int(time.time()) + 5400
+    faults.reset = reset
+    chat.server = faults.factory(settings)
+    request = await chat.submit(registry.list()[0]["id"], "Retain the original request")
+    await settle(chat)
+    row = db.one("SELECT * FROM executions WHERE id=?", (request["execution_id"],))
+    assert row["retry_at"] == reset
+    restored = Chat(Database(db.path), registry, faults.factory(settings))
+    await restored.recover()
+    assert len(faults.calls) == 1 and not faults.metadata
+    eligible(db)
+    await restored.recover()
+    await settle(restored)
+    assert len(faults.calls) == 2
+    assert faults.calls[-1]["message"] == "Retain the original request"
+    assert db.one("SELECT status FROM executions WHERE id=?", (row["id"],))["status"] == "completed"

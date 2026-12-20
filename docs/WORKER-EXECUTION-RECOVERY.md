@@ -132,10 +132,10 @@ plan.
 | Zero worker | Same assignment, launcher and dispatch. The harness changes the prompt and tools. |
 | Visual | Same assignment and launcher on Main. The existing built-in Full-control VM case can use the owner’s display and identity. |
 | Office, Humanizer and custom worker harnesses | Same worker route. File-delivery harnesses change the delivery stage. Claude Haiku can be upgraded within Claude for untrusted tasks. |
-| Host administration | The app submits the effective worker choice, or the owner-supplied HTTP route. An unavailable Automatic pool fails before submission. An exact saved pair uses the separate host runtime directly. The unattended repair timer uses its independently configured default. |
+| Host administration | The app pins the global Privileged Administration pair and its selection rationale on acceptance. An unavailable Automatic pool fails before submission. The unattended repair timer uses its independently configured default. |
 | Interrupted work | Workers re-enter their recorded route. Manager reconciliation uses the provider that owns the retained thread and resumes with the recorded model and harness. Host recovery reads the retained receipt and attempt stream under the spool identity. |
-| Automatic retries | Native worker interruptions follow autonomy and retry limits. Other transient worker connection failures back off within a 24-hour window. Provider usage limits have their own waiting policy. |
-| Provider fallback | App model calls retain their selected provider. The standalone unprivileged repair launcher can change providers on a usage limit within its attempt budget, recording the switch and dropping the old native session. Privileged repair stays on the trusted Codex runtime. |
+| Automatic retries | Native worker interruptions follow autonomy and retry limits. Other transient worker connection failures back off within a 24-hour window. Subscription exhaustion honors a known reset or waits one hour. Throttling honors Retry-After or waits five minutes. Manager and worker waits survive restart. |
+| Provider fallback | App model calls retain their selected provider. Legacy same-user repairs may switch providers once on subscription exhaustion. Pinned and trusted-root repairs recover a verifiable completed result and send uncertain side effects to review. The trusted root runtime uses Codex. |
 | Existing tasks | The recorded selection or an older execution's model takes precedence over current Settings. Legacy tasks with neither resolve from the current scope. |
 
 Codex startup checks its own ChatGPT account via the stdio App Server. Claude's
@@ -143,3 +143,28 @@ bridge handles its own stream and login errors. The Claude usage endpoint is
 Anthropic-specific and is used by Claude account usage, outside the worker
 recovery gate. Provider network access follows the provider CLI in its assigned
 identity. The worker socket introduces no provider domain or network rule.
+
+## Atlas incident evidence
+
+The incident report identified host job `0b089cfba19994155e4fe946b5df34ea` on Sol High, a usage-limit failure
+at attempt 5, and an earlier launcher status about 20 minutes stale. The assignment workspace and
+repository history contain no incident database snapshot, manager transcript, worker usage export or host
+attempt log for that ID. Those facts consequently come from the supplied incident report.
+
+- Manager recovery always retained the execution and passed its owner input again with a recovery
+  instruction. The code records the sent payload in `model.context`; its `recovery.scheduled` and
+  `recovery.resuming` events join through the execution ID. Repeated payloads establish retry activity
+  when those records are available. The prompt records cannot establish provider acceptance, token counts
+  or whether those retries shared the host login.
+- Workers can correlate `task.model_selected`, the execution's `usage`, native turn events and
+  `worker.retry_scheduled`. A workspace, a repair round or a model name alone cannot identify who
+  consumed account allowance. The unrelated Visual sample in the harness audit mixes cached inputs and
+  fixture work and cannot be apportioned to Atlas.
+- Host receipts record provider, selection, attempts and outcomes. The old launcher did not capture
+  per-attempt token totals in the receipt. Five attempts establish retry volume in the supplied report
+  and leave the number of accepted inference requests and the cost of each unknown. The old heartbeat
+  was written before a synchronous tick. A stale timestamp could occur during a live, long provider
+  operation, so it cannot establish that the launcher was dead.
+- Provider allowance accounting, reset at the time of the incident, and which manager, worker or host
+  runs shared an account remain unknown. The new numeric usage records and separate liveness and
+  progress timestamps apply to future launcher runs.

@@ -9,16 +9,21 @@ import socket
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from . import isolation
 from .codex import CodexError, process_start
 from .db import new_id
+from .emergency_repair import (
+    THROTTLE_SECONDS,
+    UNKNOWN_RESET_SECONDS,
+    provider_error_parts,
+    provider_limit,
+    provider_reset,
+)
 from .providers import ProviderServer, start_for
 
-
-RETRY_SECONDS = 300  # usage and rate limits: retrying faster only burns requests
+LIMIT_LABELS = {"usage_limit": "provider usage limit", "throttled": "provider rate limit"}
 CONNECTION_FIRST, CONNECTION_CAP = 2, 30  # a real connection loss: 2s, doubling, never more than 30s, indefinitely
 
 
@@ -33,35 +38,25 @@ class Failure:
     retry_at: float | None = None
 
 
-USAGE_LIMITS = {"usageLimitExceeded", "rateLimitExceeded", "usage_limit_exceeded", "rate_limit_exceeded",
-                "insufficient_quota", "slow_down"}
+def error_details(error):
+    if isinstance(error, CodexError):
+        return {"message": str(error), **error.details}
+    return error if isinstance(error, dict) else {}
+
+
 def usage_limit(error):
-    """True when the provider reported a usage or rate limit."""
-    details = error.details if isinstance(error, CodexError) else error if isinstance(error, dict) else {}
-    data = details.get("data") if isinstance(details.get("data"), dict) else {}
-    info = details.get("codexErrorInfo") or data.get("codexErrorInfo") or data.get("code") or details.get("code")
-    status = details.get("httpStatusCode") or data.get("httpStatusCode") or details.get("status")
-    if isinstance(info, dict):
-        name = next(iter(info), "")
-        value = info.get(name)
-        status = value.get("httpStatusCode") if isinstance(value, dict) else status
-        info = name
-    message = str(details.get("message", str(error))).lower()
-    return (info in USAGE_LIMITS or status == 429
-            or (not info or info in {"other", -32000}) and any(s in message for s in ("usage limit", "rate limit", "quota exceeded")))
+    return provider_limit(error_details(error))[0] == "usage_limit"
 
 
-def limit_failure(error):
-    """A usage limit waits a fixed 5 minutes like a task (no backoff, reset time not consulted); else classify()."""
-    if usage_limit(error):
-        return Failure("usage_limit", time.time() + RETRY_SECONDS)
-    return classify(error)
+def limit_failure(error, observed_at=None):
+    kind, reset = provider_limit(error_details(error), observed_at)
+    return Failure(kind, reset) if kind else classify(error)
 
 
-def waiting_text(failure):
-    label = "provider usage limit" if failure.kind == "usage_limit" else "connection"
-    when = datetime.fromtimestamp(failure.retry_at, timezone.utc).strftime("%H:%M UTC") if failure.retry_at else ""
-    return f"Waiting for the {label}; retrying at {when}" if when else f"Waiting for the {label}"
+def waiting_text(failure, retry_at):
+    label = LIMIT_LABELS.get(failure.kind, "connection")
+    when = datetime.fromtimestamp(retry_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return f"Waiting for the {label}; retrying at {when}"
 
 
 def classify(error):
@@ -80,17 +75,8 @@ def classify(error):
         errno.ENETDOWN,
     }:
         return Failure("connection")
-    details = error.details if isinstance(error, CodexError) else error if isinstance(error, dict) else {}
-    data = details.get("data") or {}
-    if not isinstance(data, dict):
-        data = {}
-    info = details.get("codexErrorInfo") or data.get("codexErrorInfo") or data.get("code") or details.get("code")
-    status = details.get("httpStatusCode") or data.get("httpStatusCode") or details.get("status")
-    if isinstance(info, dict):
-        name = next(iter(info), "")
-        value = info.get(name)
-        status = value.get("httpStatusCode") if isinstance(value, dict) else status
-        info = name
+    details = error_details(error)
+    info, status, fields = provider_error_parts(details)
     if info in {
         "unauthorized",
         "badRequest",
@@ -104,19 +90,6 @@ def classify(error):
         -32602,
     } or status in {400, 401, 403, 404}:
         return None
-    if (
-        info
-        in {
-            "usageLimitExceeded",
-            "rateLimitExceeded",
-            "usage_limit_exceeded",
-            "rate_limit_exceeded",
-            "insufficient_quota",
-            "slow_down",
-        }
-        or status == 429
-    ):
-        return None
     if info in {
         "httpConnectionFailed",
         "responseStreamConnectionFailed",
@@ -127,12 +100,10 @@ def classify(error):
         "serverOverloaded",
         "server_is_overloaded",
     } or status in {408, 500, 502, 503, 504}:
-        return Failure("connection", reset_time({**data, **details}))
+        return Failure("connection", provider_reset(fields, time.time()))
     # Compatibility for older servers that returned only a message; deliberately narrow.
     message = str(details.get("message", str(error))).lower()
     if not info or info in {"other", -32000}:
-        if any(s in message for s in ("usage limit", "rate limit", "quota exceeded")):
-            return None
         if any(
             s in message
             for s in (
@@ -149,39 +120,12 @@ def classify(error):
     return None
 
 
-def reset_time(details):
-    now = time.time()
-    for key in ("retryAt", "retry_at", "resetsAt", "reset_at"):
-        value = details.get(key)
-        if isinstance(value, (int, float)) and value > now:
-            return float(value)
-        if isinstance(value, str):
-            try:
-                value = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-                if value > now:
-                    return value
-            except ValueError:
-                pass
-    headers = details.get("headers") or {}
-    value = (
-        details.get("retryAfter")
-        or details.get("retry_after")
-        or headers.get("retry-after")
-        or headers.get("Retry-After")
-    )
-    if value is not None:
-        try:
-            return now + max(0, float(value))
-        except (ValueError, TypeError):
-            try:
-                return max(now, parsedate_to_datetime(value).timestamp())
-            except (ValueError, TypeError):
-                pass
-    return None
-
-
 def delay(count, kind):
-    return RETRY_SECONDS if kind == "usage_limit" else connection_delay(count)
+    if kind == "usage_limit":
+        return UNKNOWN_RESET_SECONDS
+    if kind == "throttled":
+        return THROTTLE_SECONDS
+    return connection_delay(count)
 
 
 def defer(db, execution_id, failure, error="", output=None):
@@ -190,11 +134,11 @@ def defer(db, execution_id, failure, error="", output=None):
         if not row or row["finished_at"] is not None:
             return
         count = row["retry_count"] + 1
-        if failure.kind == "usage_limit":
-            error = waiting_text(failure)
         retry_at = (
             max(time.time() + 1, failure.retry_at) if failure.retry_at else time.time() + delay(count, failure.kind)
         )
+        if failure.kind in LIMIT_LABELS:
+            error = waiting_text(failure, retry_at)
         conn.execute(
             """UPDATE executions SET status='recovering',retry_at=?,retry_count=?,recovery_reason=?,error=?,
                      output=COALESCE(?,output) WHERE id=?""",
@@ -289,10 +233,21 @@ def turn_error(db, execution_id, turn):
     # durable in events, so recover the exact turn's last error without inference.
     row = db.one(
         """SELECT payload FROM events WHERE execution_id=? AND kind='error'
-        AND json_extract(history_text(payload),'$.turnId')=? ORDER BY seq DESC LIMIT 1""",
+        AND json_extract(history_text(payload),'$.turnId')=?
+        AND COALESCE(json_extract(history_text(payload),'$.willRetry'),0)=0 ORDER BY seq DESC LIMIT 1""",
         (execution_id, turn["id"]),
     )
     return (json.loads(row["payload"]).get("error") or {}) if row else {}
+
+
+def persisted_turn_event(db, execution_id, turn_id):
+    if not turn_id:
+        return None
+    return db.one(
+        """SELECT payload,created_at FROM events WHERE execution_id=? AND kind='turn/completed'
+        AND json_extract(history_text(payload),'$.turn.id')=? ORDER BY seq DESC LIMIT 1""",
+        (execution_id, turn_id),
+    )
 
 
 def launching(db, execution_id, prompt):

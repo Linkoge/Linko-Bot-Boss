@@ -57,9 +57,21 @@ def _models(row):
         details['selection'] = {k: trim(selection[k], 240 if k == 'rationale' else 128)
                                 for k in ('provider', 'model', 'effort', 'rationale')}
     if attempts := row.get('execution_attempts'):
-        details['last_execution'] = {k: trim(v, 128) if isinstance(v, str) else v
-                                     for k, v in attempts[-1].items()
-                                     if k in {'attempt', 'provider', 'model', 'effort', 'status', 'reported_model'}}
+        records = []
+        for attempt in attempts[-5:]:
+            record = {k: trim(v, 128) if isinstance(v, str) else v for k, v in attempt.items()
+                      if k in {'attempt', 'provider', 'model', 'effort', 'status', 'reported_model',
+                               'usage_source', 'failure_kind', 'reset_at'}}
+            if isinstance(usage := attempt.get('usage'), dict):
+                record['usage'] = {k: v for k, v in usage.items() if type(v) is int and v >= 0 and
+                                   k in {'input_tokens', 'uncached_input_tokens', 'cached_input_tokens',
+                                         'cache_creation_input_tokens', 'output_tokens'}}
+            records.append(record)
+        details['last_execution'] = records[-1]
+        details['execution_attempts'] = records
+    for key in ('retry_at', 'reset_at'):
+        if type(row.get(key)) in (int, float) and row[key] > 0:
+            details[key] = row[key]
     return details
 
 
@@ -84,6 +96,7 @@ def agent_status(data_dir, now=None):
     active = next((r for r in rows if r.get('status') not in {'succeeded', 'failed'}), None)
     finished = [r for r in rows if r.get('status') in {'succeeded', 'failed'}]
     out['heartbeat'] = beat or None
+    out['launcher_live'] = bool(beat and now - beat <= HEARTBEAT_STALE_SECONDS)
     out['recent'] = [{'id': r['id'], 'status': r['status'], 'title': _title(r),
                       'result': trim(r.get('result') or r.get('error') or '', RESULT_CHARS),
                       'at': r.get('updated_at'), **_models(r)} for r in reversed(finished[-SUMMARY_JOBS:])]
@@ -94,14 +107,16 @@ def agent_status(data_dir, now=None):
         out['started_at'] = active.get('started_at') or active.get('created_at')
         log = root / 'runs' / active['id'] / f"{active.get('attempts') or 0}.jsonl"
         activity = max(_mtime(log), active.get('updated_at') or 0)
-        if active.get('status') == 'running':
-            out['heartbeat'] = max(beat, _mtime(log)) or None
+        out['last_progress'] = activity or None
         out['last_error'] = _error(active)
         if active.get('status') == 'running':
-            out['state'] = 'stuck' if now - activity > ACTIVITY_STALE_SECONDS else 'running'
+            deadline = active.get('deadline')
+            out['progress_stale'] = now - activity > ACTIVITY_STALE_SECONDS
+            overdue = now >= deadline if type(deadline) in (int, float) else out['progress_stale']
+            out['state'] = 'stuck' if overdue else 'running'
         else:
             out['state'] = 'waiting'
-        if not beat or now - beat > HEARTBEAT_STALE_SECONDS:
+        if not out['launcher_live']:
             out['state'] = 'stuck'
             out['last_error'] = out['last_error'] or 'Host agent launcher has not ticked for ' \
                 f'{int((now - beat) // 60) if beat else "many"} min (is the repair timer running?)'
@@ -120,8 +135,11 @@ def compact_summary(data_dir, now=None):
     """Bounded text-friendly summary for the manager's repair_status: state, current job, last 5 jobs, last error."""
     status = agent_status(data_dir, now)
     job = status['job']
-    return {'state': status['state'], 'current_job': ({k: job[k] for k in ('id', 'title', 'status', 'attempt', 'selection', 'last_execution') if k in job}
+    metadata = ('selection', 'last_execution', 'execution_attempts', 'retry_at', 'reset_at')
+    return {'state': status['state'], 'current_job': ({k: job[k] for k in ('id', 'title', 'status', 'attempt', *metadata) if k in job}
                                                        if job else None),
             'started_at': status['started_at'], 'last_heartbeat': status['heartbeat'],
+            'launcher_live': status.get('launcher_live', False), 'last_progress': status.get('last_progress'),
+            'progress_stale': status.get('progress_stale', False),
             'last_error': status['last_error'],
-            'last_jobs': [{k: r[k] for k in ('id', 'status', 'title', 'result', 'selection', 'last_execution') if k in r} for r in status['recent']]}
+            'last_jobs': [{k: r[k] for k in ('id', 'status', 'title', 'result', *metadata) if k in r} for r in status['recent']]}

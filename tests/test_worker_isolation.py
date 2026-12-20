@@ -47,9 +47,6 @@ class Recorder(Isolation):
     def setfacl(self, *args):
         self.calls.append(('setfacl', *args))
 
-    def granted(self, path, writable):
-        return False
-
 
 PREFIX = ['/usr/bin/sudo', '-n', '-u', 'linko-worker', '/usr/bin/python3', '-I', '/usr/local/lib/linko/worker-launcher.py']
 
@@ -438,7 +435,7 @@ def test_root_repair_launcher_keeps_files_as_the_service_user_and_runs_the_agent
 
     monkeypatch.setattr(repair_module.subprocess, 'Popen', launch)
     monkeypatch.setattr(repair_module.os, 'killpg', lambda *args: None)
-    monkeypatch.setattr(repair_module.Repair, 'outcome', lambda *args: 'PONG')
+    monkeypatch.setattr(repair_module.Repair, 'outcome', lambda *args, **kwargs: 'PONG')
     monkeypatch.setenv('AI_MANAGER_TMPDIR', str(tmp_path / 'scratch'))
     config = {'repo': str(tmp_path), 'path': '/opt/node/bin:/usr/bin', 'codex_bin': '/opt/node/bin/codex'}
     privileged = repair_module.Repair(tmp_path / 'privileged', config, invoker=(1000, 1000))
@@ -547,3 +544,45 @@ def test_installer_creates_missing_data_folders_owner_only_and_is_idempotent(hos
                for a in seen)
     installer.apply(installer.install_plan(host.options, host.layout), fake_run([]), output=lambda line: None)
     assert ((host.data / 'repair').stat().st_mode & 0o777) == 0o700
+
+
+@pytest.mark.parametrize('mask', [0, 4])
+def test_workspace_acl_does_not_setfacl_worker_owned_git_objects_and_checks_service_access(tmp_path, monkeypatch, mask):
+    shared = tmp_path / 'project'
+    workspace = tmp_path / 'assignment'
+    objects = shared / '.git' / 'objects'
+    objects.mkdir(parents=True)
+    workspace.mkdir()
+    entry = objects / 'object'
+    entry.write_text('simulated Git object')
+    entry.chmod(0o444)
+    (objects / 'link').symlink_to(tmp_path / 'outside-tree')
+    real_lstat = Path.lstat
+    my_uid, worker_uid = os.geteuid(), os.geteuid() + 1000
+
+    def lstat(path):
+        info = real_lstat(path)
+        return SimpleNamespace(st_uid=worker_uid, st_mode=info.st_mode) if path == entry else info
+
+    monkeypatch.setattr(Path, 'lstat', lstat)
+    monkeypatch.setattr(pwd, 'getpwnam', lambda name: SimpleNamespace(pw_uid=worker_uid))
+    monkeypatch.setattr(isolation.fsmode, 'acl_entries', lambda path, attr, **kwargs: [
+        (isolation.fsmode.USER, 4, my_uid), (isolation.fsmode.MASK, mask, 0),
+    ] if path == entry else None)
+
+    class StrictRecorder(Recorder):
+        def setfacl(self, *args):
+            if '-R' in args or str(entry) in args:
+                raise subprocess.CalledProcessError(1, args, stderr=b'Operation not permitted')
+            assert str(objects / 'link') not in args
+            super().setfacl(*args)
+
+    acl = StrictRecorder()
+    if not mask:
+        with pytest.raises(PermissionError, match='Required worker and service ACL access'):
+            acl.open(workspace, shared)
+        assert ('setfacl', '-m', 'u:linko-worker:rwx', str(workspace)) not in acl.calls
+    else:
+        acl.open(workspace, shared)
+        assert any('d:u:linko-worker:rwX' in c[3] and str(objects) in c for c in acl.calls if c[1] == '-P')
+        assert ('setfacl', '-m', 'u:linko-worker:rwx', str(workspace)) in acl.calls

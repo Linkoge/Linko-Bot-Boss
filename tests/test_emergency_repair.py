@@ -329,7 +329,7 @@ def test_turn_timeout_default_and_configured_process_deadline(repair, tmp_path, 
     before = time.time()
     repair.run()
     row = current(repair)
-    assert waits[0] == 12345
+    assert 12344 < waits[0] <= 12345
     assert before + 12345 <= row['deadline'] <= time.time() + 12345
 
 
@@ -539,7 +539,7 @@ def test_usage_limit_switches_provider_without_resuming_session(repair, tmp_path
 
 
 def test_switch_uses_configured_model_for_other_provider(repair, tmp_path):
-    repair.config.update(codex_bin=failing_cli(tmp_path, 'codex', 'rate_limit', 's'),
+    repair.config.update(codex_bin=failing_cli(tmp_path, 'codex', 'usage limit reached', 's'),
                          claude_bin=working_cli(tmp_path, 'claude'), claude_model='claude-pinned')
     request(repair, provider='codex', model='codex-model')
     repair.run()
@@ -594,7 +594,7 @@ def test_switch_keeps_attempt_budget_and_stops_when_both_limited(repair, tmp_pat
         if row['status'] == 'waiting':
             row['retry_at'] = 0
             repair.save(row)
-    assert [len(calls(tmp_path, n)) for n in ('codex', 'claude')] == [2, 1]
+    assert [len(calls(tmp_path, n)) for n in ('codex', 'claude')] == [1, 2]
     repair.run(lambda *a: pytest.fail('Budget exhausted: no further attempt'))
     assert current(repair)['attempts'] == 3
 
@@ -767,3 +767,132 @@ def test_privileged_command_stays_on_trusted_codex_without_provider_fallback(rep
     assert repair.alternative(row) is None
     with pytest.raises(launcher.ProviderFailure, match='configured Codex'):
         repair.command({**row, 'provider': 'claude'}, tmp_path / 'unused.txt')
+
+
+def test_live_heartbeat_during_quiet_provider_and_no_progress_write(repair, tmp_path, monkeypatch):
+    import threading
+    from scripts import emergency_repair
+
+    monkeypatch.setattr(emergency_repair, 'HEARTBEAT_SECONDS', 0.01)
+    request(repair)
+    entered, release = threading.Event(), threading.Event()
+
+    def quiet(row, lock):
+        entered.set()
+        assert release.wait(3)
+        return 'Install finished.'
+
+    runner = threading.Thread(target=repair.run, args=(quiet,))
+    runner.start()
+    try:
+        assert entered.wait(2)
+        path = repair.root / 'heartbeat.json'
+        first = json.loads(path.read_text())
+        receipt = current(repair)['updated_at']
+        until = time.monotonic() + 2
+        while time.monotonic() < until and json.loads(path.read_text())['at'] == first['at']:
+            time.sleep(0.01)
+        assert json.loads(path.read_text())['at'] > first['at']
+        assert current(repair)['updated_at'] == receipt
+    finally:
+        release.set()
+        runner.join(3)
+    assert not runner.is_alive() and current(repair)['status'] == 'succeeded'
+
+
+def test_privileged_mid_turn_limit_records_usage_and_releases_line(repair, tmp_path):
+    from ai_manager.repair_agent import compact_summary
+
+    reset = int(time.time()) + 3600
+    row = request(repair)
+    row['selection'] = {'provider': 'codex', 'model': 'sol', 'effort': 'high', 'rationale': 'owner selection'}
+    repair.save(row)
+    request(repair, 'next')
+    atomic(repair.root / 'installed.json', repair.config)
+    events = [
+        {'type': 'thread.started', 'thread_id': 'test-thread'},
+        {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'secret-argument'}},
+        {'type': 'turn.failed', 'error': {'code': 'usage_limit_reached', 'resets_at': reset},
+         'usage': {'input_tokens': 50, 'cached_input_tokens': 40, 'output_tokens': 9, 'other': 'secret-count'}},
+    ]
+    repair.config['codex_bin'] = fake_cli(tmp_path, 'import sys\nsys.stdin.read()\n' +
+                                         f'print({chr(10).join(map(json.dumps, events))!r})\nsys.exit(1)\n')
+
+    def provider(receipt, lock):
+        return repair.provider(receipt, lock) if receipt['id'] == row['id'] else 'Next request finished.'
+
+    repair.run(provider)
+    repair.run(provider)
+    stopped, next_job = repair.records()
+    assert stopped['attempts'] == 1 and stopped['status'] == 'failed'
+    assert stopped['selection'] == row['selection'] and stopped['reset_at'] == reset
+    assert 'Review retained effects' in stopped['result'] and next_job['status'] == 'succeeded'
+    attempt = stopped['execution_attempts'][0]
+    assert attempt['status'] == 'review_required' and attempt['failure_kind'] == 'usage_limit'
+    assert attempt['usage'] == {'input_tokens': 50, 'cached_input_tokens': 40, 'uncached_input_tokens': 10,
+                                'output_tokens': 9}
+    receipt = next(item for item in compact_summary(repair.data)['last_jobs'] if item['id'] == stopped['id'])
+    assert receipt['execution_attempts'][0]['usage'] == attempt['usage']
+    assert 'secret-' not in json.dumps(receipt)
+
+
+def test_claude_attempt_usage_prefers_run_total_and_deduplicates_fallback(repair, tmp_path):
+    row = request(repair, provider='claude')
+    row.update(attempts=1, execution_attempts=[{'attempt': 1}])
+    log = tmp_path / 'usage.jsonl'
+    message = {'type': 'assistant', 'message': {'id': 'message', 'usage': {
+        'input_tokens': 2, 'cache_read_input_tokens': 12, 'output_tokens': 8,
+    }}}
+    result = {'type': 'result', 'result': 'done', 'usage': {'input_tokens': 30},
+              'modelUsage': {'one': {'inputTokens': 3, 'cacheReadInputTokens': 20, 'outputTokens': 12},
+                             'two': {'inputTokens': 5, 'cacheCreationInputTokens': 4, 'outputTokens': 6}}}
+    log.write_text('\n'.join(map(json.dumps, [message, message, result])))
+    repair.outcome(row, log, tmp_path / 'unused', 0)
+    attempt = row['execution_attempts'][0]
+    assert attempt['usage_source'] == 'run_total'
+    assert attempt['usage'] == {'uncached_input_tokens': 8, 'cached_input_tokens': 20,
+                                'cache_creation_input_tokens': 4, 'output_tokens': 18}
+    log.write_text('\n'.join(map(json.dumps, [message, message])))
+    with pytest.raises(TimeoutError):
+        repair.outcome(row, log, tmp_path / 'unused', -9, timed_out=True)
+    assert attempt['usage_source'] == 'observed_messages'
+    assert attempt['usage'] == {'uncached_input_tokens': 2, 'cached_input_tokens': 12, 'output_tokens': 8}
+
+
+def test_abort_after_child_launch_requires_review_even_without_log(repair):
+    row = request(repair)
+    row.update(status='running', attempts=1, execution_attempts=[{'attempt': 1, 'status': 'starting'}],
+               selection={'provider': 'codex', 'model': 'x', 'effort': 'high', 'rationale': 'test'})
+    repair.save(row)
+    repair.run(lambda *args: pytest.fail('Outcome after a crash is uncertain'))
+    assert current(repair)['execution_attempts'][0]['status'] == 'review_required'
+
+
+def test_transient_throttle_keeps_provider_and_honors_retry_after(repair, tmp_path, monkeypatch):
+    request(repair)
+    monkeypatch.setattr(repair, 'alternative', lambda row: pytest.fail('Throttle is not subscription exhaustion'))
+    event = {'type': 'turn.failed', 'error': {'httpStatusCode': 429, 'retryAfter': 600, 'message': 'Too many requests'}}
+    repair.config['codex_bin'] = fake_cli(tmp_path, f'print({json.dumps(event)!r})\n')
+    before = time.time()
+    repair.run()
+    row = current(repair)
+    assert row['status'] == 'waiting' and row['failure_kind'] == 'throttled'
+    assert before + 600 <= row['retry_at'] <= time.time() + 600
+
+
+def test_passive_local_wait_stops_at_deadline_and_handles_pid_reuse(monkeypatch):
+    from scripts import emergency_repair
+
+    ticks = iter([0, 0, 1, 2])
+    monkeypatch.setattr(emergency_repair.time, 'monotonic', lambda: next(ticks))
+    sleeps = []
+    monkeypatch.setattr(emergency_repair.time, 'sleep', sleeps.append)
+    monkeypatch.setattr(emergency_repair, 'identity', lambda pid: 'original')
+    assert not emergency_repair.wait_local(42, 2)
+    assert sleeps == [1, 1]
+    monkeypatch.setattr(emergency_repair.time, 'monotonic', lambda: 0)
+    identities = iter(['original', 'recycled'])
+    monkeypatch.setattr(emergency_repair, 'identity', lambda pid: next(identities))
+    assert emergency_repair.wait_local(42, 2)
+    with pytest.raises(ValueError, match='600 seconds'):
+        emergency_repair.wait_local(42, 601)

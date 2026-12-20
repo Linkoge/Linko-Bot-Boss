@@ -15,10 +15,10 @@ USER_OBJ, USER, GROUP_OBJ, GROUP, MASK, OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x
 ENTRY = struct.Struct('<HHI')
 
 
-def acl_entries(path):
-    """The access ACL as [(tag, perm, id)], or None when the file has no extended ACL (or the system has none)."""
+def acl_entries(path, attribute=ACCESS, *, follow_symlinks=True):
+    """Read a POSIX ACL as [(tag, perm, id)], or None when there is no extended ACL."""
     try:
-        raw = os.getxattr(path, ACCESS)
+        raw = os.getxattr(path, attribute, follow_symlinks=follow_symlinks)
     except (AttributeError, OSError) as error:
         if isinstance(error, AttributeError) or error.errno in {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}:
             return None

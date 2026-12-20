@@ -12,8 +12,11 @@ import pwd
 import re
 import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import fsmode
 
 CONFIG = Path('/etc/linko/worker.json')
 SUDO, PYTHON = '/usr/bin/sudo', '/usr/bin/python3'
@@ -74,15 +77,70 @@ class Isolation:
     def setfacl(self, *args):
         subprocess.run(['setfacl', *args], check=True, capture_output=True, timeout=ACL_SECONDS)
 
-    def granted(self, path, writable):
-        """The recursive grant leaves a default entry for the worker on the directory itself."""
-        try:
-            listing = subprocess.run(['getfacl', '--omit-header', '--absolute-names', str(path)], capture_output=True,
-                                     text=True, timeout=ACL_SECONDS).stdout
-        except (OSError, subprocess.SubprocessError):
-            return False
-        wanted = ['rwx'] if writable else ['r-x', 'rwx']
-        return any(f'default:user:{self.user}:{perms}' in listing.split() for perms in wanted)
+    @staticmethod
+    def named_access(path, uid, need, attribute=fsmode.ACCESS):
+        entries = fsmode.acl_entries(path, attribute, follow_symlinks=False) or []
+        mask = next((perm for tag, perm, _ in entries if tag == fsmode.MASK), 0)
+        return any(tag == fsmode.USER and who == uid and perm & mask & need == need
+                   for tag, perm, who in entries)
+
+    def grant_tree(self, root, writable, exclude=None):
+        """Apply ACLs where we own the inode and verify inherited access on worker-created entries."""
+        uid = os.geteuid()
+        until = time.monotonic() + ACL_SECONDS
+        dirs, files = [], []
+        worker_uid = None
+        perms = 'rwX' if writable else 'rX'
+        spec = f'u:{self.user}:{perms}'
+        default = f'd:u:{self.user}:{perms},d:u:{self.service_user}:rwX'
+
+        def flush():
+            if dirs:
+                self.setfacl('-P', '-m', f'{spec},{default}', '--', *dirs)
+                dirs.clear()
+            if files:
+                self.setfacl('-P', '-m', spec, '--', *files)
+                files.clear()
+
+        def check(path):
+            nonlocal worker_uid
+            if time.monotonic() >= until:
+                raise TimeoutError('Worker workspace ACL preparation timed out')
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                return
+            directory = stat.S_ISDIR(info.st_mode)
+            if info.st_uid == uid:
+                (dirs if directory else files).append(str(path))
+                if len(dirs) + len(files) >= 128:
+                    flush()
+                return
+            if worker_uid is None:
+                worker_uid = pwd.getpwnam(self.user).pw_uid
+            owner = (stat.S_IMODE(info.st_mode) >> 6) & 7
+            need = 7 if directory else 4 | (owner & 3)
+            if (not writable or info.st_uid != worker_uid or owner & need != need
+                    or not self.named_access(path, uid, need)
+                    or directory and not all(self.named_access(path, who, 7, 'system.posix_acl_default')
+                                             for who in (uid, worker_uid))):
+                raise PermissionError(f'Required worker and service ACL access is missing on {path}')
+
+        def unreadable(error):
+            raise error
+
+        if root.is_symlink():
+            raise PermissionError(f'Worker ACL root is a symbolic link: {root}')
+        check(root)
+        for current, children, names in os.walk(root, onerror=unreadable, followlinks=False):
+            parent = Path(current)
+            if parent == root and exclude in children:
+                children.remove(exclude)
+            if parent != root:
+                check(parent)
+            for name in names:
+                if parent != root or name != exclude:
+                    check(parent / name)
+        flush()
 
     def traverse(self, path):
         """Let the worker pass through our own ancestors of path (search only, no listing)."""
@@ -97,14 +155,11 @@ class Isolation:
     def open(self, root, shared=None):
         """Give the worker its task workspace (read/write) and, for a Git worktree, the project's checkout (read) and
         Git directory (read/write). Files either user creates stay usable by both through default ACLs."""
-        specs = {True: f'u:{self.user}:rwX,d:u:{self.user}:rwX,d:u:{self.service_user}:rwX',
-                 False: f'u:{self.user}:rX,d:u:{self.user}:rX,d:u:{self.service_user}:rwX'}
         targets = [(Path(root), True)]
         if shared and Path(shared).resolve() != Path(root).resolve():
             targets = [(Path(shared), False), (Path(shared) / '.git', True), *targets]
         for path, writable in targets:
-            if not self.granted(path, writable):
-                self.setfacl('-R', '-m', specs[writable], str(path))
+            self.grant_tree(path, writable, exclude=None if writable else '.git')
         for path, _ in targets:
             self.traverse(path)
         for path, writable in targets:  # after every traversal entry, which would narrow a gate it passes through

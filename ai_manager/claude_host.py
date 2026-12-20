@@ -114,20 +114,27 @@ def result_usage(result):
     return found if found.get('totalTokens') else None
 
 
-def failure(result):
+def failure(result, rejected=None):
     """Map a Claude result to the error details the recovery classifier understands."""
-    text = str(result.get('result') or result.get('subtype') or 'Claude turn failed')
+    text = str(result.get('result') or result.get('errors') or result.get('subtype') or 'Claude turn failed')
     status = result.get('api_error_status')
     lower = text.lower()
-    if status == 429 or 'usage limit' in lower or 'rate limit' in lower:
+    timing = {key: result[key] for key in ('resetsAt', 'resets_at', 'retryAfter', 'retry_after')
+              if type(result.get(key)) in (int, float, str)}
+    if status in (401, 403) or 'login' in lower or 'authenticat' in lower or any(m in lower for m in STALE_MARKERS):
+        info = 'unauthorized'
+    elif rejected:
         info = 'usageLimitExceeded'
+        if type(rejected.get('resetsAt')) in (int, float, str):
+            timing.setdefault('resetsAt', rejected['resetsAt'])
     elif status in (500, 502, 503, 504, 529) or 'overloaded' in lower:
         info = 'serverOverloaded'
-    elif status in (401, 403) or 'login' in lower or 'authenticat' in lower or any(m in lower for m in STALE_MARKERS):
-        info = 'unauthorized'
+    elif status == 429:
+        info = 'rateLimitExceeded'
     else:
         info = 'other'
-    return {'message': text[:2000], 'codexErrorInfo': info, **({'httpStatusCode': status} if status else {})}
+    return {'message': text[:2000], 'codexErrorInfo': info, **timing,
+            **({'httpStatusCode': status} if status else {})}
 
 
 def stale_login(error):
@@ -541,7 +548,7 @@ class Host:
     async def pump(self, thread_id, turn_id, process, login=None, again=None):
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
-        per_message, final = {}, None
+        per_message, final, rejected = {}, None, None
         try:
             async for line in process.stdout:
                 try:
@@ -585,7 +592,10 @@ class Host:
                         await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                             'total': totals, 'last': last, 'modelContextWindow': None}})
                 elif kind == 'rate_limit_event':
-                    await self.limits(event.get('rate_limit_info') or {})
+                    info = event.get('rate_limit_info') or {}
+                    if isinstance(info, dict):
+                        rejected = info if info.get('status') == 'rejected' else None
+                    await self.limits(info)
                 elif kind == 'result':
                     result = event
                     final = result_usage(event)
@@ -603,8 +613,8 @@ class Host:
             status, error = 'interrupted', None
         elif result and not result.get('is_error'):
             status, error = 'completed', None
-        elif result:
-            status, error = 'failed', failure(result)
+        elif result or rejected:
+            status, error = 'failed', failure(result or {}, rejected)
             if self.worker_own_login and stale_login(error):
                 error = {**error, 'message': 'Claude login is missing or invalid in the isolated worker account.',
                          'codexErrorInfo': 'unauthorized'}

@@ -41,7 +41,7 @@ def test_not_installed_and_idle(tmp_path):
 def test_running_job_with_heartbeat(tmp_path):
     status = agent_status(build(tmp_path, [{'started_at': NOW - 300}], log_age=20), NOW)
     assert status['state'] == 'running' and status['job']['title'] == 'job 0 second line'
-    assert status['started_at'] == NOW - 300 and status['heartbeat'] == NOW - 20 and status['last_error'] == ''
+    assert status['started_at'] == NOW - 300 and status['heartbeat'] == NOW - 30 and status['last_progress'] == NOW - 20 and status['last_error'] == ''
 
 
 def test_stuck_when_log_silent_or_launcher_not_ticking(tmp_path):
@@ -75,7 +75,8 @@ def test_compact_summary_is_bounded(tmp_path):
     summary = compact_summary(build(tmp_path, rows, log_age=5), NOW)
     assert len(json.dumps(summary)) < 3000
     assert len(summary['last_jobs']) == 5 and summary['state'] == 'running' and summary['current_job']['attempt'] == 2
-    assert set(summary) == {'state', 'current_job', 'started_at', 'last_heartbeat', 'last_error', 'last_jobs'}
+    assert set(summary) == {'state', 'current_job', 'started_at', 'last_heartbeat', 'last_error', 'last_jobs',
+                            'launcher_live', 'last_progress', 'progress_stale'}
 
 
 def test_launcher_writes_heartbeat_and_flags_expired_login(tmp_path):
@@ -111,3 +112,11 @@ def test_menu_line_renders_states(page):
     assert page.evaluate("()=>$('harness-button').dataset.hostAgent") == 'bad'
     page.evaluate('()=>{state.restricted=true;renderProgress();}')
     page.wait_for_function("()=>$('host-agent-line').hidden")
+
+
+def test_healthy_launcher_and_quiet_turn_are_independent_until_deadline(tmp_path):
+    data = build(tmp_path, [{'updated_at': NOW - 1500, 'deadline': NOW + 60}], log_age=1500)
+    status = compact_summary(data, NOW)
+    assert status['launcher_live'] and status['progress_stale']
+    assert status['last_progress'] == NOW - 1500 and status['state'] == 'running'
+    assert compact_summary(data, NOW + 60)['state'] == 'stuck'

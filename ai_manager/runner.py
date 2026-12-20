@@ -2,22 +2,32 @@
 
 It needs no chat and no owner message. A tick (once a second, from the scheduler loop) does three things:
   1. once after startup: whatever was running when the service stopped is resumed (nothing we started is still alive),
-     and retry times are forgotten, so a restart or reboot always retries at once;
+     while queued provider waits keep their retry times;
   2. every minute: the watchdog fails or requeues a dead or hung worker, expires a stale deploy request, fails queued
      work of a removed project, and reports an idle queue that has eligible work but does not start it;
   3. starts, for every project with nothing running, its oldest eligible queued task (not held, not waiting for its
      retry time, project active): one task at a time per project, different projects in parallel.
-Provider usage limits wait five minutes between checks. Explicit transport interruptions use the
+Provider limits honor a known reset and use separate fallback waits. Explicit transport interruptions use the
 autonomy resume policy. Other transient connection errors retry with bounded backoff. Repair-round
 counters live on the task row and are never touched here.
 """
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime, timezone
 
 from . import fence, resume
-from .recovery import RETRY_SECONDS, classify, connection_delay, owned_alive, reap_orphan, usage_limit
+from .recovery import (
+    LIMIT_LABELS,
+    delay,
+    limit_failure,
+    owned_alive,
+    persisted_turn_event,
+    reap_orphan,
+    turn_error,
+    waiting_text,
+)
 
 WATCHDOG_SECONDS, STALL_SECONDS, IDLE_STALL_SECONDS = 60, 1800, 300
 log = logging.getLogger(__name__)
@@ -68,13 +78,21 @@ class Runner:
             ORDER BY t.queued_at,t.rowid LIMIT 1""", (time.time(),))
 
     def startup(self):
-        """The service just started: resume interrupted work without penalty and forget retry times that may be stale."""
+        """The service just started: resume interrupted work without penalty and keep queued retry deadlines."""
         core = self.core
         self.reconcile_leases()
         for task in core.db.all("SELECT * FROM tasks WHERE state='running'"):
             self.stop_orphan(task["lease_owner"])
+            execution = core.db.one("SELECT * FROM executions WHERE id=?", (task["lease_owner"],))
+            if execution and (event := persisted_turn_event(core.db, execution["id"], execution["turn_id"])):
+                turn = json.loads(event["payload"])["turn"]
+                if turn.get("status") == "failed":
+                    error = turn_error(core.db, execution["id"], turn)
+                    failure = limit_failure(error, event["created_at"])
+                    if failure and failure.kind in LIMIT_LABELS:
+                        self.failed(task, execution["id"], error, failure)
+                        continue
             self.give_back(task, "Resumed after a restart", penalty=False)
-        core.db.run("UPDATE tasks SET retry_at=NULL WHERE state='queued' AND retry_at IS NOT NULL")
 
     def stop_orphan(self, eid):
         row = self.core.db.one("SELECT * FROM executions WHERE id=?", (eid,)) if eid else None
@@ -94,13 +112,14 @@ class Runner:
         else:
             core.resume.interrupt(task, eid, "crash", why + " a second time; stopped")
 
-    def failed(self, task, eid, error):
+    def failed(self, task, eid, error, failure=None):
         """A run ended with an error: a usage limit or lost connection waits in the queue, anything else fails plainly."""
-        limit = usage_limit(error)
+        failure = failure or limit_failure(error)
+        limit = failure and failure.kind in LIMIT_LABELS
         if (kind := resume.kind_of(error)) and not limit:
             log.warning("task %s interrupted (%s): %s", task["id"], kind, error)
             return self.core.resume.interrupt(task, eid, kind, plain(error))
-        if not (limit or classify(error)):
+        if not failure:
             log.warning("task %s failed: %s", task["id"], error)
             if (record := resume.load(self.core.db, task["id"])).get("pending"):
                 self.core.resume.save(task["id"], {**record, "pending": False, "stopped": plain(error)})
@@ -114,14 +133,18 @@ class Runner:
                 self.core.resume.save(task["id"], {**record, "connection_since": time.time()})
             elif time.time() - since >= resume.WAIT_LIMIT:
                 return self.core.end(eid, "failed", f"Connection retries stopped after 24 hours: {plain(error)}")
+        now = time.time()
+        seconds = delay(waits, failure.kind)
+        retry_at = max(now + 1, failure.retry_at) if failure.retry_at else now + seconds
         self.core.event(task, eid, "worker.retry_scheduled", {
-            "kind": "usage_limit" if limit else "connection", "reason": plain(error),
+            "kind": failure.kind, "retry_at": retry_at, "known_reset": failure.retry_at,
         })
-        seconds = RETRY_SECONDS if limit else connection_delay(waits)
-        retry_at = time.time() + seconds
-        when = datetime.fromtimestamp(retry_at, timezone.utc).strftime("%H:%M:%S UTC" if seconds < 60 else "%H:%M UTC")
-        label = "provider usage limit" if limit else "connection"
-        self.core.requeue(eid, f"Waiting for the {label}; retrying at {when}", retry_at, connection_waits=0 if limit else waits)
+        if limit:
+            reason = waiting_text(failure, retry_at)
+        else:
+            when = datetime.fromtimestamp(retry_at, timezone.utc).strftime("%H:%M:%S UTC")
+            reason = f"Waiting for the connection; retrying at {when}"
+        self.core.requeue(eid, reason, retry_at, connection_waits=0 if limit else waits)
 
     def activity(self, eid):
         db = self.core.db

@@ -301,11 +301,13 @@ outside the checkout into `DATA/repair/launcher.py`, installs the repair user ti
 and tries enabling linger. Confirm installed/enabled/active and the conversation
 in `status`. Re-run `install` after updates to refresh the snapshot; subsequent
 runs can omit `--conversation`. App requests use the global **Privileged Administration** choice in the model picker.
-The updated launcher must tick once before the app accepts pinned requests. Refresh the same-user snapshot with
+The launcher protocol changed for usage recovery, attempt metrics and independent heartbeats. The installed
+launcher must tick on protocol 2 before the app accepts pinned requests. Refresh the same-user snapshot with
 `python3 scripts/install_repair.py install`. If the timer uses the root-owned launcher, refresh that copy with
 `sudo python3 scripts/install_worker_user.py install`. Use the same install options as before. The trusted root
 runtime uses Codex only. `--provider` sets the standalone fallback (default: the installed, logged-in CLI, Claude
-if both).
+if both). Keep prior installation options and review any existing in-flight receipts before updating.
+Updating the application checkout alone leaves both installed copies on their previous protocol.
 
 Until the worker user below is installed, this host agent runs as the service user
 and **has no root privileges**. Never add blanket passwordless sudo
@@ -334,7 +336,9 @@ The installer creates `assignment-workspaces/` and `repair/` in the data directo
 
 Queue workers then run as `linko-worker` with no sudo and no privileged groups. They
 cannot read the service env file, `~/.ssh`, the database or other projects, and cannot
-write the repair spool. Only the root-owned repair launcher runs as root, through one
+write the repair spool. Workspace grants apply only to service-owned entries. Existing worker-owned Git
+entries must already give the service user effective access through inherited ACLs. Missing required
+access stops the task before the provider starts. Only the root-owned repair launcher runs as root, through one
 sudoers rule. `--worker-user NAME` picks another name at the first install. If the provider
 executables are not found, pass `--codex PATH` / `--claude PATH`. Pass `--toolchain DIR`
 for any other directory under your home that workers must read. After that, remove any

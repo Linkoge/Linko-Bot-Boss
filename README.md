@@ -130,19 +130,17 @@ and worker each omit sections marked only for the other role (manager-only: rule
 5. **Queue runner** (`ai_manager/runner.py`; independent of any open chat or owner message). A tick every second starts
    the oldest eligible queued task of every project that has nothing running, so a project runs one task at a time and
    different projects run in parallel. Not eligible: held, project paused, waiting for its retry time, or a
-   deploy request pending (for at most 30 minutes, see Deploy). On service start, whatever was running is resumed
-   without penalty (same branch, same worker thread, repair counters untouched) and retry times are forgotten, so a restart or reboot always retries at
-   once; every task that was running (in any project) is resumed this way. A transient worker connection failure goes back in the queue with a visible retry
-   time. Network errors and HTTP 408/5xx retry after 2 seconds, doubling up to 30 seconds for up to 24 hours.
-   A usage limit keeps the fixed 5-minute interval because retrying faster only burns requests. Permission,
-   authentication and CLI configuration failures are shown immediately. Manager chat connection loss waits
-   2s, 4s, ... up to 30s ("Waiting for connection · Next attempt"); a usage or rate limit (Codex or Claude)
-   shows `waiting` with "Waiting for the
-   provider usage limit; retrying at HH:MM UTC" and is retried every 5 minutes. Both retry indefinitely,
-   at once after a service restart or deploy, and Stop cancels them. A reply cut off by the service stopping itself
-   ("Recovering interrupted execution") is likewise resumed immediately after the restart, not at its backoff time, from
-   retained history without repeating done actions; the tool handler of a resumed thread is registered before the thread
-   is loaded, and a tool call arriving earlier waits briefly, so manager actions work in recovered turns. Messages sent meanwhile queue behind them in order.
+   deploy request pending (for at most 30 minutes, see Deploy). On service start, interrupted work resumes
+   without penalty using its retained branch and worker thread. Queued retry deadlines survive restart.
+   Network errors and HTTP 408/5xx retry after 2 seconds, doubling up to 30 seconds for up to 24 hours for
+   workers. Subscription exhaustion honors a provider-reported reset. When the reset is unavailable,
+   the affected work retries after an hour. Transient throttling honors Retry-After and otherwise waits
+   five minutes. The manager reply or task shows the retry time, including the UTC date. A worker wait
+   preserves its workspace, assigned model and repair budget and allows other eligible tasks to run.
+   Manager messages in the same conversation wait in order and Stop cancels a waiting reply.
+   Permission, authentication and CLI configuration failures are shown immediately. A reply cut off by
+   service shutdown resumes immediately after restart from retained history. The app registers tools before
+   loading a resumed thread so its manager actions remain available.
    Local failures are not a connection loss and fail the reply (or task) at once with a short reason: the CLI crashing or
    exiting without a result (`transportLost`, broken pipe), a missing binary, permission errors, a full disk or quota
    (ENOSPC/EDQUOT), (a tool call without an enabled capability is returned to the model as a tool error, never retried as a connection loss).
@@ -154,7 +152,7 @@ and worker each omit sections marked only for the other role (manager-only: rule
    fails its login check used to be spawned and killed on every provider start (each delegate/repair tool call) and so
    broke the running Claude manager turn; a failing unused provider is now also retried at most once a minute.
    A recovery that resumes quickly is not shown: while the current recovery is under 30 seconds old and its next attempt
-   is due within 30 seconds (and it is not a usage limit), the reply keeps showing as in progress and the owner just
+   is due within 30 seconds (and it is outside a provider limit wait), the reply keeps showing as in progress and the owner just
    sees the answer; "Waiting for connection" / "Recovering interrupted execution" appears only after that, or on failure.
    Other permanent errors still fail the reply. The watchdog (every
    minute) requeues a dead or hung worker (30 min without activity) once, then fails it; fails queued tasks of a removed
@@ -1467,15 +1465,24 @@ resumed thread.
   receive the selected model and effort.
 - Acceptance pins the provider, model, effort and rationale in the request's `selection`. The receipt's
   `execution_attempts` records the pair passed to the CLI on every attempt, along with launch and outcome information
-  and the model reported by the CLI when available. Retries and crash recovery keep that selection even if the owner
-  changes settings later. Transient errors and usage limits wait for bounded retries on the same pair. The installer
-  must refresh the standalone launcher before it can accept these pinned requests.
+  and the model reported by the CLI when available. It records reported cached, uncached, cache-creation
+  and output token counts where the provider supplies them. Usage from the CLI's run total takes precedence
+  over individual messages. Counts describe token activity rather than subscription accounting.
+- A protected request with a failed or interrupted attempt that could have changed the host requires review
+  before a new owner request. The launcher recovers a verifiable completed result directly from the retained log.
+  A retry proven safe before launch keeps the pinned pair. Explicit provider reset times appear in the receipt
+  and status summary. Review releases the queue for the next host request.
+- During a long operation the launcher updates its heartbeat every 30 seconds. Last progress comes from the
+  receipt or run log. A silent operation can run until its turn deadline, bounded by the request's six-hour line
+  limit. For installs, run the operation in the foreground under a timeout. The launcher also supports
+  `wait-local PID SECONDS` for 1–600 seconds of passive waiting on an already-running local process. A timeout
+  leaves that process running. Check the install result after the wait.
 
 The installer's `--provider` sets the fallback for standalone requests, including the terminal escape hatch and the
-optional watchdog. Its default is the installed, logged-in CLI, with Claude first when both are available. Existing
-receipts with no pinned `selection` retain their launch and recovery behavior. For these requests, a usage limit can
-switch to the other installed CLI on a same-user launcher. The receipt and chat notices show the switch, the old
-native session is cleared, and the next attempt reconciles retained effects. The trusted root runtime stays on Codex.
+optional watchdog. Its default is the installed, logged-in CLI, with Claude first when both are available. Legacy
+same-user repairs can switch once to the other installed CLI on subscription exhaustion within their attempt budget.
+The receipt and chat notices show the switch, and the next attempt reconciles retained effects. Transient throttling
+keeps the provider. The trusted root runtime uses Codex and applies the same review rule as pinned requests.
 
 For installation, updating the launcher and finding the result chat ID, see
 [install the host repair agent](docs/INSTALL.md#5-install-the-independent-host-repair-agent).
