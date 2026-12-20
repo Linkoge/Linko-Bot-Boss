@@ -13,6 +13,11 @@ Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to 
 
 ## Known pitfalls
 
+### Browser fixtures inherit the machine role (last helped 2026-12-20)
+When: a disposable browser server copies the application check's environment.
+Symptom: the harness picker has unexpected `Admin` and `Browser` options under Main.
+Do: set `AI_MANAGER_MACHINE_ROLE` explicitly in the subprocess, empty for the shared fixture and `main` for Main-only coverage.
+
 ### Doctor fixtures can pick up installed worker isolation (last helped 2026-12-20)
 When: a doctor test supplies a temporary home and repo while running as a service user with worker isolation installed.
 Symptom: `test_all_good` or `test_cli_does_not_prepare_data` fails on the launcher match or isolation probe.

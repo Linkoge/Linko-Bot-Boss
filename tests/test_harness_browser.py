@@ -18,7 +18,7 @@ def harness_folder(root, name, manifest, prompt='Prompt.\n', data='data'):
 
 
 BRIEF = {'id': 'brief', 'name': 'Brief', 'role': 'manager', 'description': 'Short answers.', 'prompt': 'prompt.md',
-         'rules': [], 'actions': ['delegate', 'list_tasks']}  # Zero is the only built-in manager; this one lets a test switch
+         'rules': [], 'actions': ['delegate', 'list_tasks']}  # An extra choice in the role-unset fixture
 
 
 def header_layout(page):
@@ -61,7 +61,7 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert page.evaluate('document.activeElement.id') == 'harness-manager'
     assert page.locator('#harness-button').get_attribute('aria-expanded') == 'true'
     assert page.locator('#harness-manager').input_value() == 'zero'
-    assert page.locator('#harness-manager option').all_inner_texts() == ['Zero', 'Brief']  # Linko manager is archived
+    assert page.locator('#harness-manager option').all_inner_texts() == ['Zero', 'Brief']
     assert page.locator('#harness-worker').input_value() == 'coding'
     assert page.locator('#harness-autonomy').input_value() == 'finish_request'
     # One Autonomy select: Full is the machine's level, disabled with a short reason where the VM locks are missing.
