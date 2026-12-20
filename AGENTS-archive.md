@@ -82,3 +82,8 @@ Do: give git calls `-c user.name=... -c user.email=...`; with the default autono
 When: a test edits or syncs the machine list (`PUT /api/machines`, `save_main`, `sync_main`) or reads `/api/machines` as Main.
 Symptom: 403 `Add machines on Main`, or the test rewrites/commits the real `ai_manager/machines.json`.
 Do: set `AI_MANAGER_MACHINE_ROLE=main` and point `AI_MANAGER_MACHINES_FILE` at a temp file (`shared` fixture in `tests/test_machines_shared.py`).
+
+### Composer CSS breaks the recording row far from the change (last helped 2026-12-06; archived 2026-12-20)
+When: you position something in `.composer-footer` / `.composer-input` in `ai_manager/static/style.css`.
+Symptom: `tests/test_audio_continuity.py` fails (`.composer-input` intercepts pointer events); `.composer-audio .audio-panel` is absolute against `.composer`.
+Do: lay the element out in flow (see `#send-parallel`); never make a composer ancestor positioned.

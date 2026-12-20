@@ -56,11 +56,6 @@ When: a deploy repair round arrives and main's last commit is "Merge task; prese
 Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
 Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
 
-### Composer CSS breaks the recording row far from the change (last helped 2026-12-06)
-When: you position something in `.composer-footer` / `.composer-input` in `ai_manager/static/style.css`.
-Symptom: `tests/test_audio_continuity.py` fails (`.composer-input` intercepts pointer events); `.composer-audio .audio-panel` is absolute against `.composer`.
-Do: lay the element out in flow (see `#send-parallel`); never make a composer ancestor positioned.
-
 ### Fixed sleep after core.launch hides a not-yet-started worker (last helped 2026-12-20)
 When: a test launches a runner and uses a fixed sleep before acting on mid-turn state.
 Symptom: `KeyError: None` reading fake native history, empty `native_thread` or missing `continuation`.
