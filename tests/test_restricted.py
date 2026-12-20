@@ -91,6 +91,13 @@ def test_restricted_mode_needs_a_project_outside_the_application_code_and_data(t
             Settings(data_dir=data, restricted=True, project_path=bad)
 
 
+def test_restricted_instance_has_no_privileged_administration_controls(work):
+    browser, _, _ = work
+    assert 'privileged_administration' not in browser.get('/api/model-settings').json()
+    assert browser.put('/api/privileged-administration/models', json={}).status_code == 403
+    assert 'rationale' not in RESTRICTED_TOOL['inputSchema']['properties']
+
+
 # ---- server-side enforcement -----------------------------------------------------------------------------------
 @pytest.mark.smoke
 def test_restricted_instance_exposes_only_its_one_project(work, tmp_path):

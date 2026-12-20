@@ -21,6 +21,8 @@ from pathlib import Path
 FINAL = {'succeeded', 'failed'}
 DEFAULT_TURN_SECONDS = 7200
 HOST_HOME = Path('/var/lib/linko-host-repair')
+SELECTION_PROTOCOL = 1
+ROOT_LAUNCHER = Path('/usr/local/lib/linko/repair-launcher.py')
 HOST_CODEX = Path('/usr/local/lib/linko/host-codex/codex')
 HOST_RUNTIME = Path('/etc/linko/host-repair.json')
 HOST_PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
@@ -213,7 +215,34 @@ class Repair:
         row.setdefault('notices', []).append(text)
         self.save(row)
 
-    def submit(self, key, instructions, conversation, provider=None, model=None, effort=None):
+    def supported_providers(self):
+        """The trusted root runtime remains Codex-only; old heartbeats have no capability data."""
+        beat = read(self.root / 'heartbeat.json', {})
+        as_root = self.config.get('as_root', beat.get('as_root'))
+        return ('codex',) if self.invoker or as_root else ('codex', 'claude')
+
+    def selection_ready(self):
+        if not self.config.get('repo'):
+            return False
+        beat = read(self.root / 'heartbeat.json', {})
+        as_root = bool(beat.get('as_root'))
+        if (beat.get('selection_protocol') != SELECTION_PROTOCOL
+                or self.config.get('as_root', as_root) != as_root):
+            return False
+        launcher = ROOT_LAUNCHER if as_root else self.root / 'launcher.py'
+        try:
+            return f'SELECTION_PROTOCOL = {SELECTION_PROTOCOL}' in launcher.read_text().splitlines()
+        except OSError:
+            return False
+
+    def existing(self, key, conversation, rows=None):
+        for row in self.records() if rows is None else rows:
+            if row['key'] == key:
+                if row['conversation_id'] != conversation:
+                    raise ValueError('Repair request key already belongs to another conversation')
+                return self.describe(row)
+
+    def submit(self, key, instructions, conversation, provider=None, model=None, effort=None, *, rationale=None):
         if (not isinstance(key, str) or not key or not isinstance(instructions, str) or not instructions.strip()
                 or not isinstance(conversation, str) or not conversation):
             raise ValueError('request key, instructions and originating conversation are required')
@@ -221,21 +250,32 @@ class Repair:
             raise ValueError('Repair not installed: run scripts/install_repair.py on the host first')
         with locked(self.root / 'state.lock'):
             rows = self.records()
-            for row in rows:
-                if row['key'] == key:
-                    return self.describe(row)
+            if existing := self.existing(key, conversation, rows):
+                return existing
+            selection = None
+            if rationale is not None:
+                if (provider not in self.supported_providers() or not all(
+                        isinstance(value, str) and value.strip() for value in (model, effort, rationale))):
+                    raise ValueError('Privileged Administration requires a supported provider, model, effort and rationale')
+                if not self.selection_ready():
+                    raise ValueError('Update the installed host repair launcher and wait for its first tick')
+                selection = {'provider': provider, 'model': model, 'effort': effort, 'rationale': rationale}
             ahead = self.line(rows)  # Host repairs run one at a time: a new request waits in FIFO order.
-            # The app records its saved worker selection; the installed provider is only the fallback without one.
+            # Standalone owner and watchdog requests retain their installed fallback behavior.
             fallback = not provider
             row = {'id': hashlib.sha256(key.encode()).hexdigest()[:32], 'key': key,
                    'instructions': instructions, 'conversation_id': conversation,
                    'provider': provider or self.config.get('provider') or 'codex',
                    'model': model or (self.config.get('model') if fallback else None), 'effort': effort,
                    'fallback_provider': fallback, 'status': 'pending', 'attempts': 0,
-                   'retry_at': 0, 'created_at': time.time(), 'delivered': 0, 'delivery_attempts': 0}
+                   'retry_at': 0, 'created_at': time.time(), 'delivered': 0, 'delivery_attempts': 0,
+                   'execution_attempts': []}
             if row['provider'] not in {'codex', 'claude'}:
                 raise ValueError('provider must be codex or claude')
             text = 'Emergency repair accepted: ' + row['id'] + ' on ' + self.runs_on(row)
+            if selection:
+                row['selection'] = selection
+                text += '. ' + rationale
             if ahead:
                 text += (f" - queued at position {len(ahead) + 1}, behind {ahead[0]['id']}; it starts automatically "
                          'when the earlier request finishes')
@@ -339,6 +379,8 @@ class Repair:
                            *model, *result, '-']
         args = [binary, '-p', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config',
                 '--permission-mode', 'bypassPermissions', *model]
+        if row.get('effort'):
+            args += ['--effort', row['effort']]
         if row.get('session'):
             args += ['--resume', row['session']]
         return args
@@ -386,6 +428,7 @@ class Repair:
             row['pid'], row['process_start'] = process.pid, identity(process.pid)
             row['started_at'] = time.time()
             row['deadline'] = row['started_at'] + self.config.get('turn_seconds', DEFAULT_TURN_SECONDS)
+            self.execution_status(row, 'launched', launched_at=row['started_at'])
             self.save(row)
             try:
                 process.wait(timeout=self.config.get('turn_seconds', DEFAULT_TURN_SECONDS))
@@ -415,6 +458,8 @@ class Repair:
                 row['session'] = event['thread_id']
             if event.get('session_id'):
                 row['session'] = event['session_id']
+            if event.get('type') == 'system' and event.get('subtype') == 'init' and isinstance(event.get('model'), str):
+                self.execution_status(row, reported_model=event['model'])
             if event.get('type') in {'result', 'turn.completed'}:
                 completed = True
             if event.get('type') == 'item.completed':
@@ -460,6 +505,14 @@ class Repair:
             raise ProviderFailure(text, False)
         return text
 
+    @staticmethod
+    def execution_status(row, status=None, **details):
+        attempts = row.get('execution_attempts')
+        if attempts and attempts[-1]['attempt'] == row['attempts']:
+            attempts[-1].update(details)
+            if status:
+                attempts[-1]['status'] = status
+
     def expire(self, row):
         """Release the line when the head request has held it past its bound (stuck, or retrying forever)."""
         started = row.get('activated_at')
@@ -467,6 +520,7 @@ class Repair:
         if not started or time.time() - started <= limit:
             return False
         row['status'] = 'failed'
+        self.execution_status(row, 'expired')
         row['result'] = row['error'] = f"Repair timed out after {int(limit)}s holding the line; released for the next request"
         self.notice(row, 'Emergency repair failed: ' + row['result'])
         self.deliver(row)
@@ -474,7 +528,9 @@ class Repair:
 
     def run(self, provider=None):
         with contextlib.suppress(OSError):
-            atomic(self.root / 'heartbeat.json', {'at': time.time(), 'pid': os.getpid()})
+            atomic(self.root / 'heartbeat.json', {'at': time.time(), 'pid': os.getpid(),
+                                                  'as_root': bool(self.invoker),
+                                                  'selection_protocol': SELECTION_PROTOCOL})
         try:
             with locked(self.root / 'run.lock', False) as lock:
                 self.detect()
@@ -488,6 +544,8 @@ class Repair:
                     blocked = True
                     if row.get('retry_at', 0) > time.time():
                         continue
+                    if selection := row.get('selection'):
+                        row.update({k: selection[k] for k in ('provider', 'model', 'effort')})
                     # Reconcile a CLI that finished before its parent could save the result.
                     directory = self.root / 'runs' / row['id']
                     previous_log = directory / f"{row['attempts']}.jsonl"
@@ -497,6 +555,7 @@ class Repair:
                             result = self.outcome(row, previous_log, directory / f"{row['attempts']}.txt", row.get('returncode', 0))
                         except UnreadableResult as error:
                             row['status'], row['result'], row['error'] = 'failed', str(error), str(error)
+                            self.execution_status(row, 'review_required')
                             self.notice(row, 'Emergency repair requires result review: ' + str(error))
                             self.deliver(row)
                             blocked = False
@@ -504,13 +563,17 @@ class Repair:
                         except ProviderFailure as error:
                             if row.get('auth_expired'):
                                 row['status'], row['result'], row['error'] = 'failed', str(error), str(error)
+                                self.execution_status(row, 'failed')
                                 self.notice(row, 'Emergency repair failed: ' + str(error))
                                 self.deliver(row)
                                 blocked = False
                                 continue
-                            pass  # Session identity was retained; next turn explicitly reconciles effects.
+                            if row['status'] == 'running':
+                                self.execution_status(row, 'interrupted', error=str(error)[-8000:])
+                            # Session identity was retained; next turn explicitly reconciles effects.
                         else:
                             row['status'], row['result'] = 'succeeded', result
+                            self.execution_status(row, 'succeeded', recovered=True)
                             self.notice(row, 'Emergency repair succeeded (recovered):\n' + result)
                             self.deliver(row)
                             blocked = False
@@ -522,8 +585,15 @@ class Repair:
                         self.deliver(row)
                         blocked = False
                         continue
-                    row.pop('returncode', None)
+                    for key in ('returncode', 'pid', 'process_start', 'deadline'):
+                        row.pop(key, None)
+                    if row['status'] == 'running' and not previous_log.exists():
+                        self.execution_status(row, 'interrupted')
                     row['attempts'] += 1
+                    row.setdefault('execution_attempts', []).append({
+                        'attempt': row['attempts'], 'status': 'starting', 'started_at': time.time(),
+                        **{k: row.get(k) for k in ('provider', 'model', 'effort')},
+                    })
                     row['status'] = 'running'
                     row.setdefault('activated_at', time.time())
                     self.notice(row, f"Emergency repair {row['id']} running on {self.runs_on(row)}, attempt {row['attempts']}.")
@@ -531,15 +601,17 @@ class Repair:
                     try:
                         result = (provider or self.provider)(row, lock)
                         row['status'], row['result'] = 'succeeded', result
+                        self.execution_status(row, 'succeeded')
                         after = (f" on {row['provider'].title()} after switching from {row['switched_from'].title()}"
                                  if row.get('switched_from') else '')
                         self.notice(row, 'Emergency repair succeeded' + after + ':\n' + result)
                     except Exception as error:
                         row['error'] = str(error)[-8000:]
+                        self.execution_status(row, 'failed', error=row['error'])
                         retryable = isinstance(error, (TimeoutError, ConnectionError)) or (
                             isinstance(error, ProviderFailure) and error.retryable)
                         if retryable and row['attempts'] < self.config.get('max_attempts', 5):
-                            other = self.alternative(row) if getattr(error, 'limit', False) else None
+                            other = self.alternative(row) if not row.get('selection') and getattr(error, 'limit', False) else None
                             row['status'] = 'waiting'
                             if other:
                                 # A usage limit will not clear soon: retry now on the other provider.

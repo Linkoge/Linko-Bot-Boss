@@ -324,6 +324,8 @@ def manager_tool(harness, restricted=False):
     properties["action"]["enum"] = enabled
     if "save_deploy_setup" not in enabled:
         properties.pop("setup", None)
+    if "emergency_repair" not in enabled:
+        properties.pop("rationale", None)
     tool["description"] = (f"Manager actions enabled by the {harness.name} harness: {', '.join(enabled)}. Reads are "
                            "read-only (no execution) and support offset pagination; delegate sends one complete "
                            "objective to the project's worker queue. model/effort apply to delegate when the worker "

@@ -751,22 +751,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.post('/api/repair', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def request_repair(body: dict):
         from scripts.emergency_repair import Repair
-        from .model_settings import repair_route
-        from .providers import provider_of
+
+        from .model_settings import submit_repair
         conversation = body.get('conversation_id')
-        origin = db.one('SELECT project_id FROM conversations WHERE id=?', (conversation,))
-        if not origin:
+        if not db.one('SELECT id FROM conversations WHERE id=?', (conversation,)):
             raise HTTPException(400, 'Select an existing originating conversation')
-        route = {k: body.get(k) for k in ('provider', 'model', 'effort')}
-        if route['model']:
-            provider = provider_of(route['model'])
-            if route['provider'] and route['provider'] != provider:
-                raise ValueError('Repair model does not belong to the requested provider')
-            route['provider'] = provider
-        elif not route['provider']:
-            route = await repair_route(db, chat.server, body.get('project_id') or origin['project_id'])
-        return Repair(settings.data_dir).submit(body.get('request_id'), body.get('instructions', ''), conversation,
-                                                route.get('provider'), route.get('model'), route.get('effort'))
+        return await submit_repair(db, chat.server, Repair(settings.data_dir), body.get('request_id'),
+                                   body.get('instructions', ''), conversation, body)
 
     @app.get('/api/deployment', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def deployment_status():
@@ -1099,12 +1090,31 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         keep = selection_models(saved) | {f['pair']['model'] for f in marked if f}
         providers = picker_providers(chat.server, keep)
         lock = manager_lock(db, chat.server, project_id)
-        return {"provider": "claude" if lock else active(db, project_id), "settings": saved, "favorites": marked,
+        panel = {"provider": "claude" if lock else active(db, project_id), "settings": saved, "favorites": marked,
                 "manager_lock": lock,
                 "project_id": project_id, "locked": locked(db, project_id),
                 "repo_name": (db.one("SELECT COALESCE(display_name,name) AS name FROM projects WHERE id=?", (project_id,))["name"]
                               if project_id else "All Projects"),
                 "providers": providers, "provider_visibility": provider_visibility(db, providers)}
+
+        if not settings.restricted:
+            from scripts.emergency_repair import Repair
+
+            from .model_settings import repair_choice, repair_models
+            repair = Repair(settings.data_dir)
+            choice = repair_choice(db, chat.server)
+            panel['privileged_administration'] = {
+                'settings': choice, 'providers': picker_providers(chat.server, repair_models(choice)),
+                'supported_providers': repair.supported_providers(),
+            }
+        return panel
+
+    @app.put("/api/privileged-administration/models", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def save_privileged_administration_models(body: dict):
+        from scripts.emergency_repair import Repair
+
+        from .model_settings import save_repair_choice
+        return await save_repair_choice(db, chat.server, body, Repair(settings.data_dir).supported_providers())
 
     @app.put("/api/model-picker/providers", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def save_picker_providers(body: dict):

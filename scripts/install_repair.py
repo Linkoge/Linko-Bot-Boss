@@ -60,7 +60,7 @@ def install(repo, data, home, conversation, provider=None, model=None, auto_dete
     os.replace(temporary, target)
     provider = provider or detect_provider(home)
     atomic(root / 'installed.json', {'repo': str(repo), 'conversation_id': conversation, 'provider': provider,
-           'model': model, 'auto_detect': auto_detect, 'codex_bin': os.getenv('AI_MANAGER_CODEX', 'codex'),
+           'model': model, 'auto_detect': auto_detect, 'as_root': bool(privileged), 'codex_bin': os.getenv('AI_MANAGER_CODEX', 'codex'),
            'claude_bin': os.getenv('AI_MANAGER_CLAUDE', str(home / '.local/bin/claude')),
            'url': 'http://127.0.0.1:' + os.getenv('AI_MANAGER_PORT', '8787'), 'turn_seconds': turn_seconds,
            # sudo resets PATH; the root host agent needs this one to find node-based provider CLIs.

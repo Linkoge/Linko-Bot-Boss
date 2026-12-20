@@ -126,7 +126,7 @@ def test_menu_has_the_known_good_layout_at_desktop_and_narrow_widths(page, width
     assert box['width'] == dialog_width and box['height'] <= height - 16, box
     assert page.evaluate("()=>modelDialog.scrollWidth<=modelDialog.clientWidth")
     heads = page.locator('.model-section-head h2:visible, .model-favorites h2:visible').all_inner_texts()
-    assert heads == ['Manager', 'Worker', 'Favorites']
+    assert heads == ['Manager', 'Worker', 'Privileged Administration', 'Favorites']
     for section in ('#manager-choices', '#worker-choices'):  # a model row and an effort row per provider, Low/Medium/High
         assert page.locator(f'{section} .model-choice-row button').all_inner_texts() == FAMILIES
         assert page.locator(f'{section} .model-choice-row').count() == 4
@@ -249,7 +249,9 @@ def test_picker_stays_compact_with_the_real_catalog_shape(page):
     open_panel(page)
     for section in ('#manager-choices', '#worker-choices'):
         assert page.locator(f'{section} button').count() == 14
-    assert page.locator('#model-dialog button[data-choice]').count() == 14 * 2 + 2 + 2 * 2 + 1 + 2  # repo lock, show/hide
+    assert page.locator('#repair-choices button').count() == 14
+    # Three provider sections, two selection switches, two favorites, the repo lock and two visibility controls.
+    assert page.locator('#model-dialog button[data-choice]').count() == 14 * 3 + 2 * 2 + 2 * 2 + 1 + 2
     page.locator('#model-close').click()
 
 
@@ -476,3 +478,39 @@ def test_provider_show_hide_is_display_only_and_persists(page, browser_context):
         db.set_setting('manager_favorites', before or [None, None])
 
 
+
+
+
+def test_privileged_administration_modes_persist_across_projects_and_reload(page, browser_context):
+    _, _, root = browser_context
+    before = saved(page)
+    open_panel(page)
+    assert page.locator('#repair-settings').is_visible()
+    assert page.locator('#repair-mode button').all_inner_texts() == ['Manual', 'Automatic']
+    if page.locator('[data-choice="show-claude"]').get_attribute('aria-pressed') == 'false':
+        choose(page, 'show-claude')
+    choose(page, 'repair-Sonnet')
+    choose(page, 'repair-claude-high')
+    choose(page, 'repair-automatic')
+    choose(page, 'repair-codex-provider')
+    choose(page, 'repair-Luna')
+    choose(page, 'repair-codex-low')
+    expected = page.evaluate("()=>modelPanel.privileged_administration.settings")
+    assert expected['selection']['provider'] == 'codex'
+    assert LUNA not in expected['selection']['allowed_models']
+    assert 'low' not in expected['selection']['allowed_efforts']
+    assert saved(page) == before
+
+    path = root / 'projects' / 'host-settings-test'
+    path.mkdir()
+    project = page.evaluate("(path)=>api('/api/projects',{method:'POST',body:JSON.stringify({path})})", str(path))
+    page.reload()
+    page.wait_for_function('()=>state.ready&&!!state.history')
+    page.evaluate('id=>selectProject(id)', project['id'])
+    page.wait_for_function('(id)=>state.project===id', arg=project['id'])
+    open_panel(page)
+    assert page.evaluate("()=>modelPanel.privileged_administration.settings") == expected
+    assert page.locator('[data-choice="repair-automatic"]').get_attribute('aria-pressed') == 'true'
+    choose(page, 'repair-manual')
+    assert pressed(page, '#repair-choices') == ['Sonnet', 'High']
+    assert page.evaluate("()=>modelPanel.privileged_administration.settings.selection") == {'model': SONNET, 'effort': 'high'}

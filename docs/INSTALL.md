@@ -300,7 +300,12 @@ request repair after a prolonged outage. The installer snapshots the launcher
 outside the checkout into `DATA/repair/launcher.py`, installs the repair user timer,
 and tries enabling linger. Confirm installed/enabled/active and the conversation
 in `status`. Re-run `install` after updates to refresh the snapshot; subsequent
-runs can omit `--conversation`. Requests from the app run on the app's saved worker selection; `--provider` only sets the fallback for requests without one (default: the installed, logged-in CLI, Claude if both).
+runs can omit `--conversation`. App requests use the global **Privileged Administration** choice in the model picker.
+The updated launcher must tick once before the app accepts pinned requests. Refresh the same-user snapshot with
+`python3 scripts/install_repair.py install`. If the timer uses the root-owned launcher, refresh that copy with
+`sudo python3 scripts/install_worker_user.py install`. Use the same install options as before. The trusted root
+runtime uses Codex only. `--provider` sets the standalone fallback (default: the installed, logged-in CLI, Claude
+if both).
 
 Until the worker user below is installed, this host agent runs as the service user
 and **has no root privileges**. Never add blanket passwordless sudo

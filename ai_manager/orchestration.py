@@ -29,7 +29,7 @@ from .todos import Todos
 MANAGER_TOOL = {
     "type": "function",
     "name": "manager_action",
-    "description": "Read project code directly with list_files, search_code and read_document (read-only; no execution). Inspect UI with screenshot. Record To-Dos, delegate/control tasks and projects, or retrieve evidence/history. Passing work always merges and deploys if the project has a saved setup; otherwise the application auto-queues a Create deploy setup task (report its status). Use deploy for an owner-requested deploy, save_deploy_setup to replace one setup, deployment_status to inspect it. emergency_repair runs host work the owner explicitly asks for in their own chat message (installs, permissions, users, services, config); never a normal deploy. model/effort apply to delegate when the worker setting is Automatic. Reads support offset pagination.",
+    "description": "Read project code directly with list_files, search_code and read_document (read-only; no execution). Inspect UI with screenshot. Record To-Dos, delegate/control tasks and projects, or retrieve evidence/history. Passing work always merges and deploys if the project has a saved setup; otherwise the application auto-queues a Create deploy setup task (report its status). Use deploy for an owner-requested deploy, save_deploy_setup to replace one setup, deployment_status to inspect it. emergency_repair runs host work the owner explicitly asks for in their own chat message (installs, permissions, users, services, config); never a normal deploy. model/effort apply to Automatic delegation and to Automatic Privileged Administration with rationale. Reads support offset pagination.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -56,6 +56,8 @@ MANAGER_TOOL = {
             "todos": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string"}},
             "model": {"type": "string"},
             "effort": {"type": "string"},
+            "rationale": {"type": "string", "maxLength": 240, "description": "Automatic emergency_repair only: "
+                          "why the model and effort fit the operation’s complexity and risk."},
             "harness": {"type": "string", "description": "delegate only: a worker harness id from context harness.worker_options; omit for the project's default worker harness. A task keeps its first harness."},
             "title": {"type": "string"},
             "details": {"type": "string", "description": "To-Do details, or additional instructions for continue; appended alongside objective."},
@@ -83,6 +85,7 @@ RESTRICTED_TOOL["description"] = (
 RESTRICTED_TOOL["inputSchema"]["properties"]["action"]["enum"] = [
     a for a in MANAGER_TOOL["inputSchema"]["properties"]["action"]["enum"] if a not in RESTRICTED_ACTIONS]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["setup"]
+del RESTRICTED_TOOL["inputSchema"]["properties"]["rationale"]
 
 
 class Scheduler:
@@ -172,10 +175,10 @@ class Scheduler:
             if action == 'repair_status':
                 from .repair_agent import compact_summary
                 return compact_summary(self.settings.data_dir)  # bounded: the full receipts overflowed the tool output
-            from .model_settings import repair_route
-            route = await repair_route(self.db, self.chat.server, selected_project or args.get('project_id'))
-            return repair.submit('manager:' + str(params.get('manager_execution_id')), args.get('objective', ''),
-                                 params['conversation_id'], route.get('provider'), route.get('model'), route.get('effort'))
+            from .model_settings import submit_repair
+            return await submit_repair(self.db, self.chat.server, repair,
+                                       'manager:' + str(params.get('manager_execution_id')), args.get('objective', ''),
+                                       params['conversation_id'], args)
         if action in {'deployment_status', 'save_deploy_setup'}:
             project_id = args.get('project_id') or selected_project
             if selected_project and project_id != selected_project:

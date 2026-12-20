@@ -277,6 +277,7 @@ def test_install_status_uninstall_are_idempotent_and_independent(tmp_path, monke
     assert {p.name: p.read_text() for p in units.iterdir()} == first
     config = json.loads((data / 'repair/installed.json').read_text())
     assert config['conversation_id'] == 'origin' and config['auto_detect'] is False
+    assert config['as_root'] is False
     assert config['turn_seconds'] == 5400 and 'TimeoutStartSec=5700s' in service
 
     state = module.status(data, home)
@@ -381,13 +382,14 @@ async def test_manager_emergency_action_bypasses_normal_task_claims(tmp_path):
     from types import SimpleNamespace
 
     from fake_codex import FakeServer
+    from test_repair_selection import installed
 
     from ai_manager.config import Settings
     from ai_manager.db import Database
     from ai_manager.orchestration import Scheduler
 
     db = Database(tmp_path / 'manager.sqlite3')
-    atomic(tmp_path / 'repair/installed.json', {'repo': str(tmp_path), 'provider': 'claude'})
+    installed(tmp_path)
     settings = Settings(data_dir=tmp_path)
     chat = SimpleNamespace(server=FakeServer(settings))
     scheduler = Scheduler(db, None, settings, SimpleNamespace(tasks=None, pipeline=None), chat)

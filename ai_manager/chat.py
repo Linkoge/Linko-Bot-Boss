@@ -949,6 +949,11 @@ class Chat:
                 source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
                 prompt['worker'] = worker_context(self.db, self.server,
                                                   source['project_id'] if source else conversation['project_id'])
+            if not browsing and 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']:
+                from scripts.emergency_repair import Repair
+
+                from .model_settings import repair_context
+                prompt['privileged_administration'] = repair_context(self.db, self.server, Repair(self.db.path.parent))
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
             if execution["retry_count"]:
                 prompt["recovery"] = (

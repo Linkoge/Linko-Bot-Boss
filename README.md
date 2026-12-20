@@ -1417,8 +1417,8 @@ worker user, re-run `python3 scripts/install_repair.py install` as the service u
 command, and `status` shows `"as_root": true`. The launcher drops to the service user's effective ids for the spool,
 logs and database, so they stay the service user's files. It becomes root only to start the provider CLI turn. The
 agent is told to run the app's commands, Git and deploy script as the service user (`runuser -u USER -- ...`,
-`systemctl --user -M USER@ ...`). The root agent uses root's own provider login: once, `sudo -H codex login
---device-auth` and/or `sudo -H claude`. Requests still enter only through the spool. It belongs to the service user
+`systemctl --user -M USER@ ...`). The root agent uses the [trusted Codex runtime and its separate login](docs/INSTALL.md#separate-worker-user-and-root-for-the-host-agent).
+Requests still enter only through the spool. It belongs to the service user
 and the worker user has an explicit no-access ACL on it, so only the app (owner-typed turns) and the owner's terminal
 can submit them. Re-run `sudo python3 scripts/install_worker_user.py install` after changing `scripts/emergency_repair.py`
 (doctor reports a stale copy). `install_worker_user.py uninstall` followed by `install_repair.py install` returns to the
@@ -1444,28 +1444,31 @@ that conversation is unknown. A running request with no log activity for longer 
 show nothing. `started_at` is written by the launcher, so re-run `install` to get exact start times (older receipts fall
 back to the deadline).
 
-**Which provider and model.** Shown = saved = dispatched: when the manager's `emergency_repair` action (or `POST
-/api/repair` without a provider) submits a request, the app records the provider, model and effort of its saved worker
-selection in the request, the same single source that dispatches queue workers (the project's repo lock if the request is
-project-scoped, otherwise the global worker record; in Automatic mode its provider with the first allowed model/effort,
-as `delegate` fills omitted picks). The launcher runs exactly that, and the chip and the chat's accepted/running notices
-show it. Changing the selection affects the next request. An exact saved worker pair can be submitted while its app
-server is offline. If the app cannot resolve an Automatic pool, it reports the error before submitting a request.
-The installer's `--provider` is the fallback for independent host requests without a selection, such as the owner
-CLI escape hatch. Its default is the CLI that is installed and logged in, Claude if both
-(otherwise any installed CLI, else Claude); `status` shows it as `fallback_provider`. Effort is applied to Codex
-(`model_reasoning_effort`); the Claude CLI turn uses its model only.
+**Privileged Administration.** Open the model picker on the unrestricted application and use the
+Privileged Administration section. The choice applies across all projects and chats, including locked repositories.
+On first use, it copies the global Worker selection, including its Automatic pool or exact Manual pair. If the
+legacy selection needs a catalog to resolve, initialization waits until it can resolve that selection. Later changes
+to Manager, Worker or a repository lock have no effect on the host selection.
 
-**Provider fallback.** A request starts on its provider (see **Which provider and model** below). When a turn
-fails with a usage, rate-limit or quota error and the other CLI (Codex <-> Claude, config `<provider>_bin` or `PATH`) is
-available, the next attempt switches to it and retries promptly instead of waiting out the exponential backoff. The
-old provider's session id is cleared (a Codex thread cannot resume in Claude), the model is cleared unless
-`codex_model`/`claude_model` is set in the installed config, and the attempt carries the usual `RECOVERY` reconcile
-note. The receipt notices record it (`Codex usage limit; switching to Claude`) and the final chat result names the provider it finished on (`succeeded on Claude after switching from Codex`). The `max_attempts` budget and the
-states are unchanged, so switching back and forth stays inside it. Connection and timeout failures keep the current
-provider with the normal backoff, as does a limit failure when the other CLI is not installed.
-`scripts/install_repair.py` copies `scripts/emergency_repair.py` to the host launcher, so this takes effect only after
-re-running `install` (see below); requests already running keep the old launcher until then.
+- **Manual** uses the exact saved model and effort. An unavailable app provider can still be used through the
+  independent host login with an exact saved pair. If the loaded catalog reports that pair unavailable, choose another
+  pair explicitly. The trusted root launcher supports only its installed Codex runtime. A same-user launcher supports
+  Codex and Claude, using the installed CLI and its login.
+- **Automatic** lets the owner select one provider, models and reasoning levels. For each host operation the manager
+  explicitly supplies a supported model and effort from that pool, plus a short rationale tied to the operation's
+  complexity and risk. An unavailable catalog, unsupported pair or missing rationale blocks the request. Both CLIs
+  receive the selected model and effort.
+- Acceptance pins the provider, model, effort and rationale in the request's `selection`. The receipt's
+  `execution_attempts` records the pair passed to the CLI on every attempt, along with launch and outcome information
+  and the model reported by the CLI when available. Retries and crash recovery keep that selection even if the owner
+  changes settings later. Transient errors and usage limits wait for bounded retries on the same pair. The installer
+  must refresh the standalone launcher before it can accept these pinned requests.
+
+The installer's `--provider` sets the fallback for standalone requests, including the terminal escape hatch and the
+optional watchdog. Its default is the installed, logged-in CLI, with Claude first when both are available. Existing
+receipts with no pinned `selection` retain their launch and recovery behavior. For these requests, a usage limit can
+switch to the other installed CLI on a same-user launcher. The receipt and chat notices show the switch, the old
+native session is cleared, and the next attempt reconciles retained effects. The trusted root runtime stays on Codex.
 
 For installation, updating the launcher and finding the result chat ID, see
 [install the host repair agent](docs/INSTALL.md#5-install-the-independent-host-repair-agent).
@@ -1499,8 +1502,10 @@ python3 DATA/repair/launcher.py --data DATA tick
 `request` durably accepts only; the timer wakes within about a minute, or `tick` runs immediately. Do not launch that
 manual tick inside the application's service cgroup if you intend to restart it: use an independent terminal or the
 repair systemd unit. The manager's `emergency_repair` action accepts an `objective` and returns its
-receipt; `repair_status` reads receipts. Authenticated owner endpoints `POST /api/repair` (request_id, instructions,
-conversation_id, optional provider/model) and `GET /api/repair` also bypass task checks, with existing CSRF protection.
+receipt; `repair_status` shows the selected pair and latest recorded execution. Authenticated owner endpoints
+`POST /api/repair` (request_id, instructions, conversation_id, and model, effort and rationale in Automatic mode)
+and `GET /api/repair` also bypass task checks, with existing CSRF protection. The POST validates against the same
+global selection as manager chat.
 Those entry points need a responding app; the host launcher is the service-down entry point. The exact original
 conversation ID is retained, including archived chats; missing chats are never silently replaced.
 
@@ -1781,6 +1786,8 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
   even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
   `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
+  On unrestricted instances the response also includes global `privileged_administration`. Its separate save
+  endpoint is `PUT /api/privileged-administration/models` with `{revision, selection}`.
   `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
   and scope checks. `PUT /api/projects/{id}/model-lock` accepts `{revision, locked}`. The old worker override API and UI
   are removed. Favorites store manager pairs; Insert reads the current scope and Recall edits the current scope.

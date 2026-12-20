@@ -51,6 +51,18 @@ def _error(row):
     return trim(row['error'], ERROR_CHARS) if row.get('error') else ''
 
 
+def _models(row):
+    details = {}
+    if selection := row.get('selection'):
+        details['selection'] = {k: trim(selection[k], 240 if k == 'rationale' else 128)
+                                for k in ('provider', 'model', 'effort', 'rationale')}
+    if attempts := row.get('execution_attempts'):
+        details['last_execution'] = {k: trim(v, 128) if isinstance(v, str) else v
+                                     for k, v in attempts[-1].items()
+                                     if k in {'attempt', 'provider', 'model', 'effort', 'status', 'reported_model'}}
+    return details
+
+
 def agent_status(data_dir, now=None):
     """{'installed', 'state', 'job', 'started_at', 'heartbeat', 'last_error', 'auth_expired', 'recent'}.
     state: idle | running | waiting | stuck | login_expired | not_installed."""
@@ -74,11 +86,11 @@ def agent_status(data_dir, now=None):
     out['heartbeat'] = beat or None
     out['recent'] = [{'id': r['id'], 'status': r['status'], 'title': _title(r),
                       'result': trim(r.get('result') or r.get('error') or '', RESULT_CHARS),
-                      'at': r.get('updated_at')} for r in reversed(finished[-SUMMARY_JOBS:])]
+                      'at': r.get('updated_at'), **_models(r)} for r in reversed(finished[-SUMMARY_JOBS:])]
     failed = [r for r in finished if r['status'] == 'failed']
     if active:
         out['job'] = {'id': active['id'], 'title': _title(active), 'status': active.get('status'),
-                      'attempt': active.get('attempts') or 0, 'provider': active.get('provider')}
+                      'attempt': active.get('attempts') or 0, 'provider': active.get('provider'), **_models(active)}
         out['started_at'] = active.get('started_at') or active.get('created_at')
         log = root / 'runs' / active['id'] / f"{active.get('attempts') or 0}.jsonl"
         activity = max(_mtime(log), active.get('updated_at') or 0)
@@ -108,8 +120,8 @@ def compact_summary(data_dir, now=None):
     """Bounded text-friendly summary for the manager's repair_status: state, current job, last 5 jobs, last error."""
     status = agent_status(data_dir, now)
     job = status['job']
-    return {'state': status['state'], 'current_job': ({k: job[k] for k in ('id', 'title', 'status', 'attempt')}
+    return {'state': status['state'], 'current_job': ({k: job[k] for k in ('id', 'title', 'status', 'attempt', 'selection', 'last_execution') if k in job}
                                                        if job else None),
             'started_at': status['started_at'], 'last_heartbeat': status['heartbeat'],
             'last_error': status['last_error'],
-            'last_jobs': [{k: r[k] for k in ('id', 'status', 'title', 'result')} for r in status['recent']]}
+            'last_jobs': [{k: r[k] for k in ('id', 'status', 'title', 'result', 'selection', 'last_execution') if k in r} for r in status['recent']]}

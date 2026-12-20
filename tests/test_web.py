@@ -160,18 +160,18 @@ def test_portfolio_project_scope_never_reassigns_tasks(client):
 
 
 def test_emergency_owner_api_bypasses_task_queue_and_requires_auth_and_csrf(client, monkeypatch):
-    from scripts.emergency_repair import atomic
+    from test_repair_selection import installed
     browser, app, settings = client
     assert browser.get('/api/repair').status_code == 401
     assert browser.post('/api/repair', json={}).status_code in {401, 403}
     sign_in(browser, app, settings)
     origin = app.state.chat.conversation(None)['id']
-    atomic(settings.data_dir / 'repair/installed.json', {'repo': str(settings.data_dir)})
+    installed(settings.data_dir)
     def unavailable(*a, **kw):
         raise AssertionError('Normal queue must not be consulted')
     monkeypatch.setattr(app.state.scheduler.tasks, 'add', unavailable)
-    body = {'request_id': 'emergency', 'instructions': 'Repair host', 'conversation_id': origin,
-            'model': 'future-unlisted-model'}
+    body = {'request_id': 'emergency', 'instructions': 'Repair host', 'conversation_id': origin}
+    assert browser.post('/api/repair', json={**body, 'model': 'future-unlisted-model'}).status_code == 409
     assert browser.post('/api/repair', json=body, headers={'X-CSRF-Token': 'bad'}).status_code == 403
     receipt = browser.post('/api/repair', json=body)
     assert receipt.status_code == 200 and receipt.json()['status'] == 'pending'

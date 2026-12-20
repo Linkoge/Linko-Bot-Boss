@@ -4,6 +4,7 @@ Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
 Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
+Privileged Administration has a global Manual pair or Automatic pool, pinned per host repair with a selection rationale and attempt records.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
 Chat compaction defaults to the scoped manager pair and can override it with an exact model and effort. Background calls start only their selected provider.
 Wikilinko serves owner chat knowledge notes with read-only seeds by default and separately opt-in Markdown publication with SQLite history (`wikilinko.py`, `wiki_files.py`).
