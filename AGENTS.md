@@ -16,6 +16,11 @@ Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to 
 
 ## Known pitfalls
 
+### Smoke can pass every test and exceed the wall-clock budget (last helped 2026-12-20)
+When: a smoke repair receipt reports passing tests and a nonzero exit.
+Symptom: `Smoke suite exceeded its 45s budget`.
+Do: rerun the same isolated smoke command with `--durations` to identify a slow test or a transient timing overrun.
+
 ### Manager context must use the thread snapshot (last helped 2026-12-20)
 When: a manager turn needs settings or availability that can change between messages.
 Symptom: an unchanged resumed prompt gains an extra field and `test_context_updates_survive_restart_and_clear_removed_constraints` fails.

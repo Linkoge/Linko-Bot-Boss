@@ -322,6 +322,22 @@ def test_claude_legacy_pool_and_catalog_temporarily_unavailable(system):
     assert delegation(db, server)['model'].startswith('claude-')
 
 
+def test_implicit_worker_provider_and_manager_come_from_one_global_read(system, monkeypatch):
+    db, _, _, server, *_ = system
+    read = db.setting
+    first = {'revision': 1, 'manager': {'model': SOL, 'effort': 'low'}, 'worker': {'effort': 'medium'}}
+    records = iter([first, {**first, 'manager': {'model': SONNET, 'effort': 'low'}}])
+
+    def setting(key, default=None):
+        return next(records) if key == 'model_choice' else read(key, default)
+
+    monkeypatch.setattr(db, 'setting', setting)
+    config = current(db, server)
+    assert config['manager'] == first['manager']
+    assert config['worker'] == codex_worker()
+    assert next(records)['manager']['model'] == SONNET
+
+
 def test_old_per_provider_settings_migrate_to_the_most_recently_edited_choice(system):
     db, _, _, server, *_ = system
     policy = {}

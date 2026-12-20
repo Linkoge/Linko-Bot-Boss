@@ -25,13 +25,13 @@ def active(db, project_id=None):
     return provider_of(saved(db, project_id)['manager'].get('model'))
 
 
+def scoped_choice(db, project_id):
+    return db.setting(repo_key(db, project_id)) if project_id else None
+
+
 def saved(db, project_id=None):
     """One resolution rule for both roles: the repo record if present, otherwise global."""
-    if project_id:
-        repo_key(db, project_id)
-        if value := db.setting(KEY + ':' + project_id):
-            return value
-    return global_choice(db.setting)
+    return scoped_choice(db, project_id) or global_choice(db.setting)
 
 
 def global_choice(setting):
@@ -168,17 +168,20 @@ def initial_pool(server, provider):
 
 def current(db, server=None, project_id=None):
     """Resolve ordinary Codex settings and adopt legacy Claude pools when their catalog is available."""
-    value = copy.deepcopy(saved(db, project_id))
+    override = scoped_choice(db, project_id)
+    value = copy.deepcopy(override or global_choice(db.setting))
     value['manual'] = value.get('manual') or (None if automatic(value['worker']) else value['worker']) or DEFAULT['worker']
-    provider = worker_provider(value) or active(db)
+    provider = worker_provider(value)
+    if provider is None:
+        provider = active(db) if override else provider_of(value['manager'].get('model'))
+    if provider == 'codex' and not codex_automatic(value['worker']):
+        value['worker'] = codex_worker()
     for role in ('manager', 'worker', 'manual'):
         if server and value[role] and not automatic(value[role]) and not value[role].get('model'):
             try:
                 value[role] = server.route(None, value[role]['effort'])
             except ValueError:
                 pass
-    if provider == 'codex' and not codex_automatic(value['worker']):
-        value['worker'] = codex_worker()
     if value['worker'] is None and server:
         value['worker'] = initial_pool(server, provider)
         # Persist only the migration, without adopting implicit defaults or widening this pool on later reads.
