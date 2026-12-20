@@ -3,6 +3,7 @@ Bot Boss (ai_manager): a FastAPI + SQLite web app where an owner chats with an A
 Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.py` (manager), `pipeline.py` (merge, deploy), `harness.py` (prompts; Main-only Admin and Browser harnesses, `browser_agent.py`; `risk.py` cards, one-way Admin→Browser handoff).
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
 Workers use focused development checks with optional light-gate reproduction. Same-execution repairs send compact diagnostics on the native thread.
+Isolated assignment worktrees retain Git-ignored, untracked root pytest caches outside the workspace ACL walk.
 Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
 Privileged Administration pins a model and effort per host repair. The separate launcher tracks liveness, progress and per-attempt usage, and sends uncertain privileged outcomes to review.

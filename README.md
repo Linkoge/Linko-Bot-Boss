@@ -233,7 +233,9 @@ error output); injected instructions must not reach root, keys or the host agent
   projects' checkouts. The app opens a task's workspace and project checkout with ACLs on its own files when the run
   starts (`setfacl`; no root needed) and closes them (`u:linko-worker:---`) when it ends. Default ACLs keep files
   created by either user usable by both, so checks and merges as the service user work unchanged. Attached images of
-  a task are made readable to the worker individually.
+  a task are made readable to the worker individually. The manager retains assignment worktrees for retries. Its
+  permission walk skips a Git-ignored, untracked `.pytest_cache/` at the worktree root, leaving the cache in place for
+  its creator. The manager's pytest checks disable the cache provider.
 - **Provider logins for workers.** The worker user keeps its provider logins in its own home (`/var/lib/linko-worker`)
   and cannot read the service user's files. Claude rotates OAuth refresh tokens, so a copy of the service user's Claude
   login (as the secrets restore places it) goes stale the first time the original refreshes ("OAuth session expired /

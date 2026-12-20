@@ -1,5 +1,6 @@
 """Workers as a separate unprivileged Linux user. No real users, sudoers or ACLs are created: sudo, setfacl and the
 installer's commands are mocked. The opt-in probe at the end checks a real installation (LINKO_ISOLATION_PROBE=1)."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -12,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_core import run_next, world  # noqa: F401  (fixture)
+from test_core import git, run_next, world  # noqa: F401  (fixture)
 
 from ai_manager import core as core_module
 from ai_manager import doctor, isolation, recovery
@@ -586,3 +587,85 @@ def test_workspace_acl_does_not_setfacl_worker_owned_git_objects_and_checks_serv
         acl.open(workspace, shared)
         assert any('d:u:linko-worker:rwX' in c[3] and str(objects) in c for c in acl.calls if c[1] == '-P')
         assert ('setfacl', '-m', 'u:linko-worker:rwx', str(workspace)) in acl.calls
+
+
+@pytest.mark.parametrize('cache_state', ['ignored', 'tracked', 'unignored'])
+def test_retry_reuses_workspace_with_worker_created_pytest_cache(world, monkeypatch, cache_state):
+    recorder = Recorder()
+    monkeypatch.setattr(isolation, 'detect', lambda: recorder)
+    monkeypatch.setattr(isolation, 'no_new_privileges', lambda: False)
+    (world.app / '.gitignore').write_text('.pytest_cache/\n' if cache_state != 'unignored' else '')
+    (world.app / 'test_example.py').write_text('def test_example():\n    assert True\n')
+    git(world.app, 'add', '.gitignore', 'test_example.py')
+    git(world.app, 'commit', '-qm', 'Add test')
+
+    cache = None
+    service_uid = os.geteuid()
+    worker_uid = os.geteuid() + 1000
+    real_lstat = Path.lstat
+    real_acl_entries = isolation.fsmode.acl_entries
+
+    # Model the two owners and the masked service grant without changing any account or host ACL.
+    def lstat(path):
+        info = real_lstat(path)
+        if cache is not None and (path == cache or cache in path.parents):
+            return SimpleNamespace(st_uid=worker_uid, st_mode=info.st_mode)
+        return info
+
+    def acl_entries(path, attribute, **kwargs):
+        if path == cache and attribute == isolation.fsmode.ACCESS:
+            return [(isolation.fsmode.USER, 7, service_uid), (isolation.fsmode.MASK, 0, 0)]
+        return real_acl_entries(path, attribute, **kwargs)
+
+    monkeypatch.setattr(Path, 'lstat', lstat)
+    monkeypatch.setattr(pwd, 'getpwnam', lambda name: SimpleNamespace(pw_uid=worker_uid))
+    monkeypatch.setattr(isolation.fsmode, 'acl_entries', acl_entries)
+
+    async def interrupted(root, prompt):
+        nonlocal cache
+        env = {**os.environ, 'PYTEST_ADDOPTS': '', 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'}
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'test_example.py'], cwd=root, env=env,
+                       capture_output=True, check=True, timeout=30, umask=0o077)
+        cache = root / '.pytest_cache'
+        assert real_lstat(cache).st_mode & 0o777 == 0o700
+        if cache_state == 'tracked':
+            git(root, 'add', '-f', '.pytest_cache/CACHEDIR.TAG')
+        if cache_state == 'unignored':
+            (cache / '.gitignore').unlink()
+        (root / 'unfinished.txt').write_text('retained work')
+        return 'RESULT: FAILED - interrupted worker'
+
+    world.lab.actions.append(interrupted)
+    task = world.tasks.add(world.project['id'], 'Run the tests')
+    failed = asyncio.run(run_next(world))
+    assert 'interrupted worker' in failed['blocker']
+    root = Path(failed['workspace'])
+    nodeids = cache / 'v' / 'cache' / 'nodeids'
+    original_cache = nodeids.read_bytes()
+    original_status = git(root, 'status', '--porcelain')
+    original_head = git(root, 'rev-parse', 'HEAD')
+    assert ('setfacl', '-m', 'u:linko-worker:---', str(root)) in recorder.calls
+
+    async def resumed(cwd, prompt):
+        assert cwd == root
+        return 'RESULT: FAILED - reached retained worker'
+
+    world.lab.actions.append(resumed)
+    recorder.calls.clear()
+    world.tasks.control(task['id'], 'continue')
+    retried = asyncio.run(run_next(world))
+    assert retried['workspace'] == failed['workspace']
+    assert retried['workspace_branch'] == failed['workspace_branch']
+    assert retried['native_thread'] == failed['native_thread']
+    if cache_state == 'ignored':
+        assert 'reached retained worker' in retried['blocker']
+        assert ('setfacl', '-m', 'u:linko-worker:rwx', str(root)) in recorder.calls
+        assert ('setfacl', '-m', 'u:linko-worker:---', str(root)) in recorder.calls
+    else:
+        assert f'Required worker and service ACL access is missing on {cache}' in retried['blocker']
+        assert len(world.lab.turns) == 1
+    assert not any(str(cache) in arg for call in recorder.calls for arg in call if isinstance(arg, str))
+    assert nodeids.read_bytes() == original_cache
+    assert (root / 'unfinished.txt').read_text() == 'retained work'
+    assert git(root, 'status', '--porcelain') == original_status
+    assert git(root, 'rev-parse', 'HEAD') == original_head
