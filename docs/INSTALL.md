@@ -320,7 +320,16 @@ manual recovery commands. Restricted instances must not install their own repair
 ### Separate worker user and root for the host agent
 
 Run this once per machine, with root, from the checkout. It is idempotent: re-run it
-after updating `scripts/worker_launcher.py` or `scripts/emergency_repair.py`.
+after updating `scripts/worker_launcher.py`, `scripts/worker_socket.py` or `scripts/emergency_repair.py`.
+
+Default-provider readiness checks use the running instance's CLI configuration and login for the manager. The
+worker check uses the native worker environment and the installed isolation launcher when present. For Claude,
+it runs the read-only `claude auth status --json` through that launcher using the worker's own login. Socket
+installations need the worker socket revision that accepts this exact command. An older socket reports a rejected
+probe and the instance keeps its saved default. The installer refresh should use the existing installation options.
+The readiness check makes no model turn, so provider quotas and remote service availability still need verification
+on real work. Controlled tests cover instance isolation and dispatch. Live Main and KAXA identities, installed socket
+versions, logins and subscription entitlements require separate verification on their hosts.
 
 ```bash
 sudo python3 scripts/install_worker_user.py install --dry-run   # print the plan only

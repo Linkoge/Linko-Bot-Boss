@@ -1,10 +1,8 @@
-"""Main's global settings are the settings of every instance.
+"""Publish shared picker preferences and preserve the legacy routing sync until local settings are adopted.
 
-Main is the only place the owner edits the global model choice, the favorites, the shown providers and the chat memory
-(compaction model, effort, context threshold). An instance (a restricted one, usually another Linux user) rejects those
-writes and cannot read Main's database, so Main copies the values into each registered instance's own manager.sqlite3
-(the access Main already has for the Environment picker): after every Main save and once at Main's startup. An
-instance reads its own copy, so an unreachable or stopped Main leaves the last copy (or the defaults) in effect."""
+The Environment picker can edit a registered instance's model record directly. Default-provider operations
+run inside the target instance because the catalog, launchers and logins belong to its service and worker users.
+Main still publishes favorites and picker visibility to each registered instance."""
 import json
 import logging
 import sqlite3
@@ -23,14 +21,22 @@ def values(db):
 
 def apply(target, wanted):
     with target.transaction() as conn:
+        source = wanted[model_settings.KEY] or {}
+        target_choice = model_settings.global_choice(target.setting)
+        local_routing = 'default_provider' in source or 'default_provider' in target_choice
+        local_compaction = (local_routing or (wanted['chat_compaction'] or {}).get('inherit_instance')
+                            or (target.setting('chat_compaction') or {}).get('inherit_instance'))
         for key, value in wanted.items():
+            if (key == model_settings.KEY and local_routing) or (key == 'chat_compaction' and local_compaction):
+                continue
             if value is None:
                 conn.execute('DELETE FROM settings WHERE key=?', (key,))
             else:
                 conn.execute('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                              (key, json.dumps(value)))
         # A per-project lock would override the global choice Main sets.
-        conn.execute("DELETE FROM settings WHERE key LIKE 'model\\_choice:%' ESCAPE '\\'")
+        if not local_routing:
+            conn.execute("DELETE FROM settings WHERE key LIKE 'model\\_choice:%' ESCAPE '\\'")
 
 
 def push(main_db, data_dir):

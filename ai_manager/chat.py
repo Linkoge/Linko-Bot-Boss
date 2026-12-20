@@ -15,9 +15,9 @@ from .wikilinko import CHAT_TOOL as WIKI_TOOL, NOTE_TOOL, OWNER_TURN
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
-from .model_settings import codex_automatic, current, manager_route, repair_context, worker_context
+from .model_settings import manager_route, repair_context, saved, worker_context, worker_provider
 from .office_chats import OfficeChats
-from .providers import ProviderServer, owns_pid, resolve_route, thread_process
+from .providers import INACTIVE_RETRY_SECONDS, ProviderServer, owns_pid, provider_of, resolve_route, thread_process
 from .recovery import (
     Failure,
     LIMIT_LABELS,
@@ -773,6 +773,9 @@ class Chat:
                      VALUES(?,?,'manager',?,?,'queued',?,?,?,'not-started')""",
             (execution_id, project_id, route.get("model"), route.get("effort"), now, conversation_id, content),
         )
+        if not route.get("model") and isinstance(self.server, ProviderServer):
+            conn.execute("INSERT INTO settings VALUES(?,?)", ("manager_queued_provider:" + execution_id,
+                                                               json.dumps(route.get("provider") or self.server.active())))
 
     def release_held(self):
         """Start owner messages held during a deploy restart, oldest first, once the checkout fence is free."""
@@ -853,6 +856,8 @@ class Chat:
         new_output = False
         usage = TurnUsage()
         try:
+            if not route.get("model") and (provider := self.db.setting("manager_queued_provider:" + execution_id)):
+                route = {**route, "provider": provider}
             # The scope's manager harness, read at each turn start: a change applies from the next turn. A changed
             # prompt or tool changes the schema below, so the turn starts a fresh thread with the recent history.
             harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
@@ -883,6 +888,7 @@ class Chat:
                     "UPDATE executions SET model=?,effort=?,status='queued',retry_at=NULL WHERE id=?",
                     (route["model"], route["effort"], execution_id),
                 )
+                conn.execute("DELETE FROM settings WHERE key=?", ("manager_queued_provider:" + execution_id,))
             tool = harnesses.manager_tool(harness, self.restricted)
             if self.autopilot and self.autopilot.config():  # only where this machine's own env sets the config lock
                 from .autopilot import extend_tool
@@ -907,6 +913,9 @@ class Chat:
             prior = conversation["thread_id"]
             if self.db.setting("manager_tool_schema:" + conversation["id"]) != schema:
                 prior = None
+            if prior and isinstance(self.server, ProviderServer):
+                if self.server.thread_provider(prior) != provider_of(route["model"]):
+                    prior = None
             cwd = (self.browser.workspace if browsing
                    else self.registry.allowed_path(self.registry.get(conversation["project_id"])["path"])
                    if conversation["project_id"] else self.workspace)
@@ -940,6 +949,7 @@ class Chat:
                 if thread_id:
                     self._unregister(thread_id, queue, handler)
                 thread_id = new_thread
+                prior = None  # A provider may also replace a native thread it can no longer resume.
             self._register(thread_id, queue, handler)
             pid = thread_process(self.server, thread_id).pid
             with self.db.transaction() as conn:
@@ -956,14 +966,16 @@ class Chat:
             if browsing:
                 prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
             else:
-                if isinstance(self.server, ProviderServer) and not self.server.backend('codex').catalog:
+                if isinstance(self.server, ProviderServer):
                     source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
                     project_id = source['project_id'] if source else conversation['project_id']
-                    if codex_automatic(current(self.db, project_id=project_id)['worker']):
+                    chosen = worker_provider(saved(self.db, project_id)) or self.server.active()
+                    backend = self.server.backend(chosen)
+                    if not backend.catalog and self.server.inactive_retry.get(chosen, 0) <= time.monotonic():
                         try:
-                            await self.server.start()
+                            await asyncio.wait_for(backend.start(), timeout=6)
                         except Exception:
-                            pass  # The manager can still chat when its worker catalog is unavailable.
+                            self.server.inactive_retry[chosen] = time.monotonic() + INACTIVE_RETRY_SECONDS
                 repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
                 prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior,
                                               admin=admin, repair_enabled=repair_enabled)
@@ -1312,7 +1324,12 @@ class Chat:
                         row["project_id"],
                         execution_id=row["id"],
                     )
-                route = {"model": row["model"], "effort": row["effort"]} if row["model"] else manager_route(self.db, row["project_id"])
+                if row["model"]:
+                    route = {"model": row["model"], "effort": row["effort"]}
+                elif queued_provider := self.db.setting("manager_queued_provider:" + row["id"]):
+                    route = {"provider": queued_provider, "effort": row["effort"]}
+                else:
+                    route = manager_route(self.db, row["project_id"])
                 self.launch(row["id"], response_id, conversation, row["input"], route)
             except Exception as error:
                 failure = limit_failure(error)

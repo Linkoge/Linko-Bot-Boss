@@ -10,7 +10,7 @@ from . import host_helper
 from .db import new_id
 from .model_settings import manager_route
 from .office_chats import ask
-from .providers import ProviderServer, provider_of
+from .providers import ProviderServer, route_provider
 
 PREFIX = 'host_incident:'
 OUTDATED = PREFIX + 'outdated'
@@ -127,9 +127,9 @@ class HostIncidents:
             route = manager_route(self.db)
             server = self.server
             if isinstance(server, ProviderServer):
-                server = server.backend(provider_of(route['model']) if route.get('model') else None)
+                server = server.backend(route_provider(route, None))
             await asyncio.wait_for(server.start(), NOTICE_SECONDS)
-            route = server.route(**route)
+            route = server.route(route.get('model'), route.get('effort'))
             claimed = await asyncio.to_thread(self._still_open, claimed)
             if not claimed:
                 return

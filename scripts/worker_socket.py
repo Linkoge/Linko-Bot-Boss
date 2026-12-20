@@ -41,6 +41,8 @@ def validate(args, config, home):
         if (args[split - 1] == 'claude' and cli[:1] == ['-p'] and len(head) == 4
                 and '--strict-mcp-config' in cli):
             return
+        if args[split - 1] == 'claude' and cli == ['auth', 'status', '--json'] and len(head) == 2:
+            return
     elif (args[0] == 'kill' and len(args) == 5 and args[1] == '--tag' and args[3] == '--signal'
           and args[4] in {str(int(sig)) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)}):
         return

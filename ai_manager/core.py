@@ -603,9 +603,7 @@ class Core:
         if found and hasattr(server, "isolate"):
             server.isolate(found, eid)
             self.event(task, eid, "worker.isolation", {"user": found.user})
-            if isinstance(found, isolation.Isolation) and not found.socket_client and isolation.no_new_privileges():
-                raise PermissionError("Worker launch blocked: this service has NoNewPrivileges enabled and the "
-                                      "installed isolated worker launcher requires sudo.")
+            isolation.check_launcher(found)
         else:
             log.warning("task %s: %s", task["id"], isolation.WARNING)
             self.event(task, eid, "worker.isolation", {"warning": isolation.WARNING})

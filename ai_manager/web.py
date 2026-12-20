@@ -481,7 +481,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(403, "WikiLinko commands and approvals require the owner's own chat")
 
     def publish():
-        """Main's global settings apply to every instance (instance_sync.py); an instance never writes them."""
+        """Publish Main's shared picker preferences and legacy settings."""
         if not restricted:
             from .instance_sync import push
             push(db, settings.data_dir)
@@ -993,6 +993,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         await asyncio.to_thread(publish)
         return await chat_memory_settings_view(project_id, saved)
 
+    @app.patch("/api/chat-memory/settings", dependencies=[Depends(require_owner)])
+    async def reset_chat_memory_route(body: dict, project_id: str | None = None):
+        project_id = scope(project_id)
+        if set(body) != {"revision", "reset"} or type(body["revision"]) is not int or body["reset"] != "route":
+            raise ValueError("Send revision and reset: route")
+        saved = chat_memory.reset_route(db, body["revision"])
+        return await chat_memory_settings_view(project_id, saved)
+
     @app.get("/api/executions/{execution_id}/events", dependencies=[Depends(require_owner)])
     async def execution_events(execution_id: str, request: Request, after: int = 0):
         if not db.one("SELECT id FROM executions WHERE id=?", (execution_id,)):
@@ -1024,9 +1032,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.get("/api/account-usage", dependencies=[Depends(require_owner)])
     async def usage(project_id: str | None = None):
         from .model_settings import manager_route
-        from .providers import provider_of
+        from .providers import route_provider
         selection = manager_route(db, project_id)
-        provider = provider_of(selection.get('model'))
+        provider = route_provider(selection)
         # Both views come from the existing provider caches/listeners. Concurrent
         # reads keep an unavailable backend from serially delaying the other.
         names = ('codex', 'claude')
@@ -1038,7 +1046,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         # A saved selection can change while metadata is in flight.
         current = manager_route(db, project_id)
         if current != selection:
-            provider, result = provider_of(current.get('model')), None
+            provider, result = route_provider(current), None
         return {**(result or {'scope': 'account', 'buckets': [], 'status': 'unavailable'}),
                 'providers': providers, 'provider': provider, 'manager': current,
                 'project_id': project_id, 'server_time': time.time()}
@@ -1082,24 +1090,42 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         from .model_settings import (
             active,
             current,
+            default_provider,
             favorites,
+            global_choice,
+            inherits_role,
             locked,
             manager_lock,
             picker_providers,
             provider_visibility,
             selection_models,
+            saved as raw_choice,
+            worker_provider,
         )
+        from .providers import route_provider
         await refresh_settings_catalogs()
         saved, marked = current(db, chat.server, project_id), favorites(db, chat.server)
         keep = selection_models(saved) | {f['pair']['model'] for f in marked if f}
         providers = picker_providers(chat.server, keep)
         lock = manager_lock(db, chat.server, project_id)
-        panel = {"provider": "claude" if lock else active(db, project_id), "settings": saved, "favorites": marked,
+        global_settings = global_choice(db.setting)
+        raw = raw_choice(db, project_id)
+        compaction = chat_memory.load_settings(db)
+        manager = "claude" if lock else active(db, project_id)
+        panel = {"provider": manager, "settings": saved, "favorites": marked,
                 "manager_lock": lock,
                 "project_id": project_id, "locked": locked(db, project_id),
                 "repo_name": (db.one("SELECT COALESCE(display_name,name) AS name FROM projects WHERE id=?", (project_id,))["name"]
                               if project_id else "All Projects"),
                 "providers": providers, "provider_visibility": provider_visibility(db, providers)}
+        panel["routing"] = {
+            "default_provider": default_provider(global_settings), "revision": global_settings["revision"],
+            "effective": {"manager": manager, "worker": worker_provider(raw) or active(db),
+                          "compaction": route_provider(chat_memory.selection(db, compaction, project_id))},
+            "overrides": {"manager": bool(lock or not inherits_role(raw, "manager")),
+                          "worker": not inherits_role(raw, "worker"),
+                          "compaction": compaction["model"] != chat_memory.MANAGER_DEFAULT},
+        }
 
         if not settings.restricted:
             from scripts.emergency_repair import Repair
@@ -1112,6 +1138,45 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 'supported_providers': repair.supported_providers(),
             }
         return panel
+
+    async def probe_provider(provider):
+        from .provider_settings import readiness
+        return await readiness(settings, provider_factory, worker_factory, provider)
+
+    @app.get("/api/model-settings/provider-readiness", dependencies=[Depends(require_owner)])
+    async def provider_readiness(provider: str):
+        return {"provider": provider, "readiness": await probe_provider(provider)}
+
+    @app.put("/api/model-settings/default-provider", dependencies=[Depends(require_owner)])
+    async def save_default_provider(body: dict):
+        from .model_settings import global_choice, update_default
+        if set(body) != {"provider", "revision"} or type(body["revision"]) is not int:
+            raise ValueError("Send provider and revision")
+        if global_choice(db.setting)["revision"] != body["revision"]:
+            raise ValueError("Settings changed; reopen the panel before editing")
+        readiness = await probe_provider(body["provider"])
+        if not all(check["ready"] for check in readiness.values()):
+            return JSONResponse(status_code=409, content={
+                "detail": " ".join(f'{role.title()}: {check["reason"]}' for role, check in readiness.items()
+                                   if not check["ready"]),
+                "readiness": readiness,
+            })
+        update_default(db, body["revision"], body["provider"])
+        invalidate_usage()
+        return {"default_provider": body["provider"], "revision": body["revision"] + 1, "readiness": readiness}
+
+    @app.patch("/api/model-settings", dependencies=[Depends(require_owner)])
+    async def reset_model_roles(body: dict, project_id: str | None = None):
+        from .model_settings import DEFAULT, update_default
+        roles = body.get("reset")
+        if (set(body) != {"revision", "reset"} or type(body["revision"]) is not int or not isinstance(roles, list)
+                or not roles or any(role not in tuple(DEFAULT) for role in roles) or len(set(roles)) != len(roles)):
+            raise ValueError("Send revision and a list of roles to reset (manager, worker)")
+        if project_id is not None:
+            project_id = scope(project_id)
+        update_default(db, body["revision"], reset=roles, project_id=project_id)
+        invalidate_usage()
+        return await model_settings(project_id)
 
     @app.put("/api/privileged-administration/models", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def save_privileged_administration_models(body: dict):

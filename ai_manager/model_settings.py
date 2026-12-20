@@ -7,7 +7,7 @@ import copy
 import json
 import re
 
-from .providers import provider_of, start_for
+from .providers import provider_of, route_provider, start_for
 
 KEY = 'model_choice'
 REPAIR_KEY = 'privileged_admin_model_choice'
@@ -21,8 +21,16 @@ DEFAULT = {'manager': {'effort': 'low'}, 'worker': {'effort': 'medium'}}  # no m
 
 
 def active(db, project_id=None):
-    """The manager's provider: account usage and the provider-less default follow it."""
-    return provider_of(saved(db, project_id)['manager'].get('model'))
+    """The manager's effective provider before harness-specific locks."""
+    return route_provider(manager_route(db, project_id))
+
+
+def default_provider(choice):
+    return choice.get('default_provider', provider_of(choice['manager'].get('model')))
+
+
+def inherited_route(choice, effort='low'):
+    return {'provider': default_provider(choice), 'effort': effort}
 
 
 def scoped_choice(db, project_id):
@@ -31,7 +39,13 @@ def scoped_choice(db, project_id):
 
 def saved(db, project_id=None):
     """One resolution rule for both roles: the repo record if present, otherwise global."""
-    return scoped_choice(db, project_id) or global_choice(db.setting)
+    override = scoped_choice(db, project_id)
+    global_settings = global_choice(db.setting)
+    if override is None:
+        return global_settings
+    if 'default_provider' in global_settings or any((override[role] or {}).get('inherit') for role in DEFAULT):
+        return {**override, 'default_provider': default_provider(global_settings)}
+    return override
 
 
 def global_choice(setting):
@@ -149,7 +163,12 @@ def worker_provider(choice):
         return worker['provider']
     if worker is None:
         return provider_of((choice.get('manual') or {}).get('model') or choice['manager'].get('model'))
-    return provider_of(worker['model']) if worker.get('model') else None
+    return provider_of(worker['model']) if worker.get('model') else choice.get('default_provider')
+
+
+def inherits_role(choice, role):
+    selection = choice[role]
+    return selection is not None and not (selection.get('model') or automatic(selection))
 
 
 def provider_catalog(server, provider):
@@ -166,26 +185,30 @@ def initial_pool(server, provider):
             'allowed_efforts': list(dict.fromkeys(e for m in entries for e in _levels(m)))}
 
 
-def current(db, server=None, project_id=None):
+def current(db, server=None, project_id=None, *, migrate=True):
     """Resolve ordinary Codex settings and adopt legacy Claude pools when their catalog is available."""
-    override = scoped_choice(db, project_id)
-    value = copy.deepcopy(override or global_choice(db.setting))
+    value = copy.deepcopy(saved(db, project_id))
     value['manual'] = value.get('manual') or (None if automatic(value['worker']) else value['worker']) or DEFAULT['worker']
     provider = worker_provider(value)
     if provider is None:
-        provider = active(db) if override else provider_of(value['manager'].get('model'))
+        provider = active(db) if locked(db, project_id) else provider_of(value['manager'].get('model'))
     if provider == 'codex' and not codex_automatic(value['worker']):
         value['worker'] = codex_worker()
+    if value['worker'] and not automatic(value['worker']) and not value['worker'].get('model') and provider == 'claude':
+        value['worker'] = initial_pool(server, provider) if server else {'mode': 'automatic', 'provider': provider,
+                                                                        'allowed_models': [], 'allowed_efforts': []}
     for role in ('manager', 'worker', 'manual'):
         if server and value[role] and not automatic(value[role]) and not value[role].get('model'):
             try:
-                value[role] = server.route(None, value[role]['effort'])
+                target = default_provider(value) if role == 'manager' else provider
+                backend = server.backend(target) if hasattr(server, 'backend') else server
+                value[role] = backend.route(None, value[role]['effort'])
             except ValueError:
                 pass
     if value['worker'] is None and server:
         value['worker'] = initial_pool(server, provider)
         # Persist only the migration, without adopting implicit defaults or widening this pool on later reads.
-        if value['worker']['allowed_models']:
+        if migrate and value['worker']['allowed_models']:
             with db.transaction() as conn:
                 before = saved(db, project_id)
                 if before['worker'] is None and worker_provider(before) == 'claude':
@@ -194,9 +217,12 @@ def current(db, server=None, project_id=None):
                         return {**value, 'worker': pool}
                     key = repo_key(db, project_id) if locked(db, project_id) else KEY
                     migrated = {**before, 'worker': pool}
+                    if project_id and locked(db, project_id):
+                        migrated.pop('default_provider', None)
                     conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                                  (key, json.dumps(migrated)))
             return current(db, server, project_id)
+    value.pop('default_provider', None)
     return value
 
 
@@ -265,9 +291,12 @@ def check_harness_model(db, server, manager, project_id=None):
 
 
 def save(db, server, value, project_id=None, expected_locked=None):
-    if (not isinstance(value, dict) or set(value) - {'manual'} != {'revision', 'manager', 'worker'}
+    if (not isinstance(value, dict) or set(value) - {'manual', 'override'} != {'revision', 'manager', 'worker'}
             or type(value['revision']) is not int or value['revision'] < 0):
         raise ValueError('Invalid model settings')
+    explicit = value.get('override', [])
+    if not isinstance(explicit, list) or any(role not in tuple(DEFAULT) for role in explicit):
+        raise ValueError('Override must list manager or worker roles')
     check_harness_model(db, server, value['manager'], project_id)
     worker = value['worker']
     legacy_manual = None
@@ -300,15 +329,51 @@ def save(db, server, value, project_id=None, expected_locked=None):
             new['manual'] = manual if manual.get('model') else server.route(None, manual['effort'])
         except ValueError:
             new['manual'] = manual
+        if 'default_provider' in before:
+            # The existing picker submits both displayed roles even when only one was edited.
+            # Project inherited values without saving a read-time catalog projection as an override.
+            inherited = {role for role in DEFAULT if role not in explicit and inherits_role(before, role)}
+            if inherited:
+                shown = current(db, server, project_id, migrate=False)
+                for role in inherited:
+                    if value[role] == shown[role]:
+                        new[role] = before[role]
+            if not is_locked:
+                new['default_provider'] = before['default_provider']
         key = repo_key(db, project_id) if is_locked else KEY
         conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (key, json.dumps(new)))
         db.event(conn, 'models.saved', new, project_id if is_locked else None)
-    return new
+    return current(db, server, project_id) if 'default_provider' in before else new
 
 
 def manager_route(db, project_id=None):
-    return saved(db, project_id)['manager']
+    choice = saved(db, project_id)
+    manager = choice['manager']
+    if not manager.get('model') and 'default_provider' in choice:
+        return inherited_route(choice, manager['effort'])
+    return manager
+
+
+def update_default(db, revision, provider=None, *, reset=(), project_id=None):
+    """Commit a previously validated default or reset the named roles to inheritance."""
+    with db.transaction() as conn:
+        before = saved(db, project_id)
+        if before['revision'] != revision:
+            raise ValueError('Settings changed; reopen the panel before editing')
+        key = repo_key(db, project_id) if locked(db, project_id) else KEY
+        if project_id and key == KEY:
+            raise ValueError('Lock the project model settings before resetting project roles')
+        new = {**before, 'revision': revision + 1}
+        if key == KEY:
+            new['default_provider'] = provider or default_provider(before)
+        else:
+            new.pop('default_provider', None)
+        for role in reset:
+            new[role] = {**DEFAULT[role], 'inherit': True} if key != KEY else DEFAULT[role]
+        conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (key, json.dumps(new)))
+        db.event(conn, 'models.routing_saved', {'provider': provider, 'reset': list(reset)}, project_id)
 
 
 LARGE_WORDS = re.compile(r"\b(security|secur\w*|credential\w*|password\w*|auth\w*|permission\w*|migrat\w*|schema|database|"
@@ -588,10 +653,20 @@ def pinned_assignment(db, task):
 async def start_worker(db, server, project_id, selection=None):
     """Load the catalog the worker will use, even when the manager uses a different provider."""
     if selection:
-        provider = provider_of(selection['model'])
-    else:
-        provider = worker_provider(saved(db, project_id))
-    await start_for(server, provider)
+        await start_for(server, provider_of(selection['model']))
+        return
+    provider = worker_provider(saved(db, project_id))
+    while True:
+        try:
+            await start_for(server, provider)
+        except Exception:
+            if provider == (latest := worker_provider(saved(db, project_id))):
+                raise
+        else:
+            if provider == (latest := worker_provider(saved(db, project_id))):
+                return
+        # A settings commit can land while the previous backend is starting.
+        provider = latest
 
 
 def assignment_route(db, server, task):

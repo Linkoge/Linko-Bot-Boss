@@ -10,7 +10,7 @@ Ordinary Codex workers use the installed catalog with an optional savings prefer
 Privileged Administration pins a model and effort per host repair; missing capability lists leave its provider controls unavailable. The separate launcher tracks liveness, progress and per-attempt usage, and sends uncertain privileged outcomes to review.
 Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
-Chat compaction defaults to the scoped manager pair and can override it with an exact model and effort. Background calls start only their selected provider.
+Each instance can validate and save a default provider for manager, worker and compaction. Saved pairs, pools and task pins remain in effect until changed or reset. Legacy compaction follows the scoped manager until a default or compaction reset is saved.
 WikiLinko gives each project a local `WikiLinko/` directory with direct owner-chat Markdown editing and SQLite history. Legacy notes and their read-only protections migrate through `wiki_migration.py`.
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).

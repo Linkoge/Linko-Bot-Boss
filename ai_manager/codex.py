@@ -239,7 +239,10 @@ class AppServer:
                 await self.close()
                 if isinstance(error, Exception) and not self.catalog_error:
                     if self.startup_failure and self.startup_failure[0] == "unauthorized":
-                        raise self.login_error() from None
+                        login = self.login_error()
+                        if isinstance(error, CodexError) and "exitStatus" in error.details:
+                            login.details["exitStatus"] = error.details["exitStatus"]
+                        raise login from None
                     name = self.provider.title()
                     self.unavailable(f"{name} could not start. Check the CLI and its dependencies as the "
                                      "service user, then retry.")
