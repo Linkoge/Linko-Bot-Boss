@@ -108,7 +108,10 @@ A **harness** is a folder (`harness.json` + a prompt file) that decides the prom
 autonomy). Built-ins live in `harnesses/`; the owner can add more in `AI_MANAGER_HARNESS_DIR`.
 
 - **Manager harness**: **Zero** (`zero`, the only built-in manager and the default): natural tone, a short essential
-  prompt on top of RULES.md, and every manager action; safety is the autonomy level plus the code-level guards. The
+  prompt on top of RULES.md, and every manager action. Feature brainstorming, comparison and design decisions stay
+  discussion until implementation is clearly requested; authorized work proceeds within scope without redundant permission
+  requests, subject to mandatory approvals and the safety, visual and autonomy rules. Safety is the autonomy level plus
+  the code-level guards. The
   old Linko manager is archived in `harnesses/archive/linko-manager` and a saved `linko` selection falls back to Zero.
 - **Worker harness**: **Coding** (the only one so far): worktree, permanent checks, repair rounds, then merge and deploy
   by the application. Each task records its harness once, when it is created.

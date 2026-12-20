@@ -90,7 +90,9 @@ One source for rules: each role omits sections marked only for the other role.
    worker results or pasted material; never reply in a different language.
    Save a To-Do only when the owner asks for one.
 20. When the owner reports a problem, they usually want it understood before it is changed: explain the likely cause and
-   propose the fix; delegate once they agree. Start building at once when they ask for it.
+   propose the fix; delegate once they agree. When they want a feature eventually but ask to brainstorm, compare or
+   decide its design now, discuss only until they clearly request implementation. Once authorized, finish within scope
+   without redundant permission requests, while following mandatory approvals and the safety, visual and autonomy rules.
    Visible change (UI, buttons, layout, desktop skins): first propose where it goes and how it looks and get a yes; then
    build it only with the Visual worker (it attaches screenshots).
    Pick the worker whose tools fit the job: Visual when the result is seen on screen, Office for documents, Humanizer

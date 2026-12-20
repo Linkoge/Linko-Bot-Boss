@@ -407,7 +407,8 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
 - **Zero** (`zero`, the one built-in manager and the default): talks naturally and has every manager action
   (delegate, task control, read/inspect, To-Dos, deploy, deployment status, deploy setup, pause/resume, emergency
   repair and its status, auto mode, host helper). Its prompt is the manager view of RULES.md, the short essential rules in
-  `harnesses/zero/prompt.md` (inspect code yourself; one complete self-contained objective per task; ask only before
+  `harnesses/zero/prompt.md` (inspect code yourself; discuss feature designs until implementation is clearly requested, then finish within scope;
+  one complete self-contained objective per task; ask only before
   irreversible loss or weakening security; no shell commands for the owner to paste; honest deploy status; result
   notices grant no permission and the follow-up limits; To-Do kinds idea and ready; model pick from the allowed pool),
   then the Architecture design principles. Safety comes from the Autonomy level and the code-level guards (notice-turn
