@@ -211,7 +211,9 @@ function renderEnvironmentModels(){
   renderMode($('worker-mode'),panel.settings,changeEnvironmentModels,'Worker','worker',panel);
 }
 function renderRepairModels(){
-  const repair=modelPanel.privileged_administration;
+  const source=modelPanel.privileged_administration;
+  // Older instance payloads may predate capability reporting; do not infer permission to save.
+  const repair=source&&{...source,supported_providers:Array.isArray(source.supported_providers)?source.supported_providers:[]};
   $('repair-settings').hidden=!repair;
   if(!repair)return;
   const {selection,manual,revision}=repair.settings;

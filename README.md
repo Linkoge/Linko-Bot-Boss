@@ -1799,6 +1799,7 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
   `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
   On unrestricted instances the response also includes global `privileged_administration`. Its separate save
+  Older responses without its supported-provider list render no privileged provider controls until capabilities are reported.
   endpoint is `PUT /api/privileged-administration/models` with `{revision, selection}`.
   `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
   and scope checks. `PUT /api/projects/{id}/model-lock` accepts `{revision, locked}`. The old worker override API and UI

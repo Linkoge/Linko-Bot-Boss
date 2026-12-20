@@ -462,3 +462,22 @@ def test_privileged_administration_modes_persist_across_projects_and_reload(page
     choose(page, 'repair-manual')
     assert pressed(page, '#repair-choices') == ['Sonnet', 'High']
     assert page.evaluate("()=>modelPanel.privileged_administration.settings.selection") == {'model': SONNET, 'effort': 'high'}
+
+
+def test_model_opens_with_legacy_privileged_payload_missing_capabilities(page):
+    def legacy(route):
+        if route.request.method != "GET":
+            route.continue_()
+            return
+        response = route.fetch()
+        panel = response.json()
+        panel['privileged_administration'].pop('supported_providers', None)
+        route.fulfill(response=response, json=panel)
+
+    page.route('**/api/model-settings', legacy)
+    open_panel(page)
+    assert page.locator('#repair-settings').is_visible()
+    assert page.locator('[data-choice="worker-favor-savings"]').is_enabled()
+    choose(page, 'worker-favor-savings')
+    choose(page, 'worker-favor-savings')
+    page.unroute('**/api/model-settings', legacy)
