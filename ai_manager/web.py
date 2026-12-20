@@ -752,16 +752,19 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def request_repair(body: dict):
         from scripts.emergency_repair import Repair
         from .model_settings import repair_route
+        from .providers import provider_of
         conversation = body.get('conversation_id')
-        if not db.one('SELECT 1 FROM conversations WHERE id=?', (conversation,)):
+        origin = db.one('SELECT project_id FROM conversations WHERE id=?', (conversation,))
+        if not origin:
             raise HTTPException(400, 'Select an existing originating conversation')
         route = {k: body.get(k) for k in ('provider', 'model', 'effort')}
-        if not route['provider']:
-            try:
-                await chat.server.start()
-                route = repair_route(db, chat.server, body.get('project_id'))
-            except Exception:
-                route = {}  # The host agent must work while settings or the provider are broken: fallback provider.
+        if route['model']:
+            provider = provider_of(route['model'])
+            if route['provider'] and route['provider'] != provider:
+                raise ValueError('Repair model does not belong to the requested provider')
+            route['provider'] = provider
+        elif not route['provider']:
+            route = await repair_route(db, chat.server, body.get('project_id') or origin['project_id'])
         return Repair(settings.data_dir).submit(body.get('request_id'), body.get('instructions', ''), conversation,
                                                 route.get('provider'), route.get('model'), route.get('effort'))
 
@@ -975,16 +978,16 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         db.run("DELETE FROM settings WHERE key=?", (COMPACTION_NOTICE + (scope(body.project_id) or "global"),))
         return {"result": "accepted"}
 
-    async def chat_memory_settings_view(project_id=None):
-        saved = chat_memory.load_settings(db)
+    async def chat_memory_settings_view(project_id=None, saved=None):
+        if saved is None:
+            saved = chat_memory.load_settings(db)
         try:
-            await chat.server.start()
-            effective, error = chat_memory.route(db, chat.server, project_id), ""
+            effective, error = await chat_memory.route(db, chat.server, project_id, saved=saved), ""
         except Exception as failure:
             effective, error = None, str(failure)[:300]
         models = sorted({m["model"] for m in getattr(chat.server, "catalog", []) or [] if not m.get("hidden")})
         return {"settings": saved, "effective": effective, "error": error, "models": models,
-                "defaults": chat_memory.DEFAULTS, "latest_haiku": chat_memory.LATEST_HAIKU,
+                "defaults": chat_memory.DEFAULTS, "latest_haiku": chat_memory.MANAGER_DEFAULT,
                 "threshold_range": chat_memory.THRESHOLD_RANGE, "promote_after": chat_memory.PROMOTE_AFTER,
                 "leave_ranges": chat_memory.LEAVE_RANGES,
                 "caps": chat_memory.CAPS,
@@ -996,10 +999,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.put("/api/chat-memory/settings", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def save_chat_memory_settings(body: ChatMemorySettingsBody, project_id: str | None = None):
-        await chat.server.start()
-        chat_memory.save_settings(db, chat.server, body.model_dump())
+        project_id = scope(project_id)
+        saved = await chat_memory.save_settings(db, chat.server, body.model_dump(), project_id)
         await asyncio.to_thread(publish)
-        return await chat_memory_settings_view(scope(project_id))
+        return await chat_memory_settings_view(project_id, saved)
 
     @app.get("/api/executions/{execution_id}/events", dependencies=[Depends(require_owner)])
     async def execution_events(execution_id: str, request: Request, after: int = 0):

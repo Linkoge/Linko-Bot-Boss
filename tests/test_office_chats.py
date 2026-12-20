@@ -31,8 +31,6 @@ class OfficeServer(FakeServer):
         super().__init__(settings)
         self.title, self.memory, self.gate = "Quarterly report draft", memory_reply, None
         self.titles, self.memories, self.counter = [], [], 0
-        for name in ("claude-haiku-4-9", "claude-haiku-5-10", "claude-haiku-5-5"):
-            self.catalog.append({**self.catalog[0], "model": name, "isDefault": False})
 
     async def thread(self, cwd, instructions, thread_id=None, model=None, dynamic_tools=None):
         self.counter += 1
@@ -49,7 +47,7 @@ class OfficeServer(FakeServer):
         text = params["input"][0]["text"]
         if thread.startswith("title-"):
             self.titles.append({"text": text, "model": params.get("model"), "effort": params.get("effort")})
-            reply = self.title
+            reply = self.title(text) if callable(self.title) else self.title
         else:
             prompt = json.loads(text)
             self.memories.append({"prompt": prompt, "model": params.get("model"), "effort": params.get("effort")})
@@ -180,16 +178,18 @@ async def test_a_reply_running_in_a_left_chat_keeps_writing_to_that_chat(office)
     await settle(chat.office)
 
 
-# ---- title: once, newest Haiku, low effort, placeholder on failure -------------------------------------------
+# ---- title: once, scoped manager pair, placeholder on failure ------------------------------------------------
 
-async def test_title_is_written_once_with_the_newest_haiku_at_low_effort(office):
+async def test_title_is_written_once_with_the_project_manager_pair(office):
     db, chat, project = office
+    pair = {"model": "test-model", "effort": "high"}
+    db.set_setting("model_choice:" + project, {"manager": pair, "worker": pair, "revision": 1})
     conversation = chat.conversation(project)["id"]
     await chat.submit(project, "Please help me write the quarterly report for the board", conversation)
     await settle(chat.office)
     server = chat.server
     assert len(server.titles) == 1
-    assert server.titles[0]["model"] == "claude-haiku-5-10" and server.titles[0]["effort"] == "low"
+    assert {key: server.titles[0][key] for key in pair} == pair
     assert "quarterly report for the board" in server.titles[0]["text"]
     assert chat.office.list(project)["chats"][0]["title"] == "Quarterly report draft"
     server.title = "Something else entirely"
@@ -254,7 +254,7 @@ async def test_leaving_with_ten_new_messages_updates_memory_from_only_the_new_pa
     server = chat.server
     assert len(server.memories) == 1
     assert [m["text"] for m in server.memories[0]["prompt"]["chat"]] == [f"old {i}" for i in range(10)]
-    route = chat_memory.route(db, server)
+    route = await chat_memory.route(db, server, project)
     assert (server.memories[0]["model"], server.memories[0]["effort"]) == (route["model"], route["effort"])
     assert [i["text"] for i in memory_items(db, project)] == ["Owner prefers short letters: old 9"]
     before = chat_rows(db, first)
@@ -309,19 +309,18 @@ async def test_leave_numbers_are_chat_memory_settings(office):
     db, chat, project = office
     saved = chat_memory.load_settings(db)
     assert (saved["leave_messages"], saved["leave_min_messages"], saved["leave_minutes"]) == (10, 2, 15)
-    await chat.server.start()
-    chat_memory.save_settings(db, chat.server, {**saved, "leave_messages": 3, "leave_min_messages": 1,
-                                                "leave_minutes": 0})
+    await chat_memory.save_settings(db, chat.server, {**saved, "leave_messages": 3, "leave_min_messages": 1,
+                                                      "leave_minutes": 0}, project)
     with pytest.raises(ValueError, match="leave_minutes"):
-        chat_memory.save_settings(db, chat.server, {**chat_memory.load_settings(db), "leave_minutes": -1})
+        await chat_memory.save_settings(db, chat.server, {**chat_memory.load_settings(db), "leave_minutes": -1}, project)
     first = chat.conversation(project)["id"]
     seed(db, first, pairs(1))
     assert chat.office.left(project, first)["started"]  # 1 message, 0 minutes
     await settle(chat.office)
     # An older client that omits the leave fields keeps the saved values.
     current = chat_memory.load_settings(db)
-    chat_memory.save_settings(db, chat.server, {k: current[k] for k in ("revision", "model", "effort",
-                                                                         "threshold_tokens")})
+    await chat_memory.save_settings(db, chat.server, {k: current[k] for k in ("revision", "model", "effort",
+                                                                            "threshold_tokens")}, project)
     assert chat_memory.load_settings(db)["leave_messages"] == 3
 
 

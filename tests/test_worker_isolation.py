@@ -122,12 +122,19 @@ def test_orphan_recovery_signals_an_isolated_worker_by_its_execution_tag(monkeyp
 
 # ---- core: isolated when installed, warns and still runs when not --------------------------------------------------
 @pytest.mark.smoke
-def test_core_runs_the_worker_as_the_worker_user_and_opens_only_its_workspace(world, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("no_new_privileges", [False, True])
+def test_core_runs_the_worker_as_the_worker_user_and_opens_only_its_workspace(world, monkeypatch, no_new_privileges):  # noqa: F811
     recorder = Recorder()
     monkeypatch.setattr(core_module.isolation, 'detect', lambda: recorder)
+    monkeypatch.setattr(core_module.isolation, 'no_new_privileges', lambda: no_new_privileges)
     task = world.tasks.add(world.project['id'], 'isolated work')
     import asyncio
     done = asyncio.run(run_next(world))
+    if no_new_privileges:
+        assert done['state'] == 'failed'
+        assert 'NoNewPrivileges enabled' in done['blocker']
+        assert recorder.calls == []
+        return
     assert done['state'] == 'done'
     execution = world.db.one("SELECT id FROM executions WHERE task_id=?", (task['id'],))['id']
     event = world.db.one("SELECT payload FROM events WHERE task_id=? AND kind='worker.isolation'", (task['id'],))

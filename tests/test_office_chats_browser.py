@@ -18,11 +18,13 @@ PROGRAM = '''
 import sys
 sys.path.insert(0, 'tests')
 import uvicorn
-from fake_codex import FakeServer
+from test_office_chats import OfficeServer
 from ai_manager.config import Settings
 from ai_manager.web import create_app
 s = Settings()
-uvicorn.run(create_app(s, FakeServer(s)), host='127.0.0.1', port=s.port, log_level='error')
+server = OfficeServer(s)
+server.title = lambda text: 'May offsite plan' if 'offsite' in text else 'ACME invoice draft'
+uvicorn.run(create_app(s, server), host='127.0.0.1', port=s.port, log_level='error')
 '''
 
 
@@ -128,10 +130,10 @@ def test_office_chat_list_desktop_and_mobile(tmp_path, width):
         second = page.evaluate('()=>state.history.conversation.id')
         if mobile:
             page.locator('#chat-list-button').click()
-        # Placeholder titles (the fake model has no Haiku), most recent first, current highlighted.
+        # Generated titles from the OpenAI-only fixture, most recent first, current highlighted.
         page.wait_for_function('()=>[...document.querySelectorAll("#chat-list .chat-title")].map(n=>n.textContent)'
-                               '.join("|")==="Plan the May offsite|Write the ACME invoice"')
-        assert titles(page) == ['Plan the May offsite', 'Write the ACME invoice']
+                               '.join("|")==="May offsite plan|ACME invoice draft"')
+        assert titles(page) == ['May offsite plan', 'ACME invoice draft']
         assert page.locator('#chat-list .chat-item.current').get_attribute('data-chat') == second
         # Pick the older chat: its messages come back; mobile closes the overlay.
         page.locator(f'#chat-list .chat-item[data-chat="{first}"] .chat-open').click()
@@ -157,7 +159,7 @@ def test_office_chat_list_desktop_and_mobile(tmp_path, width):
         # Search filters server-side by title and message text.
         page.locator('#chat-search').fill('offsite')
         page.wait_for_function('()=>document.querySelectorAll("#chat-list .chat-item").length===1')
-        assert titles(page) == ['Plan the May offsite']
+        assert titles(page) == ['May offsite plan']
         page.locator('#chat-search').fill('')
         page.wait_for_function('()=>document.querySelectorAll("#chat-list .chat-item").length===2')
         # Delete with a confirm: the open chat goes to the archive and the other chat opens.

@@ -21,6 +21,7 @@ from ai_manager.autopilot import (APPROVAL, CHECK_SECONDS, PASS, STALL_ROUNDS, E
 from ai_manager.config import Settings
 from ai_manager.core import Tasks
 from ai_manager.db import Database
+from ai_manager.providers import ProviderServer
 from ai_manager.registry import Registry
 from ai_manager.web import create_app
 
@@ -389,6 +390,24 @@ class Asks:
         return json.dumps(reply), "opus" if purpose != "triage" else "haiku", effort
 
 
+@pytest.mark.parametrize("purpose,effort", [("triage", "low"), ("plan", "medium"), ("verify", "low"),
+                                            ("confirm", "medium"), ("stuck", "low")])
+async def test_model_jobs_use_only_the_project_manager_provider(world, monkeypatch, purpose, effort):
+    settings, db, registry, project = world
+    codex, claude = FakeServer(settings), FakeServer(settings)
+    claude.catalog[0]["model"] = "claude-opus-5-5"
+
+    async def unavailable():
+        pytest.fail("A Codex background turn must not start Claude")
+
+    monkeypatch.setattr(claude, "start", unavailable)
+    server = ProviderServer(settings, backends={"codex": codex, "claude": claude}, active=lambda: "claude")
+    pair = {"model": "test-model", "effort": "high"}
+    db.set_setting("model_choice:" + project["id"], {"manager": pair, "worker": pair, "revision": 1})
+    engine = Engine(db, registry, settings, server)
+    assert await engine.model_ask(project["id"], purpose, effort, "facts") == ("Saved streamed answer", "test-model", effort)
+
+
 class Pipeline:
     def __init__(self):
         self.pushed = []
@@ -487,6 +506,22 @@ def test_full_loop_to_done_with_checkpoints_and_journal(world, tmp_path):
     calls = len(asks.calls)
     asyncio.run(settle(engine))
     assert len(asks.calls) == calls  # done: its wake-ups are off
+
+
+async def test_autopilot_waits_for_owner_when_worker_result_is_untrusted(world):
+    _, db, _, project = world
+    asks = Asks(plan=[plan()])
+    engine = engine_for(world, asks)
+    goal = engine.goals.create(project["id"], "Verify a change", "", ["The check passes"])
+    await settle(engine)
+    task = engine.goals.get(goal["id"])["task_id"]
+    finish(db, project, task)
+    with db.transaction() as conn:
+        db.event(conn, "task.untrusted", {"reason": "browsed outside content"}, project["id"], task)
+    await settle(engine)
+    current = engine.goals.view(goal["id"])
+    assert current["status"] == "waiting" and "untrusted" in current["pause_reason"]
+    assert asks.calls == [("plan", "medium", 0)]
 
 
 def test_stall_new_approach_then_pause_asks_the_owner(world):

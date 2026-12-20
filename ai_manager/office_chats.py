@@ -10,7 +10,7 @@ Per-chat metadata lives in one settings record per chat, `office_chat:<conversat
 title / title_state (pending → running → done | failed; owner after a rename), pinned_at, and the memory mark:
 memory_mark (the last message rowid a memory update read) and memory_at (when it ran).
 
-- Title: after the first owner message, one background call with the newest Haiku at low effort writes a short title
+- Title: after the first owner message, one background call on the project's manager route writes a short title
   from that message, once. A failed call leaves the placeholder (the message's first words).
 - Memory on leave: switching to another chat or + New checks the chat being left. If it has at least
   `leave_messages` new owner/assistant messages since its mark, OR at least `leave_min_messages` and
@@ -26,6 +26,8 @@ import time
 
 from . import chat_memory
 from .db import new_id
+from .model_settings import manager_route
+from .providers import provider_of, resolve_route, start_for
 
 META = "office_chat:"
 PARKED = "chat:"
@@ -60,7 +62,7 @@ async def ask(server, workspace, instructions, text, route, timeout, images=(), 
 
     async def run():
         nonlocal thread, turn_id, done
-        await server.start()
+        await start_for(server, provider_of(route["model"]))
         kwargs = {"dynamic_tools": []} if no_tools else {}
         thread = await server.thread(workspace, instructions, None, route["model"], **kwargs)
         queue = asyncio.Queue()
@@ -273,8 +275,7 @@ class OfficeChats:
     async def make_title(self, project_id, conversation_id, message):
         try:
             server = self.chat.server
-            await server.start()
-            route = server.route(chat_memory.latest_haiku(server), "low")
+            route = await resolve_route(server, manager_route(self.db, project_id))
             reply = await ask(server, self.chat.compactor.workspace, TITLE_INSTRUCTIONS,
                               "First message:\n" + message[:4000], route, self.title_timeout)
             title = clean_title(chat_memory.scrub(reply))
@@ -296,11 +297,7 @@ class OfficeChats:
     # Memory on leave
 
     def new_messages(self, conversation_id, mark):
-        from .chat import hidden_message
-        rows = self.db.all("SELECT rowid AS position,id,role,content,created_at FROM messages WHERE conversation_id=? "
-                           "AND rowid>? AND role IN ('user','assistant') AND status='completed' AND NOT "
-                           + hidden_message() + " ORDER BY rowid", (conversation_id, mark))
-        return [r for r in rows if r["content"].strip()]
+        return self.chat.compactor.transcript(conversation_id, after=mark)
 
     def left(self, project_id, conversation_id, now=None):
         """The owner left this chat: start one memory update when the rule says so. Returns what happened."""

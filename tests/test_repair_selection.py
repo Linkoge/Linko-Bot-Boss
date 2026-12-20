@@ -8,6 +8,7 @@ import pytest
 from test_model_settings import SOL, SONNET, pool
 from test_model_settings import system as system_fixture
 from test_project_worker_models import GLOBAL, pick, toggle, two_projects
+from ai_manager.model_settings import RouteBlocked
 
 from scripts.emergency_repair import Repair, atomic
 
@@ -35,9 +36,14 @@ def finish(system):
 
 
 @pytest.mark.asyncio
-async def test_request_follows_saved_selection_and_launcher_builds_matching_command(system):
+async def test_request_follows_saved_selection_and_launcher_builds_matching_command(system, monkeypatch):
     db, _, settings, server, *_ = system
     pick(db, server, manager=CLAUDE, worker=CLAUDE)
+
+    async def offline():
+        pytest.fail("A saved exact repair route should work without the app model server")
+
+    monkeypatch.setattr(server, "start", offline)
     row = await ask(system, 'one')
     assert (row['provider'], row['model'], row['effort']) == ('claude', SONNET, 'high') and not row['fallback_provider']
     command = Repair(settings.data_dir).command(row, '/tmp/out')
@@ -69,6 +75,19 @@ async def test_automatic_mode_uses_provider_and_first_allowed_pair(system):
     pick(db, server, manager=CLAUDE, worker=pool([SONNET], ['medium', 'high'], 'claude'))
     row = await ask(system, 'auto')
     assert (row['provider'], row['model'], row['effort']) == ('claude', SONNET, 'medium')
+
+
+async def test_unavailable_automatic_route_does_not_submit_fallback_request(system, monkeypatch):
+    db, _, settings, server, *_ = system
+    pick(db, server, manager=GLOBAL, worker=pool([SONNET], ['medium'], 'claude'))
+
+    async def offline():
+        raise ValueError('selected worker catalog unavailable')
+
+    monkeypatch.setattr(server, 'start', offline)
+    with pytest.raises(RouteBlocked, match='selected worker catalog unavailable'):
+        await ask(system, 'unavailable')
+    assert not Repair(settings.data_dir).records()
 
 
 def test_request_without_provider_uses_installed_fallback(tmp_path):

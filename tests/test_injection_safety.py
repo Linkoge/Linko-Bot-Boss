@@ -98,6 +98,12 @@ def test_haiku_is_upgraded_to_the_cheapest_allowed_non_haiku_model(world):
     assert taint.upgrade(["claude-haiku-5-5"], ["claude-haiku-5-5"]) is None
 
 
+def test_retained_haiku_upgrades_within_claude_after_worker_pool_switch():
+    pool = ["gpt-6-luna"]
+    assert taint.upgrade(pool, ["gpt-6-luna", "claude-sonnet-5-5"]) == "claude-sonnet-5-5"
+    assert taint.upgrade(pool, ["gpt-6-luna", "claude-haiku-5-5"]) is None
+
+
 @pytest.mark.asyncio
 async def test_delegating_an_untrusted_task_never_routes_it_to_haiku(world):
     world.chat.server.catalog = CLAUDE

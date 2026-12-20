@@ -380,17 +380,23 @@ def test_host_agent_instructions_widened_with_two_stop_cases():
 async def test_manager_emergency_action_bypasses_normal_task_claims(tmp_path):
     from types import SimpleNamespace
 
+    from fake_codex import FakeServer
+
     from ai_manager.config import Settings
     from ai_manager.db import Database
     from ai_manager.orchestration import Scheduler
 
     db = Database(tmp_path / 'manager.sqlite3')
-    atomic(tmp_path / 'repair/installed.json', {'repo': str(tmp_path)})
-    scheduler = Scheduler(db, None, Settings(data_dir=tmp_path), SimpleNamespace(tasks=None, pipeline=None), None)
+    atomic(tmp_path / 'repair/installed.json', {'repo': str(tmp_path), 'provider': 'claude'})
+    settings = Settings(data_dir=tmp_path)
+    chat = SimpleNamespace(server=FakeServer(settings))
+    scheduler = Scheduler(db, None, settings, SimpleNamespace(tasks=None, pipeline=None), chat)
     params = {'tool': 'manager_action', 'manager_execution_id': 'owner-turn', 'mode': 'execute',
               'conversation_id': 'origin', 'arguments': {'action': 'emergency_repair', 'objective': 'Repair host'}}
     row = await scheduler.manager_action(None, params)
     assert row['status'] == 'pending'
+    assert (row['provider'], row['model'], row['effort']) == ('codex', 'test-model', 'medium')
+    assert not row['fallback_provider']
     assert (await scheduler.manager_action(None, params))['id'] == row['id']
     with pytest.raises(ValueError, match='explicit owner'):
         await scheduler.manager_action(None, {**params, 'internal': True})

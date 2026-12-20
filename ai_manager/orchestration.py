@@ -173,11 +173,7 @@ class Scheduler:
                 from .repair_agent import compact_summary
                 return compact_summary(self.settings.data_dir)  # bounded: the full receipts overflowed the tool output
             from .model_settings import repair_route
-            try:
-                await self.chat.server.start()
-                route = repair_route(self.db, self.chat.server, args.get('project_id') or selected_project)
-            except Exception:
-                route = {}  # Broken settings or provider must not block the host agent: it uses its fallback provider.
+            route = await repair_route(self.db, self.chat.server, selected_project or args.get('project_id'))
             return repair.submit('manager:' + str(params.get('manager_execution_id')), args.get('objective', ''),
                                  params['conversation_id'], route.get('provider'), route.get('model'), route.get('effort'))
         if action in {'deployment_status', 'save_deploy_setup'}:

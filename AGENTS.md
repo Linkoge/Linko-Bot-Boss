@@ -5,6 +5,7 @@ Workers run in git worktrees; the app runs the checks, merges and deploys. Rules
 Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
+Chat compaction defaults to the scoped manager pair and can override it with an exact model and effort. Background calls start only their selected provider.
 Wikilinko serves owner chat knowledge notes with read-only seeds by default and separately opt-in Markdown publication with SQLite history (`wikilinko.py`, `wiki_files.py`).
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).

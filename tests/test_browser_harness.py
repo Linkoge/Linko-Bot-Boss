@@ -14,6 +14,7 @@ from ai_manager import browser_agent, browser_driver, browser_policy, harness, m
 from ai_manager.browser_driver import Refused, allowed, box_path
 from ai_manager.claude_host import Host, scrubbed_env
 from ai_manager.config import Settings
+from ai_manager.providers import ProviderServer
 from ai_manager.web import create_app
 from fake_codex import FakeServer
 from test_followups import World
@@ -233,6 +234,55 @@ async def test_a_browser_turn_gets_only_browser_tools_on_opus_and_is_untrusted(t
     await asyncio.wait_for(asyncio.gather(*list(world.chat.jobs.values())), 5)
     history = json.loads(server.prompts[-1])["conversation_history"]
     assert [r.get("trust") for r in history if r["role"] == "assistant"] == ["UNTRUSTED"]
+
+
+@pytest.mark.parametrize("name", ["admin", "browser"])
+async def test_protected_harness_fails_closed_when_claude_is_unavailable(tmp_path, monkeypatch, name):
+    world = World(tmp_path)
+    codex, claude = Threads(world.settings), with_opus(Threads(world.settings))
+    world.chat.server = ProviderServer(world.settings, backends={"codex": codex, "claude": claude})
+
+    async def unavailable():
+        raise ValueError("Claude account unavailable")
+
+    monkeypatch.setattr(claude, "start", unavailable)
+    harness.save(world.db, world.project, {"manager": name})
+    receipt = await world.chat.submit(world.project, "Read the current status")
+    await asyncio.gather(*list(world.chat.jobs.values()))
+    row = world.db.one("SELECT status,error FROM executions WHERE id=?", (receipt["execution_id"],))
+    assert row == {"status": "failed", "error": "Claude account unavailable"}
+    assert not codex.threads and not claude.threads
+
+
+async def test_browser_recovery_retains_the_protected_harness_after_settings_change(tmp_path):
+    world = World(tmp_path)
+    codex = Threads(world.settings)
+
+    class InterruptedBrowser(Threads):
+        async def request(self, method, params, timeout=30):
+            if method == "thread/read":
+                return {"thread": {"turns": [{"id": "lost-turn", "status": "interrupted"}]}}
+            if method == "turn/start" and len(self.threads) == 1:
+                self.queues[params["threadId"]].put_nowait({"method": "transport/lost", "params": {}})
+                return {"turn": {"id": "lost-turn"}}
+            return await super().request(method, params, timeout)
+
+    claude = with_opus(InterruptedBrowser(world.settings))
+    world.chat.server = ProviderServer(world.settings, backends={"codex": codex, "claude": claude})
+    harness.save(world.db, world.project, {"manager": "browser"})
+    receipt = await world.chat.submit(world.project, "Read the current status")
+    execution = receipt["execution_id"]
+    await asyncio.gather(*list(world.chat.jobs.values()))
+    assert world.db.one("SELECT status FROM executions WHERE id=?", (execution,))["status"] == "recovering"
+    harness.save(world.db, world.project, {"manager": "zero"})
+    world.db.run("UPDATE executions SET retry_at=NULL WHERE id=?", (execution,))
+    await world.chat.recover()
+    await asyncio.gather(*list(world.chat.jobs.values()))
+    assert world.db.one("SELECT status,model FROM executions WHERE id=?", (execution,)) == {
+        "status": "completed", "model": OPUS}
+    assert not codex.threads and len(claude.threads) == 2
+    assert claude.threads[-1][1] == browser_agent.tools()
+    assert taint.turn_untrusted(world.db, execution)
 
 
 def test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets(tmp_path, monkeypatch):

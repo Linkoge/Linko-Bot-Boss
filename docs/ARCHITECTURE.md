@@ -137,9 +137,11 @@ background...". Messages sent meanwhile stay after the summary.
    a summary and a list of memory items.
 3. The server validates the result, applies it, and the chat **continues from the summary message**.
 
-**Compaction model setting.** Settings record `chat_compaction`: model (default *Latest Haiku*, resolved to the newest
-Haiku in the catalog at call time), effort (default `low`) and the automatic threshold in tokens. The settings panel
-and the compaction use the same `route()`, so they cannot disagree.
+**Compaction model setting.** The default resolves the project's saved manager pair, or the global pair in All
+Projects. The inherited route accepts the legacy `latest-haiku` value and legacy unset models. A concrete model
+keeps its saved compaction effort. The settings view, manual compaction, automatic compaction and Office memory
+updates share the same resolver and start only the provider for the chosen pair. A failed call leaves history
+and memory intact. Thresholds are in tokens.
 
 **Memory items.** Two tiers, per chat scope (one project, or All Projects):
 
@@ -202,7 +204,7 @@ Office mode only (every instance but Main; Main keeps one chat per context). Cod
   sending, history, attachments, compaction and Clear work unchanged. Other chats are *parked* (`chat:<id>`); opening
   one swaps the two in one transaction. A running reply keeps writing to its own chat. Per-chat metadata is one
   settings record `office_chat:<conversation>` (title, pin, memory mark).
-- **Titles.** After the first owner message, one background call with the newest Haiku in the catalog at `low` effort
+- **Titles.** After the first owner message, one background call on the project's manager model and effort
   writes a short title (about 6 words), **once**. Until then, and if the call fails, the list shows the message's first
   words. The owner can rename.
 - **Files.** Files stay with the chat they were sent in. The history shows a small card (name and type). The model gets

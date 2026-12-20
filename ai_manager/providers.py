@@ -20,10 +20,16 @@ def provider_of(model):
 
 
 async def start_for(server, provider=None):
-    if isinstance(server, ProviderServer):
-        await server.backend(provider).start()
-    else:
-        await server.start()
+    backend = server.backend(provider) if isinstance(server, ProviderServer) else server
+    await backend.start()
+    return backend
+
+
+async def resolve_route(server, pair):
+    """Validate a pair using only its own provider. Keep default resolution on that same backend."""
+    model = pair.get('model')
+    backend = await start_for(server, provider_of(model) if model else None)
+    return backend.route(**pair)
 
 
 class ClaudeServer(AppServer):
@@ -158,3 +164,9 @@ def owns_pid(server, pid):
     if hasattr(server, 'owns_pid'):
         return server.owns_pid(pid)
     return bool(server.process and server.process.pid == pid)
+
+
+def thread_process(server, thread_id):
+    if isinstance(server, ProviderServer):
+        return server.backend(server.thread_provider(thread_id)).process
+    return server.process

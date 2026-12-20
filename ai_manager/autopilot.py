@@ -11,14 +11,14 @@ refuses Full on Main). Full's per-machine jobs/tokens per 24 hours limits hold n
 Level: full = both, partial = exactly one, off = neither. A restricted instance is always off and never probes sudo.
 Only full runs the loop. Goals may be saved while the config lock is set (partial or full).
 
-Loop per active goal (Engine): plan ONE step (Opus, low; medium for the first plan and after 2 consecutive failed
+Loop per active goal (Engine): plan ONE step (manager model, low; medium for the first plan and after 2 consecutive failed
 steps) -> delegate it to a queue worker (normal pipeline: checks, merge, deploy) -> verify (desktop screenshot against
 the reference images with a vision model, or the worker report) and score every "done when" item -> journal -> next.
-Done at >= PASS of the checklist plus a final Opus medium check. No improvement in STALL_ROUNDS rounds: a new approach
+Done at >= PASS of the checklist plus a final medium-effort check. No improvement in STALL_ROUNDS rounds: a new approach
 (logged); a second stall pauses and asks the owner. The daily token budget and the deadline pause it too.
 Wake-ups: a finished task wakes the goal at once; while a step runs, every CHECK_SECONDS a non-AI probe looks at the
-task (process alive, events, output growth): progressing -> sleep (zero tokens), unclear -> Haiku decides, stuck ->
-the Opus manager decides (wait or cancel the step).
+task (process alive, events, output growth): progressing -> sleep (zero tokens), unclear or stuck -> manager model
+decides (wait or cancel the step).
 Checkpoints: a non-forcing GitHub backup push when the score improves; etckeeper commits /etc before and after each
 step (when installed); the optional AI_MANAGER_SNAPSHOT_CMD runs at goal start and before risky steps.
 """
@@ -36,8 +36,10 @@ import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from . import sensitive
+from . import sensitive, taint
 from .db import new_id
+from .model_settings import manager_route, start_worker
+from .providers import provider_of, start_for
 
 ENV, ENV_VALUE = "AI_MANAGER_AUTOPILOT", "full"
 SUDOERS = "/etc/sudoers.d/linko-autopilot"
@@ -269,7 +271,7 @@ def decide(loop, score, failed, goal=None, now=None):
 
 
 def confirmed(loop, ok):
-    """The final Opus medium check: done (wake-ups off), or back to planning (counts as a round without progress)."""
+    """The final check either finishes the goal or counts as a round without progress."""
     if ok:
         loop.phase, loop.wake = "done", False
         return "done"
@@ -608,12 +610,6 @@ STUCK = ("A worker step for an Autopilot goal looks stuck. Decide: wait longer o
          "with one JSON object only: {\"decision\": \"wait\"|\"cancel\", \"reason\": one line}.")
 
 
-def latest(server, family):
-    found = [m["model"] for m in getattr(server, "catalog", None) or [] if not m.get("hidden")
-             and family in m["model"].lower()]
-    return max(found, key=lambda name: ([int(n) for n in re.findall(r"\d+", name)], name)) if found else None
-
-
 class Engine:
     """Drives every active goal on a full-autopilot machine. All model calls and side effects are injectable."""
 
@@ -623,7 +619,7 @@ class Engine:
         self.pipeline, self.core, self.run, self.clock = pipeline, core, run, clock
         self.locks = locks or Locks(settings)
         self.goals = Goals(db, registry, settings.data_dir)
-        self.ask = ask or self.model_ask
+        self.ask = ask
         self.delegate = delegate or self.queue_step
         self.cancel = cancel or self.cancel_step
         self.screenshot = screenshot or (lambda path: desktop_screenshot(settings, path, run))
@@ -729,25 +725,26 @@ class Engine:
 
     # model calls
 
-    def route(self, family, effort):
-        model = latest(self.server, family) if self.server else None
+    async def model_ask(self, project_id, purpose, effort, text, images=()):
+        choice = manager_route(self.db, project_id)
+        model = choice.get("model")
+        backend = await start_for(self.server, provider_of(model) if model else None)
         try:
-            return self.server.route(model, effort)
+            route = backend.route(model, effort)
         except ValueError:
-            return self.server.route(model, None)
-
-    async def model_ask(self, purpose, effort, text, images=()):
-        await self.server.start()
-        route = self.route("haiku" if purpose == "triage" else "opus", effort)
+            route = backend.route(**choice)
         self.workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
         from .office_chats import ask
         instructions = {"plan": PLAN, "verify": VERIFY, "confirm": CONFIRM, "triage": TRIAGE, "stuck": STUCK}[purpose]
         reply = await ask(self.server, self.workspace, instructions, text, route, CHECK_TIMEOUT, images)
         return reply, route.get("model", ""), route.get("effort", effort)
 
-    async def call(self, loop, purpose, effort, facts, images=()):
+    async def call(self, goal, loop, purpose, effort, facts, images=()):
         text = json.dumps(facts, ensure_ascii=False, default=str)
-        reply, model, used = await self.ask(purpose, effort, text, images)
+        if self.ask:
+            reply, model, used = await self.ask(purpose, effort, text, images)
+        else:
+            reply, model, used = await self.model_ask(goal["project_id"], purpose, effort, text, images)
         charge(loop, (len(text) + len(reply or "")) // 4 + 1500 * len(images), self.clock())
         return parse_reply(reply), model, used
 
@@ -784,7 +781,7 @@ class Engine:
         facts = self.facts(goal, loop)
         if loop.note:
             facts["instruction"] = loop.note
-        plan, model, effort = await self.call(loop, "plan", effort, facts)
+        plan, model, effort = await self.call(goal, loop, "plan", effort, facts)
         step = str(plan.get("step") or "").strip()
         if not plan.get("needs_owner") and (categories := sensitive.classify_text(
                 step + "\n" + str(plan.get("acceptance") or ""))):
@@ -816,6 +813,12 @@ class Engine:
                          (goal["task_id"],))
         for row in rows:
             charge(loop, worker_tokens(row["usage"]), self.clock())
+        if taint.reasons(self.db, goal["task_id"]):
+            reason = "The worker result is marked untrusted. Review it before resuming"
+            loop.phase = "plan"
+            self.save(goal, loop, (goal["rounds"], "approval", loop.step, reason, goal["score"], None),
+                      status="waiting", reason=reason, task_id=None)
+            return
         report = (rows[-1]["output"] if rows else "")[-6000:]
         failed = not task or task["state"] == "failed"
         after = await asyncio.to_thread(etckeeper, f"autopilot: after round {goal['rounds']}", self.run)
@@ -833,7 +836,7 @@ class Engine:
         facts = {**self.facts(goal, loop), "step": loop.step, "task_state": task and task["state"],
                  "task_reason": (task or {}).get("blocker", "")[:1500], "worker_report": report,
                  "desktop_screenshot": bool(shot)}
-        result, model, effort = await self.call(loop, "verify", "low", facts, [*images, *([shot] if shot else [])])
+        result, model, effort = await self.call(goal, loop, "verify", "low", facts, [*images, *([shot] if shot else [])])
         checklist = json.loads(goal["checklist"])
         items = [i if isinstance(i, dict) else {} for i in (result.get("items") or [])]
         scores = [{"item": item, "pass": bool(items[n].get("pass")) if n < len(items) else False,
@@ -874,7 +877,7 @@ class Engine:
         if images:
             shot = await asyncio.to_thread(self.screenshot, self.goals.root / goal["id"] / "desktop-final.png")
         facts = {**self.facts(goal, loop), "scores": json.loads(last["scores"]) if last and last["scores"] else None}
-        result, model, effort = await self.call(loop, "confirm", effort_for("confirm", loop, goal["rounds"]), facts,
+        result, model, effort = await self.call(goal, loop, "confirm", effort_for("confirm", loop, goal["rounds"]), facts,
                                                 [*images, *([shot] if shot else [])])
         outcome = confirmed(loop, result.get("done") is True)
         journal = (goal["rounds"], "done" if outcome == "done" else "confirm",
@@ -888,10 +891,10 @@ class Engine:
         """The 20-minute wake-up of a running step: zero tokens unless the cheap probe is unsure or the step is stuck."""
         loop.probe = seen or loop.probe
         if verdict == "unclear":
-            result, *_ = await self.call(loop, "triage", "low", {"step": loop.step, "probe": seen})
+            result, *_ = await self.call(goal, loop, "triage", "low", {"step": loop.step, "probe": seen})
             verdict = "stuck" if result.get("verdict") == "stuck" else "progressing"
         if verdict == "stuck":
-            result, model, effort = await self.call(loop, "stuck", "low", {**self.facts(goal, loop), "step": loop.step,
+            result, model, effort = await self.call(goal, loop, "stuck", "low", {**self.facts(goal, loop), "step": loop.step,
                                                                            "probe": seen})
             if result.get("decision") == "cancel":
                 await self.cancel(goal["task_id"])
@@ -907,7 +910,7 @@ class Engine:
         from .model_settings import delegation
         route = None
         if self.server is not None:
-            await self.server.start()
+            await start_worker(self.db, self.server, goal["project_id"])
             route = delegation(self.db, self.server, project_id=goal["project_id"],
                                brief={"objective": step, "acceptance": acceptance})
         objective = f"Autopilot goal: {goal['title']}\n\nThis step: {step}"

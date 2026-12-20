@@ -11,12 +11,13 @@ from fake_codex import FakeServer
 from test_web import client as client_fixture
 from test_web import sign_in
 
-from ai_manager import chat_memory
+from ai_manager import chat_memory, model_settings
 from ai_manager.chat import Chat
 from ai_manager.chat_memory import ACTIVE, ARCHIVE, INSTRUCTIONS, MAX_LONG_TERM, MAX_SHORT_TERM, PROMOTE_AFTER, instructions, merge, scrub, sweep
 from ai_manager.config import Settings
 from ai_manager.db import Database, new_id
 from ai_manager.orchestration import Scheduler
+from ai_manager.providers import ProviderServer
 from ai_manager.registry import Registry
 from ai_manager.web import create_app
 
@@ -423,7 +424,7 @@ def test_compaction_model_setting_is_shown_saved_and_used(client):
                 for name in ("claude-haiku-5-5", "claude-haiku-5-10", "claude-haiku-4-9", "claude-sonnet-9-9")]
     shown = browser.get("/api/chat-memory/settings").json()
     assert shown["settings"]["model"] == "latest-haiku" and shown["settings"]["effort"] == "low"
-    assert shown["effective"] == {"model": "claude-haiku-5-10", "effort": "low"}  # newest Haiku, by version not text
+    assert shown["effective"] == {"model": "test-model", "effort": "low"}
     assert shown["settings"]["threshold_tokens"] == 150000 and "short_term_days" not in shown["settings"]
     assert shown["caps"] == {"long": 50, "short": 30}
     body = {"revision": 0, "model": "unknown-model", "effort": None, "threshold_tokens": 20000}
@@ -435,10 +436,10 @@ def test_compaction_model_setting_is_shown_saved_and_used(client):
     assert browser.get("/api/chat-memory/settings").json()["settings"] == {
         "model": "test-model", "effort": "high", "threshold_tokens": 20000, "revision": 1,
         "leave_messages": 10, "leave_min_messages": 2, "leave_minutes": 15}
-    assert chat_memory.route(app.state.db, app.state.chat.server) == {"model": "test-model", "effort": "high"}
+    assert asyncio.run(chat_memory.route(app.state.db, app.state.chat.server)) == saved["effective"]
 
 
-def test_legacy_settings_migrate_to_tokens_latest_haiku_and_low_effort(system):
+def test_legacy_settings_migrate_threshold_and_keep_concrete_overrides(system):
     db, _, chat, _ = system
 
     def migrated(**old):
@@ -449,11 +450,90 @@ def test_legacy_settings_migrate_to_tokens_latest_haiku_and_low_effort(system):
         assert migrated(model=None, effort=None, threshold_chars=chars)["threshold_tokens"] == 150000
     value = migrated(model="claude-haiku-4-9", effort="medium", threshold_chars=80000)
     assert (value["threshold_tokens"], value["model"], value["effort"], value["revision"]) == (
-        20000, "latest-haiku", "low", 3) and "threshold_chars" not in value
+        20000, "claude-haiku-4-9", "medium", 3) and "threshold_chars" not in value
     value = migrated(model="test-model", effort="high", threshold_chars=40000)
     assert (value["model"], value["effort"]) == ("test-model", "high")
     assert "short_term_days" not in migrated(model="m", effort="low")  # a stored old value is ignored
-    assert chat_memory.latest_haiku(chat.server) == "claude-haiku-5-10"
+    value = migrated(model=None, effort=None, threshold_chars=60000)
+    assert asyncio.run(chat_memory.route(db, chat.server, saved=value)) == {"model": "test-model", "effort": "low"}
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_openai_only_compaction_uses_project_pair_or_leaves_history_intact(system, monkeypatch, automatic, failed):
+    db, registry, chat, settings = system
+    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "main")
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    codex = chat.server
+    codex.catalog = codex.catalog[:1]
+
+    class UnavailableClaude(FakeServer):
+        calls = 0
+
+        async def start(self):
+            self.calls += 1
+            raise AssertionError("Claude must never be started for this compaction")
+
+    claude = UnavailableClaude(settings)
+    claude.catalog = []
+    chat.server = ProviderServer(settings, backends={"codex": codex, "claude": claude})
+    project = registry.list()[0]["id"]
+    expected = {"model": "test-model", "effort": "high"}
+    db.set_setting(model_settings.KEY + ":" + project, {"manager": expected, "worker": expected, "revision": 1})
+    conversation = chat.conversation(project)
+    if automatic:
+        db.set_setting(chat_memory.SETTINGS_KEY, {"model": "latest-haiku", "effort": "low", "threshold_tokens": 10000})
+    original = [("user", "History to compact"), ("assistant", "x" * 40500)]
+    seed(db, conversation["id"], original)
+    if failed:
+        def fail_call(_):
+            raise ConnectionError("OpenAI transport failed")
+        codex.reply = fail_call
+    assert await chat_memory.route(db, chat.server, project) == expected
+    if automatic:
+        chat.compactor.check(now=100)
+    else:
+        chat.compactor.start(project)
+    await settle(chat.compactor)
+    assert claude.calls == 0
+    assert len(codex.compactions) == 1
+    assert {key: codex.compactions[0][key] for key in expected} == expected
+    messages = db.all("SELECT role,content FROM messages WHERE conversation_id=? ORDER BY rowid", (conversation["id"],))
+    if failed:
+        assert messages == [{"role": role, "content": content} for role, content in original]
+        assert not db.all("SELECT * FROM chat_archives")
+        assert not items(db, project)
+        assert chat.compactor.current_notice(project)["state"] == "failed"
+    else:
+        assert len(messages) == 1 and "Chat compacted" in messages[0]["content"]
+        archived = db.one("SELECT conversation_id FROM chat_archives")
+        assert db.all("SELECT role,content FROM messages WHERE conversation_id=? ORDER BY rowid",
+                      (archived["conversation_id"],)) == [{"role": role, "content": content} for role, content in original]
+        assert items(db, project)
+
+
+async def test_explicit_claude_compaction_does_not_start_the_manager_provider(system, monkeypatch):
+    db, registry, chat, settings = system
+    codex = FakeServer(settings)
+    claude = chat.server
+    claude.catalog = [m for m in claude.catalog if m["model"].startswith("claude-")]
+    chat.server = ProviderServer(settings, backends={"codex": codex, "claude": claude})
+
+    async def unavailable():
+        pytest.fail("The explicit Claude route must not start Codex")
+
+    monkeypatch.setattr(codex, "start", unavailable)
+    project = registry.list()[0]["id"]
+    expected = {"model": "claude-haiku-4-9", "effort": "medium"}
+    saved = await chat_memory.save_settings(db, chat.server, {**expected, "revision": 0}, project)
+    assert await chat_memory.route(db, chat.server, project, saved=saved) == expected
+    conversation = chat.conversation(project)
+    seed(db, conversation["id"], [("user", "Keep the decision in memory")])
+    chat.compactor.start(project)
+    await settle(chat.compactor)
+    assert {key: claude.compactions[0][key] for key in expected} == expected
+    assert chat.compactor.current_notice(project)["state"] == "done"
 
 
 def test_compact_http_round_trip_uses_the_saved_model(tmp_path):

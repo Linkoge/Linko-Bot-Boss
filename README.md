@@ -1327,8 +1327,9 @@ machine, within Full's jobs/tokens per day; restricted
 instances are always off. Goals (title, description, reference images, a "done when" checklist, optional daily token
 budget and deadline) are created in chat; the loop plans one step, delegates it to a worker,
 verifies it (desktop screenshot vs. reference images with a vision model), scores the checklist and journals until 90%
-pass and a final Opus medium check confirms. Stalls switch approach, then pause and ask; budgets pause; a cheap 20-minute
-probe keeps idle checks token-free. Setup, commands and rules: **[docs/AUTOPILOT.md](docs/AUTOPILOT.md)**.
+pass and a final check on the project's manager model confirms. Stalls switch approach, then pause and ask. Reaching a
+budget also pauses the goal. A cheap 20-minute probe keeps idle checks token-free.
+See **[docs/AUTOPILOT.md](docs/AUTOPILOT.md)** for setup, commands and rules.
 
 ## Autonomy (Machine access)
 
@@ -1448,9 +1449,10 @@ back to the deadline).
 selection in the request, the same single source that dispatches queue workers (the project's repo lock if the request is
 project-scoped, otherwise the global worker record; in Automatic mode its provider with the first allowed model/effort,
 as `delegate` fills omitted picks). The launcher runs exactly that, and the chip and the chat's accepted/running notices
-show it. Changing the selection affects the next request. There is no separate host-agent provider setting. The
-installer's `--provider` is only the **fallback provider** for requests that carry none (the owner CLI escape hatch, or the
-app being down or its settings unreadable). Its default is the CLI that is installed and logged in, Claude if both
+show it. Changing the selection affects the next request. An exact saved worker pair can be submitted while its app
+server is offline. If the app cannot resolve an Automatic pool, it reports the error before submitting a request.
+The installer's `--provider` is the fallback for independent host requests without a selection, such as the owner
+CLI escape hatch. Its default is the CLI that is installed and logged in, Claude if both
 (otherwise any installed CLI, else Claude); `status` shows it as `fallback_provider`. Effort is applied to Codex
 (`model_reasoning_effort`); the Claude CLI turn uses its model only.
 
@@ -1865,10 +1867,14 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   ids before validating (unknown refs are rejected). Only active items are sent
   to the manager as `chat_memory`, a plain-text string: the item texts as lines under the same two headers, the archived-item count and one retrieval hint (no ids, no dates), in the manager's context (outside the brief's `CONTEXT_MAXIMUM`); archived ones are searched on
   demand with `read_memory` (`path: chat_memory_archive`, `query`). Settings → **Chat memory** edits the one
-  `chat_compaction` record: model (default **Latest Haiku**: the highest-versioned catalog id containing "haiku", resolved at call time; explicit models stay possible), effort (default `low`), threshold in tokens (the caps are shown as fixed info; records saved with the old `threshold_chars` migrate once: 150 000 or 60 000 become 150 000 tokens, other values chars / 4; an unset or Haiku model becomes Latest Haiku and unset/`medium` effort becomes `low`), and, shown in office mode only, the three
+  `chat_compaction` record. By default, manual and automatic compaction use the project's saved manager model and
+  effort (the global manager pair in All Projects). The API still accepts `latest-haiku`, the inherited-route value
+  carried by the existing **Latest Haiku** option. The panel's **Used** line shows the resolved pair. Choosing a
+  concrete model uses that model and the saved compaction effort (default `low`). Only the resolved provider starts.
+  Records with the old `threshold_chars` convert to tokens (150 000 or 60 000 become 150 000 tokens, other values
+  use chars / 4). Settings also keep the automatic threshold and, in office mode, the three
   memory-on-leave numbers `leave_messages` (10), `leave_min_messages` (2) and `leave_minutes` (15) (see
-  [Office chats](#office-chats); a client that omits them keeps the saved values); the
-  panel's "Used:" line comes from the same `route()` a compaction runs with. API: `POST /api/chat/compact` (start),
+  [Office chats](#office-chats)). A client that omits them keeps the saved values. The API provides `POST /api/chat/compact` (start),
   `GET /api/chat/compact/status`, `POST /api/chat/compact/notice/dismiss`, `GET|PUT /api/chat-memory/settings`. Permanent coverage: `tests/test_chat_compaction.py` and
   `tests/test_chat_compaction_browser.py`.
 - Installable PWA (`/` scope, no service worker), account usage display, Tailscale-only private hosting.

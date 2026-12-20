@@ -237,8 +237,8 @@ def cheapest_non_haiku(models):
 
 
 def upgrade(pool, catalog):
-    """The model to use instead of a Haiku one: the cheapest non-Haiku in the allowed pool, else in the catalog."""
-    return cheapest_non_haiku([m for m in pool if not haiku(m)]) or cheapest_non_haiku(
+    """The cheapest non-Haiku Claude model in the allowed pool or, if needed, the catalog."""
+    return cheapest_non_haiku([m for m in pool if str(m).startswith("claude-") and not haiku(m)]) or cheapest_non_haiku(
         [m for m in catalog if str(m).startswith("claude-") and not haiku(m)])
 
 

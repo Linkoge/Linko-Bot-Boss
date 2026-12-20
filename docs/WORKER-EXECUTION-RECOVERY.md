@@ -125,15 +125,17 @@ plan.
 
 | Entry point | Resolution and dispatch |
 | --- | --- |
-| Manager chat | Project or global manager pair through `Chat._run` into the selected App Server. Built-in Opus-only manager harnesses retain their explicit model requirement. Manager account and model catalog maintenance can query both providers independently. |
+| Manager chat | Project or global manager pair through `Chat._run` into the selected App Server. Admin and Browser retain the Opus requirement because they depend on the Claude bridge's restricted tools and environment. Manager account and model catalog maintenance can query both providers independently. |
+| Chat memory and Office | Manual and automatic compaction, Office memory updates and the settings effective pair use the same resolver. The default follows the scoped manager pair and a concrete override starts its own provider. Office titles also use the scoped manager pair. |
+| Other background calls | Project brief review starts the scoped manager provider and exposes its scoped source tool. Autopilot uses the manager model for its decisions and the worker pool for delegation. Private host incident notices use the global manager pair. |
 | Coding | Delegation records the resolved pair in `task.model_selected`. `Core.work` starts that provider under isolation, then sends the recorded model and effort. |
 | Zero worker | Same assignment, launcher and dispatch. The harness changes the prompt and tools. |
 | Visual | Same assignment and launcher on Main. The existing built-in Full-control VM case can use the owner’s display and identity. |
 | Office, Humanizer and custom worker harnesses | Same worker route. File-delivery harnesses change the delivery stage. Claude Haiku can be upgraded within Claude for untrusted tasks. |
-| Host administration | Both app entry points use `repair_route` with the effective worker choice. The independent unattended repair timer uses its configured default. Each receipt records provider, model and effort. |
-| Interrupted work | Workers re-enter their recorded route. Manager reconciliation uses the provider that owns the retained thread. Host recovery reads the retained receipt and attempt stream under the spool identity. |
+| Host administration | The app submits the effective worker choice, or the owner-supplied HTTP route. An unavailable Automatic pool fails before submission. An exact saved pair uses the separate host runtime directly. The unattended repair timer uses its independently configured default. |
+| Interrupted work | Workers re-enter their recorded route. Manager reconciliation uses the provider that owns the retained thread and resumes with the recorded model and harness. Host recovery reads the retained receipt and attempt stream under the spool identity. |
 | Automatic retries | Native worker interruptions follow autonomy and retry limits. Other transient worker connection failures back off within a 24-hour window. Provider usage limits have their own waiting policy. |
-| Provider fallback | Ordinary workers retain their provider. The existing host agent can change providers on a usage limit within its attempt budget, recording the switch and dropping the old native session. |
+| Provider fallback | App model calls retain their selected provider. The standalone unprivileged repair launcher can change providers on a usage limit within its attempt budget, recording the switch and dropping the old native session. Privileged repair stays on the trusted Codex runtime. |
 | Existing tasks | The recorded selection or an older execution's model takes precedence over current Settings. Legacy tasks with neither resolve from the current scope. |
 
 Codex startup checks its own ChatGPT account via the stdio App Server. Claude's

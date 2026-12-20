@@ -384,9 +384,17 @@ def delegation(db, server, model=None, effort=None, project_id=None, brief=None)
     raise ValueError(f'No supported execution pair in the automatic worker pool: {pool}')
 
 
-def repair_route(db, server, project_id=None):
-    """The provider, model and effort a host repair request runs on: exactly what a new queue worker would get."""
-    route = delegation(db, server, project_id=project_id)
+async def repair_route(db, server, project_id=None):
+    """Use the worker selection for repair, including when its exact pair is offline in the app."""
+    worker = saved(db, project_id)['worker']
+    if worker and not automatic(worker) and worker.get('model') and worker.get('effort'):
+        route = worker  # The host validates and runs the saved pair under its own identity.
+    else:
+        try:
+            await start_worker(db, server, project_id)
+        except Exception as error:
+            raise RouteBlocked(f'Cannot resolve the configured repair route: {error}') from error
+        route = delegation(db, server, project_id=project_id)
     return {'provider': provider_of(route['model']), 'model': route['model'], 'effort': route['effort']}
 
 

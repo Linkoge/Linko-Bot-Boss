@@ -9,9 +9,10 @@ import difflib
 import json
 import time
 
-from .codex import AppServer, CodexError, TurnUsage
+from .codex import CodexError, TurnUsage
 from .db import new_id
 from .model_settings import manager_route
+from .providers import ProviderServer, resolve_route
 
 FIELDS = ("purpose", "goals", "constraints", "state", "decisions", "pending", "sources", "recent")
 PROTECTED = ("goals", "constraints", "decisions", "pending")
@@ -409,7 +410,7 @@ If that cannot represent requirements, fail explicitly; retain active version. N
 
 
 class MemoryReviews:
-    def __init__(self, memory, settings, factory=AppServer):
+    def __init__(self, memory, settings, factory=ProviderServer):
         self.memory, self.settings, self.factory = memory, settings, factory
         self.jobs = {}
         self.workspace = memory.db.path.parent / "memory-review-workspace"
@@ -573,8 +574,7 @@ class MemoryReviews:
         server = self.factory(self.settings)
         observed, usage, output = [], TurnUsage(), ""
         try:
-            await server.start()
-            route = server.route(**manager_route(self.memory.db, project_id))
+            route = await resolve_route(server, manager_route(self.memory.db, project_id))
             thread = await server.thread(
                 self.workspace, REVIEW_INSTRUCTIONS, model=route["model"], dynamic_tools=[REVIEW_TOOL]
             )

@@ -11,7 +11,8 @@
   MAX_SHORT_TERM) moves its least recently used items to the archive with reason "capacity".
 - The compaction model sees memory as plain numbered lines (L1.., S1..) and answers with those refs; the server maps
   them back to the real ids. The chat model gets the item texts only.
-- One settings record `chat_compaction`: model (default Latest Haiku) / effort (default low) and the automatic threshold. The same `route()` resolves what the settings panel shows and what a compaction uses.
+- One settings record `chat_compaction`: an optional model/effort override and the automatic threshold.
+  The default follows the scope's manager pair. The settings panel and compaction resolve it the same way.
 """
 
 import asyncio
@@ -21,6 +22,8 @@ import time
 from datetime import datetime, timezone
 
 from .db import new_id
+from .model_settings import manager_route
+from .providers import resolve_route
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, USERINFO
 
 ACTIVE, ARCHIVE = "chat_memory", "chat_memory_archive"
@@ -28,8 +31,8 @@ NAMES = (ACTIVE, ARCHIVE)
 SETTINGS_KEY = "chat_compaction"
 NOTICE = "chat_compaction_notice:"  # + chat context: the latest automatic-compaction notice for that chat
 AUTO_STATE = "chat_autocompact:"  # + conversation id: {"next_at": chars} after an automatic attempt
-LATEST_HAIKU = "latest-haiku"  # stored model choice: resolved at call time to the newest Haiku in the catalog
-DEFAULTS = {"model": LATEST_HAIKU, "effort": "low", "threshold_tokens": 150000,
+MANAGER_DEFAULT = "latest-haiku"  # existing settings wire value for an inherited route
+DEFAULTS = {"model": MANAGER_DEFAULT, "effort": "low", "threshold_tokens": 150000,
             # Office mode, memory on leaving a chat (ai_manager/office_chats.py): update when the chat has
             # leave_messages new messages, OR leave_min_messages and leave_minutes since its last memory update.
             "leave_messages": 10, "leave_min_messages": 2, "leave_minutes": 15}
@@ -116,45 +119,36 @@ def context_name(project_id):
 # Settings: shown = saved = used.
 
 def migrate(saved):
-    """Records saved before tokens/Latest Haiku (they carry `threshold_chars`) move to the new defaults once."""
+    """Convert old character thresholds and retain concrete model choices."""
     if "threshold_chars" not in saved:
         return saved
     saved = dict(saved)
     chars = saved.pop("threshold_chars")
     saved.setdefault("threshold_tokens", DEFAULTS["threshold_tokens"] if chars in (150000, 60000)
                      or not isinstance(chars, int) else chars // CHARS_PER_TOKEN)
-    if not saved.get("model") or "haiku" in str(saved["model"]).lower():
-        saved["model"] = LATEST_HAIKU
-    if saved.get("effort") in (None, "", "medium"):
-        saved["effort"] = DEFAULTS["effort"]
     return saved
 
 
 def load_settings(db):
     saved = migrate(db.setting(SETTINGS_KEY) or {})
-    return {**DEFAULTS, "revision": 0, **{k: v for k, v in saved.items() if k in (*DEFAULTS, "revision")}}
+    value = {**DEFAULTS, "revision": 0, **{k: v for k, v in saved.items() if k in (*DEFAULTS, "revision")}}
+    value["model"] = value["model"] or DEFAULTS["model"]
+    value["effort"] = value["effort"] or DEFAULTS["effort"]
+    return value
 
 
-def latest_haiku(server):
-    """The newest Haiku in the provider catalog: the highest version among ids containing "haiku"."""
-    found = [m["model"] for m in getattr(server, "catalog", None) or [] if not m.get("hidden")
-             and "haiku" in m["model"].lower()]
-    if not found:
-        raise ValueError("No Haiku model is available from the provider")
-    return max(found, key=lambda name: ([int(n) for n in re.findall(r"\d+", name)], name))
+def selection(db, saved, project_id):
+    if saved["model"] == MANAGER_DEFAULT:
+        return manager_route(db, project_id)
+    return {key: saved[key] for key in ("model", "effort")}
 
 
-def resolve_model(server, model):
-    return latest_haiku(server) if model == LATEST_HAIKU else model
+async def route(db, server, project_id=None, *, saved=None):
+    """Resolve the same exact pair for display, validation and execution."""
+    return await resolve_route(server, selection(db, saved if saved is not None else load_settings(db), project_id))
 
 
-def route(db, server, project_id=None):
-    """The exact model/effort a compaction runs with: the saved choice (Latest Haiku resolved now)."""
-    saved = load_settings(db)
-    return server.route(resolve_model(server, saved["model"]), saved["effort"])
-
-
-def save_settings(db, server, body):
+async def save_settings(db, server, body, project_id=None):
     current = load_settings(db)
     if body.get("revision") != current["revision"]:
         raise ValueError("Chat memory settings changed; refresh and try again")
@@ -162,12 +156,8 @@ def save_settings(db, server, body):
     for key in LEAVE_RANGES:  # older clients do not send these: keep the saved values
         if value[key] is None:
             value[key] = current[key]
-    value["model"] = (value["model"] or "").strip() or None
-    value["effort"] = (value["effort"] or "").strip() or None
-    if not value["model"]:
-        value["model"] = LATEST_HAIKU
-    value["effort"] = value["effort"] or DEFAULTS["effort"]
-    server.route(resolve_model(server, value["model"]), value["effort"])  # rejects models/efforts not in the catalog
+    value["model"] = (value["model"] or "").strip() or MANAGER_DEFAULT
+    value["effort"] = (value["effort"] or "").strip() or DEFAULTS["effort"]
     low, high = THRESHOLD_RANGE
     if not isinstance(value["threshold_tokens"], int) or isinstance(value["threshold_tokens"], bool) \
             or not low <= value["threshold_tokens"] <= high:
@@ -175,8 +165,15 @@ def save_settings(db, server, body):
     for key, (low, high) in LEAVE_RANGES.items():
         if not isinstance(value[key], int) or isinstance(value[key], bool) or not low <= value[key] <= high:
             raise ValueError(f"{key} must be a whole number from {low} to {high}")
-    value["revision"] = current["revision"] + 1
-    db.set_setting(SETTINGS_KEY, value)
+    await route(db, server, project_id, saved=value)
+    with db.transaction() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (SETTINGS_KEY,)).fetchone()
+        revision = json.loads(row["value"]).get("revision", 0) if row else 0
+        if revision != current["revision"]:
+            raise ValueError("Chat memory settings changed; refresh and try again")
+        value["revision"] = revision + 1
+        conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (SETTINGS_KEY, encode(value)))
     return value
 
 
@@ -372,15 +369,16 @@ class Compactor:
             if row:
                 yield row["conversation_id"]
 
-    def transcript(self, conversation_id):
+    def transcript(self, conversation_id, after=0):
         """Owner messages and the manager's saved replies only: no reasoning, tool output or internal notices."""
         from .chat import hidden_message
         # Replies of untrusted turns (the Browser harness, taint.TURN_KEY) never become memory.
-        rows = self.db.all("SELECT id,role,content,created_at FROM messages WHERE conversation_id=? AND role IN "
+        rows = self.db.all("SELECT rowid AS position,id,role,content,created_at FROM messages "
+                           "WHERE conversation_id=? AND rowid>? AND role IN "
                            "('user','assistant') AND status='completed' AND NOT " + hidden_message()
                            + " AND NOT (role='assistant' AND EXISTS(SELECT 1 FROM settings WHERE "
                            "key='untrusted_turn:' || messages.execution_id)) AND NOT EXISTS(SELECT 1 FROM settings "
-                           "WHERE key='browser_handoff:' || messages.execution_id) ORDER BY rowid", (conversation_id,))
+                           "WHERE key='browser_handoff:' || messages.execution_id) ORDER BY rowid", (conversation_id, after))
         return [r for r in rows if r["content"].strip()]
 
     def size(self, conversation_id):
@@ -399,7 +397,9 @@ class Compactor:
     # Model call
 
     def prompt(self, project_id, messages):
-        items, archived = sweep(self.db, project_id)
+        with self.db.transaction() as conn:
+            items = read_row(conn, project_id, ACTIVE)["items"]
+        items, _, _ = enforce(items, [], time.time())
         chat, used = [], 0
         for row in reversed(messages):
             content = row["content"] if len(row["content"]) <= MESSAGE_CHARS else (
@@ -430,8 +430,7 @@ class Compactor:
 
         async def run():
             nonlocal thread, turn_id, done
-            await server.start()
-            chosen = route(self.db, server, project_id)
+            chosen = await route(self.db, server, project_id)
             thread = await server.thread(self.workspace, instructions(items), None, chosen["model"])
             queue = asyncio.Queue()
             server.queues[thread] = queue

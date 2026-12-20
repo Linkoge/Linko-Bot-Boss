@@ -17,7 +17,7 @@ from .db import Database, new_id
 from .history import CHAT_WINDOW
 from .model_settings import manager_route, worker_context
 from .office_chats import OfficeChats
-from .providers import owns_pid, provider_of, start_for
+from .providers import owns_pid, resolve_route, thread_process
 from .recovery import (
     Failure,
     limit_failure,
@@ -69,6 +69,7 @@ def hidden_message(alias="messages"):
 
 PROCESS_RETRIES = 3
 HELD = "chat_held:"  # settings key prefix of owner messages waiting for a deploy restart
+EXECUTION_HARNESS = "manager_execution_harness:"
 DELIVERED = "execution_delivered_files:"  # + manager execution id: output files of the task result it reports
 PARALLEL = "execution_parallel:"  # owner message sent with parallel send (Main only); its delegated task may run beside
 HANDOFF_NOTE = "Job handed over by Admin (written by the Admin assistant, not typed by you):\n\n"
@@ -835,7 +836,8 @@ class Chat:
 
     async def _run(self, execution_id, response_id, conversation, content, route):
         thread_id, output, queue, handler = None, "", None, None
-        output = self.db.one("SELECT output FROM executions WHERE id=?", (execution_id,))["output"]
+        execution = self.db.one("SELECT output,thread_id FROM executions WHERE id=?", (execution_id,))
+        output = execution["output"]
         new_output = False
         usage = TurnUsage()
         try:
@@ -844,9 +846,16 @@ class Chat:
             harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
             if self.db.setting(taint.HANDOFF_KEY + execution_id):  # whatever the chat's choice is by now
                 harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
-            route = harnesses.opus_route(harness, route)
-            await start_for(self.server, provider_of(route["model"]) if route.get("model") else None)
-            route = self.server.route(**route)
+            retained = self.db.setting(EXECUTION_HARNESS + execution_id)
+            if retained:
+                harness = harnesses.get(self.db, "manager", retained)
+            elif execution["thread_id"] and taint.turn_untrusted(self.db, execution_id):
+                harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
+            if not execution["thread_id"]:
+                route = harnesses.opus_route(harness, route)
+            elif harnesses.opus_only(harness) and route.get("model") != harnesses.OPUS:
+                raise ValueError(f"The retained turn cannot resume under the {harness.name} harness")
+            route = await resolve_route(self.server, route)
             browsing = harness.id == browser_agent.HARNESS
             if browsing:
                 if self.restricted:
@@ -854,6 +863,10 @@ class Chat:
                 taint.mark_turn(self.db, execution_id, "browsed outside sites (Browser harness)",
                                 conversation["project_id"])
             with self.db.transaction() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings VALUES(?,?)",
+                    (EXECUTION_HARNESS + execution_id, json.dumps(harness.id)),
+                )
                 conn.execute(
                     "UPDATE executions SET model=?,effort=?,status='queued',retry_at=NULL WHERE id=?",
                     (route["model"], route["effort"], execution_id),
@@ -916,11 +929,12 @@ class Chat:
                     self._unregister(thread_id, queue, handler)
                 thread_id = new_thread
             self._register(thread_id, queue, handler)
+            pid = thread_process(self.server, thread_id).pid
             with self.db.transaction() as conn:
                 conn.execute("UPDATE conversations SET thread_id=? WHERE id=?", (thread_id, conversation["id"]))
                 conn.execute(
                     "UPDATE executions SET thread_id=?,pid=?,process_start=?,status='queued' WHERE id=?",
-                    (thread_id, self.server.process.pid, process_start(self.server.process.pid), execution_id),
+                    (thread_id, pid, process_start(pid), execution_id),
                 )
                 conn.execute("UPDATE messages SET status='streaming' WHERE id=?", (response_id,))
                 conn.execute(
@@ -1068,6 +1082,7 @@ class Chat:
             execution = conn.execute("SELECT finished_at FROM executions WHERE id=?", (execution_id,)).fetchone()
             if not execution or execution["finished_at"] is not None:
                 return
+            conn.execute("DELETE FROM settings WHERE key=?", (EXECUTION_HARNESS + execution_id,))
             conn.execute(
                 "UPDATE executions SET status=?,error=?,output=?,finished_at=?,latency_ms=(?-started_at)*1000 WHERE id=?",
                 (status, error, output, time.time(), time.time(), execution_id),

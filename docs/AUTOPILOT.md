@@ -110,16 +110,17 @@ goal with status, score and Pause / Resume / Stop (`/api/autopilot/goals` also a
 ## The loop (full only)
 
 1. **Wake**: read the goal, its journal and the last result.
-2. **Plan ONE step** (Opus, low effort; medium for the first plan and after 2 consecutive failed steps). If the step
+2. **Plan ONE step** (low effort, medium for the first plan and after 2 consecutive failed steps). If the step
    needs the owner, the goal waits (status `waiting`) and the chat gets one line.
 3. **Delegate** it as a normal queue task (request key `autopilot:...`; checks, repair rounds, merge and deploy as usual).
    Its result goes to the loop, not as a chat notice. etckeeper commits before and after.
-4. **Verify**: score each checklist item (Opus low, vision: reference images plus a desktop screenshot when the goal has
-   images, otherwise the worker report).
+4. **Verify**: score each checklist item at low effort using the worker report or, for goals with images, the reference
+   images and a desktop screenshot. An untrusted worker result puts the goal in `waiting` for the owner.
 5. **Journal**: what was done, result, per-item scores, score, next idea, model and effort.
 6. **Next**: plan again at once, or finish.
 
-- **Done** when at least 90% of the checklist passes **and** a final check on Opus medium confirms; wake-ups are then off.
+- **Done** when at least 90% of the checklist passes and a final check at medium effort confirms. Wake-ups are then off.
+- Model calls use the project's manager model. When that model lacks a phase's effort, the call uses the saved manager effort.
 - **Stuck**: no score improvement in 4 rounds -> a different approach (logged); a second stall pauses the goal and asks
   the owner in chat. No round cap while the score improves.
 - **Budget / deadline**: reached -> progress is saved and the goal pauses. Usage is estimated per day from the manager's
@@ -131,8 +132,8 @@ goal with status, score and Pause / Resume / Stop (`/api/autopilot/goals` also a
 
 - Events wake at once: a finished or failed step wakes its goal on the next scheduler tick (deploys behave as before).
 - While a step runs, every 20 minutes a cheap non-AI probe checks the task: queued in line, new events, output growth,
-  worker process alive. Progressing -> sleep (zero tokens). Unclear (one quiet interval) -> Haiku decides. Stuck (held,
-  process gone, or two quiet intervals) -> the Opus manager decides to wait or cancel the step and plan another.
+  worker process alive. Progressing steps sleep at zero token cost. For unclear or stuck steps, the project's manager
+  model decides whether to wait or cancel the step and plan another.
 
 ## Still needs the owner, even on full
 

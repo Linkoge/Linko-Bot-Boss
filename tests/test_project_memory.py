@@ -12,11 +12,13 @@ from test_web import client as client_fixture
 from test_web import sign_in
 
 from ai_manager.chat import Chat
+from ai_manager.claude_host import Host
 from ai_manager.codex import safe_config
 from ai_manager.core import Core, Tasks
 from ai_manager.orchestration import Scheduler
 from ai_manager.pipeline import Pipeline, atomic
-from ai_manager.project_memory import CONTEXT_MAXIMUM, MAXIMUM, TARGET, MemoryReviews, ProjectMemory, encode
+from ai_manager.project_memory import CONTEXT_MAXIMUM, MAXIMUM, REVIEW_TOOL, TARGET, MemoryReviews, ProjectMemory, encode
+from ai_manager.providers import ProviderServer
 
 system = system_fixture
 client = client_fixture
@@ -187,9 +189,12 @@ def test_candidate_diff_preservation_apply_rollback_and_ambiguous_keep(system):
 
 
 @pytest.mark.asyncio
-async def test_full_review_scoped_tools_usage_failure_cancel_restart(system):
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+async def test_full_review_scoped_tools_usage_failure_cancel_restart(system, provider):
     project, memory, old = ready(system)
-    _, registry, _, settings = system
+    db, registry, _, settings = system
+    model = "claude-sonnet-5-5" if provider == "claude" else "test-model"
+    db.set_setting("model_choice:" + project, {"revision": 1, "manager": {"model": model, "effort": "high"}})
     root = registry.allowed_path(registry.get(project)["path"])
     (root / "app.py").write_text("feature = True")
     (root / "secrets.json").write_text("private")
@@ -204,6 +209,7 @@ async def test_full_review_scoped_tools_usage_failure_cancel_restart(system):
         async def request(self, method, params, timeout=30):
             if method != "turn/start":
                 return {}
+            assert {"model": params["model"], "effort": params["effort"]} == {"model": model, "effort": "high"}
             handler = self.tool_handlers[params["threadId"]]
             await handler({"arguments": {"kind": "file", "path": "app.py"}})
             for path in ("../private.py", "linked.py", "secrets.json", ".env"):
@@ -234,7 +240,17 @@ async def test_full_review_scoped_tools_usage_failure_cancel_restart(system):
             )
             return {"turn": {"id": "review-turn"}}
 
-    reviews = MemoryReviews(memory, settings, ReviewServer)
+    class Unavailable(FakeServer):
+        async def start(self):
+            pytest.fail("Review started the provider outside the selected route")
+
+    def factory(settings):
+        chosen = ReviewServer(settings)
+        chosen.catalog[0]["model"] = model
+        other = "claude" if provider == "codex" else "codex"
+        return ProviderServer(settings, backends={provider: chosen, other: Unavailable(settings)}, active=lambda: other)
+
+    reviews = MemoryReviews(memory, settings, factory)
     with pytest.raises(ValueError, match="Explicitly"):
         reviews.start(project, False)
     ref = reviews.start(project, True)["review"]
@@ -258,6 +274,16 @@ async def test_full_review_scoped_tools_usage_failure_cancel_restart(system):
     reviews.recover()
     assert not any(memory.get(project, ref)["status"] == "running" for ref in memory.snapshot(project)["reviews"])
     assert safe_config()["features.shell_tool"] is False
+
+
+def test_claude_review_can_only_read_through_scoped_tool(tmp_path):
+    host = Host(tmp_path, "claude", native=False)
+    thread = {"id": "t", "model": "claude-sonnet-5-5", "native": False, "session": False,
+              "tools": [REVIEW_TOOL], "instructions": "review"}
+    args = host.turn_args(thread, {})
+    assert args[args.index("--tools") + 1] == ""
+    assert args[args.index("--allowedTools") + 1:args.index("--setting-sources=")] == ["mcp__linko__review_source"]
+    assert "--no-chrome" in args
 
 
 def test_review_http_auth_scope_apply_rollback(client):

@@ -101,7 +101,8 @@ Main only. Code: `browser_agent.py`, `browser_driver.py`, `sensitive.py`, `risk.
   summarised into chat memory.
 - **One-way Admin to Browser**: Browser never sends anything to Admin.
 - **Lessons** are proposals: appended to `lessons.md` in the box folder only after the owner approves.
-- Always runs on Opus.
+- Browser and Admin require the Claude Opus bridge to disable built-in tools and user settings and scrub the
+  launch environment. An instance with only Codex cannot run these harnesses.
 
 ## 6. Prompt injection and models
 

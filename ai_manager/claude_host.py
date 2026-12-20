@@ -45,8 +45,13 @@ def admin_thread(thread):
                for t in thread.get('tools') or ())
 
 
+def private_thread(thread):
+    return (thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread)
+            or any(t.get('name') == 'review_source' for t in thread.get('tools') or ()))
+
+
 def scrubbed_env():
-    """The environment of a Browser or Admin turn: no API tokens or keys. Loaded by path: this host runs with `python -I`."""
+    """A private turn's environment. Loaded by path because this host runs with `python -I`."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('linko_safe_env', Path(__file__).with_name('safe_env.py'))
     safe_env = importlib.util.module_from_spec(spec)
@@ -479,7 +484,7 @@ class Host:
             args += ['--disable-slash-commands']  # no worker prompt uses skills; their listing was ~6k tokens per step
             args += ['--settings', json.dumps({'env': {'ENABLE_PROMPT_CACHING_1H': '1'}}),
                      '--agents', json.dumps({'explorer': explorer(params.get('explorerModel'))})]
-        elif thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread):
+        elif private_thread(thread):
             # No built-in tool at all (no Read, shell or web), no user/project settings, no Claude-in-Chrome.
             args += ['--tools', '']
             if thread['tools']:
@@ -504,8 +509,7 @@ class Host:
         token = self.stage_token(name) if self.worker_prefix else None
         login = None if token or not self.worker_prefix else self.stage_login(name)  # a token replaces the copied login
         try:
-            private = thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread)
-            env = {'env': scrubbed_env()} if private else {}
+            env = {'env': scrubbed_env()} if private_thread(thread) else {}
             process = await asyncio.create_subprocess_exec(
                 *self.command(self.turn_args(thread, params), thread['cwd'], login, token), cwd=thread['cwd'], **env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
