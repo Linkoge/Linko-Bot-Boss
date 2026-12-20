@@ -26,7 +26,7 @@ function renderProviderVisibility(){
   }
 }
 async function toggleProviderVisibility(provider){
-  const visibility=modelPanel.provider_visibility,before=visibility.hidden;
+  const visibility=modelPanel.provider_visibility??={hidden:[]},before=visibility.hidden||[];
   const hidden=before.includes(provider)?before.filter(p=>p!==provider):[...before,provider];
   if(hidden.length>=2)return;
   visibility.hidden=hidden;renderModels();

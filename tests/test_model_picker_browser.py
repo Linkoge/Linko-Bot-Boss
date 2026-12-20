@@ -472,6 +472,7 @@ def test_model_opens_with_legacy_privileged_payload_missing_capabilities(page):
         response = route.fetch()
         panel = response.json()
         panel['privileged_administration'].pop('supported_providers', None)
+        panel.pop('provider_visibility', None)
         route.fulfill(response=response, json=panel)
 
     page.route('**/api/model-settings', legacy)
@@ -480,4 +481,6 @@ def test_model_opens_with_legacy_privileged_payload_missing_capabilities(page):
     assert page.locator('[data-choice="worker-favor-savings"]').is_enabled()
     choose(page, 'worker-favor-savings')
     choose(page, 'worker-favor-savings')
+    choose(page, 'show-claude')
+    choose(page, 'show-claude')
     page.unroute('**/api/model-settings', legacy)
