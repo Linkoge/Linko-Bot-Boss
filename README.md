@@ -1323,7 +1323,8 @@ HTTP 409 with a reason for each failing identity. A stale revision also returns 
 temporary provider processes and run outside the assignment queue.
 
 Model and effort selections and saved automatic pools remain overrides. The initial default on an existing instance
-comes from its legacy global manager provider. Use `PATCH /api/model-settings` with the scope's settings revision and
+comes from its legacy global manager provider. Older project records that contain only a manager pair continue to
+use the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
 `{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for All Projects
 or specify a locked project. When saving a pair that matches an inherited projection, clients can send
 `"override":["manager"]` (or `"worker"`) to make the selection explicit. Use `PATCH /api/chat-memory/settings`

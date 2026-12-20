@@ -196,6 +196,25 @@ async def test_old_exact_choices_and_pool_survive_switch_until_reset(tmp_path):
     assert model_settings.delegation(db, server)['model'] == CODEX
 
 
+def test_manager_only_project_record_keeps_its_pair_and_inherits_missing_worker_role(tmp_path):
+    project_path = tmp_path / 'project'
+    project_path.mkdir()
+    settings = Settings(data_dir=tmp_path / 'data', project_roots=(tmp_path,))
+    app = create_app(settings, providers(settings), providers)
+    db, server = app.state.db, app.state.chat.server
+    project = app.state.registry.add(project_path)['id']
+    pair = {'model': CODEX, 'effort': 'high'}
+    db.set_setting(model_settings.KEY + ':' + project, {'revision': 1, 'manager': pair})
+    assert model_settings.manager_route(db, project) == pair
+    assert model_settings.delegation(db, server, project_id=project)['model'] == CODEX
+    model_settings.update_default(db, 0, 'claude')
+    assert model_settings.manager_route(db, project) == pair
+    assert model_settings.delegation(db, server, project_id=project)['model'] == CLAUDE
+    model_settings.update_default(db, 1, reset=('manager',), project_id=project)
+    assert 'worker' not in model_settings.scoped_choice(db, project)
+    assert model_settings.active(db, project) == 'claude'
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('binary,reason', [('off', 'AI_MANAGER_CODEX=off'),
                                            ('missing-codex', 'cannot execute')])

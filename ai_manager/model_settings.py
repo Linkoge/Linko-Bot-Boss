@@ -38,11 +38,13 @@ def scoped_choice(db, project_id):
 
 
 def saved(db, project_id=None):
-    """One resolution rule for both roles: the repo record if present, otherwise global."""
+    """Use the scoped record, filling roles absent from older partial records."""
     override = scoped_choice(db, project_id)
     global_settings = global_choice(db.setting)
     if override is None:
         return global_settings
+    # Older records can carry just the scoped manager pair.
+    override = {**{role: global_settings[role] for role in DEFAULT}, **override}
     if 'default_provider' in global_settings or any((override[role] or {}).get('inherit') for role in DEFAULT):
         return {**override, 'default_provider': default_provider(global_settings)}
     return override
@@ -358,10 +360,11 @@ def manager_route(db, project_id=None):
 def update_default(db, revision, provider=None, *, reset=(), project_id=None):
     """Commit a previously validated default or reset the named roles to inheritance."""
     with db.transaction() as conn:
-        before = saved(db, project_id)
+        scoped = scoped_choice(db, project_id)
+        before = scoped if scoped is not None else global_choice(db.setting)
         if before['revision'] != revision:
             raise ValueError('Settings changed; reopen the panel before editing')
-        key = repo_key(db, project_id) if locked(db, project_id) else KEY
+        key = repo_key(db, project_id) if scoped is not None else KEY
         if project_id and key == KEY:
             raise ValueError('Lock the project model settings before resetting project roles')
         new = {**before, 'revision': revision + 1}
