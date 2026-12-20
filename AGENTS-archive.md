@@ -77,3 +77,8 @@ Do: wait for the status response (`page.expect_response(...)`) and for the field
 When: you touch a large existing test file (e.g. `tests/test_core.py`) to adjust one test.
 Symptom: self-check fails on an unrelated old test (`'NoneType' object is not subscriptable` after `git merge`); the gate runs with a throwaway HOME.
 Do: give git calls `-c user.name=... -c user.email=...`; with the default autonomy "Finish request", failure tests set `harness_selection:<project>` to `{"autonomy": "ask"}`.
+
+### Machine-list tests need Main role and a temp shared file (last helped 2026-12-02; archived 2026-12-20)
+When: a test edits or syncs the machine list (`PUT /api/machines`, `save_main`, `sync_main`) or reads `/api/machines` as Main.
+Symptom: 403 `Add machines on Main`, or the test rewrites/commits the real `ai_manager/machines.json`.
+Do: set `AI_MANAGER_MACHINE_ROLE=main` and point `AI_MANAGER_MACHINES_FILE` at a temp file (`shared` fixture in `tests/test_machines_shared.py`).
