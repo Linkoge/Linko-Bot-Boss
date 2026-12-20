@@ -300,9 +300,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     chat = Chat(db, registry, server or provider_factory(settings))
     wiki = wikilinko.Wikilinko(db, chat, settings)
     chat.wiki = wiki
-    if wiki.directories:
-        # Send the exclusion through the existing protocol, including to an older installed Browser driver.
-        chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
+    # Send the exclusion through the existing protocol, including to an older installed Browser driver.
+    chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
     usage_backends = getattr(chat.server, 'backends', {'codex': chat.server})
     account_usage = {name: AccountUsage(backend, provider=name) for name, backend in usage_backends.items()}
 
@@ -478,9 +477,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(403, RESTRICTED)
 
     def owner_wiki_request(request):
-        unrestricted()
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
-            raise HTTPException(403, "Wikilinko commands and approvals require the owner's own chat")
+            raise HTTPException(403, "WikiLinko commands and approvals require the owner's own chat")
 
     def publish():
         """Main's global settings apply to every instance (instance_sync.py); an instance never writes them."""
@@ -1640,7 +1638,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if wikilinko.PREFIX.match(body.content):
             owner_wiki_request(request)
             if body.attachment_ids or body.todos or body.parallel:
-                raise ValueError("Send Wikilinko commands on their own")
+                raise ValueError("Send WikiLinko commands on their own")
             return await asyncio.to_thread(wiki.submit, body.project_id, body.conversation_id, body.request_id,
                                            body.content)
         return await chat.submit(

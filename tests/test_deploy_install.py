@@ -27,8 +27,10 @@ def fake_install(monkeypatch):
 
 
 def test_self_heal_installs_when_missing_then_is_idempotent(tmp_path, fake_install):
-    assert deploy_install.self_heal(tmp_path, ROOT) == 'installed'
-    assert deploy_install.self_heal(tmp_path, ROOT) == 'present'
+    checkout = tmp_path / 'checkout'
+    checkout.mkdir()
+    assert deploy_install.self_heal(tmp_path, checkout) == 'installed'
+    assert deploy_install.self_heal(tmp_path, checkout) == 'present'
     assert fake_install == [tmp_path]
 
 
@@ -49,13 +51,15 @@ def test_self_heal_is_off_in_tests_unless_enabled(tmp_path, fake_install, monkey
 
 def test_self_heal_never_raises(tmp_path, monkeypatch):
     monkeypatch.setenv(deploy_install.SELF_HEAL_ENV, '1')
+    checkout = tmp_path / 'checkout'
+    checkout.mkdir()
 
     def boom(*args, **kwargs):
         raise RuntimeError('boom')
     monkeypatch.setattr(deploy_install, 'install', boom)
-    assert deploy_install.self_heal(tmp_path, ROOT) == 'failed'
+    assert deploy_install.self_heal(tmp_path, checkout) == 'failed'
     monkeypatch.setattr(deploy_install, 'installed', boom)
-    assert deploy_install.self_heal(tmp_path, ROOT) == 'failed'
+    assert deploy_install.self_heal(tmp_path, checkout) == 'failed'
 
 
 

@@ -183,10 +183,10 @@ def test_shrink_and_pair_use_imagemagick_when_present_and_skip_with_a_note_other
 
 def test_prompt_tells_a_vm_to_use_the_real_screen_and_main_the_private_display():
     text = harness.builtin("visual").instructions()
-    for needle in ("real-capture", "REAL screen", "private display", "revert script", "only for Main", "shrink",
+    for needle in ("real-capture", "REAL screen", "private display", "revert script", "fresh profile", "shrink",
                    "pair", "ORIGINAL", "Visual check: none needed"):
         assert needle in text, needle
     added = (ROOT / "harnesses" / "visual" / "prompt.md").read_text()
-    assert len(added) < 4000 and "Work lean" not in added  # still short; Coding's text is said once, there
-    assert harness.builtin("visual").prompt.count("Work lean") == 1
+    assert len(added) < 1800 and "focused development checks" not in added
+    assert harness.builtin("visual").prompt.count("focused development checks") == 1
     assert "Coding or Zero worker" in harness.builtin("visual").description

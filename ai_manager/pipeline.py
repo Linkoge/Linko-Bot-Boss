@@ -104,7 +104,7 @@ def merge_into_main(root, commit, fast_forward=False):
     commit = git(root, 'rev-parse', '--verify', commit + '^{commit}')
     branch = main_branch(root)
     if git(root, 'symbolic-ref', '-q', '--short', 'HEAD', check=False).stdout.strip() != branch:
-        git(root, 'checkout', '--quiet', branch)
+        git(root, 'checkout', '--quiet', '--no-overwrite-ignore', branch)
     if git(root, 'status', '--porcelain', '--untracked-files=no'):
         git(root, 'add', '-u')
         git(root, *IDENTITY, 'commit', '-m', 'Save local changes in project folder before merging task')

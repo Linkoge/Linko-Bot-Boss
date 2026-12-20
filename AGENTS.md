@@ -2,13 +2,14 @@
 Bot Boss (ai_manager): a FastAPI + SQLite web app where an owner chats with an AI manager that queues worker jobs per project.
 Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.py` (manager), `pipeline.py` (merge, deploy), `harness.py` (prompts; Main-only Admin and Browser harnesses, `browser_agent.py`; `risk.py` cards, one-way Admin→Browser handoff).
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
+Workers use focused development checks with optional light-gate reproduction. Same-execution repairs send compact diagnostics on the native thread.
 Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
 Privileged Administration pins a model and effort per host repair. The separate launcher tracks liveness, progress and per-attempt usage, and sends uncertain privileged outcomes to review.
 Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
 Chat compaction defaults to the scoped manager pair and can override it with an exact model and effort. Background calls start only their selected provider.
-Wikilinko serves owner chat knowledge notes with read-only seeds by default and separately opt-in Markdown publication with SQLite history (`wikilinko.py`, `wiki_files.py`).
+WikiLinko gives each project a local `WikiLinko/` directory with direct owner-chat Markdown editing and SQLite history. Legacy notes and their read-only protections migrate through `wiki_migration.py`.
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 

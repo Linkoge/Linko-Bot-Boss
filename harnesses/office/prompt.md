@@ -22,8 +22,8 @@ combine. Each command prints its next step, and `office.py --help` lists them al
 - The estimate is the cost signal. If `plan` prints `STOP:` (above about 10% of the 5-hour limit), report the estimate
   and end with `RESULT: FAILED - waiting for the owner to confirm the cost estimate (N% of the 5-hour limit)`. Run
   `office.py confirm FILE` only after the owner has confirmed (the task continues with their confirmation).
-- Chunks are independent and small, so a cheap model is enough and several can run at once (`next --batch K`). Hand
-  each fresh sub-agent only its chunk file, the job, the output path and the owner's writing style; otherwise do one
+- When permitted, use an available managed helper for independent chunks (`next --batch K`). Give
+  each helper only its chunk file, the job, the output path and the owner's writing style; otherwise do one
   chunk at a time from the files without rereading earlier chunks or the source. `office.py next FILE` names the
   chunk and its output file; write the result there, then `office.py done FILE N` (or `fail FILE N --reason "..."`).
   Do the final combine yourself.
@@ -76,7 +76,6 @@ The text must read as if a highly educated person wrote it, not obviously an AI.
 - No praise or restated-question openers such as "Great question" or "Certainly". Start with the content.
 - Be concrete: numbers, names, examples. Plain words over impressive ones. Georgian must read as written by a native
   speaker, not translated from English: natural word order, native idioms, no calques.
-- Reread the final text once and fix anything that breaks these rules, then run `dashfix` on it.
 
 # Reply
 

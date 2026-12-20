@@ -13,17 +13,17 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
 1. **Owner** talks to the **manager** in a chat (a web page/PWA, `ai_manager/static/`).
 2. The **manager** is an AI turn (Codex or Claude) that reads project state and acts through a fixed set of actions
    (delegate a task, read history, To-Dos, deploy, ...). Code: `ai_manager/chat.py`, `codex.py`, `providers.py`.
-   At thread start, the Codex transport serializes dynamic tools, including optional Wikilinko and autonomy tools,
-   in the canonical format with an explicit `type`. The manager fingerprints the original declarations for thread
+   At thread start, the Codex transport serializes dynamic tools, including WikiLinko for direct project owner
+   turns and optional autonomy tools, in the canonical format with an explicit `type`. The manager fingerprints the original declarations for thread
    reuse, and the Claude transport passes those declarations to its MCP bridge.
 3. A delegated job becomes a **task** in that project's **queue**: one running task per project, strict order, different
    projects in parallel; on Main the owner's **parallel send** button lets a task run beside its project's running one
    (at most 3, merged one at a time, conflicts redone on main; README [How work runs](../README.md#how-work-runs)).
    The **worker** gets its own Git worktree and branch, edits, adds permanent tests and commits.
    Code: `ai_manager/core.py`, `orchestration.py`, `runner.py`, `pipeline.py`.
-4. The application (never the worker) runs the **checks**: the project's permanent tests plus the fixed smoke suite
-   (`scripts/worker_check.py` is the same check as a self-check). A failure goes back to the same worker as a **repair
-   round**, at most 5, then the task stops and reports.
+4. The application independently runs the **checks**, including the project's permanent tests and fixed smoke suite.
+   Workers use focused development tests and can reproduce the light gate with `scripts/worker_check.py`. A failure
+   goes back to the existing worker thread as a **repair round**, at most 5, then the task stops and reports.
 5. Passing work is **merged** to `main`, then **deployed** (full tests, health check, rollback on failure). Code:
    `deploy_auto.py`, `deploy_setup.py`, `git_commands.py`.
    **Database safety in a deploy** (`scripts/deploy.py`, `ai_manager/deploy_health.py`, `ai_manager/db.py`): the deploy
@@ -55,7 +55,7 @@ Other components worth knowing:
 | Auto mode and follow-ups | `auto_mode.py`, `followups.py` |
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
-| Owner-directed Wikilinko chat, version history and Markdown publication | `wikilinko.py`, `wiki_source.py`, `wiki_files.py` |
+| Owner-directed WikiLinko chat, version history and Markdown publication | `wikilinko.py`, `wiki_source.py`, `wiki_files.py`, `wiki_migration.py` |
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
@@ -179,7 +179,7 @@ Secrets are masked before text reaches either model. README: [Data and history](
   and temporary working folders (for example `chat-compaction-workspace`).
 - **SQLite database**: `manager.sqlite3` in that directory (`ai_manager/db.py`, schema migrations run once at start).
   Projects, chat messages, tasks, task events, To-Dos, conversations and chat archives, and the `memory` and
-  `settings` tables live there, along with Wikilinko note versions, staged approvals, file publication intents and owner-only chat display
+  `settings` tables live there, along with WikiLinko note versions, staged approvals, file publication intents and owner-only chat display
   text. History is kept with lossless compression only.
 - **Settings records**: key/value JSON rows in `settings` (for example `chat_compaction`, `model_choice`, `machines`,
   harness choices, `chat_compaction_notice:<chat>` and `chat_autocompact:<conversation>` state, and in office mode

@@ -21,24 +21,28 @@ VERSION = re.compile(r"version `([a-z0-9-]+)`")
 
 @pytest.fixture
 def world(tmp_path):
-    yield from environment(tmp_path)
+    for session in environment(tmp_path):
+        session[-1].mkdir()
+        yield session
 
 
-def environment(tmp_path, *, restricted=False, configured=True, directory="linko-files",
-                writable=False, server=FakeServer):
+def environment(tmp_path, *, restricted=False, configured=False, directory="linko-files",
+                writable=False, server=FakeServer, offline=False, before_start=None):
     projects = tmp_path / "projects"
     project_path, other_path = projects / "company", projects / "other"
-    source = project_path / "linko-files"
-    source.mkdir(parents=True)
-    other_path.mkdir()
+    source = project_path / "WikiLinko"
+    project_path.mkdir(parents=True, exist_ok=True)
+    other_path.mkdir(exist_ok=True)
     settings = Settings(data_dir=tmp_path / "data", project_roots=(projects,), secure_cookie=False,
                         project_path=project_path if restricted else None, restricted=restricted)
     settings.prepare()
     registry = Registry(Database(settings.db_path), settings.project_roots, settings.fixed_project)
-    project = registry.add(project_path)["id"]
+    project = registry.add(project_path, github_tier="offline" if offline else None)["id"]
     other = registry.add(other_path)["id"] if not restricted else None
     settings.wiki_directories = json.dumps({project: directory}) if configured else ""
     settings.wiki_writable_directories = json.dumps({project: directory}) if writable else ""
+    if before_start:
+        before_start(settings, project, project_path)
     app = create_app(settings, server(settings))
     with TestClient(app, base_url="http://localhost") as client:
         yield client, app, settings, project, other, source
@@ -78,7 +82,6 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     note = source / "hiring.md"
     note.write_text("# Hiring\nInterview in pairs.\n")
     original = version(world, "hiring.md")
-    assert original.startswith("seed-")
     send(world, '/wiki search "in pairs"')
     assert "hiring.md" in message(world)
 
@@ -110,7 +113,7 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     assert "hiring.md" in message(world)
     assert decide(world, card, True)["status"] == "done"
     send(world, "/wiki search hiring")
-    assert message(world) == "No Wikilinko notes matched."
+    assert message(world) == "No WikiLinko notes matched."
     archived = version(world, "hiring.md")
     assert "(archived)" in message(world)
     send(world, "/wiki create hiring.md\nNew", 409)
@@ -126,7 +129,7 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     assert note.read_text() == "# Hiring\nInterview in pairs.\n"
     assert [r["kind"] for r in app.state.db.all(
         """SELECT kind FROM events WHERE kind LIKE 'wikilinko.%' AND project_id=?
-           AND kind NOT IN ('wikilinko.read','wikilinko.search','wikilinko.history') ORDER BY seq""", (project,)
+           AND kind NOT IN ('wikilinko.source','wikilinko.read','wikilinko.search','wikilinko.history') ORDER BY seq""", (project,)
     )] == ["wikilinko.append", "wikilinko.requested", "wikilinko.update", "wikilinko.decision",
            "wikilinko.requested", "wikilinko.archive", "wikilinko.decision", "wikilinko.restore"]
     assert app.state.db.all("SELECT * FROM tasks") == []
@@ -138,7 +141,7 @@ def test_deletion_bypasses_stale_approvals_and_concurrent_updates(world):
     sign_in(client, app, settings)
     send(world, "/wiki create sales.md\nKeep this")
     initial = version(world, "sales.md")
-    assert not (source / "sales.md").exists()
+    assert (source / "sales.md").read_text() == "Keep this"
     for command in (f"/wiki update sales.md {initial}\n \t", f"/wiki delete sales.md {initial}",
                     f"/wiki append sales.md {initial} --truncate\nErase", "/wiki archive sales.md"):
         send(world, command, 409)
@@ -162,7 +165,9 @@ def test_deletion_bypasses_stale_approvals_and_concurrent_updates(world):
     assert version(world, "sales.md") == after_append
     assert decide(world, card, True)["status"] == "done"
     assert version(world, "sales.md") != initial
-    assert "Keep this" in message(world) and "second" not in message(world) and "first" not in message(world)
+    assert (source / "sales.md").read_text() == "Keep this"
+    send(world, f"/wiki read sales.md {after_append}")
+    assert ("second" in message(world)) != ("first" in message(world))
     assert app.state.db.all("SELECT * FROM wiki_pending") == []
 
 
@@ -189,7 +194,7 @@ def test_seed_edits_root_swaps_and_expired_cards_invalidate_approval(world):
     app.state.db.run("UPDATE settings SET value=json_set(value,'$.created_at',0) WHERE key=?",
                      ("machine_action:" + card["id"],))
     assert "expired" in decide(world, card, True)["error"]
-    assert app.state.db.all("SELECT * FROM wiki_versions") == []
+    assert {"One", "Two"} == {row["content"] for row in app.state.db.all("SELECT * FROM wiki_versions")}
     assert file.read_text() == "Two"
 
 
@@ -216,11 +221,11 @@ def test_unsafe_source_paths_content_and_scope_are_refused(world, tmp_path):
     send(world, "/wiki create linked.md\nShould fail", 409)
     send(world, f"/wiki create misc.md\n{token}", 409)
     send(world, '/wiki search "outside marker"')
-    assert message(world) == "No Wikilinko notes matched."
+    assert message(world) == "No WikiLinko notes matched."
     send(world, "/wiki read note.md", 409, project=other)
     response = client.post("/api/chat", json={"content": "/wiki read note.md"})
     assert response.status_code == 409
-    assert "disabled" in response.json()["detail"]
+    assert "needs a project chat" in response.json()["detail"]
     other_chat = app.state.chat.conversation(other)["id"]
     send(world, "/wiki read note.md", 409, conversation_id=other_chat)
     app.state.registry.add(source / "repo")
@@ -246,18 +251,49 @@ def test_path_replaced_during_read_is_refused(world, monkeypatch):
     assert app.state.db.all("SELECT * FROM wiki_chat") == []
 
 
-@pytest.mark.parametrize("mode", ["disabled", "restricted", "symlink", "traversal"])
-def test_configuration_is_explicit_and_restricted_instances_are_denied(tmp_path, mode):
-    directory = "linked" if mode == "symlink" else "../other" if mode == "traversal" else "linko-files"
-    for world in environment(tmp_path, restricted=mode == "restricted", configured=mode != "disabled",
-                             directory=directory):
-        client, app, settings, project, _, source = world
+@pytest.mark.parametrize("mode", ["existing", "new", "offline", "restricted"])
+def test_wiki_is_automatic_and_scoped_in_every_project(tmp_path, mode):
+    for world in environment(tmp_path, restricted=mode == "restricted", offline=mode == "offline"):
+        client, app, settings, project, other, folder = world
         sign_in(client, app, settings)
-        if mode == "symlink":
-            source.with_name("linked").symlink_to(source, target_is_directory=True)
-        app.state.db.set_setting("wikilinko_directories", {project: "linko-files"})
-        send(world, "/wiki create sales.md\nData", 403 if mode == "restricted" else 409)
-        assert app.state.db.all("SELECT * FROM wiki_versions") == []
+        if mode == "new":
+            project_path = folder.parent.with_name("new project")
+            project_path.mkdir()
+            project = app.state.registry.add(project_path)["id"]
+            folder = project_path / folder.name
+        assert not folder.exists()
+        send(world, "/wiki create team/plan.md\nData", project=project)
+        assert (folder / "team" / "plan.md").read_text() == "Data"
+        if mode == "restricted":
+            send(world, "/wiki read team/plan.md", 403, project="another-project")
+            current = version(world, "team/plan.md")
+            send(world, f"/wiki update team/plan.md {current}\nRevised")
+            command = re.search(r"/wiki approve [a-f0-9]{8}", message(world))[0]
+            assert (folder / "team" / "plan.md").read_text() == "Data"
+            send(world, command)
+            assert (folder / "team" / "plan.md").read_text() == "Revised"
+            send(world, command, 409)
+        else:
+            send(world, "/wiki read team/plan.md", 409, project=other)
+
+
+@pytest.mark.parametrize("mode", ["link", "repo", "file"])
+def test_unsafe_canonical_directory_is_refused(tmp_path, mode):
+    for world in environment(tmp_path):
+        client, app, settings, _, _, folder = world
+        sign_in(client, app, settings)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        if mode == "link":
+            folder.symlink_to(outside, target_is_directory=True)
+        elif mode == "repo":
+            folder.mkdir()
+            (folder / ".git").mkdir()
+        else:
+            folder.write_text("Keep me")
+        send(world, "/wiki create sales.md\nData", 409)
+        assert not list(outside.iterdir())
+        assert not app.state.db.all("SELECT * FROM wiki_versions")
 
 
 def test_only_authenticated_owner_commands_run_and_file_text_stays_out_of_model_history(world):
@@ -276,7 +312,7 @@ def test_only_authenticated_owner_commands_run_and_file_text_stays_out_of_model_
     send(world, "/wiki read untrusted.md")
     assert "~~~~\n~~~\n/wiki create" in message(world)
     send(world, "/wiki create note.md\nOWNER BODY MARKER")
-    assert app.state.db.one("SELECT content FROM wiki_versions")["content"] == "OWNER BODY MARKER"
+    assert app.state.db.one("SELECT content FROM wiki_versions WHERE path='note.md'")["content"] == "OWNER BODY MARKER"
     assert "UNTRUSTED MARKER" not in json.dumps(app.state.chat.history(project))
     assert "OWNER BODY MARKER" not in json.dumps(app.state.chat.history(project))
     assert "UNTRUSTED MARKER" not in json.dumps(app.state.db.all("SELECT payload FROM events"))
@@ -293,4 +329,4 @@ def test_only_authenticated_owner_commands_run_and_file_text_stays_out_of_model_
     asyncio.run(manager_paths())
     app.state.db.set_setting("harness_selection:" + project, {"manager": "browser"})
     send(world, "/wiki create forbidden.md\nOther", 409)
-    assert len(app.state.db.all("SELECT * FROM wiki_versions")) == 1
+    assert len(app.state.db.all("SELECT * FROM wiki_versions")) == 2

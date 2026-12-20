@@ -119,20 +119,20 @@ Summary of RULES.md 12-18, enforced in code:
 - No secrets where browsing happens (`safe_env.py`).
 - **Models**: an untrusted task, or any harness that reads outside content (Office), never runs on a Haiku model; the
   app moves it to the cheapest allowed non-Haiku model. Admin and Browser always run on Opus.
-- **Wikilinko** accepts literal commands and natural note requests through the authenticated, CSRF-protected owner
-  chat endpoint. The application offers the note tool only to the built-in regular manager on a live, direct owner
-  turn in a configured project. Browser traffic, handoffs, untrusted turns, worker results and automated turns
-  have no grant. A natural edit must name its relative Markdown path in the current owner message. Read replies,
-  history, search results and replacement previews appear literally in the owner-only transcript. The tool returns
-  status and version metadata to the model.
-  A separate process configuration grants file writes for the exact registered seed directory. Descriptor-relative
-  operations reject symlinks, cross-mount traversal, nested repositories and hardlinked files. SQLite records
-  version history and a durable publication intent before the file rename. Replacement, archive and restoration
-  over an active note require an owner approval bound to the project, chat, directory identity, path and version.
-  The app consumes each decision once and resolves interrupted publication by observing disk state. The Browser
-  harness excludes this app's accepted hosts when Wikilinko is configured. Events record access, changes and
-  decisions without storing note bodies.
-  [Setup and limitations](../README.md#wikilinko-knowledge-editing)
+- **WikiLinko** accepts literal commands and natural note requests through the authenticated, CSRF-protected
+  owner chat endpoint. Only live, direct, trusted owner turns in the built-in regular project manager expose the
+  tool. Browser traffic, handoffs, worker results and automated turns have no grant. A natural edit must name
+  the relative Markdown path in the current owner message. Note contents, search results, history and
+  replacement previews appear literally in the owner-only transcript. The tool returns status and version metadata
+  to the model.
+  Descriptor-relative operations confine note writes to the registered project's `WikiLinko/` directory,
+  including on fixed-project instances. They reject symlinks, cross-mount traversal, nested repositories and
+  hardlinked files. Legacy source notes retain their read-only protections. Git-tracked and unignored write
+  targets are refused. SQLite records a durable intent before an atomic file change. Replacement, archive and
+  restoration over an active note require a one-use owner approval bound to the chat, directory identity, path
+  and version. Interrupted publications are resolved by observing disk state. The Browser harness excludes the
+  app's accepted hosts. Events record access, changes and decisions without note bodies.
+  [WikiLinko operations and storage](../README.md#wikilinko-knowledge-editing)
 
 ## 7. Not done yet / known gaps
 

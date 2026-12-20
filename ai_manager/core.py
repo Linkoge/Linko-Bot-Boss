@@ -227,6 +227,29 @@ def outcome(failed):
             "output": "\n".join(f["output"] for f in failed)[-3000:]}
 
 
+def repair_diagnostics(result):
+    """Keep failure names and additional evidence from the stored check output."""
+    failures = result["failures"][:20]
+    diagnostics = {"failed_checks": result["checks"], "failures": failures, "failure_count": result["count"]}
+    output = result.get("output", "")
+    if result["count"] <= len(failures):
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if all(line in failures for line in lines):
+            output = ""
+        # Drop the final pytest footer only when its nodes are already listed and
+        # the preceding output contains detail. Keep tracebacks and unknown lines.
+        footer = re.search(
+            r"^=+ short test summary info =+\n(?:(?:FAILED|ERROR) [^\n]+\n)+=+ [^\n]+ =+\s*\Z", output, re.M
+        )
+        if footer and (detail := output[:footer.start()].rstrip()):
+            nodes = {line.partition(": ")[2].split(" - ", 1)[0] for line in failures}
+            if all(node in nodes for node in re.findall(r"(?m)^(?:FAILED|ERROR) (\S+)", footer[0])):
+                output = detail
+    if output:
+        diagnostics["output_tail"] = output[-2500:]
+    return diagnostics
+
+
 def self_check_command(root, base):
     """Use the running manager's installation and interpreter, even for another project's worktree."""
     script = Path(__file__).resolve().parents[1] / "scripts" / "worker_check.py"
@@ -605,6 +628,7 @@ class Core:
         await asyncio.to_thread(found.open, root, shared)
 
     async def work(self, task, eid, server):
+        continuing = bool(task["native_thread"] or task["workspace"])
         project = self.registry.get(task["project_id"])
         root = self.workspace(task, project)
         await self.open_workspace(eid, server, root, project)
@@ -629,7 +653,7 @@ class Core:
             task = self.tasks.get(task["id"])
             if task["stage"] == "work" or harness.delivers_files:  # a files task never reaches the merge stage
                 kind = "repair" if task["history"] and not task["history"][-1].get("ok") else "work"
-                prompt = self.prompt(task, project, root, kind)
+                prompt = self.prompt(task, project, root, kind, briefed=ran, continuing=continuing)
                 route = await self.safe_route(task, eid, server, harness, route)
                 text, ran = await self.turn(eid, server, thread_id, queue, prompt, route, task), True
                 if mark := re.search(r"^\W*RESULT:\s*FAILED\s*-?\s*(.*)$", text, re.I | re.M):
@@ -758,50 +782,46 @@ class Core:
 
     def visual_howto(self):
         tool = (harnesses.BUILTIN_DIR / "visual").resolve() / "tools" / "visual.py"
-        return (f"Screenshots: `python3 {tool}` (`tools` lists what is installed; web: `visual.py web --url URL --out FILE`, "
-                "fresh profile only; desktop: `visual.py display`, then `visual.py capture --display :N --out FILE`); "
-                "add each final image with `visual.py evidence add FILE...` (never commit them), or end your summary with a line "
-                "`Visual check: none needed - <reason>` when nothing you changed affects how it looks.")
+        return (f"Capture and inspect the changed screen with `python3 {tool}` (see `--help`; web uses a fresh "
+                "profile and disposable app data). Register final originals with `evidence add FILE...` and keep "
+                "them out of Git. If nothing affects appearance, report `Visual check: none needed - <reason>`.")
 
     def limits(self):
         return {"silence_stop_minutes": STALL_SECONDS // 60,
                 "check_seconds": {"smoke": SMOKE_SECONDS, "tests": SUITE_SECONDS, "deploy_full_suite": FULL_SECONDS},
-                "note": "A run silent that long is stopped; run slow commands in the foreground under a timeout. "
-                        "Finish fast when the change is small; use the time when it needs depth."}
+                "note": "Run slow commands in the foreground under a timeout."}
 
-    def prompt(self, task, project, root, kind):
-        value = {"objective": task["description"],
-                 "repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS},
-                 "limits": self.limits()}
+    def prompt(self, task, project, root, kind, *, briefed=False, continuing=False):
+        value = {"repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS}}
         files = self.tasks.delivers_files(task["id"])
-        if files:
-            value["delivery"] = {
-                "mode": "files",
-                "instruction": ("Nothing of this task is merged or deployed and the code checks do not run. Leave each "
-                                "finished output as a NEW file in your workspace and do not commit it. The application "
-                                "then checks the outputs (no secrets, originals unchanged, at most "
-                                f"{delivery.MAX_FILES} files) and delivers them: a download in the chat and, for a "
-                                "document from the project folder, a copy next to it. Keep scratch files in "
-                                ".linko-work/. For a source outside the workspace (a chat attachment) write the output "
-                                "into the workspace root (office.py outpath FILE KIND --dir WORKSPACE --name "
-                                "'ORIGINAL NAME').")}
-        if task["workspace_base"] and not files:
-            value["self_check"] = {"command": self_check_command(root, task["workspace_base"]),
-                                   "instruction": "Run it before finishing; it is the same check the application will run."}
-        if kind == "repair":  # the retained thread already holds the project, context and workspace
+        # Same-execution repairs retain their brief. A restarted execution still
+        # receives the objective and current check command, since the base can change.
+        if kind != "repair" or not briefed:
+            value.update(objective=task["description"], limits=self.limits())
+            if files:
+                value["delivery"] = {
+                    "mode": "files",
+                    "instruction": (f"Leave up to {delivery.MAX_FILES} new outputs in the workspace for delivery. "
+                                    "Keep originals intact, omit secrets and keep scratch in .linko-work/. "
+                                    "For attachments, use the workspace root. Do not commit.")}
+            elif task["workspace_base"]:
+                value["self_check"] = {
+                    "command": self_check_command(root, task["workspace_base"]),
+                    "instruction": ("Use focused tests during development. This command is optional for reproducing "
+                                    "the light gate. The application runs its own checks.")}
+        if kind == "repair":
             last = task["history"][-1]
-            value["repair"] = {"round": task["rounds"], "failed_checks": last["checks"], "failures": last["failures"][:20],
-                               "output_tail": last.get("output", "")[-2500:],
-                               "instruction": ("Merge conflicts: resolve every conflict marker keeping both sides' intent, "
-                                               "git add, and commit the merge." if "merge" in last["checks"] else
-                                               "Take the screenshots now (see failures), then finish with your summary. " + self.visual_howto()
-                                               if last["checks"] == ["visual"] else
-                                               "Fix the cause. Do not weaken, skip or delete tests to make them pass.")}
+            value["repair"] = {"round": task["rounds"], **repair_diagnostics(last)}
+            if "merge" in last["checks"]:
+                value["repair"]["instruction"] = (
+                    "Resolve the conflicts while preserving both sides' intent, stage the resolutions and commit the merge."
+                )
+            elif last["checks"] == ["visual"]:
+                value["repair"]["instruction"] = self.visual_howto()
+            else:
+                value["repair"]["instruction"] = "Fix the cause without weakening, skipping or deleting tests."
             if resumed := self.resume.continuation(task):
                 value["continuation"] = resumed
-            value["repair"]["instruction"] += (
-                " When the fix reveals a reusable pitfall, add or update its Known pitfalls entry "
-                "(or fix it in code) in the same commit. Name a lesson that helped you by its title in your summary.")
             return value
         value |= {"acceptance_criteria": task["acceptance"],
                   "project": {k: project[k] for k in ("name", "instructions") if project[k]},
@@ -815,12 +835,11 @@ class Core:
         if self.autonomy and (grant := self.autonomy.worker_grant()):
             value["machine_access"] = grant
         if not files and task["workspace_base"] and (harnesses.task_choice(self.db, task["id"]) or {}).get("id") != "visual":
-            value["visual_proof"] = ("If you change files the owner sees (CSS, HTML, JS under ai_manager/static, UI components, "
-                                     "desktop themes), the application requires screenshots before you finish. " + self.visual_howto())
+            value["visual_proof"] = "For visible changes, screenshots are required. " + self.visual_howto()
         if self.real_display(task):
             value["real_display"] = ("This machine is a VM with Full control and you run as the owner's user: check "
                                      "the change on the REAL screen (visual.py real-capture), not a private display.")
-        if task["native_thread"]:
+        if continuing:
             value["continuation"] = self.resume.continuation(task) or (
                 "This task already has work in the workspace. Inspect it and the git log first; "
                 "do not repeat finished work or replay uncertain operations.")

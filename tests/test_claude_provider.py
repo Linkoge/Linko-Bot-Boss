@@ -220,11 +220,19 @@ async def test_claude_manager_has_only_read_tools_in_the_real_project_directory(
     recorded = tmp_path / 'invocation.json'
     fake = tmp_path / 'claude'
     fake.write_text(f'''#!{sys.executable}
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys
 args = sys.argv[1:]
-pathlib.Path({str(recorded)!r}).write_text(json.dumps({{'args': args, 'cwd': os.getcwd(),
-    'content': pathlib.Path('shop.py').read_text()}}))
 sys.stdin.read()
+mcp = json.loads(args[args.index('--mcp-config') + 1])['mcpServers']['linko']
+requests = [
+    {{'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}},
+    {{'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {{
+        'name': 'wikilinko_note', 'arguments': {{'operation': 'search', 'query': 'interviews'}}}}}},
+]
+result = subprocess.run([mcp['command'], *mcp['args']], input=''.join(json.dumps(r) + '\\n' for r in requests),
+                        text=True, capture_output=True, check=True, timeout=15)
+pathlib.Path({str(recorded)!r}).write_text(json.dumps({{'args': args, 'cwd': os.getcwd(),
+    'content': pathlib.Path('shop.py').read_text(), 'responses': [json.loads(line) for line in result.stdout.splitlines()]}}))
 print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Read code'}}), flush=True)
 ''')
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
@@ -232,17 +240,30 @@ print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Read code'}})
     settings.prepare()
     server = ClaudeServer(settings)  # Real manager transport; native worker privileges must stay off.
     from ai_manager.orchestration import MANAGER_TOOL
+    from ai_manager.wikilinko import CHAT_TOOL, NOTE_TOOL
 
     try:
         thread = await server.thread(repo, 'Read the repository; never change it', model='claude-haiku-5-5',
-                                     dynamic_tools=[MANAGER_TOOL])
+                                     dynamic_tools=[MANAGER_TOOL, NOTE_TOOL])
+        calls = []
+
+        async def handle(params):
+            calls.append(params)
+            return {"status": "Displayed in owner chat"}
+
+        server.tool_handlers[thread] = handle
         _, events = await run_turn(server, thread, 'Explain the code')
         assert events[-1]['params']['turn']['status'] == 'completed'
         invocation = json.loads(recorded.read_text())
         assert invocation['cwd'] == str(repo) and invocation['content'] == 'shop-specific behavior'
         args = invocation['args']
         assert args[args.index('--tools') + 1:args.index('--mcp-config')] == [
-            'Read', '--allowedTools', 'Read', 'mcp__linko__manager_action']
+            'Read', '--allowedTools', 'Read', 'mcp__linko__manager_action', f'mcp__linko__{CHAT_TOOL}']
+        listed, called = invocation['responses']
+        assert listed['result']['tools'][1] == NOTE_TOOL
+        assert not called['result']['isError'], called
+        assert calls[0]['tool'] == CHAT_TOOL and calls[0]['turnId']
+        assert calls[0]['arguments'] == {'operation': 'search', 'query': 'interviews'}
         assert '--strict-mcp-config' in args and '--permission-mode' not in args
         assert source.read_text() == 'shop-specific behavior'
     finally:
@@ -307,7 +328,9 @@ def test_explorer_is_optional_and_reports_failures_first():
     assert 'facts only' not in claude_host.EXPLORER_PROMPT
     assert 'say so first' in claude_host.EXPLORER_PROMPT
     coding = (Path(__file__).resolve().parents[1] / 'harnesses/coding/prompt.md').read_text()
-    assert 'hand the work to' not in coding and 'optional' in coding and '`explorer` sub-agent' in coding
+    assert 'hand the work to' not in coding
+    assert 'read-only explorer is optional' in ' '.join(coding.split())
+    assert 'surface tool errors' in coding
 
 
 @pytest.mark.asyncio
