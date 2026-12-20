@@ -20,21 +20,27 @@ def validate_display_name(value):
 
 
 def git(path: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_result(path, *args)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def git_result(path: Path, *args: str, input_data=None):
+    return subprocess.run(
         ["git", "-C", str(path), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
         capture_output=True,
         text=True,
+        input=input_data,
         timeout=15,
         env={
             "PATH": "/usr/bin:/bin",
             "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_NO_LAZY_FETCH": "1",
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_SYSTEM": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
         },
     )
-    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 def release_head(code: Path) -> str:

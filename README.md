@@ -325,43 +325,37 @@ shell and patch tools disabled; Claude exposes only Read (also used for attachme
 The project brief and repository path travel together. The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
 
-## Wikilinko knowledge editing
+## WikiLinko knowledge editing
 
-Wikilinko is off by default. To enable it for a business project, the owner sets
-`AI_MANAGER_WIKILINKO_DIRECTORIES` in the service's local environment to a JSON object that maps registered project
-IDs to existing project-relative knowledge directories. For example, use
-`AI_MANAGER_WIKILINKO_DIRECTORIES='{"your-project-id":"linko-files"}'` for an existing `linko-files` folder. Use a
-dedicated directory containing only distributable business notes. Configuration takes effect on the next service
-start. Each project needs its own entry. All Projects, restricted instances, and Admin and Browser chats have no
-Wikilinko access.
+Every project has a local `WikiLinko/` directory, created on first WikiLinko use. Existing, newly registered,
+offline and restricted projects use the same note operations. A restricted instance uses its one fixed project.
+Open the regular project chat and ask “Find notes about interviewing” or “Show me handbook.md.” For a change,
+name the relative Markdown path, as in “Append a reminder to take notes to handbook.md.” The regular manager
+uses WikiLinko directly and shows the result in the owner chat.
 
-Ask in the regular project chat, for example “Find notes about interviewing” or “Show me handbook.md.” To change
-a file, name its path relative to the knowledge directory, as in “Append a reminder to take notes to handbook.md”
-or “In handbook.md, insert a reminder after ‘Interview in pairs.’” Use the built-in regular manager for natural
-requests. Wikilinko performs the operation in the app and displays note contents and history in the owner chat.
+Creation, append, insertion after a unique anchor and restoration of an archived note can run directly.
+Replacement, archive and restoration over an active note need a separate owner decision. Use the existing
+**Approve / No** card or send `/wiki approve REQUEST_ID` or `/wiki decline REQUEST_ID` in the same chat.
+Each approval covers one directory, path and version for 15 minutes. If the version changes, read the note and
+send a fresh request.
 
-To enable file writes, also set `AI_MANAGER_WIKILINKO_WRITABLE_DIRECTORIES='{"your-project-id":"linko-files"}'`.
-The project ID and directory must match the seed configuration exactly. Keep both settings empty on installations
-where Wikilinko is unused. New installations start with both settings empty.
+Markdown files hold the active notes. SQLite keeps version history and records a durable intent before an
+atomic file change. External edits observed by WikiLinko become revisions. If a change races with publication,
+WikiLinko reports the conflict and retains the displaced inode in the private `.wikilinko/` recovery directory.
+An interrupted edit is resolved on the next access without replaying its file operation. If a directory with a
+pending edit was moved, put it back before accessing the note.
 
-Append and insertion preserve the existing text. Creation, append, insertion and restoration of an archived note
-can run directly. Replacement, removal and restoration over an active note use the existing **Approve / No** card.
-Each card covers one project, chat, directory, path and current version for 15 minutes. If the version changes,
-read the note and submit a fresh request. Archive removes the active file and retains its content for restoration.
+On upgrade, WikiLinko imports eligible Markdown from the previously configured directory, including
+`linko-files`, and reconciles SQLite versions into the project store. The legacy environment variables identify
+the source and its former write policy. New projects need neither variable. Legacy files and recovery entries
+stay in place for recovery. When both locations have a note, the existing `WikiLinko/` file stays current and
+WikiLinko retains the imported versions in history. Formerly protected source notes remain read-only.
+Unreadable or unsafe legacy entries stay in place. WikiLinko retries imports that could not be completed.
 
-With file writes enabled, the Markdown file is authoritative. Wikilinko captures observed external edits in SQLite
-and uses atomic publication with a durable intent. If an external editor changes a file before publication,
-Wikilinko refuses the stale edit. An atomic rename that races with an external editor preserves the displaced inode
-in the private `.wikilinko` directory. Wikilinko reports the conflict and preserves the displaced content in
-history when it can read it safely. If an editor continues writing through an already open descriptor after
-publication, those writes remain in `.wikilinko/<published-version>` for recovery. Keep that directory with the
-knowledge directory when backing it up. An interrupted edit is resolved on the next access without replaying its
-file operation. If a directory with a pending edit was moved, put it back before accessing that note.
-
-Without the second setting, seed files are read-only. The explicit commands can create and edit SQLite-managed
-notes for seed-only directories. On first access after enabling file mode, Wikilinko uses the file as the current
-note and retains any prior managed copy in history. Removing the writable setting leaves file-backed notes available
-for reading and history.
+WikiLinko creates local ignore rules inside `WikiLinko/` and requires write targets and recovery files to be
+ignored and untracked in Git projects. Existing ignore files are kept. Back up `WikiLinko/`, including its
+recovery directory, along with the application database. Include the folder in the persistent data of any
+custom deployment that replaces the project checkout.
 
 The literal commands remain available. Quote paths or search phrases that contain spaces. Use the current
 version returned by `read`.
@@ -376,13 +370,14 @@ version returned by `read`.
 | `/wiki archive handbook.md CURRENT_VERSION` | Propose archiving the note |
 | `/wiki history handbook.md [BEFORE_GENERATION]` | List retained versions, including archived versions |
 | `/wiki restore handbook.md CURRENT_VERSION SAVED_VERSION` | Save a retained version as the active note |
+| `/wiki approve REQUEST_ID` or `/wiki decline REQUEST_ID` | Decide a pending note change in this chat |
 
-Wikilinko accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
+WikiLinko accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
 ARM64 and a filesystem with atomic `renameat2` support for file writes. Hidden, reserved, linked, mounted and
 non-regular entries are excluded. Paths support letters, digits,
 spaces, hyphens and underscores with up to eight components. Search is bounded and warns when results may be
 incomplete. The application rejects known credential shapes, so keep credentials and other private material out of
-the configured folder. [Wikilinko security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
+the note folder. [WikiLinko security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
 
 ## Worker token economy
 

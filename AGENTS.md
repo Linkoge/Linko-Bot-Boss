@@ -8,7 +8,7 @@ Main uses a local worker socket with NoNewPrivileges and a separate root-owned e
 Privileged Administration has a global Manual pair or Automatic pool, pinned per host repair with a selection rationale and attempt records.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
 Chat compaction defaults to the scoped manager pair and can override it with an exact model and effort. Background calls start only their selected provider.
-Wikilinko serves owner chat knowledge notes with read-only seeds by default and separately opt-in Markdown publication with SQLite history (`wikilinko.py`, `wiki_files.py`).
+WikiLinko gives each project a local `WikiLinko/` directory with direct owner-chat Markdown editing and SQLite history. Legacy notes and their read-only protections migrate through `wiki_migration.py`.
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 

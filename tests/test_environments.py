@@ -12,6 +12,7 @@ from test_model_settings import MODELS, CatalogServer
 
 from ai_manager import harness
 from ai_manager.model_settings import manager_route
+from ai_manager.wikilinko import NOTE_TOOL
 
 
 def fixed_project(user_app):
@@ -78,7 +79,8 @@ def test_instance_harness_autonomy_and_model_apply_to_that_instance_only(pair):
     assert (execution['model'], execution['effort']) == (MODELS['Luna'], 'high')
     zero = harness.builtin('zero')
     tool = harness.manager_tool(zero, True)
-    expected = hashlib.sha256((zero.instructions(True) + json.dumps(tool, sort_keys=True)).encode()).hexdigest()
+    expected = hashlib.sha256((zero.instructions(True) + json.dumps(tool, sort_keys=True)
+                               + json.dumps([NOTE_TOOL], sort_keys=True)).encode()).hexdigest()
     conversation = user_app.state.chat.conversation(project)['id']
     assert db.setting('manager_tool_schema:' + conversation) == expected
 

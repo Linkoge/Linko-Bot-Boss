@@ -169,6 +169,10 @@ def test_unhealthy_release_rolls_back_code_and_database(runtime):
     good = commit(runtime.repo, 'good', **{'README.md': ('# Linko Bot Boss', '# Linko Bot Boss v2')})
     runtime.request()
     assert runtime.run()['status'] == 'success'
+    wiki = runtime.repo / 'WikiLinko'
+    wiki.mkdir()
+    (wiki / '.gitignore').write_text('*\n')
+    (wiki / 'notes.md').write_text('Local WikiLinko note')
     runtime.sql("INSERT INTO settings VALUES('before-bad-deploy','kept')")
     bad = commit(runtime.repo, 'bad release', **{'ai_manager/web.py': (
         '"scheduler_running": bool(scheduler.job and not scheduler.job.done()),', '"scheduler_running": False,'),
@@ -183,10 +187,32 @@ def test_unhealthy_release_rolls_back_code_and_database(runtime):
     assert git(runtime.repo, 'rev-parse', 'HEAD') == good == git(runtime.repo, 'rev-parse', 'main')
     assert git(runtime.repo, 'rev-parse', 'linko-failed-' + result['id']) == bad
     assert runtime.running() == good
+    assert (wiki / 'notes.md').read_text() == 'Local WikiLinko note'
     assert (runtime.data / 'bad-ran').exists()  # the bad release really ran and wrote to the database
     assert runtime.sql("SELECT value FROM settings WHERE key='bad-marker'") == []
     assert runtime.sql("SELECT value FROM settings WHERE key='before-bad-deploy'") == [('kept',)]
     assert 'rolled back' in (runtime.data / 'deploy/last-deploy.txt').read_text()
+
+
+def test_rollback_refuses_to_overwrite_a_local_wiki_note(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    git(repo, 'init', '-q', '-b', 'main')
+    wiki = repo / 'WikiLinko'
+    wiki.mkdir()
+    note = wiki / 'notes.md'
+    note.write_text('Old tracked file')
+    previous = commit(repo, 'tracked note')
+    note.unlink()
+    target = commit(repo, 'remove tracked file')
+    (wiki / '.gitignore').write_text('*\n')
+    note.write_text('Current local note')
+    deploy = deploy_script.Deploy({'repo': repo, 'data': tmp_path / 'data'})
+    deploy.id = 'wiki-test'
+    with pytest.raises(RuntimeError, match='overwrite local WikiLinko'):
+        deploy.rollback(previous, target, False)
+    assert note.read_text() == 'Current local note'
+    assert git(repo, 'rev-parse', 'HEAD') == target
 
 
 def test_service_that_never_starts_is_rolled_back(runtime):

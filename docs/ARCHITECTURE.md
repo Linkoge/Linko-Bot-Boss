@@ -13,8 +13,8 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
 1. **Owner** talks to the **manager** in a chat (a web page/PWA, `ai_manager/static/`).
 2. The **manager** is an AI turn (Codex or Claude) that reads project state and acts through a fixed set of actions
    (delegate a task, read history, To-Dos, deploy, ...). Code: `ai_manager/chat.py`, `codex.py`, `providers.py`.
-   At thread start, the Codex transport serializes dynamic tools, including optional Wikilinko and autonomy tools,
-   in the canonical format with an explicit `type`. The manager fingerprints the original declarations for thread
+   At thread start, the Codex transport serializes dynamic tools, including WikiLinko for direct project owner
+   turns and optional autonomy tools, in the canonical format with an explicit `type`. The manager fingerprints the original declarations for thread
    reuse, and the Claude transport passes those declarations to its MCP bridge.
 3. A delegated job becomes a **task** in that project's **queue**: one running task per project, strict order, different
    projects in parallel; on Main the owner's **parallel send** button lets a task run beside its project's running one
@@ -55,7 +55,7 @@ Other components worth knowing:
 | Auto mode and follow-ups | `auto_mode.py`, `followups.py` |
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
-| Owner-directed Wikilinko chat, version history and Markdown publication | `wikilinko.py`, `wiki_source.py`, `wiki_files.py` |
+| Owner-directed WikiLinko chat, version history and Markdown publication | `wikilinko.py`, `wiki_source.py`, `wiki_files.py`, `wiki_migration.py` |
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
@@ -179,7 +179,7 @@ Secrets are masked before text reaches either model. README: [Data and history](
   and temporary working folders (for example `chat-compaction-workspace`).
 - **SQLite database**: `manager.sqlite3` in that directory (`ai_manager/db.py`, schema migrations run once at start).
   Projects, chat messages, tasks, task events, To-Dos, conversations and chat archives, and the `memory` and
-  `settings` tables live there, along with Wikilinko note versions, staged approvals, file publication intents and owner-only chat display
+  `settings` tables live there, along with WikiLinko note versions, staged approvals, file publication intents and owner-only chat display
   text. History is kept with lossless compression only.
 - **Settings records**: key/value JSON rows in `settings` (for example `chat_compaction`, `model_choice`, `machines`,
   harness choices, `chat_compaction_notice:<chat>` and `chat_autocompact:<conversation>` state, and in office mode

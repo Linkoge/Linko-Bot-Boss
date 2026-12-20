@@ -2,23 +2,27 @@
 import ctypes
 import json
 import os
+import subprocess
 
 from . import wiki_source
 from .db import new_id
+from .registry import git_result
 
-CONFLICT = "Wikilinko found an external edit during publication. Check the file and its history before editing again."
-INTERRUPTED = "Wikilinko did not publish the edit. Read the current note before retrying."
+CONFLICT = "WikiLinko found an external edit during publication. Check the file and its history before editing again."
+INTERRUPTED = "WikiLinko did not publish the edit. Read the current note before retrying."
 RENAME_NOREPLACE = 1
 RENAME_EXCHANGE = 2
+IGNORE_RULES = b"/.gitignore\n/.wikilinko/\n*.[mM][dD]\n*.[mM][aA][rR][kK][dD][oO][wW][nN]\n"
+GIT_UNSAFE = "WikiLinko writes require an untracked, Git-ignored note and recovery area"
 
 
 def rename(source_dir, source, destination_dir, destination, flags):
     atomic_rename = getattr(wiki_source.LIBC, "renameat2", None)
     if atomic_rename is None:
-        raise ValueError("Wikilinko requires renameat2 for file writes")
+        raise ValueError("WikiLinko requires renameat2 for file writes")
     result = atomic_rename(source_dir, os.fsencode(source), destination_dir, os.fsencode(destination), flags)
     if result:
-        raise OSError(ctypes.get_errno(), "Wikilinko atomic rename failed")
+        raise OSError(ctypes.get_errno(), "WikiLinko atomic rename failed")
 
 
 def identity(parent, name):
@@ -26,6 +30,69 @@ def identity(parent, name):
         return list(wiki_source.inode(os.stat(name, dir_fd=parent, follow_symlinks=False)))
     except FileNotFoundError:
         return None
+
+
+def stage(recovery, name, body, mode=0o600):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=recovery)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(body)
+        stream.flush()
+        os.fchmod(stream.fileno(), mode)
+        os.fsync(stream.fileno())
+        return list(wiki_source.inode(os.fstat(stream.fileno())))
+
+
+def install(seed, parent, name, body):
+    """Initialize a local file without replacing any existing entry."""
+    with seed.recovery_directory(create=True) as recovery:
+        candidate = new_id()
+        stage(recovery, candidate, body)
+        try:
+            rename(recovery, candidate, parent, name, RENAME_NOREPLACE)
+            os.fsync(parent)
+        except FileExistsError:
+            pass
+        finally:
+            if identity(recovery, candidate):
+                os.unlink(candidate, dir_fd=recovery)
+            os.fsync(recovery)
+
+
+def protect_from_git(project, seed, path):
+    directory = wiki_source.DIRECTORY_NAME
+    note, recovery = f"{directory}/{path}", f"{directory}/.wikilinko"
+    needs_ignore = identity(seed.fd, ".gitignore") is None
+    in_repo = any(os.path.lexists(base / ".git") for base in (project, *project.parents))
+    # A fixed project can be writable to the service user without being owned by it.
+    git_scope = ("-c", f"safe.directory={project}")
+    try:
+        if in_repo:
+            targets = [note, recovery, f"{directory}/.gitignore"] if needs_ignore else [note, recovery]
+
+            def tracked(result):
+                return result.returncode or any(
+                    entry == target or entry.startswith(target + "/") or target.startswith(entry + "/")
+                    for entry in result.stdout.split("\0") if entry for target in targets)
+
+            index = git_result(project, *git_scope, "ls-files", "-z", "--", directory)
+            head = git_result(project, *git_scope, "rev-parse", "--verify", "HEAD")
+            if tracked(index):
+                raise ValueError(GIT_UNSAFE)
+            if not head.returncode:
+                tree = git_result(project, *git_scope, "ls-tree", "-rz", "--name-only", "HEAD", "--", directory)
+                if tracked(tree):
+                    raise ValueError(GIT_UNSAFE)
+        if needs_ignore:
+            install(seed, seed.fd, ".gitignore", IGNORE_RULES)
+        if in_repo:
+            probes = [note, recovery + "/"]
+            ignored = git_result(project, *git_scope, "check-ignore", "--no-index", "-z", "--stdin",
+                                 input_data="\0".join(probes) + "\0")
+            if ignored.returncode or ignored.stdout.split("\0")[:-1] != probes:
+                raise ValueError(GIT_UNSAFE)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError(GIT_UNSAFE) from None
 
 
 def latest(conn, key):
@@ -69,18 +136,12 @@ class FileNotes:
             raise ValueError(wiki_source.CHANGED)
 
         # The durable intent precedes any change to the note name. The candidate and note share a filesystem.
-        with seed.parent(key[-1]) as (parent, name), seed.recovery_directory(create=True) as recovery:
+        with seed.parent(key[-1], create=source is None and operation != "archive") as (parent, name), \
+                seed.recovery_directory(create=True) as recovery:
             candidate = None
             if operation != "archive":
                 mode = source["file_state"][2] & 0o777 if source else 0o600
-                fd = os.open(version, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                             0o600, dir_fd=recovery)
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(content.encode("utf-8"))
-                    stream.flush()
-                    os.fchmod(stream.fileno(), mode)
-                    os.fsync(stream.fileno())
-                    candidate = list(wiki_source.inode(os.fstat(stream.fileno())))
+                candidate = stage(recovery, version, content.encode("utf-8"), mode)
             os.fsync(recovery)
             plan = {"version": version, "operation": operation, "content": content,
                     "before": source["file_state"] if source else None, "candidate": candidate,
@@ -135,11 +196,11 @@ class FileNotes:
             if (plan["root"] != list(seed.identity)
                     or plan["parent"] != list(wiki_source.inode(os.fstat(parent)))
                     or plan["recovery"] != list(wiki_source.inode(os.fstat(recovery)))):
-                raise ValueError("Wikilinko has an interrupted edit in a moved directory. Restore that directory first")
+                raise ValueError("WikiLinko has an interrupted edit in a moved directory. Restore that directory first")
             staged = identity(recovery, backup)
             applied = attempted and staged != plan["candidate"]
             if attempted and plan["before"] and plan["candidate"] and staged is None:
-                raise ValueError("Wikilinko recovery entry is missing. Check the directory before editing again")
+                raise ValueError("WikiLinko recovery entry is missing. Check the directory before editing again")
             if applied:
                 # The exchange keeps the displaced inode, including an external writer's still-open descriptor.
                 os.fsync(parent)
