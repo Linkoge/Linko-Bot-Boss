@@ -414,12 +414,16 @@ def test_oversized_brief_and_envelope_never_block_sending(system):
     activate(memory, project, fat)
     original = chat.registry.get
     chat.registry.get = lambda pid: {**original(pid), "path": "p" * 1500}
+    entry = chat.server.catalog[0]
+    chat.server.catalog.extend({**entry, "model": f"test-catalog-model-{i}", "isDefault": False} for i in range(80))
     try:
         prompt, _ = chat.prompt(chat.conversation(project), "hello", "execution", "new-thread", None)
     finally:
         chat.registry.get = original
     context = {k: v for k, v in prompt["context"].items() if k != "instructions"}
     assert len(encode(context).encode()) <= CONTEXT_MAXIMUM
+    assert "worker" not in context
+    assert set(prompt["worker"]["supported_efforts_by_model"]) == {entry["model"] for entry in chat.server.catalog}
     assert "project_brief" not in context and "brief_notice" not in context  # the brief no longer feeds the manager
     assert memory.snapshot(project)["brief"] == fat  # saved version untouched
 

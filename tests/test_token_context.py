@@ -36,9 +36,9 @@ async def test_context_updates_survive_restart_and_clear_removed_constraints(sys
     db.set_setting("global_instructions", "Preserve customer data")
     await chat.submit(project["id"], "Hello")
     await asyncio.gather(*list(chat.jobs.values()))
-    context = json.loads(chat.server.prompts[0])["context"]
-    assert context["instructions"] == "Preserve customer data"
-    assert context["worker"]["favor_savings"] is False
+    first = json.loads(chat.server.prompts[0])
+    assert first["context"]["instructions"] == "Preserve customer data"
+    assert first["worker"]["favor_savings"] is False
     restored = Chat(db, registry, chat.server)
     await restored.submit(project["id"], "Keep talking")
     await asyncio.gather(*list(restored.jobs.values()))
@@ -48,9 +48,9 @@ async def test_context_updates_survive_restart_and_clear_removed_constraints(sys
     save(db, chat.server, {**current(db, chat.server), "worker": codex_worker(True)})
     await restored.submit(project["id"], "The settings changed")
     await asyncio.gather(*list(restored.jobs.values()))
-    assert json.loads(chat.server.prompts[-1])["context_updates"] == {
-        "instructions": "", "worker": {**context["worker"], "favor_savings": True},
-    }
+    changed = json.loads(chat.server.prompts[-1])
+    assert changed["context_updates"] == {"instructions": ""}
+    assert changed["worker"] == {**first["worker"], "favor_savings": True}
 
 
 @pytest.mark.asyncio

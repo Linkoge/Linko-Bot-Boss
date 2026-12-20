@@ -250,7 +250,7 @@ async def test_claude_manager_loads_its_codex_worker_catalog_on_first_turn(syste
     chat = Chat(db, registry, server)
     await chat.submit(None, 'Choose a worker pair')
     await asyncio.wait_for(asyncio.gather(*chat.jobs.values()), timeout=5)
-    worker = json.loads(claude.prompts[-1])['context']['worker']
+    worker = json.loads(claude.prompts[-1])['worker']
     assert worker['favor_savings'] is True
     assert worker['supported_efforts_by_model'] == (
         {TERRA: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']} if codex_available else {})

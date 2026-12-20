@@ -569,10 +569,14 @@ class Chat:
             prompt["auto_summary"] = morning
         if prior and saved.get("thread_id") == thread_id:
             updates = {k: v for k, v in context.items() if saved.get("context", {}).get(k) != v}
+            if "worker" in updates:
+                prompt["worker"] = updates.pop("worker")
             if updates:
                 prompt["context_updates"] = updates
         else:
-            prompt["context"] = context
+            # Catalog metadata shares the thread snapshot but travels outside the project context envelope.
+            prompt["worker"] = context["worker"]
+            prompt["context"] = {k: v for k, v in context.items() if k != "worker"}
         if not prior:
             rows = self.db.all(
                 """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND conversation_id=? AND execution_id IS NOT ?

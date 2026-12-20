@@ -60,7 +60,7 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
         await asyncio.wait_for(asyncio.gather(*chat.jobs.values()), timeout=5)
         assert db.one('SELECT model,effort FROM executions WHERE id=?', (receipt['execution_id'],)) == manager
         assert {k: CatalogServer.turns[-1][k] for k in ('model', 'effort')} == manager
-        assert json.loads(server.prompts[-1])['context']['worker'] == worker_context(db, server, project)
+        assert json.loads(server.prompts[-1])['worker'] == worker_context(db, server, project)
         assert worker_context(db, server, project)['favor_savings'] is savings
     origin = None if global_origin else one
     delegated = await scheduler.manager_action(origin, {
@@ -88,7 +88,7 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
     assert delivery['delivery_execution']
     assert db.one('SELECT model,effort FROM executions WHERE id=?', (delivery['delivery_execution'],)) == MANAGER
     prompt = json.loads(server.prompts[-1])
-    assert (prompt.get('context') or prompt.get('context_updates'))['worker'] == MANAGER
+    assert prompt['worker'] == MANAGER
 
 
 def test_lock_copy_delete_reload_and_all_picks_share_one_scope(system):

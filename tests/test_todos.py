@@ -428,19 +428,26 @@ def test_start_endpoint_dispatch_failure_rolls_back_and_retry_succeeds(client, m
     assert len(app.state.db.all('SELECT * FROM tasks')) == 1
 
 
-def test_start_uses_source_project_worker_and_distinct_entries_are_distinct_tasks(client):
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_start_uses_source_project_worker_and_distinct_entries_are_distinct_tasks(client, provider):
     from concurrent.futures import ThreadPoolExecutor
 
-    from ai_manager.model_settings import current, save, set_lock
+    from ai_manager.model_settings import codex_worker, current, save, set_lock
 
     browser, app, settings = client
     sign_in(browser, app, settings)
     browser.portal.call(app.state.scheduler.close)
     project = app.state.registry.add(settings.project_roots[0] / 'one')['id']
-    pair = {'model': 'test-model', 'effort': 'high'}
     db, server = app.state.db, app.state.chat.server
+    claude = {'model': 'claude-sonnet-5-5', 'effort': 'high'}
+    server.catalog.append({**server.catalog[0], 'model': claude['model'], 'isDefault': False})
+    if provider == 'codex':
+        save(db, server, {**current(db, server), 'worker': claude})
+        worker, pair = codex_worker(True), {'model': 'test-model', 'effort': 'low'}
+    else:
+        worker = pair = claude
     set_lock(db, project, {'revision': current(db)['revision'], 'locked': True}, server)
-    save(db, server, {**current(db, server, project), 'worker': pair}, project)
+    save(db, server, {**current(db, server, project), 'worker': worker}, project)
     first, second = [Todos(app.state.db).save(project, 'Identical idea', 'Identical details') for _ in range(2)]
     path = '/api/todos/' + first['id'] + '/start'
     with ThreadPoolExecutor(max_workers=3) as pool:

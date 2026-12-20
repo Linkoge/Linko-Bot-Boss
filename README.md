@@ -1812,10 +1812,10 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   Sol, and Astra when advertised. `Favor savings` defaults to off. When on, the manager prefers lower cost where
   it fits the task, with Luna for straightforward, verifiable work, Terra for routine coding, Sol for complex or
   consequential work, and Astra for exceptional cases. The preference leaves every catalog pair available.
-  Ask in chat for exact model and effort choices, including comparisons across separately delegated tasks with each pair named in its task objective. The app
-  validates each explicit pair against that model's advertised efforts. For direct tasks without a model or effort
-  choice, it uses the provider's default pair. The installed Codex catalog determines availability. The savings
-  preference is stored with the worker in `model_choice` as `{mode: "automatic", provider: "codex", favor_savings}`.
+  Ask in chat for exact model and effort choices. For comparisons, give each delegated task a distinct objective
+  naming its pair. The app validates each explicit pair against the installed Codex catalog. The manager receives
+  worker and catalog updates alongside the project context. Direct tasks without a model or effort use the provider's
+  default pair. The worker record in `model_choice` stores `{mode: "automatic", provider: "codex", favor_savings}`.
   Legacy Codex fixed pairs and pools resolve to Automatic with savings off until edited. Settings reads preserve
   those records and the usual global, repository, and instance scopes.
   **Claude Worker.** Manual uses the saved fixed pair. In Automatic, model and effort buttons independently toggle
