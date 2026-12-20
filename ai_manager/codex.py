@@ -103,6 +103,7 @@ def safe_config(native=False) -> dict:
 
 class AppServer:
     account_required = "chatgpt"
+    canonical_dynamic_tools = True
 
     def command(self):
         args = [self.settings.codex_bin, "app-server", "--listen", "stdio://"]
@@ -395,6 +396,9 @@ class AppServer:
         if thread_id:
             result = await self.request("thread/resume", {**params, "threadId": thread_id, "excludeTurns": True})
         else:
+            if self.canonical_dynamic_tools and dynamic_tools is not None:
+                # Codex requires one format per request. Copy the specs to preserve manager thread fingerprints.
+                dynamic_tools = [{"type": "function", **tool} for tool in dynamic_tools]
             result = await self.request("thread/start", {**params, "ephemeral": False, "dynamicTools": dynamic_tools})
         return result["thread"]["id"]
 

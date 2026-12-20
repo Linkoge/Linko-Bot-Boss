@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import time
 
@@ -8,7 +9,9 @@ from test_web import sign_in
 from test_wikilinko import decide, environment, latest_card, message, send, version
 
 from ai_manager import browser_driver, taint, wiki_files
-from ai_manager.wikilinko import CHAT_TOOL
+from ai_manager.codex import AppServer, CodexError
+from ai_manager.orchestration import MANAGER_TOOL
+from ai_manager.wikilinko import CHAT_TOOL, NOTE_TOOL
 
 
 class WikiServer(FakeServer):
@@ -55,7 +58,7 @@ def writable_world(tmp_path):
 def finished(app, execution_id):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        row = app.state.db.one("SELECT status,finished_at FROM executions WHERE id=?", (execution_id,))
+        row = app.state.db.one("SELECT status,error,finished_at FROM executions WHERE id=?", (execution_id,))
         if row["finished_at"] is not None:
             assert row["status"] == "completed", row
             return
@@ -70,6 +73,52 @@ def natural(world, content, *operations, **extra):
     receipt = send(world, content, **extra)
     finished(app, receipt["execution_id"])
     return server
+
+
+@pytest.mark.parametrize("configured", [True, False], ids=["wiki-enabled", "wiki-disabled"])
+def test_codex_manager_serializes_a_consistent_dynamic_tool_list(tmp_path, configured):
+    requests = []
+
+    class StrictCodexServer(FakeServer):
+        thread = AppServer.thread
+
+        def __init__(self, settings):
+            super().__init__(settings)
+            self.process.returncode = None
+            self.process.stdin = self
+
+        async def request(self, method, params, timeout=30):
+            if method in {"thread/start", "thread/resume"}:
+                return await AppServer.request(self, method, params, timeout)
+            return await super().request(method, params, timeout)
+
+        def write(self, data):
+            request = json.loads(data)
+            requests.append(request)
+            pending = self.pending[request["id"]]
+            params = request["params"]
+            if request["method"] == "thread/start":
+                formats = {"type" in tool for tool in params["dynamicTools"]}
+                if len(formats) > 1:
+                    pending.set_exception(CodexError("dynamic tools must use either canonical or legacy format consistently"))
+                    return
+            pending.set_result({"thread": {"id": params.get("threadId", "wiki-thread")}})
+
+        async def drain(self):
+            pass
+
+    for world in environment(tmp_path, configured=configured, server=StrictCodexServer):
+        client, app, settings, *_ = world
+        sign_in(client, app, settings)
+        for content in ("Find my hiring notes.", "Summarize the results."):
+            receipt = send(world, content)
+            finished(app, receipt["execution_id"])
+
+    assert [request["method"] for request in requests] == ["thread/start", "thread/resume"]
+    expected = [MANAGER_TOOL, {**NOTE_TOOL, "type": "function"}] if configured else [MANAGER_TOOL]
+    assert requests[0]["params"]["dynamicTools"] == expected
+    assert requests[1]["params"]["threadId"] == "wiki-thread"
+    assert "dynamicTools" not in requests[1]["params"]
 
 
 def test_natural_owner_chat_updates_markdown_and_restores_history(writable_world):

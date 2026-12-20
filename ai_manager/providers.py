@@ -34,6 +34,7 @@ async def resolve_route(server, pair):
 
 class ClaudeServer(AppServer):
     account_required = 'claude'
+    canonical_dynamic_tools = False
 
     def __init__(self, settings, native=False):
         super().__init__(settings, native)

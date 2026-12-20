@@ -13,6 +13,9 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
 1. **Owner** talks to the **manager** in a chat (a web page/PWA, `ai_manager/static/`).
 2. The **manager** is an AI turn (Codex or Claude) that reads project state and acts through a fixed set of actions
    (delegate a task, read history, To-Dos, deploy, ...). Code: `ai_manager/chat.py`, `codex.py`, `providers.py`.
+   At thread start, the Codex transport serializes dynamic tools, including optional Wikilinko and autonomy tools,
+   in the canonical format with an explicit `type`. The manager fingerprints the original declarations for thread
+   reuse, and the Claude transport passes those declarations to its MCP bridge.
 3. A delegated job becomes a **task** in that project's **queue**: one running task per project, strict order, different
    projects in parallel; on Main the owner's **parallel send** button lets a task run beside its project's running one
    (at most 3, merged one at a time, conflicts redone on main; README [How work runs](../README.md#how-work-runs)).
