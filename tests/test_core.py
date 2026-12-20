@@ -680,6 +680,8 @@ async def test_interrupted_repair_round_is_not_charged_twice_and_counter_survive
     done = await run_next(world)
     assert done["state"] == "done" and done["rounds"] == 1  # the resumed repair was not charged again
     assert world.lab.turns[-1]["repair"]["round"] == 1
+    assert world.lab.turns[-1]["objective"] == "dies mid repair"
+    assert "self_check" in world.lab.turns[-1]
 
 
 @pytest.mark.asyncio

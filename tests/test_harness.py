@@ -73,7 +73,7 @@ def test_default_harnesses_are_byte_for_byte_todays_prompts_and_tools():
     prompt_text = (ROOT / "harnesses/coding/prompt.md").read_text()  # lean-worker lines follow the pinned first line
     assert prompt_text.startswith("You are a worker. The application runs the permanent checks and merges; you implement.\n")
     assert WORKER_INSTRUCTIONS == WORKER_RULES + "\n" + prompt_text
-    for lean in ("Never run the whole test suite", "tail -30", "never sleep or wait idle", "`explorer` sub-agent"):
+    for lean in ("focused development checks", "failure excerpts", "Leave the whole suite", "explorer is"):
         assert lean in WORKER_INSTRUCTIONS
     assert coding.instructions() == WORKER_INSTRUCTIONS
     assert harness.manager_tool(zero) is MANAGER_TOOL and harness.manager_tool(zero, True) is RESTRICTED_TOOL

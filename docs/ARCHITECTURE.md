@@ -21,9 +21,9 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
    (at most 3, merged one at a time, conflicts redone on main; README [How work runs](../README.md#how-work-runs)).
    The **worker** gets its own Git worktree and branch, edits, adds permanent tests and commits.
    Code: `ai_manager/core.py`, `orchestration.py`, `runner.py`, `pipeline.py`.
-4. The application (never the worker) runs the **checks**: the project's permanent tests plus the fixed smoke suite
-   (`scripts/worker_check.py` is the same check as a self-check). A failure goes back to the same worker as a **repair
-   round**, at most 5, then the task stops and reports.
+4. The application independently runs the **checks**, including the project's permanent tests and fixed smoke suite.
+   Workers use focused development tests and can reproduce the light gate with `scripts/worker_check.py`. A failure
+   goes back to the existing worker thread as a **repair round**, at most 5, then the task stops and reports.
 5. Passing work is **merged** to `main`, then **deployed** (full tests, health check, rollback on failure). Code:
    `deploy_auto.py`, `deploy_setup.py`, `git_commands.py`.
    **Database safety in a deploy** (`scripts/deploy.py`, `ai_manager/deploy_health.py`, `ai_manager/db.py`): the deploy

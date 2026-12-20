@@ -78,9 +78,9 @@ and worker each omit sections marked only for the other role (manager-only: rule
    `synchronous=FULL` for any database outside the system temp directory, even if the variable is inherited), so the smoke suite keeps its 45 s budget even when the temporary directory is on a real disk.
    For the same reason test passwords use minimal argon2 parameters (`AI_MANAGER_TEST_WEAK_PASSWORD_HASH=1`, also set
    there; the app itself always uses argon2's defaults).
-   Each worker prompt, including repair turns,
-   includes an exact ready-to-run self-check command using the manager installation's interpreter and absolute script
-   path, so it also works from other projects. After committing, run it before finishing:
+   A code worker's opening prompt includes an optional self-check command using the manager installation's interpreter
+   and absolute script path, so it also works from other projects. Use focused tests during development and use the
+   command to reproduce the light gate when needed:
 
    ```sh
    /absolute/manager/.venv/bin/python /absolute/manager/scripts/worker_check.py --root /absolute/project/worktree --base ASSIGNMENT_BASE_COMMIT
@@ -90,14 +90,15 @@ and worker each omit sections marked only for the other role (manager-only: rule
    JSON, and exits 0 for success or 1 for check failures. Its advisory `stale_pitfalls` list includes Known pitfalls
    entries with missing backticked repo-relative paths (containing a slash or extension); it never affects checks or
    exit status. Tests include modified and untracked test files. It does not commit, merge or modify queue
-   state. This self-check is informational; the application's own checks still decide delivery and run again after
-   syncing main if needed.
+   state. The application runs its own checks after worker turns and again after syncing main if needed.
    **File permissions** (`ai_manager/permissions.py`): before the checks the application makes every file it owns in the
    worktree (and the git objects/refs it wrote) readable by the gate, never chowns or uses sudo, and names any changed
    file still unreadable (a `permissions` failure that costs no repair round, at most 3 times per task). Merges also hold
    a `linko-write.lock` in the shared `.git`, and git runs with `core.sharedRepository=group`.
 3. **Repair rounds** (a counter on the task row, never reset by retry, restart or continue). A failing check goes back to
    the same worker as a repair round, at most 5 times; the task then stops with a plain reason and the manager reports it.
+   Within one execution, the repair prompt uses the existing native thread for the brief and sends the failure names,
+   count and any additional diagnostic output. A restarted execution receives the objective and current check command.
    The same counter covers deploy failures: when the deploy of a task's own merge (request with `task_id`) ends `failed` or
    `rolled_back` because the full test suite or the health check failed (the receipt's `repairable` flag), the application
    itself re-queues that task as a repair round (`Core.repair_deploy`, run when the receipt is reported). The failure text
@@ -498,7 +499,7 @@ to the manager's reply that reports the result. An output next to a project docu
 summary.md` beside `Book.pdf`) is also copied to the same place in the project folder as an untracked file, never
 overwriting: a taken name becomes `Book summary 2.md`. A retried delivery reuses the same attachment and copy. The task
 ends `done` with “Delivered N files” (task card and result) and a `merge` record of state `delivered` with the files.
-The prompt carries `delivery` instead of `self_check`, and the Office and Humanizer prompts tell the worker to leave
+The opening prompt carries `delivery` instead of `self_check`, and the Office and Humanizer prompts tell the worker to leave
 outputs uncommitted. Code: `ai_manager/delivery.py`, `ai_manager/core.py`. Permanent coverage:
 `tests/test_file_delivery.py`.
 

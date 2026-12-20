@@ -68,6 +68,44 @@ and compare effort levels in a separate set of runs. Report token usage separate
 until provider accounting is available. Open gaps include the original figure captions and methods, complete
 local run records and comparable Sol measurements.
 
+### Offline comparison for the worker changes
+
+Measured against `d41ee22`. The instruction column uses `harness.builtin(id).instructions()`. The task column
+uses `json.dumps(Core.prompt(...))` with the objective “Adjust the settings screen and add regression coverage.”,
+the acceptance criterion “The settings screen works and the regression test passes.”, and the same example worktree,
+project, base and interpreter. There are no attachments, writing samples or extra project instructions in this
+fixture. Counts are characters. Divide by four for a rough token estimate.
+
+| Harness | Instructions before → after | Opening task JSON before → after |
+|---|---:|---:|
+| Coding | 6,546 → 5,901 | 1,816 → 1,531 |
+| Visual | 9,087 → 7,012 | 1,104 → 1,057 |
+| Zero worker | 1,171 → 1,171 | Uses the same code-task payload as Coding |
+| Office | 9,291 → 9,167 | 1,328 → 849 |
+| Humanizer | 6,235 → 6,235 | 1,328 → 849 |
+
+Zero manager, Admin and Browser instruction lengths were identical at 15,704, 6,320 and 4,713 characters
+respectively. Manager tool schemas and context assembly stayed on the existing paths. Coding's and Visual's
+opening application-authored text decreased by roughly 233 and 531 estimated tokens respectively.
+
+In the same fixture a missing-screenshot repair went from 1,726 characters to 587 within one execution, or
+1,278 on a reissued execution that still gets the objective, limits and optional command. The fixture uses
+one failure, “Screenshot proof is missing.”, repeated in the original check output. Repairs retain additional
+diagnostics, including tracebacks or deploy details, and the full stored diagnostic remains available to the
+application. The application gates still run independently. A worker using focused tests can avoid one
+discretionary light-gate invocation per turn. The actual number avoided depends on when the worker chooses
+to reproduce a failure and what tests that invocation would have selected.
+
+**Execution usage coverage.** The partial Visual observation above is the only real execution sample available
+for this comparison. Its reported uncached input was 155,090 tokens by subtraction. The branch was tested with
+scripted worker turns and local checks without paid provider calls. Existing token-usage events retain provider
+reports by turn, when emitted. A worker execution's summary row is updated by later turns, so it alone can
+undercount a task with multiple repairs. Codex reports native totals and latest request snapshots. Claude's
+final run aggregate, when provided, can replace per-message estimates and include helper usage. Neither source
+directly isolates tool output, images, native history or internal provider prompts, and task-specific subscription
+usage is unavailable. Prompt lengths therefore measure emitted application text. End-to-end latency, token savings,
+quota savings and visual completion quality require matched executions.
+
 ## Historical audit, 2026-12-12
 
 ### Harness audit against "Unhobbling agent harnesses" (Anthropic, Dec 2026)

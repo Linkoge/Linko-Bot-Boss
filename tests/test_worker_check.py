@@ -9,7 +9,7 @@ import pytest
 from test_core import git, make_checked_repo, run_next
 from test_core import world as world_fixture
 
-from ai_manager.core import run_gate, self_check_command
+from ai_manager.core import repair_diagnostics, run_gate, self_check_command
 from scripts.worker_check import stale_pitfalls
 
 world = world_fixture
@@ -102,7 +102,7 @@ def test_absolute_command_reuses_gate_for_other_project(tmp_path, monkeypatch, f
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restricted", [False, True])
 @pytest.mark.parametrize("failed_check", ["smoke", "merge"])
-async def test_first_and_repair_prompts_include_exact_command_and_only_worker_rules(world, restricted, failed_check):
+async def test_worker_checks_are_independent_and_same_execution_repair_reuses_brief(world, restricted, failed_check):
     world.deployable(False)
     world.settings.restricted = restricted
     instructions = []
@@ -121,21 +121,22 @@ async def test_first_and_repair_prompts_include_exact_command_and_only_worker_ru
 
     world.core.factory = factory
     world.lab.results = [{"ok": False, "checks": [failed_check], "count": 1,
-                          "failures": ["permanent check failed"], "output": ""}]
+                          "failures": ["permanent check failed"], "output": "permanent check failed"}]
     world.tasks.add(world.project["id"], "implement")
     done = await run_next(world)
     assert done["state"] == "done" and done["rounds"] == 1
     assert len(world.lab.turns) == 2
-    for prompt in world.lab.turns:
-        check = prompt["self_check"]
-        assert check["command"] == self_check_command(done["workspace"], done["workspace_base"])
-        assert shlex.split(check["command"])[2:] == ["--root", done["workspace"], "--base", done["workspace_base"]]
-        assert check["instruction"] == "Run it before finishing; it is the same check the application will run."
-    repair = world.lab.turns[1]["repair"]["instruction"]
-    assert {"merge": "commit the merge", "smoke": "Fix the cause"}[failed_check] in repair
-    assert ("When the fix reveals a reusable pitfall, add or update its Known pitfalls entry "
-            "(or fix it in code) in the same commit.") in repair
-    assert "repair" not in world.lab.turns[0]
+    first, followup = world.lab.turns
+    check = first["self_check"]
+    assert check["command"] == self_check_command(done["workspace"], done["workspace_base"])
+    assert shlex.split(check["command"])[2:] == ["--root", done["workspace"], "--base", done["workspace_base"]]
+    assert "optional" in check["instruction"]
+    assert set(followup) == {"repair_rounds", "repair"}
+    repair = followup["repair"]
+    assert {"merge": "commit the merge", "smoke": "Fix the cause"}[failed_check] in repair["instruction"]
+    assert repair["failures"] == ["permanent check failed"] and "output_tail" not in repair
+    assert "repair" not in first and "continuation" not in first
+    assert [item["ok"] for item in done["history"]] == [False, True]
     for text in instructions:
         assert "7. Update the relevant docs in place" in text
         assert "Managers read/search" not in text
@@ -143,3 +144,13 @@ async def test_first_and_repair_prompts_include_exact_command_and_only_worker_ru
         assert "9. A restricted work instance" not in text
         assert "This is a restricted work instance" not in text
         assert 'Known pitfalls' in text
+
+
+def test_repair_diagnostics_keep_traceback_and_unknown_nodes():
+    trace = "tests/test_example.py:2: AssertionError\nassert actual == expected"
+    footer = "\n==== short test summary info ====\nFAILED tests/test_example.py::test_case - a != b\n==== 1 failed ===="
+    result = {"checks": ["smoke"], "failures": ["smoke: tests/test_example.py::test_case - a != b"],
+              "count": 1, "output": trace + footer}
+    assert repair_diagnostics(result)["output_tail"] == trace
+    assert repair_diagnostics({**result, "failures": ["smoke: exited with code 1"]})["output_tail"] == trace + footer
+    assert repair_diagnostics({**result, "output": footer.lstrip()})["output_tail"] == footer.lstrip()
