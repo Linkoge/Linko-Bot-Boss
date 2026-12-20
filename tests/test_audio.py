@@ -181,12 +181,18 @@ async def test_twenty_minute_duration_boundary(seconds, accepted):
     ('audio/webm', 'libopus', 'webm', ['-vbr', 'off']),
     ('audio/mp4', 'aac', 'mp4', ['-movflags', 'frag_keyframe+empty_moov']),
 ])
-def test_twenty_minute_full_upload_real_probe(client, mime, codec, container, extra):
-    # Encode faster than realtime; real 60k Opus packets exercise the metadata cap.
-    encoded = subprocess.run([
+def test_twenty_minute_full_upload_real_probe(client, tmp_path, mime, codec, container, extra):
+    # Repeat encoded packets instead of encoding 20 minutes under parallel CPU load.
+    # The full upload still contains real packets to exercise the metadata cap.
+    sample = tmp_path / f'sample.{container}'
+    subprocess.run([
         'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
-        '-t', '1200', '-ac', '1', '-c:a', codec, '-b:a', '64000', *extra,
-        '-f', container, 'pipe:1',
+        '-t', '10', '-ac', '1', '-c:a', codec, '-b:a', '64000', *extra,
+        '-f', container, str(sample),
+    ], capture_output=True, check=True, timeout=60)
+    encoded = subprocess.run([
+        'ffmpeg', '-v', 'error', '-stream_loop', '-1', '-i', str(sample),
+        '-t', '1200', '-c:a', 'copy', *extra, '-f', container, 'pipe:1',
     ], capture_output=True, check=True, timeout=60).stdout
     assert 8 * 1024 * 1024 < len(encoded) < MAX_BYTES
     c, app, settings = client
