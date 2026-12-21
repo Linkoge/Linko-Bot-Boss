@@ -32,9 +32,11 @@ class InstanceCatalog:
         self.default_provider = model_settings.active(db)
 
     def route(self, model=None, effort=None):
-        if backends := getattr(self.server, 'backends', None):
-            return backends[provider_of(model) if model else self.default_provider].route(model, effort)
-        return self.server.route(model, effort)
+        return self.backend(provider_of(model) if model else self.default_provider).route(model, effort)
+
+    def backend(self, provider):
+        backends = getattr(self.server, 'backends', None)
+        return backends[provider] if backends else self.server
 
 
 def instances(data):

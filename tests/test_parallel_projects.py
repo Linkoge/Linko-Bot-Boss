@@ -138,8 +138,10 @@ async def test_hold_and_continue_in_one_project_do_not_touch_the_other(two):
 @pytest.mark.asyncio
 async def test_a_pending_deploy_of_one_project_holds_the_other_projects_merge_and_starts(two):
     """Both workers reach the merge together: the first merges and owns the single deploy request, the second waits."""
-    two.pipeline.save_setup(two.project["id"], {'deploy_command': ['true'], 'backup_command': ['true'],
-                                                'health_command': ['true'], 'rollback_command': ['true']})
+    setup = {'deploy_command': ['true'], 'backup_command': ['true'],
+             'health_command': ['true'], 'rollback_command': ['true']}
+    for project in (two.project, two.other):
+        two.pipeline.save_setup(project['id'], setup)
     a, b = two.tasks.add(two.project["id"], "a merges"), two.tasks.add(two.other["id"], "b merges")
     a_next = two.tasks.add(two.project["id"], "a follows")
     await two.core.runner.tick()

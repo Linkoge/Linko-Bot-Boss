@@ -1,8 +1,8 @@
 """Idempotent first-install helper for a new machine: the non-interactive steps of docs/INSTALL.md.
 
 Safe to re-run. `--dry-run` only reads (version probes, `tailscale status`) and prints the plan; it creates nothing.
-Human-only steps (Tailscale login, provider CLI login, sudo) are never attempted: the helper stops with exit 2 and
-a `HUMAN STEP` line. The generated owner password is printed once and never stored in the repository.
+Human-only steps (Tailscale login, provider CLI login, sudo) are never attempted. When a required step needs
+the owner, the helper stops with exit 2 and a `HUMAN STEP` line. The generated owner password is printed once.
 """
 
 import argparse
@@ -66,9 +66,11 @@ class Installer:
         missing = [name for name in ("git", "python3", "uv", "tailscale") if not shutil.which(name)]
         if missing:
             human(f"install {', '.join(missing)} first (docs/INSTALL.md step 1; apt needs the sudo password)")
-        if not (shutil.which("codex") or shutil.which("claude")):
-            human("install at least one provider CLI (Claude Code or Codex) and log in to it (docs/INSTALL.md step 3)")
-        self.say("prerequisites present: git python3 uv tailscale and a provider CLI")
+        self.say("prerequisites present: git python3 uv tailscale")
+        if shutil.which("codex") or shutil.which("claude"):
+            self.say("provider CLI found on PATH")
+        else:
+            self.say("No provider CLI found on PATH. Install Claude Code or Codex for turns (docs/INSTALL.md step 3).")
 
     def secrets_file(self):
         path = Path(self.secrets).expanduser()
@@ -137,14 +139,8 @@ class Installer:
         self.env_file.parent.mkdir(parents=True, exist_ok=True)
         if self.env_file.exists():
             return
-        lines = []
-        for name, key in (("claude", "AI_MANAGER_CLAUDE"), ("codex", "AI_MANAGER_CODEX")):
-            if shutil.which(name):
-                lines.append(f"{key}={shutil.which(name)}")
-        path = [str(Path(shutil.which(n)).parent) for n in ("codex", "claude", "node") if shutil.which(n)]
-        path += [str(self.home / ".local/bin"), "/usr/local/bin", "/usr/bin", "/bin"]
-        lines += [
-            "PATH=" + ":".join(dict.fromkeys(path)),
+        lines = [
+            f"PATH={self.home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin",
             f"AI_MANAGER_ALLOWED_HOSTS=localhost,127.0.0.1,{self.hostname}",
             f"AI_MANAGER_DATA={self.data}",
             f"AI_MANAGER_PORT={self.port}",

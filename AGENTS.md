@@ -4,13 +4,13 @@ Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
 Workers use focused development checks with optional light-gate reproduction. Same-execution repairs send compact diagnostics on the native thread.
 Isolated assignment worktrees retain Git-ignored, untracked root pytest caches outside the workspace ACL walk.
-Cross-user instances use root-installed code-view adapters. Their Codex bind is optional, and queued assignments route to their saved provider even when the manager's provider is unavailable.
+Cross-user code-view adapters mount required Python and checkout paths. Optional provider CLIs resolve as the instance user, and queued assignments keep their saved provider when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
 Ordinary Codex workers use the installed catalog with an optional savings preference; new tasks pin the manager’s selected pair.
 Privileged Administration pins a model and effort per host repair; missing capability lists leave its provider controls unavailable. The separate launcher tracks liveness, progress and per-attempt usage, and sends uncertain privileged outcomes to review.
 Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
-Chat compaction defaults to the scoped manager pair and can override it with an exact model and effort. Background calls start only their selected provider.
+Each instance can validate and save a default provider for manager, worker and compaction. Saved pairs, pools and task pins remain in effect until changed or reset. Legacy compaction follows the scoped manager until a default or compaction reset is saved.
 Wiki gives each project a local `Wiki/` directory, bounded native manager references, explicit owner-chat saves and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
@@ -52,7 +52,7 @@ When: you edit `MANAGER_TOOL` in `ai_manager/orchestration.py` (description or s
 Symptom: `tests/test_harness.py::test_default_harnesses_are_byte_for_byte_todays_prompts_and_tools` fails on `digest(...) == TOOL_BEFORE`.
 Do: tell the manager through data it already gets (`result_notice`, manager context); change the tool and `TOOL_BEFORE` together only if it must change.
 
-### A deploy repair round after a parallel task touched the same file (last helped 2026-12-13)
+### A deploy repair round after a parallel task touched the same file (last helped 2026-12-21)
 When: a deploy repair round arrives and main's last commit is "Merge task; preserve user files and save AI versions".
 Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
 Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.

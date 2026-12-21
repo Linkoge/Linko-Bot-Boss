@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timezone
 
 from .db import new_id
-from .model_settings import manager_route
+from .model_settings import global_choice, inherited_route, manager_route
 from .providers import resolve_route
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, USERINFO
 
@@ -134,11 +134,16 @@ def load_settings(db):
     value = {**DEFAULTS, "revision": 0, **{k: v for k, v in saved.items() if k in (*DEFAULTS, "revision")}}
     value["model"] = value["model"] or DEFAULTS["model"]
     value["effort"] = value["effort"] or DEFAULTS["effort"]
+    if saved.get("inherit_instance") and value["model"] == MANAGER_DEFAULT:
+        value["inherit_instance"] = True
     return value
 
 
 def selection(db, saved, project_id):
     if saved["model"] == MANAGER_DEFAULT:
+        choice = global_choice(db.setting)
+        if saved.get("inherit_instance") or "default_provider" in choice:
+            return inherited_route(choice)
         return manager_route(db, project_id)
     return {key: saved[key] for key in ("model", "effort")}
 
@@ -158,6 +163,8 @@ async def save_settings(db, server, body, project_id=None):
             value[key] = current[key]
     value["model"] = (value["model"] or "").strip() or MANAGER_DEFAULT
     value["effort"] = (value["effort"] or "").strip() or DEFAULTS["effort"]
+    if current.get("inherit_instance") and value["model"] == MANAGER_DEFAULT:
+        value["inherit_instance"] = True
     low, high = THRESHOLD_RANGE
     if not isinstance(value["threshold_tokens"], int) or isinstance(value["threshold_tokens"], bool) \
             or not low <= value["threshold_tokens"] <= high:
@@ -166,10 +173,20 @@ async def save_settings(db, server, body, project_id=None):
         if not isinstance(value[key], int) or isinstance(value[key], bool) or not low <= value[key] <= high:
             raise ValueError(f"{key} must be a whole number from {low} to {high}")
     await route(db, server, project_id, saved=value)
+    return write_settings(db, current["revision"], value)
+
+
+def reset_route(db, revision):
+    current = load_settings(db)
+    return write_settings(db, revision, {**current, "model": MANAGER_DEFAULT, "effort": DEFAULTS["effort"],
+                                         "inherit_instance": True})
+
+
+def write_settings(db, expected_revision, value):
     with db.transaction() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key=?", (SETTINGS_KEY,)).fetchone()
         revision = json.loads(row["value"]).get("revision", 0) if row else 0
-        if revision != current["revision"]:
+        if revision != expected_revision:
             raise ValueError("Chat memory settings changed; refresh and try again")
         value["revision"] = revision + 1
         conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

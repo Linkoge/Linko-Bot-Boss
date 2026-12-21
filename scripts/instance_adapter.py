@@ -76,7 +76,7 @@ class Config:
     def settings(self):
         return {'LAYOUT': code_view.WHOLE, 'NAME': self.name, 'USER': self.user, 'OWNER': self.owner,
                 'GROUP': self.group, 'CHECKOUT': self.checkout, 'CODE': self.code, 'STATE': self.state,
-                'DATA': self.data, 'PORT': self.port, 'MASK': list(code_view.MASKED), 'OPTIONAL_CODEX': True,
+                'DATA': self.data, 'PORT': self.port, 'MASK': list(code_view.MASKED),
                 'mounts': [(self.checkout, self.code)] + [tuple(m) for m in self.runtime]}
 
 
@@ -88,7 +88,6 @@ class Step:
     content: str = None
     mode: int = 0o644
     changes: bool = True  # False: idempotent upkeep (ACLs); does not by itself need a restart
-    optional_runtime: str = None  # Codex can disappear between preflight and ACL upkeep
 
 
 class Failed(SystemExit):
@@ -144,8 +143,8 @@ def whole_config(settings):
                   runtime=[tuple(m) for m in settings['mounts'][1:]], group=settings.get('GROUP', code_view.GROUP))
 
 
-def venv_runtime(checkout, codex=None):
-    """Interpreter, venv packages and provider CLI of this checkout, for a new profile without a template."""
+def venv_runtime(checkout):
+    """Interpreter and venv packages of this checkout, for a new profile without a template."""
     runtime = []
     try:
         cfg = {key.strip(): value for key, value in (line.split('=', 1) for line in
@@ -156,8 +155,6 @@ def venv_runtime(checkout, codex=None):
     for site in sorted((Path(checkout) / '.venv/lib').glob('python3*/site-packages')):
         runtime.append((str(site), VENV_TARGET + str(site).split('/.venv', 1)[1]))
         break
-    if codex:
-        runtime.append((str(Path(codex)), CODEX_TARGET))
     return runtime
 
 
@@ -186,9 +183,9 @@ def resolve(command, name, layout, args):
             like = code_view.adapter_settings(layout.adapter(args.like)) or {}
             other = (whole_config(like) if like.get('LAYOUT') == code_view.WHOLE else
                      legacy_config(layout.adapter(args.like), args.like, {}, checkout))
-            runtime = other.runtime
+            runtime = [m for m in other.runtime if m[1] != CODEX_TARGET]
         else:
-            runtime = venv_runtime(checkout, args.codex)
+            runtime = venv_runtime(checkout)
         config = Config(name=name, user=user, owner=owner_of(checkout), checkout=str(checkout),
                         code=f'/opt/linko-{name}/code', state=f'/var/lib/linko-{name}',
                         data=entry.get('data') or f'{home}/.local/share/linko-bot-manager-{name}', port=port,
@@ -210,9 +207,10 @@ def resolve(command, name, layout, args):
         config.user = args.user
     if args.port:
         config.port = args.port
-    if args.codex:
-        replacement = (str(Path(args.codex)), CODEX_TARGET)
-        config.runtime = [m for m in config.runtime if m[1] != CODEX_TARGET] + [replacement]
+    if any(target == CODEX_TARGET for _, target in config.runtime):
+        notes.append(f'remove the legacy Codex bind at {CODEX_TARGET}; install Codex for {config.user} '
+                     'in ~/.local/bin or set AI_MANAGER_CODEX to a stable executable in the instance env file')
+        config.runtime = [mount for mount in config.runtime if mount[1] != CODEX_TARGET]
     if not config.port or not config.data:
         raise Failed(f'cannot tell the port/data directory of {name}: pass --port (and register it in the deploy)')
     return config, kind, notes
@@ -227,30 +225,13 @@ def validate(config):
             raise Failed(f'unsupported user or group name {value!r}')
     if within(config.code, config.checkout) or within(config.checkout, config.code):
         raise Failed(f'code view {config.code} must lie outside the checkout {config.checkout}')
-    if sum(target == CODEX_TARGET for _, target in config.runtime) > 1:
-        raise Failed(f'multiple sources for {CODEX_TARGET}; review the adapter mounts')
 
-
-def codex_note(config, source):
-    return (f'Codex unavailable: {source}/codex is missing, not executable, or outside its runtime directory. '
-            f'The app can start. Restore that directory or run apply {config.name} --codex /path/to/release/bin.')
-
-
-def preflight(config, explicit_codex=False):
-    notes = []
+def preflight(config):
     for source, target in config.runtime:
-        if target == CODEX_TARGET:
-            if not code_view.codex_runtime_ready(source):
-                note = codex_note(config, source)
-                if explicit_codex:
-                    raise Failed(note)
-                notes.append(note)
-        else:
-            try:
-                os.stat(source)
-            except OSError as error:
-                raise Failed(f'required runtime {source} -> {target}: {error.strerror}; restore it before applying') from None
-    return notes
+        try:
+            os.stat(source)
+        except OSError as error:
+            raise Failed(f'required runtime {source} -> {target}: {error.strerror}; restore it before applying') from None
 
 
 def render(config):
@@ -272,7 +253,6 @@ def unit_text(config, layout):
     adapter = '/' + str(layout.adapter(config.name).relative_to(layout.root))
     python = next((t for s, t in config.runtime if t == PYTHON_TARGET or Path(s, 'bin/python3').exists()), None)
     site = next((t for _, t in config.runtime if t.endswith('site-packages')), None)
-    codex = next((t for _, t in config.runtime if t == CODEX_TARGET), None)
     if not python:
         raise Failed('no Python runtime to mount: create the checkout venv (uv sync) or pass --like OTHER')
     try:
@@ -287,8 +267,6 @@ def unit_text(config, layout):
              f'ExecStartPost=+{adapter} post', 'Environment=PYTHONUNBUFFERED=1']
     if site:
         lines.append(f'Environment=PYTHONPATH={site}')
-    if codex:
-        lines.append(f'Environment=AI_MANAGER_CODEX={codex}/codex')
     lines += ['Environment=AI_MANAGER_SECURE_COOKIE=1', f'EnvironmentFile={home}/.config/linko-bot-manager-{config.name}.env',
               'UMask=0077', 'NoNewPrivileges=yes', 'Restart=on-failure', 'RestartSec=5', START_TIMEOUT, 'TimeoutStopSec=30',
               'KillMode=control-group', '', '[Install]', 'WantedBy=multi-user.target', '']
@@ -375,13 +353,9 @@ def steps(config, layout, kind, mountinfo=None):
     plan.append(Step(f'checkout root: access + default ACL {acl}', ['setfacl', '-P', '-m', acl, checkout], changes=False))
     plan.append(Step(f'checkout entries ({len(entries)}, recursive; never {", ".join(hidden) or "-"}): ACL {acl}',
                      ['setfacl', '-P', '-R', '-m', acl, *entries], changes=False))
-    for source, target in config.runtime:
+    for source, _ in config.runtime:
         if not within(source, checkout):
-            optional = source if target == CODEX_TARGET else None
-            if optional and not code_view.codex_runtime_ready(source):
-                continue
-            plan.append(Step(f'runtime {source}: ACL {acl}', ['setfacl', '-P', '-R', '-m', acl, source], changes=False,
-                             optional_runtime=optional))
+            plan.append(Step(f'runtime {source}: ACL {acl}', ['setfacl', '-P', '-R', '-m', acl, source], changes=False))
     adapter, text = layout.adapter(config.name), render(config)
     if kind == 'legacy' and not Path(str(adapter) + '.legacy').exists():
         plan.append(Step(f'keep the old adapter as {adapter}.legacy', ['cp', '-p', str(adapter), str(adapter) + '.legacy']))
@@ -408,23 +382,13 @@ def write(path, content, mode):
     os.replace(temporary, path)
 
 
-def execute(plan, output, config, explicit_codex=None, adapter=None):
+def execute(plan, output):
     for step in plan:
         output(f'- {step.text}')
         if step.path is not None:
-            if explicit_codex and step.path == adapter and not code_view.codex_runtime_ready(explicit_codex):
-                raise Failed(codex_note(config, explicit_codex))
             write(step.path, step.content, step.mode)
         else:
-            source = step.optional_runtime
-            try:
-                if not source or code_view.codex_runtime_ready(source):
-                    subprocess.run(step.argv, check=True, timeout=60)
-                    continue
-            except subprocess.CalledProcessError:
-                if not source or code_view.codex_runtime_ready(source):
-                    raise
-            output(codex_note(config, source))
+            subprocess.run(step.argv, check=True, timeout=60)
 
 
 def service(name):
@@ -523,7 +487,6 @@ def main(argv=None, output=print):
     parser.add_argument('--user', help='Linux user of the instance (default: NAME, or what the old adapter says)')
     parser.add_argument('--port', type=int, help='instance port (add; default from the deploy registry)')
     parser.add_argument('--like', help='add: copy the runtime mounts of this existing instance')
-    parser.add_argument('--codex', help='directory holding the codex binary to mount (apply, or add without --like)')
     parser.add_argument('--for', dest='target', choices=['apply', 'add'], help='plan: plan an add instead of apply')
     parser.add_argument('--repair', action='store_true', help='check: re-grant group read on owned tracked files')
     args = parser.parse_args(argv)
@@ -534,14 +497,10 @@ def main(argv=None, output=print):
             parser.error(f'{args.command} needs NAME')
         layout = Layout(Path(args.root))
         command = args.target or ('add' if args.command == 'add' else 'apply')
-        if args.codex and args.like:
-            raise Failed('choose either --codex or --like')
         config, kind, notes = resolve(command, args.name, layout, args)
         config.group = args.group or config.group
         validate(config)
-        if args.codex and Path(args.codex).name != 'bin':
-            raise Failed('--codex requires the specific release bin directory holding the executable')
-        notes.extend(preflight(config, explicit_codex=bool(args.codex)))
+        preflight(config)
         if layout.root == SYSTEM:
             os.environ['PATH'] = SYSTEM_PATH  # mount, umount, runuser: never from the caller's PATH
         plan = steps(config, layout, kind)
@@ -560,7 +519,7 @@ def main(argv=None, output=print):
                          f'{args.command} {args.name}')
         adapter_before = current(layout.adapter(config.name))
         dropin_before = current(layout.dropin(config.name))
-        execute(plan, output, config, str(Path(args.codex)) if args.codex else None, layout.adapter(config.name))
+        execute(plan, output)
         if args.command == 'add':
             output(f'next: env file, setup-owner, then systemctl enable --now {service(config.name)} and '
                    f'python3 scripts/install_deploy.py --instance {config.name} (docs/INSTALL.md section 6)')

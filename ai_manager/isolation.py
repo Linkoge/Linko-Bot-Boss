@@ -36,6 +36,12 @@ def no_new_privileges():
         return False
 
 
+def check_launcher(found):
+    if isinstance(found, Isolation) and not found.socket_client and no_new_privileges():
+        raise PermissionError("Worker launch blocked: this service has NoNewPrivileges enabled and the "
+                              "installed isolated worker launcher requires sudo. Check the worker socket installation.")
+
+
 def blanket_nopasswd(listing):
     """True when `sudo -l` output grants the user every command as root without a password."""
     return bool(BLANKET.search(listing or ''))

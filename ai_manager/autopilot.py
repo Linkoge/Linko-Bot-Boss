@@ -39,7 +39,7 @@ from pathlib import Path
 from . import sensitive, taint
 from .db import new_id
 from .model_settings import manager_route, start_worker
-from .providers import provider_of, start_for
+from .providers import route_provider, start_for
 
 ENV, ENV_VALUE = "AI_MANAGER_AUTOPILOT", "full"
 SUDOERS = "/etc/sudoers.d/linko-autopilot"
@@ -728,11 +728,11 @@ class Engine:
     async def model_ask(self, project_id, purpose, effort, text, images=()):
         choice = manager_route(self.db, project_id)
         model = choice.get("model")
-        backend = await start_for(self.server, provider_of(model) if model else None)
+        backend = await start_for(self.server, route_provider(choice, None))
         try:
             route = backend.route(model, effort)
         except ValueError:
-            route = backend.route(**choice)
+            route = backend.route(model, choice.get("effort"))
         self.workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
         from .office_chats import ask
         instructions = {"plan": PLAN, "verify": VERIFY, "confirm": CONFIRM, "triage": TRIAGE, "stuck": STUCK}[purpose]

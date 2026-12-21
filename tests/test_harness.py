@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # sha256 of the archived Linko manager prompt (harnesses/archive/linko-manager, never loaded: kept as it was) and of
 # Zero's prompt text between RULES and the architecture guide (re-pin it when Zero's prompt changes on purpose).
 LINKO_ARCHIVED = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
-ZERO_BODY = "9317de35041ccf48bdbe7a2be6f587df6e8ca3a186ea03a231df8ddf88688acd"
+ZERO_BODY = "e1276f4cd1e41a91e29d5c9415b41f576a79bd40c2f9618b6881c518a06c727c"
 # sha256 of the manager tools with the optional delegate harness field omitted.
 TOOL_BEFORE = "30e0270c6d99eb06f99b8cc8bac59e7a5cf38246cb31a4e2f1d7093662cd70bf"
 RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"
@@ -94,7 +94,11 @@ def test_zero_is_the_one_manager_with_the_full_action_set_and_a_short_essential_
     text = zero.instructions()
     for number in harness.rule_items(RULES)[1]:  # the whole manager view of RULES.md, then the short prompt
         assert harness.rule_items(RULES)[1][number].rstrip("\n") in text
+    for phrase in ("discuss only until they clearly request implementation",
+                   "without redundant permission requests", "safety, visual and autonomy rules"):
+        assert phrase in text
     prompt = (ROOT / "harnesses/zero/prompt.md").read_text()
+    assert "delegate implementation only when clearly requested" in prompt
     assert prompt.startswith("You are a helpful agent working with the owner on the selected project. Talk with them freely.")
     assert len(prompt.splitlines()) <= 30 and "Routine status is extremely brief" not in text
     for essential in ("inspect the code yourself", "complete, self-contained objective", "irreversible loss",

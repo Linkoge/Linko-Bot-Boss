@@ -213,17 +213,6 @@ def member(user, group):
 CODEX_TARGET = '/opt/linko-codex/bin'
 
 
-def codex_runtime_ready(source):
-    # Keep in sync with the standalone root adapter. Never follow a bin-directory alias to a wider tree.
-    directory = Path(source)
-    binary = directory / 'codex'
-    try:
-        return (directory.resolve(strict=True) == directory and binary.resolve(strict=True).is_relative_to(directory)
-                and binary.is_file() and os.access(binary, os.X_OK))
-    except (OSError, RuntimeError):
-        return False
-
-
 def inspect(repo, name, adapter=None, repair=False):
     """The one code-view check of an instance (deploy before a restart, doctor, ``instance_adapter.py check``)."""
     adapter = str(adapter or ADAPTER.format(name=name))
@@ -232,9 +221,10 @@ def inspect(repo, name, adapter=None, repair=False):
         return report  # no adapter: the instance reads the checkout itself (same user)
     settings = adapter_settings(adapter)
     for source, target in (adapter_mounts(adapter) or []):
-        if target != CODEX_TARGET or codex_runtime_ready(source):
+        if target != CODEX_TARGET:
             continue
-        reason = f'Codex runtime unavailable at {source}/codex; re-run: {MIGRATE.format(repo=repo, name=name)}'
+        reason = (f'Legacy Codex bind {source} -> {target}; run {MIGRATE.format(repo=repo, name=name)} '
+                  'and configure Codex for the instance user')
         # An older adapter needs its bind source to exist, even if the executable itself is missing. Use stat
         # so a directory only root can traverse doesn't get mistaken for a missing source.
         missing_source = False

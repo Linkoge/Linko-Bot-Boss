@@ -188,6 +188,9 @@ function renderPair(container,role,label,panel=modelPanel,change=role==='worker'
     logo.title=automatic?`${PROVIDER_NAMES[provider]} automatic pool`:`${PROVIDER_NAMES[provider]}`;
     if(!automatic)logo.removeAttribute('aria-pressed');
     addChoice(card,logo,`${prefix}-${provider}-provider`);
+    if(role==='manager'&&!panel.name&&panel.providers[provider].error){
+      card.append(element('p',panel.providers[provider].error,'harness-description provider-error'));
+    }
     card.prepend(models,levels);container.append(card);
   }
 }

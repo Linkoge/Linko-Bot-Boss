@@ -4,12 +4,14 @@ The owner picks the active provider for new work. Existing assignments and manag
 their exact model, so a pinned Codex assignment still runs on Codex after switching to Claude.
 """
 
+import asyncio
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-from .codex import AppServer
+from .codex import AppServer, CodexError
 
 
 INACTIVE_RETRY_SECONDS = 60
@@ -17,6 +19,11 @@ INACTIVE_RETRY_SECONDS = 60
 
 def provider_of(model):
     return 'claude' if str(model or '').startswith('claude-') else 'codex'
+
+
+def route_provider(pair, fallback='codex'):
+    model = pair.get('model')
+    return provider_of(model) if model else pair.get('provider', fallback)
 
 
 async def start_for(server, provider=None):
@@ -28,11 +35,12 @@ async def start_for(server, provider=None):
 async def resolve_route(server, pair):
     """Validate a pair using only its own provider. Keep default resolution on that same backend."""
     model = pair.get('model')
-    backend = await start_for(server, provider_of(model) if model else None)
-    return backend.route(**pair)
+    backend = await start_for(server, route_provider(pair, None))
+    return backend.route(model, pair.get('effort'))
 
 
 class ClaudeServer(AppServer):
+    provider = 'claude'
     account_required = 'claude'
     canonical_dynamic_tools = False
 
@@ -43,14 +51,50 @@ class ClaudeServer(AppServer):
     def command(self):
         # "app-server" in argv lets orphan recovery recognize this owned process group.
         host = Path(__file__).with_name('claude_host.py')  # Self-contained; independent of cwd/sys.path.
-        args = [sys.executable, '-I', str(host), 'app-server',
-                '--data', str(self.settings.data_dir), '--claude', self.settings.claude_bin]
+        binary = self.settings.claude_bin if self.isolation else self.local_binary()
+        args = [sys.executable, '-I', str(host), 'app-server', '--data', str(self.settings.data_dir), '--claude', binary]
         if self.isolation:
             # The host keeps its thread files in the data directory; each `claude` turn runs as the worker user.
             args += ['--worker-prefix', json.dumps(self.isolation.prefix()), '--worker-tag', self.worker_tag]
             if self.isolation.socket_client:
                 args += ['--worker-own-login']
         return args + ['--native'] if self.native else args
+
+    async def read_account(self):
+        try:
+            return await super().read_account()
+        except CodexError as error:
+            if str(error).startswith('Claude login status could not be checked.'):
+                self.unavailable(str(error))
+            raise
+
+    async def check_worker_login(self, tag):
+        """Check Claude's real worker login without staging or copying credentials."""
+        args = ['auth', 'status', '--json']
+        if self.isolation:
+            command = self.isolation.wrap('claude', args, tag)
+            identity = f'isolated worker user {self.isolation.user}'
+        else:
+            command = [self.local_binary(), *args]
+            identity = 'instance service user in worker mode'
+        try:
+            result = await asyncio.to_thread(subprocess.run, command, env=self.environment(),
+                                             stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError(f'Cannot run Claude auth status as the {identity}. Check its CLI and dependencies.') from None
+        try:
+            logged_in = json.loads(result.stdout)['loggedIn']
+        except (ValueError, TypeError, KeyError):
+            if b'operation or provider invocation is not allowed' in result.stderr or (
+                    self.isolation and self.isolation.socket_client and b'worker socket rejected' in result.stderr):
+                raise ValueError('The worker socket rejected Claude auth status. Check that the installed worker '
+                                 'socket supports the provider readiness probe.') from None
+            raise ValueError(f'Cannot check Claude login as the {identity}. Verify the worker launcher and its '
+                             'configured Claude executable.') from None
+        if logged_in is False:
+            raise ValueError(f'A Claude login is required. Run claude auth login as the {identity}.')
+        if logged_in is not True or result.returncode:
+            raise ValueError(f'Claude auth status failed as the {identity}. Check the CLI and its login.')
 
 
 class ProviderServer:
@@ -131,6 +175,17 @@ class ProviderServer:
                 retry[name] = now + INACTIVE_RETRY_SECONDS
         if self.active() in failures and (not allow_partial or len(failures) == len(self.backends)):
             raise failures[self.active()]
+
+    async def refresh_for_settings(self):
+        async def refresh(backend):
+            try:
+                await asyncio.wait_for(backend.start(), timeout=6)
+            except Exception:
+                if isinstance(backend, AppServer) and not backend.catalog_error and not backend.catalog:
+                    backend.unavailable(f'{backend.provider.title()} did not respond. Check the CLI as the '
+                                        'service user, then reopen Settings.')
+
+        await asyncio.gather(*(refresh(backend) for backend in self.backends.values()))
 
     def route(self, model=None, effort=None):
         self.current = provider_of(model) if model else self.active()

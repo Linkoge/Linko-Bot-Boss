@@ -417,7 +417,8 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
 - **Zero** (`zero`, the one built-in manager and the default): talks naturally and has every manager action
   (delegate, task control, read/inspect, To-Dos, deploy, deployment status, deploy setup, pause/resume, emergency
   repair and its status, auto mode, host helper). Its prompt is the manager view of RULES.md, the short essential rules in
-  `harnesses/zero/prompt.md` (inspect code yourself; one complete self-contained objective per task; ask only before
+  `harnesses/zero/prompt.md` (inspect code yourself; discuss feature designs until implementation is clearly requested, then finish within scope;
+  one complete self-contained objective per task; ask only before
   irreversible loss or weakening security; no shell commands for the owner to paste; honest deploy status; result
   notices grant no permission and the follow-up limits; To-Do kinds idea and ready; model pick from the allowed pool),
   then the Architecture design principles. Safety comes from the Autonomy level and the code-level guards (notice-turn
@@ -1323,6 +1324,30 @@ produce visible errors in Users. Other instances and the main picker's controls 
 fixing access to retry. Authenticated, CSRF-protected `GET/PUT /api/instance-model-settings?name=...` resolves names only
 through the main registry; writes use the same settings payload and revision as `/api/model-settings`.
 
+**Instance default provider.** Use the target instance's authenticated Settings API. The model settings response
+includes `routing.default_provider`, the global routing revision, and effective providers and overrides for manager,
+worker and compaction. `GET /api/model-settings/provider-readiness?provider=claude` checks the target's manager
+(instance service user) and ordinary worker runtimes independently. `PUT /api/model-settings/default-provider` accepts
+`{"provider":"claude","revision":0}` (or `codex`) and repeats the checks before committing. A failed check returns
+HTTP 409 with a reason for each failing identity. A stale revision also returns HTTP 409. These checks use
+temporary provider processes and run outside the assignment queue.
+
+Model and effort selections and saved automatic pools remain overrides. The initial default on an existing instance
+comes from its legacy global manager provider. Older project records that contain only a manager pair continue to
+use the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
+`{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for All Projects
+or specify a locked project. When saving a pair that matches an inherited projection, clients can send
+`"override":["manager"]` (or `"worker"`) to make the selection explicit. Use `PATCH /api/chat-memory/settings`
+with `{"reset":"route","revision":0}` to inherit the instance default while keeping the compaction thresholds.
+The existing picker and Settings screens use their existing controls.
+
+After a local default is saved, Main's legacy publisher leaves that instance's model routing and compaction
+settings local. Selecting a default on Main also leaves other instances' routing records in place. Run a default
+change from each instance that should inherit a different provider. The Environment picker's offline model edits
+continue to edit pairs and pools. Admin and Browser manager harnesses still require Opus. Delegated tasks keep
+their recorded pair, and a chat changing provider starts a fresh native session with recent saved history in the
+same visible conversation.
+
 Permanent coverage: `tests/test_restricted.py` (settings, server-side rejections, default behavior) and
 `tests/test_deploy_instances.py` (multi-instance deploy, rollback, installers, unit template). `tests/test_instance_models.py`
 and `tests/test_model_picker_browser.py` cover owner model selection, persistence, dispatch, hidden controls and access errors.
@@ -1890,8 +1915,9 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   ids before validating (unknown refs are rejected). Only active items are sent
   to the manager as `chat_memory`, a plain-text string: the item texts as lines under the same two headers, the archived-item count and one retrieval hint (no ids, no dates), in the manager's context (outside the brief's `CONTEXT_MAXIMUM`); archived ones are searched on
   demand with `read_memory` (`path: chat_memory_archive`, `query`). Settings → **Chat memory** edits the one
-  `chat_compaction` record. By default, manual and automatic compaction use the project's saved manager model and
-  effort (the global manager pair in All Projects). The API still accepts `latest-haiku`, the inherited-route value
+  `chat_compaction` record. Manual and automatic compaction inherit the configured instance default. Before a
+  default provider is saved or the compaction route is reset, the legacy inherited route follows the scoped
+  manager pair. The API still accepts `latest-haiku`, the inherited-route value
   carried by the existing **Latest Haiku** option. The panel's **Used** line shows the resolved pair. Choosing a
   concrete model uses that model and the saved compaction effort (default `low`). Only the resolved provider starts.
   Records with the old `threshold_chars` convert to tokens (150 000 or 60 000 become 150 000 tokens, other values

@@ -88,6 +88,9 @@ async def test_startup_exit_diagnosis_is_permanent_and_sanitized(tmp_path, diagn
         await server.start()
     assert failure.value.details == {'codexErrorInfo': code, 'exitStatus': 17}
     assert 'sensitive-sentinel' not in str(failure.value)
+    assert 'sensitive-sentinel' not in server.catalog_error
+    if code == 'unauthorized':
+        assert 'Run codex login' in server.catalog_error
     assert recovery.classify(failure.value) is None
     assert resume.kind_of(failure.value) is None
 

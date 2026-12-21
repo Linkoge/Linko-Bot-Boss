@@ -35,14 +35,11 @@ STATE = '/var/lib/linko-example'
 DATA = '/home/example/.local/share/linko-bot-manager-example'
 PORT = 8788
 MASK = ['.git', '.env', '.data', 'secrets', '.linko-runtime']
-OPTIONAL_CODEX = True
 mounts = [('/home/owner/projects/Linko-Bot-Manager', '/opt/linko-example/code')]
 # --- end settings ---
 
-# Root resolves every command here, never from the unit's PATH: an instance unit may set PATH without /usr/sbin
-# (runuser) and with a non-root-writable directory such as the codex bind first.
+# Root uses a fixed PATH with /usr/sbin for runuser instead of inheriting the instance user's CLI search path.
 SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
-CODEX_TARGET = '/opt/linko-codex/bin'
 
 
 def run(*argv):
@@ -53,37 +50,16 @@ def mounted(path):
     return subprocess.run(['mountpoint', '-q', str(path)], timeout=10).returncode == 0
 
 
-def codex_runtime_ready(source):
-    directory = Path(source)
-    binary = directory / 'codex'
-    try:
-        return (directory.resolve(strict=True) == directory and binary.resolve(strict=True).is_relative_to(directory)
-                and binary.is_file() and os.access(binary, os.X_OK))
-    except (OSError, RuntimeError):
-        return False
-
-
 def mount_runtime(source, target):
     if mounted(target):
         run('umount', target)
-    optional = target == CODEX_TARGET
-    try:
-        if not optional or codex_runtime_ready(source):
-            if os.path.isdir(source):
-                os.makedirs(target, mode=0o755, exist_ok=True)
-            else:
-                os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
-                Path(target).touch(exist_ok=True)
-            run('setfacl', '-P', '-R', '-m', f'g:{GROUP}:rX', source)
-            bind_ro(source, target)
-            return
-    except (OSError, subprocess.CalledProcessError):
-        if not optional or codex_runtime_ready(source):
-            raise
-        if mounted(target):
-            run('umount', target)
-    print(f'{NAME}: Codex unavailable at {source}/codex; restore it or re-apply the adapter '
-          'with --codex /path/to/release/bin.', file=sys.stderr)
+    if os.path.isdir(source):
+        os.makedirs(target, mode=0o755, exist_ok=True)
+    else:
+        os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+        Path(target).touch(exist_ok=True)
+    run('setfacl', '-P', '-R', '-m', f'g:{GROUP}:rX', source)
+    bind_ro(source, target)
 
 
 def bind_ro(source, target):
@@ -116,11 +92,10 @@ def fake_git():
 
 def pre():
     for source, target in mounts[1:]:
-        if target != CODEX_TARGET:
-            try:
-                os.stat(source)
-            except OSError as error:
-                raise RuntimeError(f'required runtime {source} -> {target}: {error.strerror}') from None
+        try:
+            os.stat(source)
+        except OSError as error:
+            raise RuntimeError(f'required runtime {source} -> {target}: {error.strerror}') from None
     if mounted(CODE):
         run('umount', '-R', CODE)  # the previous layout, whatever it was (also the old per-path bind list)
     os.makedirs(CODE, mode=0o755, exist_ok=True)

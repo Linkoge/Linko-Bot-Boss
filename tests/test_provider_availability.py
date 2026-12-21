@@ -1,12 +1,14 @@
 """Startup, deploy health, and Main's queue with a missing optional provider."""
 import asyncio
+import shutil
+import sys
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fake_codex import FakeServer
 
-from ai_manager import deploy_health, model_settings
+from ai_manager import deploy_health, model_settings, web
 from ai_manager.codex import AppServer, CodexError
 from ai_manager.config import Settings
 from ai_manager.providers import ProviderServer
@@ -105,3 +107,91 @@ def test_deploy_reports_failed_instance_start_and_still_attempts_later_services(
     with pytest.raises(RuntimeError, match="work: start request repeated too quickly"):
         runtime.service("start")
     assert starts == ["main", "work", "other"]
+
+
+@pytest.mark.asyncio
+async def test_cross_user_instance_restarts_across_provider_removal_and_upgrade(tmp_path, monkeypatch):
+    # Keep the old unit value, as an adapter migration preserves the instance's unit and env file.
+    home = tmp_path / "kaxa"
+    bin_dir = home / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    system_bin = tmp_path / "system-bin"
+    system_bin.mkdir()
+    (system_bin / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"/opt/linko-codex/bin:{system_bin}")
+    monkeypatch.setenv("AI_MANAGER_CODEX", "/opt/linko-codex/bin/codex")
+    monkeypatch.delenv("AI_MANAGER_CLAUDE", raising=False)
+    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "")
+    monkeypatch.setenv("AI_MANAGER_WORKER_ISOLATION", "off")
+    monkeypatch.setattr(web.deploy_install, "self_heal", lambda *_: None)
+    data = home / "data"
+    projects = home / "projects"
+    projects.mkdir()
+
+    async def restart_and_read():
+        app = create_app(Settings(data_dir=data, project_roots=(projects,)))
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+                health = await client.get("/api/auth-status")
+                assert health.status_code == 200 and health.json()["scheduler_running"]
+                session = await client.post(deploy_health.PATH, headers={
+                    deploy_health.SECRET_HEADER: deploy_health.read_secret(data / "manager.sqlite3"),
+                })
+                assert session.status_code == 200
+                cookie = {"Cookie": f"ai_manager_session={session.json()['token']}"}
+                response = await client.get("/api/model-settings", headers=cookie)
+                assert response.status_code == 200, response.text
+                return response.json()["providers"]
+
+    launcher = bin_dir / "codex"
+    removed = home / ".nvm/versions/node/v22.0.0/bin/codex"
+    removed.parent.mkdir(parents=True)
+    removed.touch(mode=0o700)
+    launcher.symlink_to(removed)
+    removed.unlink()
+    removed.parent.rmdir()
+    providers = await restart_and_read()
+    assert "AI_MANAGER_CODEX" in providers["codex"]["error"]
+    assert "AI_MANAGER_CLAUDE" in providers["claude"]["error"]
+    assert all(not p["efforts"] for p in providers.values())
+
+    # The updated stable executable resolves even though the old unit still names the removed bind.
+    new = removed.parent.parent.parent / "v24.0.0/bin/codex"
+    new.parent.mkdir(parents=True)
+    new.write_text(f'''#!{sys.executable}
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    result = {{'account/read': {{'account': {{'type': 'chatgpt'}}}}, 'model/list': {{'data': [
+        {{'model': 'gpt-6-luna', 'defaultReasoningEffort': 'low',
+          'supportedReasoningEfforts': [{{'reasoningEffort': 'low'}}]}}
+    ]}}}}.get(request['method'], {{}})
+    print(json.dumps({{'id': request['id'], 'result': result}}), flush=True)
+''')
+    new.chmod(0o700)
+    launcher.unlink()
+    launcher.symlink_to(new)
+    claude = bin_dir / "claude"
+    claude.write_text('''#!/bin/sh
+echo '{"loggedIn":false}'
+exit 1
+''')
+    claude.chmod(0o700)
+    providers = await restart_and_read()
+    assert providers["codex"]["efforts"] == ["low"] and "error" not in providers["codex"]
+    assert "claude auth login" in providers["claude"]["error"]
+    assert not providers["claude"]["efforts"]
+
+    monkeypatch.setenv("AI_MANAGER_CODEX", "off")
+    claude.write_text('''#!/bin/sh
+echo '{"loggedIn":true}'
+exit 0
+''')
+    providers = await restart_and_read()
+    assert "AI_MANAGER_CODEX=off" in providers["codex"]["error"]
+    assert not providers["codex"]["efforts"]
+    assert providers["claude"]["efforts"] and "error" not in providers["claude"]

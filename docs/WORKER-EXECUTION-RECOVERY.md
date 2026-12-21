@@ -126,7 +126,7 @@ plan.
 | Entry point | Resolution and dispatch |
 | --- | --- |
 | Manager chat | Project or global manager pair through `Chat._run` into the selected App Server. Admin and Browser retain the Opus requirement because they depend on the Claude bridge's restricted tools and environment. Manager account and model catalog maintenance can query both providers independently. |
-| Chat memory and Office | Manual and automatic compaction, Office memory updates and the settings effective pair use the same resolver. The default follows the scoped manager pair and a concrete override starts its own provider. Office titles also use the scoped manager pair. |
+| Chat memory and Office | Manual and automatic compaction, Office memory updates and the settings effective pair use the same resolver. Compaction inherits a configured instance default, with scoped manager inheritance for legacy settings and its own provider for a concrete override. Office titles use the scoped manager pair. |
 | Other background calls | Project brief review starts the scoped manager provider and exposes its scoped source tool. Autopilot uses the manager model for its decisions and the project’s worker settings for delegation. Private host incident notices use the global manager pair. |
 | Coding | Delegation records the resolved pair in `task.model_selected`. `Core.work` starts that provider under isolation, then sends the recorded model and effort. |
 | Zero worker | Same assignment, launcher and dispatch. The harness changes the prompt and tools. |

@@ -10,7 +10,6 @@ Type=simple
 WorkingDirectory=@REPO@
 ExecStart=@PYTHON@ -m ai_manager.cli serve
 Environment=PYTHONUNBUFFERED=1
-Environment=AI_MANAGER_CODEX=@CODEX@
 Environment=AI_MANAGER_ALLOWED_HOSTS=localhost,127.0.0.1,@HOST@
 Environment=AI_MANAGER_SECURE_COOKIE=1
 EnvironmentFile=-@HOME@/.config/linko-bot-manager.env
