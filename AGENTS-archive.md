@@ -87,3 +87,8 @@ Do: set `AI_MANAGER_MACHINE_ROLE=main` and point `AI_MANAGER_MACHINES_FILE` at a
 When: you position something in `.composer-footer` / `.composer-input` in `ai_manager/static/style.css`.
 Symptom: `tests/test_audio_continuity.py` fails (`.composer-input` intercepts pointer events); `.composer-audio .audio-panel` is absolute against `.composer`.
 Do: lay the element out in flow (see `#send-parallel`); never make a composer ancestor positioned.
+
+### A commit made by the running app fails the deploy health check (last helped 2026-12-06; archived 2026-12-21)
+When: app code at runtime commits in its own checkout (like `commit_shared` from `sync_main` in `ai_manager/machines.py`).
+Symptom: deploy rolls back with `service runs X, expected Y` (X is the app's own commit, `release_commit` = HEAD at startup).
+Do: never commit within minutes of startup (`COMMIT_GRACE` in `ai_manager/machines.py`); tests expecting a sync commit set `STARTED` there back, tests expecting none set it to now (a full suite outlasts the grace).

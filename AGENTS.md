@@ -72,11 +72,6 @@ When: you add a label, switch or focusable control to `#harness-menu` (`ai_manag
 Symptom: `tests/test_harness_browser.py` fails on the label list or Shift+Tab order; `tests/test_autopilot_browser.py` on the group's height.
 Do: update the label list, focus steps and height bound in the same commit; run both files.
 
-### A commit made by the running app fails the deploy health check (last helped 2026-12-06)
-When: app code at runtime commits in its own checkout (like `commit_shared` from `sync_main` in `ai_manager/machines.py`).
-Symptom: deploy rolls back with `service runs X, expected Y` (X is the app's own commit, `release_commit` = HEAD at startup).
-Do: never commit within minutes of startup (`COMMIT_GRACE` in `ai_manager/machines.py`); tests expecting a sync commit set `STARTED` there back, tests expecting none set it to now (a full suite outlasts the grace).
-
 ### Browser test reads a wall-clock label after a round trip (last helped 2026-12-06)
 When: a Playwright test asserts a text driven by the browser clock or timers (the recording clock `00:00` in `tests/test_audio_continuity.py`).
 Symptom: deploy full suite fails once with `assert '00:01' == '00:00'` on a loaded host.
