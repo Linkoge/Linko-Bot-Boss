@@ -24,13 +24,13 @@ def git(path: Path, *args: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def git_result(path: Path, *args: str, input_data=None):
+def git_result(path: Path, *args: str, input_data=None, timeout=15):
     return subprocess.run(
         ["git", "-C", str(path), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
         capture_output=True,
         text=True,
         input=input_data,
-        timeout=15,
+        timeout=timeout,
         env={
             "PATH": "/usr/bin:/bin",
             "GIT_OPTIONAL_LOCKS": "0",

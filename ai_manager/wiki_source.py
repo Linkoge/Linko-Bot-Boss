@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import stat
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -14,7 +15,9 @@ from .push_diagnosis import ASSIGNMENT, USERINFO
 MAX_BYTES = 48 * 1024
 MAX_DEPTH = 8
 MAX_SCAN = 512
-DIRECTORY_NAME = "WikiLinko"
+DIRECTORY_NAME = "Wiki"
+LEGACY_DIRECTORY = "WikiLinko"
+RECOVERY = ".wiki"
 BLOCKED = re.compile(
     r"^(?:agents?|claude|codex|gemini|skills?|rules?|instructions?|prompts?|system|developer|"
     r"readme|project|state|tasks|decisions|handoff|security|license|contributing|"
@@ -24,8 +27,8 @@ BLOCKED = re.compile(
     re.I,
 )
 MARKDOWN = re.compile(r"(.+)\.(?:md|markdown)", re.I)
-UNSAFE = "WikiLinko path is unavailable or unsafe"
-CHANGED = "WikiLinko source changed during this request. Read it again"
+UNSAFE = "Wiki path is unavailable or unsafe"
+CHANGED = "Wiki source changed during this request. Read it again"
 
 
 def parts(value, note=False):
@@ -48,13 +51,13 @@ def markdown(text, allow_empty=False):
     try:
         length = len(text.encode("utf-8"))
     except UnicodeError:
-        raise ValueError("WikiLinko requires UTF-8 Markdown") from None
+        raise ValueError("Wiki requires UTF-8 Markdown") from None
     if length > MAX_BYTES or any(ord(c) < 32 and c not in "\t\r\n" for c in text):
-        raise ValueError("WikiLinko requires text Markdown up to 48 KiB")
+        raise ValueError("Wiki requires text Markdown up to 48 KiB")
     if not allow_empty and not text.strip():
-        raise ValueError("WikiLinko requires nonempty Markdown. Use archive to hide a note")
+        raise ValueError("Wiki requires nonempty Markdown. Use archive to hide a note")
     if secret_shaped(text) or ASSIGNMENT.search(text) or USERINFO.search(text):
-        raise ValueError("WikiLinko refuses credential-shaped content")
+        raise ValueError("Wiki refuses credential-shaped content")
     return text
 
 
@@ -70,12 +73,12 @@ LIBC.syscall.restype = ctypes.c_long
 @contextmanager
 def opened(base, path, flags, *, same_mount=True):
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "aarch64"}:
-        raise ValueError("WikiLinko needs Linux openat2 support")
+        raise ValueError("Wiki needs Linux openat2 support")
     resolve = BENEATH | NO_SYMLINKS | (NO_XDEV if same_mount else 0)
     how = (ctypes.c_uint64 * 3)(flags | os.O_CLOEXEC, 0, resolve)
     fd = LIBC.syscall(OPENAT2, base, os.fsencode(path), ctypes.byref(how), ctypes.sizeof(how))
     if fd < 0:
-        raise OSError(ctypes.get_errno(), "WikiLinko safe open failed")
+        raise OSError(ctypes.get_errno(), "Wiki safe open failed")
     try:
         yield fd
     finally:
@@ -117,7 +120,7 @@ def seed_directory(project, relative, *, create=False):
                 mkdir(project_fd, relative)
             with opened(project_fd, relative, DIRECTORY) as root_fd:
                 reject_nested(project_fd)
-                seed = Seed(root_fd)
+                seed = Seed(root_fd, RECOVERY if relative == DIRECTORY_NAME else ".wikilinko")
                 yield seed
             with project_dir() as current_project, opened(current_project, relative, DIRECTORY) as current_root:
                 if inode(os.fstat(current_project)) != inode(os.fstat(project_fd)) or (
@@ -140,9 +143,10 @@ def mkdir(parent, name):
 
 
 class Seed:
-    def __init__(self, fd):
+    def __init__(self, fd, recovery=RECOVERY):
         self.fd = fd
         self.identity = inode(os.fstat(fd))
+        self.recovery = recovery
 
     def _parents(self, names):
         for index in range(1, len(names)):
@@ -168,7 +172,7 @@ class Seed:
 
     @contextmanager
     def recovery_directory(self, create=False):
-        name = ".wikilinko"
+        name = self.recovery
         if create:
             mkdir(self.fd, name)
         with opened(self.fd, name, DIRECTORY) as fd:
@@ -192,7 +196,7 @@ class Seed:
                 if metadata_only:
                     return None
                 if before.st_size > MAX_BYTES:
-                    raise ValueError("WikiLinko source note exceeds 48 KiB")
+                    raise ValueError("Wiki source note exceeds 48 KiB")
                 # Reopen the verified regular inode, never the mutable path, for the actual read.
                 with open(f"/proc/self/fd/{fd}", "rb") as source:
                     raw = source.read(MAX_BYTES + 1)
@@ -211,13 +215,13 @@ class Seed:
         try:
             content = markdown(raw.decode("utf-8"), allow_empty=True)
         except UnicodeError:
-            raise ValueError("WikiLinko requires UTF-8 Markdown") from None
+            raise ValueError("Wiki requires UTF-8 Markdown") from None
         version = "seed-" + hashlib.sha256(repr(fingerprint(before)).encode() + raw).hexdigest()
         return {"version": version, "content": content, "archived": False, "operation": "source",
                 "created_at": before.st_mtime, "identity": inode(before),
                 "file_state": (*inode(before), before.st_mode, before.st_size, before.st_mtime_ns)}
 
-    def paths(self, limit=MAX_SCAN):
+    def paths(self, limit=MAX_SCAN, *, deadline=None):
         """Enumerate a bounded candidate set. Every result is reopened and checked before use."""
         todo, files, seen = [""], set(), 0
         while todo and (limit is None or seen < limit):
@@ -226,6 +230,8 @@ class Seed:
                 with opened(self.fd, parent or ".", DIRECTORY) as fd, os.scandir(fd) as entries:
                     reject_repository(fd)
                     for entry in entries:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            return files, True
                         seen += 1
                         path = f"{parent}/{entry.name}" if parent else entry.name
                         try:

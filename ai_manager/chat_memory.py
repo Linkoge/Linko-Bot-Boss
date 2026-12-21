@@ -372,13 +372,16 @@ class Compactor:
     def transcript(self, conversation_id, after=0):
         """Owner messages and the manager's saved replies only: no reasoning, tool output or internal notices."""
         from .chat import hidden_message
-        # Replies of untrusted turns (the Browser harness, taint.TURN_KEY) never become memory.
+        from .taint import TURN_KEY, WIKI_REFERENCE
+        # Untrusted Browser replies and Wiki-derived replies never become instructions in memory.
         rows = self.db.all("SELECT rowid AS position,id,role,content,created_at FROM messages "
                            "WHERE conversation_id=? AND rowid>? AND role IN "
                            "('user','assistant') AND status='completed' AND NOT " + hidden_message()
                            + " AND NOT (role='assistant' AND EXISTS(SELECT 1 FROM settings WHERE "
-                           "key='untrusted_turn:' || messages.execution_id)) AND NOT EXISTS(SELECT 1 FROM settings "
-                           "WHERE key='browser_handoff:' || messages.execution_id) ORDER BY rowid", (conversation_id, after))
+                           "key IN (? || messages.execution_id, ? || messages.execution_id))) "
+                           "AND NOT EXISTS(SELECT 1 FROM settings "
+                           "WHERE key='browser_handoff:' || messages.execution_id) ORDER BY rowid",
+                           (conversation_id, after, TURN_KEY, WIKI_REFERENCE))
         return [r for r in rows if r["content"].strip()]
 
     def size(self, conversation_id):

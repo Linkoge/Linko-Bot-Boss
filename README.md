@@ -325,13 +325,23 @@ shell and patch tools disabled; Claude exposes only Read (also used for attachme
 The project brief and repository path travel together. The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
 
-## WikiLinko knowledge editing
+## Wiki knowledge editing
 
-Every project has a local `WikiLinko/` directory, created on first WikiLinko use. Existing, newly registered,
-offline and restricted projects use the same note operations. A restricted instance uses its one fixed project.
-Open the regular project chat and ask “Find notes about interviewing” or “Show me handbook.md.” For a change,
-name the relative Markdown path, as in “Append a reminder to take notes to handbook.md.” The regular manager
-uses WikiLinko directly and shows the result in the owner chat.
+The first regular owner chat or `/wiki` command provisions the project's local `Wiki/` directory. This works
+with Codex and Claude for existing, newly registered, offline and fixed-project instances.
+
+The manager sees a compact topic index and can search for articles or read relevant headings and line ranges.
+Ask “What does our Wiki say about interviewing?” for an answer from the articles, or “Show me handbook.md”
+to see the literal note. Wiki refreshes the index from disk for regular owner turns, including after compaction.
+It writes `Wiki/README.md` when available and uses a separate `README Wiki.md` or numbered variant if the preferred
+name is occupied. The generated index lists relative article paths, short descriptions from headings or summary
+lines, and line counts. The index skips its own files. On large or slow stores, context and search can be partial
+or temporarily unavailable. The refresh uses local files and no model calls.
+
+To save the current discussion, start the request with “Add this to Wiki.” The manager can choose an article
+name, create it or append to the current version of a relevant topic, include known source links, and report
+the saved path. A retry of the same turn reuses the saved result. For a targeted change, say “Append a reminder
+to take notes to handbook.md.” The application checks save intent against the current owner's own request.
 
 Creation, append, insertion after a unique anchor and restoration of an archived note can run directly.
 Replacement, archive and restoration over an active note need a separate owner decision. Use the existing
@@ -340,20 +350,20 @@ Each approval covers one directory, path and version for 15 minutes. If the vers
 send a fresh request.
 
 Markdown files hold the active notes. SQLite keeps version history and records a durable intent before an
-atomic file change. External edits observed by WikiLinko become revisions. If a change races with publication,
-WikiLinko reports the conflict and retains the displaced inode in the private `.wikilinko/` recovery directory.
+atomic file change. External edits observed by Wiki become revisions. If a change races with publication,
+Wiki reports the conflict and retains the displaced inode in the private `.wiki/` recovery directory.
 An interrupted edit is resolved on the next access without replaying its file operation. If a directory with a
 pending edit was moved, put it back before accessing the note.
 
-On upgrade, WikiLinko imports eligible Markdown from the previously configured directory, including
-`linko-files`, and reconciles SQLite versions into the project store. The legacy environment variables identify
-the source and its former write policy. New projects need neither variable. Legacy files and recovery entries
-stay in place for recovery. When both locations have a note, the existing `WikiLinko/` file stays current and
-WikiLinko retains the imported versions in history. Formerly protected source notes remain read-only.
-Unreadable or unsafe legacy entries stay in place. WikiLinko retries imports that could not be completed.
+On upgrade, Wiki imports eligible Markdown and retained versions from `WikiLinko/` and earlier configured
+directories such as `linko-files`. The legacy environment variables identify earlier locations and their
+former write policy. Imported files keep their permissions when copied and former read-only notes stay
+protected. Existing files in `Wiki/` take precedence in collisions. Imported versions remain available in
+history. Legacy files and recovery entries stay in place, and Wiki retries incomplete imports. Issue a fresh
+request for any pending approval bound to the former directory.
 
-WikiLinko creates local ignore rules inside `WikiLinko/` and requires write targets and recovery files to be
-ignored and untracked in Git projects. Existing ignore files are kept. Back up `WikiLinko/`, including its
+Wiki creates local ignore rules inside `Wiki/` and requires write targets and recovery files to be
+ignored and untracked in Git projects. Existing ignore files are kept. Back up `Wiki/`, including its
 recovery directory, along with the application database. Include the folder in the persistent data of any
 custom deployment that replaces the project checkout.
 
@@ -372,12 +382,12 @@ version returned by `read`.
 | `/wiki restore handbook.md CURRENT_VERSION SAVED_VERSION` | Save a retained version as the active note |
 | `/wiki approve REQUEST_ID` or `/wiki decline REQUEST_ID` | Decide a pending note change in this chat |
 
-WikiLinko accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
+Wiki accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
 ARM64 and a filesystem with atomic `renameat2` support for file writes. Hidden, reserved, linked, mounted and
 non-regular entries are excluded. Paths support letters, digits,
 spaces, hyphens and underscores with up to eight components. Search is bounded and warns when results may be
 incomplete. The application rejects known credential shapes, so keep credentials and other private material out of
-the note folder. [WikiLinko security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
+the note folder. [Wiki security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
 
 ## Worker token economy
 

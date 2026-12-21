@@ -11,7 +11,7 @@ Privileged Administration pins a model and effort per host repair; missing capab
 Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
 Chat compaction defaults to the scoped manager pair and can override it with an exact model and effort. Background calls start only their selected provider.
-WikiLinko gives each project a local `WikiLinko/` directory with direct owner-chat Markdown editing and SQLite history. Legacy notes and their read-only protections migrate through `wiki_migration.py`.
+Wiki gives each project a local `Wiki/` directory, bounded native manager references, explicit owner-chat saves and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
 UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 

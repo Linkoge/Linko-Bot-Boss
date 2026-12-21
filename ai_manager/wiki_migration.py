@@ -1,6 +1,7 @@
-"""Consolidate legacy WikiLinko notes into the project-local Markdown store."""
+"""Consolidate legacy Wiki notes into the project-local Markdown store."""
 import json
 import os
+import time
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -23,12 +24,18 @@ class Migration:
     def __init__(self, files, directories, writable):
         self.files, self.directories, self.writable = files, directories, writable
 
-    def prepare(self, conn, project_id, project, seed, check_directory):
+    def prepare(self, conn, project_id, project, seed, check_directory, *, deadline=None):
         canonical = str(project / wiki_source.DIRECTORY_NAME)
+        legacy = str(project / wiki_source.LEGACY_DIRECTORY)
         key = STATE + project_id
         record = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         state = json.loads(record["value"]) if record else {}
-        if state.get("root") != canonical:
+        if state.get("root") == legacy:
+            # Keep completed imports and protections from the previous canonical store.
+            state["root"] = canonical
+            state["sources"].pop(legacy, None)
+            state.pop("old_file_mode", None)
+        elif state.get("root") != canonical:
             state = {"root": canonical, "sources": {}, "protected": []}
         protected = set(state["protected"])
         sources = state["sources"]
@@ -39,6 +46,8 @@ class Migration:
         roots = {row["root"] for row in conn.execute(
             "SELECT root FROM wiki_versions WHERE project_id=? UNION SELECT root FROM wiki_file_roots WHERE project_id=?",
             (project_id, project_id))}
+        if os.path.lexists(legacy):
+            roots.add(legacy)
         if configured:
             try:
                 roots.add(str(project.joinpath(*wiki_source.parts(configured))))
@@ -63,7 +72,10 @@ class Migration:
                     with access as old_seed:
                         completed = self.adopt(conn, project_id, project, root, canonical, seed, old_seed,
                                                protected, sources.get(root, []),
-                                               file_mode=old_canonical_file_mode if root == canonical else root in file_roots)
+                                               file_mode=old_canonical_file_mode if root == canonical else root in file_roots,
+                                               readonly=((root != legacy or configured == relative)
+                                                         and self.writable.get(project_id) != relative),
+                                               deadline=deadline)
                 except ValueError:
                     conn.execute("ROLLBACK TO adopt_wiki_root")
                     raise
@@ -76,21 +88,25 @@ class Migration:
             except ValueError:
                 # Unsafe or temporarily unavailable legacy directories retain their files and history.
                 continue
-        sources.setdefault(canonical, True)
+        if canonical not in roots:
+            sources.setdefault(canonical, True)
         state["protected"] = sorted(protected)
         encoded = json.dumps(state)
         if not record or record["value"] != encoded:
             conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, encoded))
         return protected
 
-    def adopt(self, conn, project_id, project, old_root, canonical, seed, old_seed, protected, done, *, file_mode):
+    def adopt(self, conn, project_id, project, old_root, canonical, seed, old_seed, protected, done, *,
+              file_mode, readonly, deadline):
         prefix = (project_id, old_root)
-        paths = old_seed.paths(limit=None)[0] if old_seed else set()
+        paths, limited = old_seed.paths(limit=None, deadline=deadline) if old_seed else (set(), False)
         paths.update(row["path"] for row in conn.execute(
             "SELECT path FROM wiki_versions WHERE project_id=? AND root=? UNION "
             "SELECT path FROM wiki_file_pending WHERE project_id=? AND root=?", (*prefix, *prefix)))
         completed = set(done)
         for path in sorted(paths - completed):
+            if deadline is not None and time.monotonic() >= deadline:
+                return sorted(completed)
             old_key, new_key = (*prefix, path), (project_id, canonical, path)
             conn.execute("SAVEPOINT adopt_wiki_note")
             try:
@@ -103,19 +119,18 @@ class Migration:
                 if file_mode and old_seed:
                     self.files.current(conn, old_key, old_seed)
                 rows = versions(conn, old_key)
-                readonly = self.writable.get(project_id) != str(Path(old_root).relative_to(project))
                 if readonly and (disk or file_mode and rows or any(row["operation"] == "source" for row in rows)):
                     protected.add(path)
                 if old_key != new_key or not file_mode:
-                    self.adopt_note(conn, project, seed, old_key, new_key, rows, disk, file_mode)
+                    self.adopt_note(conn, project, seed, old_key, new_key, rows, disk, file_mode, deadline)
             except (OSError, ValueError):
                 conn.execute("ROLLBACK TO adopt_wiki_note")
             else:
                 completed.add(path)
             conn.execute("RELEASE adopt_wiki_note")
-        return True if paths <= completed else sorted(completed)
+        return True if not limited and paths <= completed else sorted(completed)
 
-    def adopt_note(self, conn, project, seed, old_key, new_key, rows, disk, file_mode):
+    def adopt_note(self, conn, project, seed, old_key, new_key, rows, disk, file_mode, deadline):
         path = new_key[-1]
         same = old_key == new_key
         existing = disk if same else seed.note(path)
@@ -142,9 +157,11 @@ class Migration:
         if existing and (rows[-1]["content"] != existing["content"] or rows[-1]["archived"]):
             rows = [row for row in rows if row["version"] != existing["version"]] + [snapshot(existing)]
         elif not existing and not rows[-1]["archived"]:
-            protect_from_git(project, seed, path)
+            protect_from_git(project, seed, path, deadline=deadline)
             with seed.parent(path, create=True) as (parent, name):
-                install(seed, parent, name, wiki_source.markdown(rows[-1]["content"], allow_empty=True).encode("utf-8"))
+                mode = disk["file_state"][2] & 0o777 if disk else 0o600
+                install(seed, parent, name, wiki_source.markdown(rows[-1]["content"], allow_empty=True).encode("utf-8"),
+                        mode)
             existing = seed.note(path)
             if not existing or existing["content"] != rows[-1]["content"]:
                 raise ValueError(wiki_source.CHANGED)

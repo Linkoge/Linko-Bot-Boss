@@ -52,7 +52,8 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, browser_agent, browser_driver, flaky, host_helper, host_incidents, sensitive, wikilinko
+from . import admin_api, browser_agent, browser_driver, flaky, host_helper, host_incidents, sensitive
+from .wiki import CARD_TOOLS as WIKI_CARDS, INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
 from .todos import Todos
 
 
@@ -298,7 +299,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     worker_factory = worker_factory or provider_factory
     chat = Chat(db, registry, server or provider_factory(settings))
-    wiki = wikilinko.Wikilinko(db, chat, settings)
+    wiki = Wiki(db, chat, settings)
     chat.wiki = wiki
     # Send the exclusion through the existing protocol, including to an older installed Browser driver.
     chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
@@ -478,7 +479,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     def owner_wiki_request(request):
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
-            raise HTTPException(403, "WikiLinko commands and approvals require the owner's own chat")
+            raise HTTPException(403, "Wiki commands and approvals require the owner's own chat")
 
     def publish():
         """Main's global settings apply to every instance (instance_sync.py); an instance never writes them."""
@@ -653,9 +654,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         card = next((c for c in sensitive.MachineActions(db).list() if c['id'] == card_id), None)
         owner_of = chat.browser if card and card['tool'].startswith(browser_agent.PREFIX) else autonomy_switch
         try:
-            if card and card['tool'] == wikilinko.TOOL:
+            if card and card['tool'] in WIKI_CARDS:
                 owner_wiki_request(request)
-                return await asyncio.to_thread(wiki.decide, card_id, body.get('approve'))
+                result = await asyncio.to_thread(wiki.decide, card_id, body.get('approve'))
+                if result["status"] == "done":
+                    await wiki.context(card["args"]["project_id"], card["conversation_id"])
+                return result
             return await owner_of.decide(card_id, body.get('approve'))
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
@@ -1635,12 +1639,15 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if body.parallel and restricted:
             raise HTTPException(403, RESTRICTED)  # parallel send exists on Main only
         body.project_id = scope(body.project_id)
-        if wikilinko.PREFIX.match(body.content):
+        if WIKI_PREFIX.match(body.content):
             owner_wiki_request(request)
             if body.attachment_ids or body.todos or body.parallel:
-                raise ValueError("Send WikiLinko commands on their own")
-            return await asyncio.to_thread(wiki.submit, body.project_id, body.conversation_id, body.request_id,
-                                           body.content)
+                raise ValueError("Send Wiki commands on their own")
+            result = await asyncio.to_thread(wiki.submit, body.project_id, body.conversation_id, body.request_id,
+                                             body.content)
+            if INDEX_CHANGES.match(body.content):
+                await wiki.context(body.project_id, chat.conversation(body.project_id)["id"])
+            return result
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
             attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel,

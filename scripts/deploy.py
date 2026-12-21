@@ -643,11 +643,12 @@ class Deploy:
         base = self.git('merge-base', previous, target, check=False)
         # Self-update drops local machine-list commits; restoring one stays on the branch, so later updates still run.
         if ancestor.returncode == 0 or (base and self.git('diff', '--name-only', base, previous) == 'ai_manager/machines.json'):
-            local = self.git('ls-files', '--others', '-z', '--', 'WikiLinko').split('\0')
-            target_paths = self.git('ls-tree', '-rz', '--name-only', previous, '--', 'WikiLinko').split('\0')
+            wiki_roots = ('Wiki', 'WikiLinko')  # Protect both copies during and after migration.
+            local = self.git('ls-files', '--others', '-z', '--', *wiki_roots).split('\0')
+            target_paths = self.git('ls-tree', '-rz', '--name-only', previous, '--', *wiki_roots).split('\0')
             if any(a and b and (a == b or a.startswith(b + '/') or b.startswith(a + '/'))
                    for a in local for b in target_paths):
-                raise RuntimeError('previous release would overwrite local WikiLinko files')
+                raise RuntimeError('previous release would overwrite local Wiki files')
             self.git('reset', '--hard', '--quiet', previous)
         else:
             self.git('checkout', '--detach', '--quiet', '--no-overwrite-ignore', previous)

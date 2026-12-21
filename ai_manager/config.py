@@ -23,7 +23,7 @@ class Settings:
     project_path: Path | None = field(
         default_factory=lambda: Path(p).expanduser() if (p := os.getenv("AI_MANAGER_PROJECT")) else None
     )
-    # Legacy note location and write policy, used for one-time WikiLinko migration.
+    # Legacy note location and write policy, used for one-time Wiki migration.
     wiki_directories: str = field(default_factory=lambda: os.getenv("AI_MANAGER_WIKILINKO_DIRECTORIES", ""))
     wiki_writable_directories: str = field(
         default_factory=lambda: os.getenv("AI_MANAGER_WIKILINKO_WRITABLE_DIRECTORIES", ""))

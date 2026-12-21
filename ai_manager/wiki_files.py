@@ -3,26 +3,28 @@ import ctypes
 import json
 import os
 import subprocess
+import time
 
 from . import wiki_source
 from .db import new_id
 from .registry import git_result
 
-CONFLICT = "WikiLinko found an external edit during publication. Check the file and its history before editing again."
-INTERRUPTED = "WikiLinko did not publish the edit. Read the current note before retrying."
+CONFLICT = "Wiki found an external edit during publication. Check the file and its history before editing again."
+INTERRUPTED = "Wiki did not publish the edit. Read the current note before retrying."
 RENAME_NOREPLACE = 1
 RENAME_EXCHANGE = 2
-IGNORE_RULES = b"/.gitignore\n/.wikilinko/\n*.[mM][dD]\n*.[mM][aA][rR][kK][dD][oO][wW][nN]\n"
-GIT_UNSAFE = "WikiLinko writes require an untracked, Git-ignored note and recovery area"
+IGNORE_RULES = b"/.gitignore\n/.wiki/\n*.[mM][dD]\n*.[mM][aA][rR][kK][dD][oO][wW][nN]\n"
+GIT_UNSAFE = "Wiki writes require an untracked, Git-ignored note and recovery area"
+SAVE_RECEIPT = "wiki_save:"
 
 
 def rename(source_dir, source, destination_dir, destination, flags):
     atomic_rename = getattr(wiki_source.LIBC, "renameat2", None)
     if atomic_rename is None:
-        raise ValueError("WikiLinko requires renameat2 for file writes")
+        raise ValueError("Wiki requires renameat2 for file writes")
     result = atomic_rename(source_dir, os.fsencode(source), destination_dir, os.fsencode(destination), flags)
     if result:
-        raise OSError(ctypes.get_errno(), "WikiLinko atomic rename failed")
+        raise OSError(ctypes.get_errno(), "Wiki atomic rename failed")
 
 
 def identity(parent, name):
@@ -43,11 +45,11 @@ def stage(recovery, name, body, mode=0o600):
         return list(wiki_source.inode(os.fstat(stream.fileno())))
 
 
-def install(seed, parent, name, body):
+def install(seed, parent, name, body, mode=0o600):
     """Initialize a local file without replacing any existing entry."""
     with seed.recovery_directory(create=True) as recovery:
         candidate = new_id()
-        stage(recovery, candidate, body)
+        stage(recovery, candidate, body, mode)
         try:
             rename(recovery, candidate, parent, name, RENAME_NOREPLACE)
             os.fsync(parent)
@@ -59,13 +61,20 @@ def install(seed, parent, name, body):
             os.fsync(recovery)
 
 
-def protect_from_git(project, seed, path):
+def protect_from_git(project, seed, path, *, deadline=None):
     directory = wiki_source.DIRECTORY_NAME
-    note, recovery = f"{directory}/{path}", f"{directory}/.wikilinko"
+    note, recovery = f"{directory}/{path}", f"{directory}/{seed.recovery}"
     needs_ignore = identity(seed.fd, ".gitignore") is None
     in_repo = any(os.path.lexists(base / ".git") for base in (project, *project.parents))
     # A fixed project can be writable to the service user without being owned by it.
     git_scope = ("-c", f"safe.directory={project}")
+
+    def git(*args, input_data=None):
+        timeout = 15 if deadline is None else deadline - time.monotonic()
+        if timeout <= 0:
+            raise ValueError(GIT_UNSAFE)
+        return git_result(project, *git_scope, *args, input_data=input_data, timeout=timeout)
+
     try:
         if in_repo:
             targets = [note, recovery, f"{directory}/.gitignore"] if needs_ignore else [note, recovery]
@@ -75,20 +84,19 @@ def protect_from_git(project, seed, path):
                     entry == target or entry.startswith(target + "/") or target.startswith(entry + "/")
                     for entry in result.stdout.split("\0") if entry for target in targets)
 
-            index = git_result(project, *git_scope, "ls-files", "-z", "--", directory)
-            head = git_result(project, *git_scope, "rev-parse", "--verify", "HEAD")
+            index = git("ls-files", "-z", "--", directory)
+            head = git("rev-parse", "--verify", "HEAD")
             if tracked(index):
                 raise ValueError(GIT_UNSAFE)
             if not head.returncode:
-                tree = git_result(project, *git_scope, "ls-tree", "-rz", "--name-only", "HEAD", "--", directory)
+                tree = git("ls-tree", "-rz", "--name-only", "HEAD", "--", directory)
                 if tracked(tree):
                     raise ValueError(GIT_UNSAFE)
         if needs_ignore:
             install(seed, seed.fd, ".gitignore", IGNORE_RULES)
         if in_repo:
             probes = [note, recovery + "/"]
-            ignored = git_result(project, *git_scope, "check-ignore", "--no-index", "-z", "--stdin",
-                                 input_data="\0".join(probes) + "\0")
+            ignored = git("check-ignore", "--no-index", "-z", "--stdin", input_data="\0".join(probes) + "\0")
             if ignored.returncode or ignored.stdout.split("\0")[:-1] != probes:
                 raise ValueError(GIT_UNSAFE)
     except (OSError, subprocess.SubprocessError):
@@ -126,7 +134,7 @@ class FileNotes:
         set_head(conn, key, disk["version"] if disk else None)
         return latest(conn, key)
 
-    def publish(self, conn, key, seed, operation, content, approval, authorize):
+    def publish(self, conn, key, seed, operation, content, approval, authorize, *, receipt=None):
         version = new_id()
         head = conn.execute("SELECT disk_version FROM wiki_file_heads WHERE project_id=? AND root=? AND path=?",
                             key).fetchone()
@@ -147,7 +155,10 @@ class FileNotes:
                     "before": source["file_state"] if source else None, "candidate": candidate,
                     "root": list(seed.identity), "parent": list(wiki_source.inode(os.fstat(parent))),
                     "recovery": list(wiki_source.inode(os.fstat(recovery))),
-                    "approval": approval}
+                    "approval": approval, "receipt": receipt}
+            if receipt:
+                conn.execute("INSERT INTO settings VALUES(?,?)",
+                             (receipt, json.dumps({"path": key[-1]})))
             conn.execute("INSERT INTO wiki_file_pending VALUES(?,?,?,?)", (*key, json.dumps(plan)))
             conn.commit()
             conn.execute("BEGIN IMMEDIATE")
@@ -196,11 +207,11 @@ class FileNotes:
             if (plan["root"] != list(seed.identity)
                     or plan["parent"] != list(wiki_source.inode(os.fstat(parent)))
                     or plan["recovery"] != list(wiki_source.inode(os.fstat(recovery)))):
-                raise ValueError("WikiLinko has an interrupted edit in a moved directory. Restore that directory first")
+                raise ValueError("Wiki has an interrupted edit in a moved directory. Restore that directory first")
             staged = identity(recovery, backup)
             applied = attempted and staged != plan["candidate"]
             if attempted and plan["before"] and plan["candidate"] and staged is None:
-                raise ValueError("WikiLinko recovery entry is missing. Check the directory before editing again")
+                raise ValueError("Wiki recovery entry is missing. Check the directory before editing again")
             if applied:
                 # The exchange keeps the displaced inode, including an external writer's still-open descriptor.
                 os.fsync(parent)
@@ -233,10 +244,16 @@ class FileNotes:
                     conflict |= bool(disk) or plan["operation"] != "archive"
                 error = CONFLICT if conflict else ""
                 if conflict:
-                    result["recovery_entry"] = ".wikilinko/" + backup if staged else None
+                    result["recovery_entry"] = seed.recovery + "/" + backup if staged else None
             else:
                 result, error = None, error or INTERRUPTED
             conn.execute("DELETE FROM wiki_file_pending WHERE project_id=? AND root=? AND path=?", key)
+            if receipt := plan.get("receipt"):
+                if result:
+                    conn.execute("UPDATE settings SET value=? WHERE key=?",
+                                 (json.dumps({"path": key[-1], "version": result["version"], "error": error}), receipt))
+                else:
+                    conn.execute("DELETE FROM settings WHERE key=?", (receipt,))
             if plan["approval"]:
                 self.finish_approval(conn, plan["approval"], result, error)
             return result, error

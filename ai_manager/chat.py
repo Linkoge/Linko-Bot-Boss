@@ -11,7 +11,6 @@ from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
 from . import admin_api, browser_agent, delivery, harness as harnesses, host_helper
 from . import dependencies, lessons, resume, taint, usage_cost
-from .wikilinko import CHAT_TOOL as WIKI_TOOL, NOTE_TOOL, OWNER_TURN
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
@@ -33,6 +32,8 @@ from .recovery import (
 )
 from .registry import Registry
 from .todos import Todos
+from .wiki import CHAT_TOOL as WIKI_TOOL
+from .wiki import NOTE_TOOL, OWNER_TURN, reference_request
 
 CHAT_PAGE_SIZE = 30
 AUTOPILOT_WORD = re.compile(r"auto-?pilot", re.I)  # the owner asks about Autopilot: add its setup note
@@ -512,7 +513,8 @@ class Chat:
         raise admin_api.Refused("No Browser chat: the owner first sets the manager of another chat (All Projects or a "
                                 "project) to Browser, then asks again")
 
-    def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None, *, repair_enabled=False):
+    def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None, *,
+               repair_enabled=False, wiki_context=None):
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
         context['deployment'] = Pipeline(self.db, self.registry).summary(conversation['project_id'])
@@ -528,6 +530,8 @@ class Chat:
             context['chat_files'] = {'note': 'Files the owner sent in this chat. Read a file (text_path for DOCX, '
                                      'path otherwise) only when the question needs it.', 'files': files}
         saved = self.db.setting("manager_context:" + conversation["id"], {})
+        if wiki_context is not None:
+            context["wiki"] = wiki_context
         from_owner = owner_authored(self.db, execution_id)
         if from_owner and not self.restricted and self.host_incidents:
             if (incidents := self.host_incidents.context()) is not None:
@@ -602,7 +606,7 @@ class Chat:
                     # An automatic turn can act without the owner: it never sees what a browsed page may have planted.
                     **taint.label(self.db, r),
                     "content": taint.shown(self.db, r, r["content"]) if r["role"] == "user"
-                    else "[omitted: untrusted browser reply]" if not from_owner and taint.label(self.db, r)
+                    else "[omitted: untrusted reply]" if not from_owner and taint.label(self.db, r)
                     else r["content"][-8000:],
                     "content_truncated": r["role"] != "user" and len(r["content"]) > 8000,
                     **({'attachments': self.db.setting('execution_attachments:' + str(r.get('execution_id')), [])}
@@ -900,8 +904,10 @@ class Chat:
                 tool, *extra = browser_agent.tools()
             wiki_enabled = self.wiki and not browsing and self.wiki.chat_enabled(
                 conversation["project_id"], execution_id, harness)
+            wiki_context = None
             if wiki_enabled:
                 extra = [*extra, NOTE_TOOL]
+                wiki_context = await self.wiki.context(conversation["project_id"], conversation["id"])
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
                                      + (json.dumps(extra, sort_keys=True) if extra else "")).encode()).hexdigest()
             prior = conversation["thread_id"]
@@ -918,8 +924,17 @@ class Chat:
                         "project_id": conversation["project_id"],
                         "internal": not owner_authored(self.db, execution_id)})
                 if wiki_enabled and params.get("tool") == WIKI_TOOL:
-                    return asyncio.to_thread(self.wiki.chat_call, execution_id, params.get("turnId"),
-                                             harness, params.get("arguments"))
+                    return self.wiki.turn_call(execution_id, params.get("turnId"), harness,
+                                              params.get("arguments"), conversation)
+                if self.db.setting(taint.WIKI_REFERENCE + execution_id):
+                    from .followups import NOTICE_READS
+
+                    args = params.get("arguments", {})
+                    if isinstance(args, str):
+                        args = json.loads(args)
+                    if (params.get("tool") != "manager_action" or not isinstance(args, dict)
+                            or args.get("action") not in NOTICE_READS):
+                        raise ValueError("Wiki reference turns need a separate owner action request for other changes.")
                 if self.autonomy and not admin and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],
@@ -965,8 +980,15 @@ class Chat:
                         except Exception:
                             pass  # The manager can still chat when its worker catalog is unavailable.
                 repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
+                if wiki_enabled and reference_request(content):
+                    last_context = self.db.setting("manager_context:" + conversation["id"], {})
+                    wiki_question = ("reference_data" in wiki_context or (
+                        prior and "reference_data" in last_context.get("context", {}).get("wiki", {})))
+                    if wiki_question:
+                        self.db.run("INSERT OR IGNORE INTO settings VALUES(?, 'true')",
+                                    (taint.WIKI_REFERENCE + execution_id,))
                 prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior,
-                                              admin=admin, repair_enabled=repair_enabled)
+                                              admin=admin, repair_enabled=repair_enabled, wiki_context=wiki_context)
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
             if execution["retry_count"]:
                 prompt["recovery"] = (

@@ -30,7 +30,7 @@ def environment(tmp_path, *, restricted=False, configured=False, directory="link
                 writable=False, server=FakeServer, offline=False, before_start=None):
     projects = tmp_path / "projects"
     project_path, other_path = projects / "company", projects / "other"
-    source = project_path / "WikiLinko"
+    source = project_path / "Wiki"
     project_path.mkdir(parents=True, exist_ok=True)
     other_path.mkdir(exist_ok=True)
     settings = Settings(data_dir=tmp_path / "data", project_roots=(projects,), secure_cookie=False,
@@ -67,7 +67,7 @@ def version(world, path):
 
 def latest_card(world):
     cards = world[0].get("/api/portfolio").json()["machine_actions"]
-    return next(c for c in reversed(cards) if c["tool"] == "wikilinko_change")
+    return next(c for c in reversed(cards) if c["tool"] == "wiki_change")
 
 
 def decide(world, card, approve, status=200, **kwargs):
@@ -113,7 +113,7 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     assert "hiring.md" in message(world)
     assert decide(world, card, True)["status"] == "done"
     send(world, "/wiki search hiring")
-    assert message(world) == "No WikiLinko notes matched."
+    assert message(world) == "No Wiki notes matched."
     archived = version(world, "hiring.md")
     assert "(archived)" in message(world)
     send(world, "/wiki create hiring.md\nNew", 409)
@@ -128,10 +128,10 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     assert all(value in message(world) for value in (restored, archived, updated, appended, original))
     assert note.read_text() == "# Hiring\nInterview in pairs.\n"
     assert [r["kind"] for r in app.state.db.all(
-        """SELECT kind FROM events WHERE kind LIKE 'wikilinko.%' AND project_id=?
-           AND kind NOT IN ('wikilinko.source','wikilinko.read','wikilinko.search','wikilinko.history') ORDER BY seq""", (project,)
-    )] == ["wikilinko.append", "wikilinko.requested", "wikilinko.update", "wikilinko.decision",
-           "wikilinko.requested", "wikilinko.archive", "wikilinko.decision", "wikilinko.restore"]
+        """SELECT kind FROM events WHERE kind LIKE 'wiki.%' AND project_id=?
+           AND kind NOT IN ('wiki.source','wiki.read','wiki.search','wiki.history') ORDER BY seq""", (project,)
+    )] == ["wiki.append", "wiki.requested", "wiki.update", "wiki.decision",
+           "wiki.requested", "wiki.archive", "wiki.decision", "wiki.restore"]
     assert app.state.db.all("SELECT * FROM tasks") == []
     assert app.state.db.all("SELECT * FROM executions") == []
 
@@ -221,7 +221,7 @@ def test_unsafe_source_paths_content_and_scope_are_refused(world, tmp_path):
     send(world, "/wiki create linked.md\nShould fail", 409)
     send(world, f"/wiki create misc.md\n{token}", 409)
     send(world, '/wiki search "outside marker"')
-    assert message(world) == "No WikiLinko notes matched."
+    assert message(world) == "No Wiki notes matched."
     send(world, "/wiki read note.md", 409, project=other)
     response = client.post("/api/chat", json={"content": "/wiki read note.md"})
     assert response.status_code == 409
@@ -319,9 +319,9 @@ def test_only_authenticated_owner_commands_run_and_file_text_stays_out_of_model_
 
     async def manager_paths():
         for params in (
-            {"tool": "wikilinko_change", "arguments": {"action": "archive"}},
-            {"tool": "manager_action", "arguments": {"action": "wikilinko_change"}},
-            {"tool": "manager_action", "arguments": {"action": "wikilinko_change"}, "internal": True},
+            {"tool": "wiki_change", "arguments": {"action": "archive"}},
+            {"tool": "manager_action", "arguments": {"action": "wiki_change"}},
+            {"tool": "manager_action", "arguments": {"action": "wiki_change"}, "internal": True},
         ):
             with pytest.raises(ValueError, match="manager action|Unsupported action|Automatic follow-up refused"):
                 await app.state.scheduler.manager_action(project, params)

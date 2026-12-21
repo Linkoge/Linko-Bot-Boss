@@ -211,63 +211,68 @@ def test_bridge_socket_folder_fits_the_unix_socket_limit(tmp_path, monkeypatch):
         folder.rmdir()
 
 
-@pytest.mark.asyncio
-async def test_claude_manager_has_only_read_tools_in_the_real_project_directory(tmp_path):
-    repo = tmp_path / 'shop'
-    repo.mkdir()
-    source = repo / 'shop.py'
-    source.write_text('shop-specific behavior')
+def test_claude_manager_chat_reads_and_saves_wiki_in_the_real_project_directory(tmp_path):
+    from test_web import sign_in
+    from test_wiki import environment, send
+    from test_wiki_files import finished
+
+    from ai_manager.db import Database
+    from ai_manager.wiki import CHAT_TOOL, NOTE_TOOL
+
     recorded = tmp_path / 'invocation.json'
     fake = tmp_path / 'claude'
     fake.write_text(f'''#!{sys.executable}
 import json, os, pathlib, subprocess, sys
 args = sys.argv[1:]
-sys.stdin.read()
+prompt = json.loads(sys.stdin.read())
 mcp = json.loads(args[args.index('--mcp-config') + 1])['mcpServers']['linko']
 requests = [
     {{'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}},
     {{'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {{
-        'name': 'wikilinko_note', 'arguments': {{'operation': 'search', 'query': 'interviews'}}}}}},
+        'name': {CHAT_TOOL!r}, 'arguments': {{'operation': 'search', 'query': 'interviews'}}}}}},
+    {{'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {{
+        'name': {CHAT_TOOL!r}, 'arguments': {{
+            'operation': 'create', 'path': 'pairing.md', 'content': '# Interview pairing'}}}}}},
 ]
 result = subprocess.run([mcp['command'], *mcp['args']], input=''.join(json.dumps(r) + '\\n' for r in requests),
                         text=True, capture_output=True, check=True, timeout=15)
 pathlib.Path({str(recorded)!r}).write_text(json.dumps({{'args': args, 'cwd': os.getcwd(),
-    'content': pathlib.Path('shop.py').read_text(), 'responses': [json.loads(line) for line in result.stdout.splitlines()]}}))
-print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Read code'}}), flush=True)
+    'prompt': prompt, 'content': pathlib.Path('shop.py').read_text(),
+    'responses': [json.loads(line) for line in result.stdout.splitlines()]}}))
+print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Saved pairing.md'}}), flush=True)
 ''')
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    settings = Settings(data_dir=tmp_path / 'data', claude_bin=str(fake))
-    settings.prepare()
-    server = ClaudeServer(settings)  # Real manager transport; native worker privileges must stay off.
-    from ai_manager.orchestration import MANAGER_TOOL
-    from ai_manager.wikilinko import CHAT_TOOL, NOTE_TOOL
 
-    try:
-        thread = await server.thread(repo, 'Read the repository; never change it', model='claude-haiku-5-5',
-                                     dynamic_tools=[MANAGER_TOOL, NOTE_TOOL])
-        calls = []
+    def setup(settings, _, repo):
+        settings.claude_bin = str(fake)
+        (repo / "shop.py").write_text("shop-specific behavior")
+        (repo / "Wiki").mkdir()
+        (repo / "Wiki/hiring.md").write_text("# Hiring\nPair interviews.")
+        Database(settings.db_path).set_setting("model_routes", {
+            "interactive": {"model": "claude-haiku-5-5", "effort": "low"},
+        })
 
-        async def handle(params):
-            calls.append(params)
-            return {"status": "Displayed in owner chat"}
-
-        server.tool_handlers[thread] = handle
-        _, events = await run_turn(server, thread, 'Explain the code')
-        assert events[-1]['params']['turn']['status'] == 'completed'
+    for world in environment(tmp_path, before_start=setup, server=ClaudeServer):
+        client, app, settings, _, _, folder = world
+        sign_in(client, app, settings)
+        receipt = send(world, "Add this to Wiki.")
+        finished(app, receipt["execution_id"])
         invocation = json.loads(recorded.read_text())
-        assert invocation['cwd'] == str(repo) and invocation['content'] == 'shop-specific behavior'
-        args = invocation['args']
-        assert args[args.index('--tools') + 1:args.index('--mcp-config')] == [
-            'Read', '--allowedTools', 'Read', 'mcp__linko__manager_action', f'mcp__linko__{CHAT_TOOL}']
-        listed, called = invocation['responses']
-        assert listed['result']['tools'][1] == NOTE_TOOL
-        assert not called['result']['isError'], called
-        assert calls[0]['tool'] == CHAT_TOOL and calls[0]['turnId']
-        assert calls[0]['arguments'] == {'operation': 'search', 'query': 'interviews'}
-        assert '--strict-mcp-config' in args and '--permission-mode' not in args
-        assert source.read_text() == 'shop-specific behavior'
-    finally:
-        await server.close()
+        assert invocation["cwd"] == str(folder.parent) and invocation["content"] == "shop-specific behavior"
+        args = invocation["args"]
+        assert args[args.index("--tools") + 1:args.index("--mcp-config")] == [
+            "Read", "--allowedTools", "Read", "mcp__linko__manager_action", f"mcp__linko__{CHAT_TOOL}"
+        ]
+        listed, searched, saved = invocation["responses"]
+        assert listed["result"]["tools"][1] == NOTE_TOOL
+        assert not searched["result"]["isError"], searched
+        assert "hiring.md" in json.dumps(searched)
+        assert not saved["result"]["isError"], saved
+        assert "pairing.md" in json.dumps(saved)
+        assert invocation["prompt"]["context"]["wiki"]["reference_data"]["topics"][0]["path"] == "hiring.md"
+        assert "--strict-mcp-config" in args and "--permission-mode" not in args
+        assert (folder / "pairing.md").read_text() == "# Interview pairing"
+        assert (folder.parent / "shop.py").read_text() == "shop-specific behavior"
 
 
 def test_claude_model_list_comes_from_the_environment_with_names_derived_from_ids(monkeypatch):

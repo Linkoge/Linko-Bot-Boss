@@ -12,7 +12,7 @@ from test_model_settings import MODELS, CatalogServer
 
 from ai_manager import harness
 from ai_manager.model_settings import manager_route
-from ai_manager.wikilinko import NOTE_TOOL
+from ai_manager.wiki import NOTE_TOOL
 
 
 def fixed_project(user_app):
@@ -75,7 +75,7 @@ def test_instance_harness_autonomy_and_model_apply_to_that_instance_only(pair):
         if execution['finished_at']:
             break
         time.sleep(0.01)
-    assert execution['status'] == 'completed'
+    assert execution['status'] == 'completed', execution['error']
     assert (execution['model'], execution['effort']) == (MODELS['Luna'], 'high')
     zero = harness.builtin('zero')
     tool = harness.manager_tool(zero, True)
