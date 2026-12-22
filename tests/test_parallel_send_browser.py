@@ -1,6 +1,6 @@
 """Real Chromium on Main: the parallel send button shows only while a task of the current project is running or queued,
 sends the flag, and the message and the task show a "parallel" badge."""
-from browser_sync import refreshed
+from browser_sync import refreshed, resized
 from test_model_picker_browser import browser_context, page, server  # noqa: F401
 
 from ai_manager.core import Tasks
@@ -106,7 +106,7 @@ def test_parallel_button_sits_left_of_send_and_moves_nothing(page, browser_conte
     page.wait_for_function("()=>!document.getElementById('send').hidden")
     assert page.locator('#send-parallel').is_hidden()
     for width, height in ((1280, 800), (390, 800)):
-        page.set_viewport_size({'width': width, 'height': height})
+        resized(page, width, height)
         page.wait_for_function("()=>!document.getElementById('send').hidden")
         before = _boxes(page)
         page.locator('#chat-form').screenshot(path=tmp_path / f'before-{width}.png')
