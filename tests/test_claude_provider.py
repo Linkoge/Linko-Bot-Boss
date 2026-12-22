@@ -120,7 +120,8 @@ async def run_turn(server, thread, text):
 
 
 @pytest.mark.asyncio
-async def test_claude_host_translates_turns_resume_interrupt_and_limits(tmp_path):
+async def test_claude_host_translates_turns_resume_interrupt_and_limits(tmp_path, monkeypatch):
+    monkeypatch.setenv('AI_MANAGER_CLAUDE_MODELS', 'claude-haiku-5-5,claude-opus-5-5')
     fake = tmp_path / 'claude'
     fake.write_text(FAKE_CLAUDE.format(python=sys.executable))
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
