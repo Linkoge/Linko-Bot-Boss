@@ -17,7 +17,7 @@ Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to 
 
 ## Known pitfalls
 
-### Gate user ACL after file replacement (last helped 2026-12-21)
+### Gate user ACL after file replacement (last helped 2026-12-22)
 When: a worker-owned file loses the gate user's named ACL after an edit or merge.
 Symptom: `not readable by the checks (owner/mode)` recurs after chmod adds other-read.
 Do: compare `getfacl` with a readable worker-owned sibling and restore the gate user's named entry with `setfacl`.
