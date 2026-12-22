@@ -23,7 +23,8 @@ def repair(tmp_path, monkeypatch):
     return repair
 
 
-def request(repair, key='owner-1', **kwargs):
+def request(repair, key='owner-1', provider='codex', **kwargs):
+    repair.save_worker_provider(provider)  # what the app keeps current; requests without a selection follow it
     return repair.submit(key, 'Repair host, preserve all workspaces', 'origin', **kwargs)
 
 
@@ -197,6 +198,7 @@ def test_failed_delivery_after_recovery_and_bounded_delivery_error(repair, monke
 
 def test_watchdog_wakes_when_app_and_database_down_once_per_incident(repair, monkeypatch):
     repair.config.update(auto_detect=True, stuck_seconds=1)
+    repair.save_worker_provider('codex')
     atomic(repair.root / 'monitor.json', {'down_since': time.time() - 2})
     repair.run(lambda *a: 'Fixed')
     assert current(repair)['key'].startswith('watchdog:outage:')
@@ -209,7 +211,7 @@ def test_watchdog_wakes_when_app_and_database_down_once_per_incident(repair, mon
 
 def test_watchdog_stuck_task_and_pending_owner_question(repair):
     repair.config.update(auto_detect=True, stuck_seconds=1)
-    repair.data.mkdir(parents=True)
+    repair.save_worker_provider('codex')
     with sqlite3.connect(repair.data / 'manager.sqlite3') as db:
         db.executescript('CREATE TABLE tasks(id,state,updated_at,lease_owner); CREATE TABLE events(task_id,created_at); '
                         'CREATE TABLE questions(execution_id,status); '
@@ -230,6 +232,7 @@ def test_installed_snapshot_runs_with_no_application_or_venv(tmp_path):
     config = json.loads((data / 'repair/installed.json').read_text())
     config['repo'] = str(tmp_path / 'missing-app')
     atomic(data / 'repair/installed.json', config)
+    Repair(data, config).save_worker_provider('claude')
     instructions = tmp_path / 'instructions'
     instructions.write_text('Recover application')
     command = [sys.executable, '-I', str(launcher), '--data', str(data)]
@@ -341,6 +344,7 @@ def test_installed_watchdog_requests_repair_while_main_service_is_down(tmp_path)
     config.update(url='http://127.0.0.1:9', stuck_seconds=1, codex_bin=fake_cli(tmp_path, 'print("Recovered")\n'))
     atomic(data / 'repair/installed.json', config)
     atomic(data / 'repair/monitor.json', {'down_since': time.time() - 5})
+    Repair(data, config).save_worker_provider('codex')
     subprocess.run([sys.executable, '-I', str(launcher), '--data', str(data), 'tick'], check=True, timeout=30,
                    capture_output=True)
     rows = [json.loads(p.read_text()) for p in (data / 'repair/requests').glob('*.json')]
@@ -394,11 +398,12 @@ async def test_manager_emergency_action_bypasses_normal_task_claims(tmp_path):
     chat = SimpleNamespace(server=FakeServer(settings))
     scheduler = Scheduler(db, None, settings, SimpleNamespace(tasks=None, pipeline=None), chat)
     params = {'tool': 'manager_action', 'manager_execution_id': 'owner-turn', 'mode': 'execute',
-              'conversation_id': 'origin', 'arguments': {'action': 'emergency_repair', 'objective': 'Repair host'}}
+              'conversation_id': 'origin', 'arguments': {
+                  'action': 'emergency_repair', 'objective': 'Repair host', 'model': 'test-model', 'effort': 'medium',
+                  'rationale': 'A small, reversible host change.'}}
     row = await scheduler.manager_action(None, params)
     assert row['status'] == 'pending'
     assert (row['provider'], row['model'], row['effort']) == ('codex', 'test-model', 'medium')
-    assert not row['fallback_provider']
     assert (await scheduler.manager_action(None, params))['id'] == row['id']
     with pytest.raises(ValueError, match='explicit owner'):
         await scheduler.manager_action(None, {**params, 'internal': True})
@@ -518,34 +523,35 @@ def calls(tmp_path, name):
 
 
 @pytest.mark.parametrize('first,second', [('codex', 'claude'), ('claude', 'codex')])
-def test_usage_limit_switches_provider_without_resuming_session(repair, tmp_path, first, second):
+def test_usage_limit_never_switches_provider(repair, tmp_path, first, second):
     repair.config[first + '_bin'] = failing_cli(tmp_path, first, 'usage limit reached', 'first-session')
     repair.config[second + '_bin'] = working_cli(tmp_path, second)
-    request(repair, provider=first, model='first-model')
-    repair.run()
-    row = current(repair)
-    assert row['status'] == 'waiting' and row['attempts'] == 1
-    assert row['provider'] == second and 'session' not in row and row['model'] is None
-    assert row['retry_at'] <= time.time()  # prompt retry, not exponential backoff
-    assert any(f'{first.title()} usage limit; switching to {second.title()}' in n for n in row['notices'])
-    repair.run()
-    row = current(repair)
-    assert row['status'] == 'succeeded' and row['attempts'] == 2 and row['result'] == 'Fixed by ' + second
-    argv, stdin = calls(tmp_path, second)[0]
-    assert 'first-session' not in argv and 'resume' not in argv and '--resume' not in argv
-    assert 'first-model' not in argv and '--model' not in argv
-    assert 'RECOVERY' in stdin
-    assert len(calls(tmp_path, first)) == 1
+    request(repair, provider=first)
+    for attempt in range(1, 4):
+        repair.run()
+        row = current(repair)
+        assert (row['attempts'], row['provider'], row['session']) == (attempt, first, 'first-session')
+        assert row['status'] == ('waiting' if attempt < 3 else 'failed')
+        assert f'{first.title()} usage limit reached. No other provider is used' in row['error']
+        if attempt < 3:
+            assert row['retry_at'] > time.time() and 'change the worker provider' in row['notices'][-1]
+            row['retry_at'] = 0
+            repair.save(row)
+    assert len(calls(tmp_path, first)) == 3 and not calls(tmp_path, second)
 
 
-def test_switch_uses_configured_model_for_other_provider(repair, tmp_path):
-    repair.config.update(codex_bin=failing_cli(tmp_path, 'codex', 'usage limit reached', 's'),
-                         claude_bin=working_cli(tmp_path, 'claude'), claude_model='claude-pinned')
-    request(repair, provider='codex', model='codex-model')
+@pytest.mark.parametrize('provider', ['codex', 'claude'])
+def test_missing_cli_is_named_and_not_replaced(repair, tmp_path, provider):
+    other = {'codex': 'claude', 'claude': 'codex'}[provider]
+    repair.config.update({provider + '_bin': str(tmp_path / 'absent'), other + '_bin': working_cli(tmp_path, other)})
+    request(repair, provider=provider)
     repair.run()
-    repair.run()
-    argv, _ = calls(tmp_path, 'claude')[0]
-    assert argv[argv.index('--model') + 1] == 'claude-pinned'
+    row = current(repair)
+    assert row['status'] == 'failed' and row['provider'] == provider
+    assert f'The {provider.title()} CLI is not installed for the host agent' in row['result']
+    assert not calls(tmp_path, other)
+    states = json.loads((repair.root / 'heartbeat.json').read_text())['providers']
+    assert states[provider]['ready'] is False and states[other] == {'ready': True, 'reason': ''}
 
 
 @pytest.mark.parametrize('diagnostic', ['network unavailable', 'request timed out'])
@@ -557,7 +563,6 @@ def test_connection_failure_keeps_provider_and_session(repair, tmp_path, diagnos
     row = current(repair)
     assert row['provider'] == 'codex' and row['session'] == 'kept-session' and row['status'] == 'waiting'
     assert row['retry_at'] > time.time()
-    assert not any('switching' in n for n in row['notices'])
     assert not calls(tmp_path, 'claude')
 
 
@@ -569,45 +574,6 @@ def test_timeout_exception_keeps_provider(repair, tmp_path):
         raise TimeoutError('Repair turn timed out')
     repair.run(hang)
     assert current(repair)['provider'] == 'codex' and current(repair)['retry_at'] > time.time()
-
-
-def test_no_switch_when_other_cli_unavailable(repair, tmp_path):
-    repair.config['codex_bin'] = failing_cli(tmp_path, 'codex', 'usage limit reached', 'kept-session')
-    repair.config['claude_bin'] = str(tmp_path / 'missing-claude')
-    request(repair, provider='codex')
-    repair.run()
-    row = current(repair)
-    assert row['provider'] == 'codex' and row['session'] == 'kept-session' and row['status'] == 'waiting'
-    assert row['retry_at'] > time.time()
-    assert not any('switching' in n for n in row['notices'])
-
-
-def test_switch_keeps_attempt_budget_and_stops_when_both_limited(repair, tmp_path):
-    repair.config['codex_bin'] = failing_cli(tmp_path, 'codex', 'usage limit reached', 'a')
-    repair.config['claude_bin'] = failing_cli(tmp_path, 'claude', 'rate limit reached', 'b')
-    request(repair, provider='codex')
-    for attempt in range(1, 4):
-        repair.run()
-        row = current(repair)
-        assert row['attempts'] == attempt
-        assert row['status'] == ('waiting' if attempt < 3 else 'failed')
-        if row['status'] == 'waiting':
-            row['retry_at'] = 0
-            repair.save(row)
-    assert [len(calls(tmp_path, n)) for n in ('codex', 'claude')] == [1, 2]
-    repair.run(lambda *a: pytest.fail('Budget exhausted: no further attempt'))
-    assert current(repair)['attempts'] == 3
-
-
-def test_restart_after_switch_does_not_restore_old_session(repair, tmp_path):
-    repair.config['codex_bin'] = failing_cli(tmp_path, 'codex', 'usage limit reached', 'old-codex')
-    repair.config['claude_bin'] = working_cli(tmp_path, 'claude')
-    request(repair, provider='codex')
-    repair.run()
-    fresh = Repair(repair.data, repair.config)
-    fresh.healthy = lambda: False
-    fresh.run(lambda row, lock: 'saw session ' + str(row.get('session')))
-    assert current(repair)['result'] == 'saw session None'
 
 
 def test_second_request_queues_runs_after_first_in_order_one_at_a_time(repair):
@@ -703,70 +669,6 @@ def test_legacy_completed_attempt_with_unsafe_result_requires_review(repair):
     repair.run(lambda *a: pytest.fail('Unreadable result must not trigger a replay'))
     assert current(repair)['status'] == 'failed'
     assert 'Review the receipt' in current(repair)['result']
-
-
-@pytest.mark.parametrize('mode,owner', [(0o777, 0), (0o755, 1000), (0o755, 997)])
-def test_privileged_runtime_rejects_untrusted_ancestor(monkeypatch, mode, owner):
-    import stat
-    from types import SimpleNamespace
-
-    from scripts import emergency_repair as launcher
-
-    def metadata(path):
-        if path == Path('/runtime'):
-            return SimpleNamespace(st_uid=owner, st_mode=stat.S_IFDIR | mode)
-        return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
-
-    monkeypatch.setattr(Path, 'lstat', metadata)
-    with pytest.raises(ValueError, match='untrusted path'):
-        launcher.trusted_path(Path('/runtime/codex'))
-
-
-def test_privileged_runtime_is_explicit_verified_and_disabled_until_approved(monkeypatch, tmp_path):
-    import hashlib
-
-    from scripts import emergency_repair as launcher
-
-    binary = tmp_path / 'codex'
-    binary.write_bytes(b'\x7fELF placeholder for offline validation')
-    binary.chmod(0o700)
-    runtime = tmp_path / 'host.json'
-    runtime.write_text(json.dumps({'enabled': False, 'codex_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}))
-    monkeypatch.setattr(launcher, 'HOST_CODEX', binary)
-    monkeypatch.setattr(launcher, 'HOST_HOME', tmp_path / 'isolated')
-    monkeypatch.setattr(launcher, 'HOST_RUNTIME', runtime)
-    accessed = []
-    monkeypatch.setattr(launcher, 'trusted_path', lambda path, **kwargs: accessed.append(path))
-    monkeypatch.setenv('CODEX_HOME', '/owner/.codex')
-    monkeypatch.setenv('GIT_CONFIG_GLOBAL', '/owner/.gitconfig')
-    monkeypatch.setenv('PATH', '/owner/bin')
-    with pytest.raises(launcher.ProviderFailure, match='disabled'):
-        launcher.privileged_runtime()
-    cwd, options = launcher.privileged_runtime(require_enabled=False)
-    assert cwd == tmp_path / 'isolated' / 'work'
-    assert options['user'] == options['group'] == 0 and not options['extra_groups']
-    assert options['env']['CODEX_HOME'] == str(tmp_path / 'isolated' / '.codex')
-    assert options['env']['PATH'] == launcher.HOST_PATH
-    assert 'GIT_CONFIG_GLOBAL' not in options['env']
-    assert binary in accessed and cwd in accessed
-    binary.write_bytes(b'\x7fELF updated placeholder')
-    with pytest.raises(launcher.ProviderFailure, match='missing or invalid'):
-        launcher.privileged_runtime(require_enabled=False)
-
-
-def test_privileged_command_stays_on_trusted_codex_without_provider_fallback(repair, tmp_path):
-    from scripts import emergency_repair as launcher
-
-    repair.invoker = (1000, 1000)
-    repair.config['codex_bin'] = '/owner/bin/codex'
-    row = request(repair, provider='codex', model='gpt-6-luna')
-    command = repair.command(row, tmp_path / 'unused.txt')
-    assert command[0] == str(launcher.HOST_CODEX)
-    assert 'features.hooks=false' in command
-    assert 'features.plugins=false' in command
-    assert repair.alternative(row) is None
-    with pytest.raises(launcher.ProviderFailure, match='configured Codex'):
-        repair.command({**row, 'provider': 'claude'}, tmp_path / 'unused.txt')
 
 
 def test_live_heartbeat_during_quiet_provider_and_no_progress_write(repair, tmp_path, monkeypatch):
@@ -870,7 +772,6 @@ def test_abort_after_child_launch_requires_review_even_without_log(repair):
 
 def test_transient_throttle_keeps_provider_and_honors_retry_after(repair, tmp_path, monkeypatch):
     request(repair)
-    monkeypatch.setattr(repair, 'alternative', lambda row: pytest.fail('Throttle is not subscription exhaustion'))
     event = {'type': 'turn.failed', 'error': {'httpStatusCode': 429, 'retryAfter': 600, 'message': 'Too many requests'}}
     repair.config['codex_bin'] = fake_cli(tmp_path, f'print({json.dumps(event)!r})\n')
     before = time.time()
@@ -896,3 +797,14 @@ def test_passive_local_wait_stops_at_deadline_and_handles_pid_reuse(monkeypatch)
     assert emergency_repair.wait_local(42, 2)
     with pytest.raises(ValueError, match='600 seconds'):
         emergency_repair.wait_local(42, 601)
+
+
+@pytest.mark.parametrize('provider', ['codex', 'claude'])
+def test_receipts_and_config_from_an_older_launcher_run_on_their_recorded_provider(repair, provider):
+    row = request(repair, provider='claude' if provider == 'codex' else 'codex')
+    row.update(provider=provider, fallback_provider=True, switched_from='codex', switched_after=1, model='old-model')
+    repair.save(row)
+    repair.config.update(provider='codex', model='installer-model', claude_model='x', codex_model='y')
+    seen = []
+    repair.run(lambda row, lock: seen.append((row['provider'], row['model'])) or 'Done')
+    assert seen == [(provider, 'old-model')] and current(repair)['status'] == 'succeeded'

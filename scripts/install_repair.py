@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from emergency_repair import DEFAULT_TURN_SECONDS, atomic, read
+from emergency_repair import DEFAULT_TURN_SECONDS, Repair, atomic, read
 from install_worker_user import repair_command
 
 UNITS = ('linko-bot-manager-repair.service', 'linko-bot-manager-repair.timer')
@@ -26,21 +26,7 @@ def turn_seconds_arg(value):
     return seconds
 
 
-def detect_provider(home, env=os.environ):
-    """The fallback provider: the one whose CLI is installed and logged in, claude preferred if both are. Failing that,
-    an installed CLI (claude first), else claude."""
-    claude = env.get('AI_MANAGER_CLAUDE', str(home / '.local/bin/claude'))
-    codex = env.get('AI_MANAGER_CODEX', 'codex')
-    present = {'claude': shutil.which(claude) is not None, 'codex': shutil.which(codex) is not None}
-    login = {'claude': (home / '.claude/.credentials.json').is_file(), 'codex': (home / '.codex/auth.json').is_file()}
-    for names in ([n for n in present if present[n] and login[n]], [n for n in present if present[n]]):
-        if names:
-            return names[0]
-    return 'claude'
-
-
-def install(repo, data, home, conversation, provider=None, model=None, auto_detect=False,
-            turn_seconds=None, activate=True, privileged=None):
+def install(repo, data, home, conversation, auto_detect=False, turn_seconds=None, activate=True, privileged=None):
     """privileged: ExecStart argv for the root-owned launcher (install_worker_user.repair_command); None keeps the
     service user's own snapshot."""
     if any(c in str(repo) + str(data) + str(home) + sys.executable for c in ' \n\r"%'):
@@ -58,9 +44,7 @@ def install(repo, data, home, conversation, provider=None, model=None, auto_dete
     shutil.copyfile(repo / 'scripts/emergency_repair.py', temporary)
     os.chmod(temporary, 0o700)
     os.replace(temporary, target)
-    provider = provider or detect_provider(home)
-    atomic(root / 'installed.json', {'repo': str(repo), 'conversation_id': conversation, 'provider': provider,
-           'model': model, 'auto_detect': auto_detect, 'as_root': bool(privileged), 'codex_bin': os.getenv('AI_MANAGER_CODEX', 'codex'),
+    atomic(root / 'installed.json', {'repo': str(repo), 'conversation_id': conversation, 'auto_detect': auto_detect, 'as_root': bool(privileged), 'codex_bin': os.getenv('AI_MANAGER_CODEX', 'codex'),
            'claude_bin': os.getenv('AI_MANAGER_CLAUDE', str(home / '.local/bin/claude')),
            'url': 'http://127.0.0.1:' + os.getenv('AI_MANAGER_PORT', '8787'), 'turn_seconds': turn_seconds,
            # sudo resets PATH; the root host agent needs this one to find node-based provider CLIs.
@@ -113,8 +97,12 @@ def status(data, home):
     def unit(*args):
         return systemctl(*args, TIMER, check=False).stdout.strip()
 
+    try:
+        provider = Repair(data, config).worker_provider()
+    except ValueError as error:
+        provider = str(error)
     return {'installed': bool(config) and (root / 'launcher.py').is_file() and all((units / u).is_file() for u in UNITS),
-            'fallback_provider': config.get('provider'), 'enabled': unit('is-enabled'), 'active': unit('is-active'), 'conversation': config.get('conversation_id'),
+            'worker_provider': provider, 'enabled': unit('is-enabled'), 'active': unit('is-active'), 'conversation': config.get('conversation_id'),
             'auto_detect': config.get('auto_detect'), 'turn_seconds': config.get('turn_seconds', DEFAULT_TURN_SECONDS),
             'launcher': str(root / 'launcher.py'),
             'as_root': 'ExecStart=/usr/bin/sudo ' in read_text(units / UNITS[0]),
@@ -137,10 +125,6 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     add = commands.add_parser('install', help='Idempotent; re-run to refresh the launcher snapshot')
     add.add_argument('--conversation', help='Exact existing chat ID for results (required on first install)')
-    add.add_argument('--provider', choices=['codex', 'claude'],
-                     help='Fallback only, for requests with no provider from the app (default: the installed, '
-                          'logged-in CLI; claude if both)')
-    add.add_argument('--model')
     add.add_argument('--turn-seconds', type=turn_seconds_arg,
                      help='Provider CLI turn timeout (300..86400 seconds)')
     add.add_argument('--auto-detect', action='store_true', help='Also request repairs after 30 minutes of outage')
@@ -161,7 +145,7 @@ def main(argv=None):
             parser.error('install requires --conversation on first run')
         privileged = repair_command(data)
         target = install(Path(__file__).resolve().parents[1], data, home, conversation,
-                         args.provider, args.model, args.auto_detect, args.turn_seconds, privileged=privileged)
+                         args.auto_detect, args.turn_seconds, privileged=privileged)
         try:
             lingering = subprocess.run(['loginctl', 'enable-linger'], timeout=30, capture_output=True).returncode == 0
         except OSError:

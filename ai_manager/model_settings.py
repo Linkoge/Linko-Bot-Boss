@@ -1,12 +1,12 @@
 """Exact manager choices, live worker tiers and immutable task pins."""
 import copy
 import json
+import logging
 import re
 
 from .providers import provider_of, route_provider, start_for
 
 KEY = 'model_choice'
-REPAIR_KEY = 'privileged_admin_model_choice'
 
 
 class RouteBlocked(ValueError):
@@ -271,23 +271,23 @@ def automatic_worker(provider, favor_savings=False):
     return {'mode': 'automatic', 'provider': provider, 'favor_savings': favor_savings}
 
 
-def validate_pool(server, worker, label='worker'):
+def validate_pool(server, worker):
     if (not isinstance(worker, dict) or set(worker) != {'mode', 'provider', 'allowed_models', 'allowed_efforts'}
             or worker['mode'] != 'automatic' or not isinstance(worker['provider'], str)
             or worker['provider'] not in FAMILIES):
-        raise ValueError(f'Choose an automatic {label} provider and pool')
+        raise ValueError('Choose an automatic worker provider and pool')
     for key in ('allowed_models', 'allowed_efforts'):
         values = worker[key]
         if (not isinstance(values, list) or not values or any(not isinstance(v, str) or not v for v in values)
                 or len(set(values)) != len(values)):
-            raise ValueError(f'Automatic {label} pool needs at least one model and one effort, without duplicates')
+            raise ValueError('Automatic worker pool needs at least one model and one effort, without duplicates')
     entries = provider_catalog(server, worker['provider'])
     models = {m['model'] for m in entries}
     efforts = {e for m in entries for e in _levels(m)}
     if set(worker['allowed_models']) - models:
-        raise ValueError(f'Automatic {label} pool models must be available from the selected provider')
+        raise ValueError('Automatic worker pool models must be available from the selected provider')
     if set(worker['allowed_efforts']) - efforts:
-        raise ValueError(f'Automatic {label} pool efforts must be available from the selected provider')
+        raise ValueError('Automatic worker pool efforts must be available from the selected provider')
     return copy.deepcopy(worker)
 
 
@@ -295,7 +295,7 @@ def selection_models(settings):
     return {settings['manager'].get('model')}
 
 
-def picker_providers(server, extra=(), *, repair=False):
+def picker_providers(server, extra=()):
     """Family choices and retained extras, plus all independent provider catalog effort toggles."""
     providers = {}
     for provider in FAMILIES:
@@ -303,9 +303,6 @@ def picker_providers(server, extra=(), *, repair=False):
                                          for m in newest(server, provider).values()],
                                'choices': choices(server, provider, extra),
                                'efforts': list(dict.fromkeys(e for m in provider_catalog(server, provider) for e in _levels(m)))}
-        if repair:
-            providers[provider]['choices'] = providers[provider]['tiers']
-            providers[provider]['efforts'] = list(dict.fromkeys(e for m in providers[provider]['tiers'] for e in m['levels']))
         backend = getattr(server, 'backends', {}).get(provider)
         if backend and backend.catalog_error:
             providers[provider]['error'] = backend.catalog_error
@@ -352,7 +349,7 @@ def save(db, server, value, project_id=None, expected_locked=None):
     else:
         # Old clients may still submit their previous settings. Retain only the provider.
         legacy = validate_pool(server, worker) if automatic(worker) else validate_pair(server, worker)
-        worker = automatic_worker(repair_provider(legacy))
+        worker = automatic_worker(legacy['provider'] if automatic(legacy) else provider_of(legacy['model']))
     new = {'revision': value['revision'] + 1, 'manager': validate_pair(server, value['manager']), 'worker': worker}
     with db.transaction() as conn:
         is_locked = locked(db, project_id)
@@ -376,6 +373,7 @@ def save(db, server, value, project_id=None, expected_locked=None):
         conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (key, json.dumps(new)))
         db.event(conn, 'models.saved', new, project_id if is_locked else None)
+    follow_worker_provider(db)
     return current(db, server, project_id) if 'default_provider' in before else new
 
 
@@ -407,6 +405,7 @@ def update_default(db, revision, provider=None, *, reset=(), project_id=None):
         conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (key, json.dumps(new)))
         db.event(conn, 'models.routing_saved', {'provider': provider, 'reset': list(reset)}, project_id)
+    follow_worker_provider(db)
 
 
 LARGE_WORDS = re.compile(r"\b(security|secur\w*|credential\w*|password\w*|auth\w*|permission\w*|migrat\w*|schema|database|"
@@ -509,175 +508,110 @@ def delegation(db, server, model=None, effort=None, project_id=None, brief=None)
     raise ValueError(f'No supported execution pair in the automatic worker pool: {pool}')
 
 
-def stored_selection(choice):
-    if automatic(choice):
-        return {**choice, 'allowed_models': list(dict.fromkeys(map(tier_id, choice['allowed_models'])))}
-    return {**choice, 'model': tier_id(choice['model'])} if choice else None
+TITLES = {'codex': 'Codex', 'claude': 'Claude'}
+# Sent with the one request an outdated Codex-only root launcher may still run while workers use Claude. Remove it with
+# CODEX_ONLY_ROOT_PROTOCOL in emergency_repair.py.
+BOOTSTRAP_NOTE = ('BOOTSTRAP: the installed host launcher can run only Codex, and workers use Claude. This request only '
+                  'updates the host launcher and installs the trusted Claude runtime, following "Root host agent '
+                  'runtimes" in docs/INSTALL.md. Keep the Codex runtime and its login, back up what you replace, and do '
+                  'no other host work. The owner signs in personally.\n\n')
 
 
-def repair_projection(server, choice):
-    if not automatic(choice):
-        return resolve_pair(server, choice) if choice else None
-    models = list(dict.fromkeys(resolve_model(server, m) for m in choice['allowed_models']))
-    levels = [e for m in provider_catalog(server, choice['provider']) if m['model'] in models for e in _levels(m)]
-    return {**choice, 'allowed_models': models,
-            'allowed_efforts': list(dict.fromkeys(nearest(e, levels) for e in choice['allowed_efforts']))}
+def effective_worker_provider(db, project_id=None):
+    return current(db, project_id=project_id, migrate=False)['worker']['provider']
 
 
-def repair_choice(db, server):
-    """Persist tier preferences, returning the exact catalog projection for the panel and dispatch."""
-    raw = db.setting(REPAIR_KEY)
-    if not raw:
-        legacy = saved(db)
-        worker = legacy['worker'] or {}
-        manual = worker if worker.get('model') else legacy.get('manual')
-        if not manual or not manual.get('model'):
-            try:
-                manual = server.route(None, 'medium')
-            except ValueError:
-                manual = None
-        selection = worker if 'allowed_models' in worker else manual
-        if not selection:
-            return {'revision': 0, 'selection': None, 'manual': None}
-        initial = {'revision': 0, 'selection': stored_selection(selection), 'manual': stored_selection(manual)}
-        db.run('INSERT OR IGNORE INTO settings VALUES(?,?)', (REPAIR_KEY, json.dumps(initial)))
-        raw = db.setting(REPAIR_KEY)
-    shown = {**raw, **{k: repair_projection(server, raw.get(k)) for k in ('selection', 'manual')}}
-    migrate_record(db, REPAIR_KEY, raw, {**shown, **{k: stored_selection(shown[k]) for k in ('selection', 'manual')}})
-    return shown
+def save_worker_provider(db):
+    """Keep the host agent's durable copy of the global worker provider, used while the application is down."""
+    from .emergency_repair import WORKER_PROVIDER, Repair
+    from .emergency_repair import locked as file_lock
+
+    repair = Repair(db.path.parent)
+    with file_lock(repair.root / (WORKER_PROVIDER + '.lock')):  # read and write together: the last save wins
+        repair.save_worker_provider(effective_worker_provider(db))
 
 
-def repair_provider(selection):
-    return selection['provider'] if automatic(selection) else provider_of(selection['model'])
-
-
-def validate_repair_provider(provider, providers):
-    if provider not in providers:
-        raise RouteBlocked(f'The installed host launcher does not support {provider}; choose a supported provider '
-                           'in Privileged Administration settings')
+def follow_worker_provider(db):
+    """After a settings change, only where a host agent spool exists (restricted instances have none)."""
+    if (db.path.parent / 'repair').is_dir():
+        try:
+            save_worker_provider(db)
+        except OSError as error:
+            logging.getLogger(__name__).error('Cannot save the worker provider for the host agent: %s', error)
 
 
 def validate_repair_pair(server, pair):
-    effort = pair.get('effort')
-    if not isinstance(effort, str) or not effort:
-        raise ValueError('Choose an exact model and reasoning effort')
     validated = validate_pair(server, pair)
     if validated != pair or not any(m['model'] == pair['model'] for m in provider_catalog(server, provider_of(pair['model']))):
         raise ValueError('Exact model unavailable in the selected provider catalog')
     return validated
 
 
-async def save_repair_choice(db, server, value, providers):
-    if (not isinstance(value, dict) or set(value) != {'revision', 'selection'}
-            or type(value['revision']) is not int or value['revision'] < 0):
-        raise ValueError('Invalid Privileged Administration settings')
-    selection = value['selection']
-    if not isinstance(selection, dict):
-        raise ValueError('Choose a Privileged Administration model and effort or an Automatic pool')
-    provider = selection.get('provider') if automatic(selection) else provider_of(tier_id(selection.get('model')))
-    validate_repair_provider(provider, providers)
+async def repair_route(db, server, args, repair, project_id=None, *, owner_typed=False):
+    """Pin one pair on the project's worker provider for a new app-originated host request."""
+    worker = provider = effective_worker_provider(db, project_id)
+    model, effort, rationale = (args.get(k) for k in ('model', 'effort', 'rationale'))
+    chosen = provider_of(tier_id(model.strip())) if isinstance(model, str) and model.strip() else None
+    state, bootstrap = repair.availability(worker), False
+    if not state['ready']:
+        if not state.get('bootstrap'):
+            raise RouteBlocked(state['reason'])
+        if chosen != 'codex':
+            raise RouteBlocked(state['reason'] + '. Nothing was started. To update the launcher, the owner asks for that '
+                               'update in chat and the request names a Codex model')
+        if not owner_typed:
+            raise RouteBlocked('The launcher update bootstrap needs a request the owner typed in chat')
+        provider, bootstrap = 'codex', True
+    title = TITLES[provider]
+    if args.get('provider') not in (None, provider) or chosen not in (None, provider):
+        raise RouteBlocked(f'Workers use {title}, so the emergency agent does too; choose a {title} model')
+    if not chosen:
+        raise RouteBlocked(f'Choose a {title} model or tier for this host operation')
+    if not isinstance(effort, str) or not effort:
+        raise RouteBlocked('Choose a reasoning effort for this host operation')
+    rationale = ' '.join(rationale.split()) if isinstance(rationale, str) else ''
+    if not rationale or len(rationale) > 240:
+        raise RouteBlocked('Give a brief rationale for the model and effort (1–240 characters)')
     try:
         backend = await start_for(server, provider)
     except Exception as error:
-        raise RouteBlocked(f'Cannot load the Privileged Administration catalog: {error}') from error
-    if automatic(selection) and isinstance(selection.get('allowed_models'), list):
-        models = [resolve_model(backend, m) for m in selection['allowed_models']]
-        selection = {**selection, 'allowed_models': list(dict.fromkeys(models))}
-    elif isinstance(selection.get('model'), str):
-        selection = {**selection, 'model': resolve_model(backend, selection['model'])}
-    if automatic(selection):
-        selection = validate_pool(backend, selection, 'Privileged Administration')
-        entries = provider_catalog(backend, provider)
-        if not any(m['model'] in selection['allowed_models'] and set(_levels(m)) & set(selection['allowed_efforts'])
-                   for m in entries):
-            raise ValueError('Choose a Privileged Administration pool with at least one supported pair')
-    else:
-        selection = validate_repair_pair(backend, selection)
-    # Resolve legacy defaults before acquiring the write lock.
-    repair_choice(db, server)
-    with db.transaction() as conn:
-        before = db.setting(REPAIR_KEY) or {'revision': 0}
-        if before['revision'] != value['revision']:
-            raise ValueError('Privileged Administration settings changed; reopen the panel before editing')
-        new = {'revision': value['revision'] + 1, 'selection': stored_selection(selection),
-               'manual': before.get('manual') if automatic(selection) else stored_selection(selection)}
-        conn.execute('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                     (REPAIR_KEY, json.dumps(new)))
-        db.event(conn, 'models.privileged_admin_saved', new)
-    return repair_choice(db, server)
+        raise RouteBlocked(f'Cannot load the {title} model catalog: {error}') from error
+    try:
+        pair = validate_repair_pair(backend, {'model': resolve_model(backend, model.strip()), 'effort': effort})
+    except ValueError as error:
+        raise RouteBlocked(f'Cannot use the selected {title} model and effort: {error}') from error
+    if effective_worker_provider(db, project_id) != worker:
+        raise RouteBlocked('The worker provider changed meanwhile; choose again from the current settings')
+    return {'provider': provider, **pair, 'rationale': rationale, 'bootstrap': bootstrap}
 
 
-async def repair_route(db, server, args, providers):
-    """Pin exactly one independently approved pair for a new app-originated host request."""
-    settings = repair_choice(db, server)
-    choice = settings['selection']
-    if not choice:
-        raise RouteBlocked('Choose a model and reasoning effort in Privileged Administration settings')
-    provider = repair_provider(choice)
-    validate_repair_provider(provider, providers)
-    if not provider_catalog(server, provider):
-        try:
-            await start_for(server, provider)
-        except Exception as error:
-            raise RouteBlocked(f'Cannot load the Privileged Administration catalog: {error}') from error
-        refreshed = repair_choice(db, server)
-        if refreshed['revision'] != settings['revision']:
-            raise RouteBlocked('Privileged Administration settings changed; choose again from the saved settings')
-        settings, choice = refreshed, refreshed['selection']
-    model, effort, rationale = (args.get(k) for k in ('model', 'effort', 'rationale'))
-    if isinstance(model, str):
-        model = resolve_model(server, model)
-    if args.get('provider') is not None and args['provider'] != provider:
-        raise RouteBlocked('Provider is outside the saved Privileged Administration selection')
-    if automatic(choice):
-        if not isinstance(model, str) or model not in choice['allowed_models']:
-            raise RouteBlocked('Choose a model from the saved Privileged Administration pool')
-        if not isinstance(effort, str) or effort not in choice['allowed_efforts']:
-            raise RouteBlocked('Choose a reasoning effort from the saved Privileged Administration pool')
-        rationale = ' '.join(rationale.split()) if isinstance(rationale, str) else ''
-        if not rationale or len(rationale) > 240:
-            raise RouteBlocked('Give a brief Privileged Administration selection rationale (1–240 characters)')
-        try:
-            backend = await start_for(server, provider)
-            pair = validate_repair_pair(backend, {'model': model, 'effort': effort})
-        except Exception as error:
-            raise RouteBlocked(f'Cannot use the selected Privileged Administration pair: {error}') from error
-        if repair_choice(db, server) != settings:
-            raise RouteBlocked('Privileged Administration settings changed; choose again from the saved settings')
-    else:
-        if (model is not None and model != choice['model']) or (effort is not None and effort != choice['effort']):
-            raise RouteBlocked('Manual Privileged Administration uses the exact pair saved by the owner')
-        # The host uses its own login. A loaded catalog suffices to resolve its tier.
-        catalog = provider_catalog(server, provider)
-        if not any(m['model'] == choice['model'] and choice['effort'] in _levels(m) for m in catalog):
-            raise RouteBlocked('The saved Manual Privileged Administration pair is unavailable in the provider catalog')
-        pair, rationale = choice, 'Exact pair from the owner’s Manual Privileged Administration settings.'
-    return {'provider': provider, **pair, 'rationale': rationale}
-
-
-async def submit_repair(db, server, repair, key, instructions, conversation, args):
+async def submit_repair(db, server, repair, key, instructions, conversation, args, project_id=None, *, owner_typed=False):
     if existing := repair.existing(key, conversation):
         return existing
-    route = await repair_route(db, server, args, repair.supported_providers())
+    route = await repair_route(db, server, args, repair, project_id, owner_typed=owner_typed)
+    if route['bootstrap'] and isinstance(instructions, str) and instructions.strip():
+        instructions = BOOTSTRAP_NOTE + instructions
     return repair.submit(key, instructions, conversation, **route)
 
 
-def repair_context(db, server, repair):
-    choice = repair_choice(db, server)['selection']
-    if not choice or repair_provider(choice) not in repair.supported_providers():
-        return {'available': False, 'instruction': 'Ask the owner to choose a supported Privileged Administration pair.'}
-    if not repair.selection_ready():
-        return {'available': False, 'instruction': 'The installed host repair launcher needs an update or its first tick.'}
-    if automatic(choice):
-        entries = provider_catalog(server, choice['provider'])
-        return {**choice, 'supported_efforts_by_model': {
-            m['model']: [e for e in _levels(m) if e in choice['allowed_efforts']]
-            for m in entries if m['model'] in choice['allowed_models']},
-            'instruction': 'For emergency_repair on an explicit owner request, choose a supported model and effort '
-                           'from this pool based on this host operation’s complexity and risk. Pass model, effort and '
-                           'a brief rationale describing why the pair fits.'}
-    return {'mode': 'manual', 'provider': repair_provider(choice), **choice,
-            'instruction': 'For emergency_repair omit model, effort and rationale; the exact owner-selected pair is used.'}
+def repair_context(db, server, repair, project_id=None):
+    follow_worker_provider(db)
+    provider = effective_worker_provider(db, project_id)
+    state = repair.availability(provider)
+    context = {'provider': provider, 'available': state['ready'], 'instruction': (
+        'The emergency agent uses the worker provider and has no settings of its own; this replaces any earlier '
+        'privileged_administration context. For emergency_repair on an explicit owner request, choose a tier or model '
+        'and a supported effort from `worker` for this host operation’s complexity and risk. Pass model, effort and a '
+        'brief rationale describing why the pair fits.') if state['ready'] else state['reason']}
+    if state.get('update'):
+        context['launcher_update'] = state['update']
+    if state.get('bootstrap'):
+        context['bootstrap'] = {
+            'provider': 'codex', 'supported_efforts_by_model': {m['model']: _levels(m) for m in codex_worker_entries(server)},
+            'instruction': 'Bootstrap only: when the owner asks in chat to update the host launcher, emergency_repair with '
+                           'one of these Codex models runs that single update on Codex. Tell the owner it is a bootstrap '
+                           'on Codex although workers use Claude. Never use it for other host work.'}
+    return context
 
 
 def worker_context(db, server, project_id=None):

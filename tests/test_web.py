@@ -170,7 +170,8 @@ def test_emergency_owner_api_bypasses_task_queue_and_requires_auth_and_csrf(clie
     def unavailable(*a, **kw):
         raise AssertionError('Normal queue must not be consulted')
     monkeypatch.setattr(app.state.scheduler.tasks, 'add', unavailable)
-    body = {'request_id': 'emergency', 'instructions': 'Repair host', 'conversation_id': origin}
+    body = {'request_id': 'emergency', 'instructions': 'Repair host', 'conversation_id': origin, 'model': 'test-model',
+            'effort': 'medium', 'rationale': 'A small, reversible host change.'}
     assert browser.post('/api/repair', json={**body, 'model': 'future-unlisted-model'}).status_code == 409
     assert browser.post('/api/repair', json=body, headers={'X-CSRF-Token': 'bad'}).status_code == 403
     receipt = browser.post('/api/repair', json=body)

@@ -87,7 +87,7 @@ the human exactly what it says and re-run the helper afterwards (it is idempoten
    Verify: `status` reports the worker user installed. The worker's Claude login needs no step of its own: before
    every worker turn the app hands the worker this user's current Claude login (a restored copy alone goes stale
    once this user's login refreshes; README "How work runs"). If the Codex login could not be restored there
-   (`sudo -u linko-worker -H codex login --device-auth`; `sudo -H claude` for root) it is a HUMAN STEP. Details: section 5.
+   (`sudo -u linko-worker -H codex login --device-auth`) it is a HUMAN STEP. The root host agent's login is another one: section 5, "Root host agent runtimes".
 9. **Repair agent** (needs `CHAT_ID` from step 7; not optional - it restores the app after an outage):
    ```bash
    python3 scripts/install_repair.py install --conversation CHAT_ID --auto-detect
@@ -301,14 +301,18 @@ request repair after a prolonged outage. The installer snapshots the launcher
 outside the checkout into `DATA/repair/launcher.py`, installs the repair user timer,
 and tries enabling linger. Confirm installed/enabled/active and the conversation
 in `status`. Re-run `install` after updates to refresh the snapshot; subsequent
-runs can omit `--conversation`. App requests use the global **Privileged Administration** choice in the model picker.
-The launcher protocol changed for usage recovery, attempt metrics and independent heartbeats. The installed
-launcher must tick on protocol 2 before the app accepts pinned requests. Refresh the same-user snapshot with
-`python3 scripts/install_repair.py install`. If the timer uses the root-owned launcher, refresh that copy with
-`sudo python3 scripts/install_worker_user.py install`. Use the same install options as before. The trusted root
-runtime uses Codex only. `--provider` sets the standalone fallback (default: the installed, logged-in CLI, Claude
-if both). Keep prior installation options and review any existing in-flight receipts before updating.
-Updating the application checkout alone leaves both installed copies on their previous protocol.
+runs can omit `--conversation`.
+
+The host agent has no provider setting. It always uses the worker provider: an app request uses the one of its chat's
+project, and watchdog and terminal requests use the global one. The app keeps that global choice in
+`DATA/repair/worker-provider.json` (written at startup and on every change), so it also works while the app is down.
+`status` shows it as `worker_provider`. Start the app once before relying on the watchdog. `--provider` and `--model`
+are gone from the installer, and old values in `installed.json` are ignored.
+
+Updating the checkout alone leaves the installed launcher copies on their previous protocol. Refresh the same-user
+snapshot with `python3 scripts/install_repair.py install`, and the root-owned copy as described in
+[Root host agent runtimes](#root-host-agent-runtimes). Keep prior installation options and review any in-flight
+receipts first. Until then the manager and `repair_status` say that the launcher needs updating.
 
 Until the worker user below is installed, this host agent runs as the service user
 and **has no root privileges**. Never add blanket passwordless sudo
@@ -337,7 +341,7 @@ sudo python3 scripts/install_worker_user.py install
 python3 scripts/install_repair.py install                     # as the service user: timer now uses sudo
 sudo -u linko-worker -H codex login --device-auth              # worker's own logins
 sudo -u linko-worker -H claude                                 # then /login
-sudo -H codex login --device-auth                              # root host agent's own login (or claude)
+# root host agent: install its runtime and sign in as described under "Root host agent runtimes" below
 sudo python3 scripts/install_worker_user.py status
 uv run python -m ai_manager.cli doctor
 ```
@@ -360,6 +364,123 @@ temporary blanket `NOPASSWD` rule
 the account), then `python3 scripts/install_repair.py install`, restores same-user mode.
 Without the installation the app keeps working and shows "Workers run with your user's
 rights". Details: [How work runs](../README.md#how-work-runs).
+
+### Root host agent runtimes
+
+The root host agent runs only a pinned provider binary with its own root-only login. Codex and Claude are checked
+separately, so one of them is enough. Install the one your workers use (both, if you switch workers between them).
+
+| | Codex | Claude |
+| --- | --- | --- |
+| Binary (root:root, 0755) | `/usr/local/lib/linko/host-codex/codex` | `/usr/local/lib/linko/host-claude/claude` |
+| Digest key in `/etc/linko/host-repair.json` | `codex_sha256` | `claude_sha256` |
+| Login directory (root:root, 0700) | `/var/lib/linko-host-repair/.codex` | `/var/lib/linko-host-repair/.claude` |
+
+`/etc/linko/host-repair.json` is root:root 0600: `{"enabled": true, "codex_sha256": "...", "claude_sha256": "..."}`
+with either digest or both. An existing file with only `enabled` and `codex_sha256` stays valid.
+
+**On Main, Codex must stay installed and signed in until step 7 has passed on Claude.** It is the only way the
+installed Codex-only launcher can still run, and the way back. Steps 1 to 4 can be done by the owner in a terminal,
+or by the host agent itself: ask for the launcher update in chat (see *Bootstrap* below). Step 5 is always the owner.
+
+1. Make sure no other host request is running, then back up (run everything from the updated checkout):
+
+   ```bash
+   sudo install -d -m 0700 /root/linko-repair-backup
+   sudo cp -a /usr/local/lib/linko/repair-launcher.py /etc/linko/host-repair.json /root/linko-repair-backup/
+   ```
+
+2. Install the launcher copies. Use the options of your existing worker-user installation:
+
+   ```bash
+   sudo python3 scripts/install_worker_user.py install    # root-owned launcher (also refreshes the worker launcher)
+   python3 scripts/install_repair.py install              # as the service user; repeat --auto-detect if you use it
+   cmp scripts/emergency_repair.py /usr/local/lib/linko/repair-launcher.py && echo launcher current
+   ```
+
+   To replace only the repair launcher:
+   `sudo install -o root -g root -m 0755 scripts/emergency_repair.py /usr/local/lib/linko/repair-launcher.py`.
+
+3. Download Claude Code for this machine (`linux-x64` or `linux-arm64`) and verify it against the signed manifest.
+   The key fingerprint must be `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`:
+
+   ```bash
+   VERSION=2.1.347 PLATFORM=linux-x64 REPO=https://downloads.claude.ai/claude-code-releases
+   cd "$(mktemp -d)"
+   curl -fsSLO "$REPO/$VERSION/manifest.json" && curl -fsSLO "$REPO/$VERSION/manifest.json.sig"
+   curl -fsSLO "$REPO/$VERSION/$PLATFORM/claude"
+   curl -fsSL https://downloads.claude.ai/keys/claude-code.asc | gpg --import
+   gpg --with-fingerprint --verify manifest.json.sig manifest.json
+   python3 -c 'import json,sys; print(json.load(open("manifest.json"))["platforms"][sys.argv[1]]["checksum"] + "  claude")' \
+     "$PLATFORM" | sha256sum -c
+   ```
+
+4. Install it, create the private directories and add the digest. The Codex digest and the enable flag are kept:
+
+   ```bash
+   sudo install -d -o root -g root -m 0755 /usr/local/lib/linko/host-claude
+   sudo install -o root -g root -m 0755 claude /usr/local/lib/linko/host-claude/claude
+   for d in "" /work /tmp /.claude; do sudo install -d -o root -g root -m 0700 "/var/lib/linko-host-repair$d"; done
+   sudo python3 -I - <<'EOF'
+   import hashlib, json, os, pathlib
+   path = pathlib.Path('/etc/linko/host-repair.json')
+   config = json.loads(path.read_text()) if path.exists() else {'enabled': True}
+   binary = pathlib.Path('/usr/local/lib/linko/host-claude/claude')
+   config['claude_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+   new = path.with_suffix('.new')
+   new.touch(mode=0o600)
+   new.write_text(json.dumps(config))
+   os.replace(new, path)
+   EOF
+   ```
+
+   For Codex use the official standalone binary, `host-codex`, `.codex` and `codex_sha256` in the same way.
+
+5. The owner signs in once. The session is separate from every other login on the host; never copy credentials into it:
+
+   ```bash
+   sudo env -i TERM=xterm HOME=/var/lib/linko-host-repair PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+     CLAUDE_CONFIG_DIR=/var/lib/linko-host-repair/.claude /usr/local/lib/linko/host-claude/claude auth login
+   # Codex instead:
+   sudo env -i TERM=xterm HOME=/var/lib/linko-host-repair PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+     CODEX_HOME=/var/lib/linko-host-repair/.codex /usr/local/lib/linko/host-codex/codex login --device-auth
+   ```
+
+6. Check the installation. This makes no model request:
+
+   ```bash
+   sudo python3 -I /usr/local/lib/linko/repair-launcher.py runtime-check
+   sudo python3 -I /usr/local/lib/linko/repair-launcher.py runtime-check --provider claude
+   ```
+
+   Each provider is reported as verified, INVALID with the reason, or not installed, plus signed in and enabled. The
+   exit code is nonzero if nothing is verified, a configured runtime is invalid, or the named provider is not
+   verified and signed in.
+
+7. Harmless live verification. Set workers to Claude, wait a minute for a launcher tick, then type in a chat:
+   *"Use the host agent: report `id -u`, the output of `uptime` and whether `/etc/hostname` is readable. Change
+   nothing."* The receipt must show provider Claude, status succeeded and uid 0 (`repair_status`, or
+   `python3 DATA/repair/launcher.py --data DATA status`). Only after this may the Codex runtime be signed out or removed.
+
+**Rollback.** Wait until no host request is running, then restore both files and leave the Claude files in place unused:
+
+```bash
+sudo install -o root -g root -m 0755 /root/linko-repair-backup/repair-launcher.py /usr/local/lib/linko/repair-launcher.py
+sudo install -o root -g root -m 0600 /root/linko-repair-backup/host-repair.json /etc/linko/host-repair.json
+```
+
+The old launcher runs only Codex, so set workers to Codex as well, otherwise requests are refused. If the application
+itself is rolled back to a release before this change, restore the launcher too: that release accepts only its own
+launcher protocol. A new launcher keeps working with the old one's receipts.
+
+**Bootstrap (temporary).** While workers use Claude and the installed root launcher still runs only Codex, every
+normal emergency request is refused with "launcher needs updating". One kind of request is still accepted: the owner
+asks in chat to update the host launcher, and the manager sends it with a Codex model. The app marks it as a bootstrap
+in the receipt and the chat, and limits its instructions to steps 1 to 4. It is never used for worker results, the
+owner API, or anything else. Remove this path (`CODEX_ONLY_ROOT_PROTOCOL` in `scripts/emergency_repair.py`,
+`BOOTSTRAP_NOTE` in `ai_manager/model_settings.py`) once every installed launcher reports protocol 3 in
+`DATA/repair/heartbeat.json` and step 7 has passed on Main. An old launcher's own watchdog and terminal requests cannot
+be controlled by the app and keep using the provider it was installed with, so do not postpone the update.
 
 ### 5.1 Optional: root host helper
 

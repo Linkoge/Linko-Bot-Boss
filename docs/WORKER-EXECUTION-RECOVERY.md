@@ -30,38 +30,43 @@ and launch errors remain in task history.
 ## Host repair
 
 The host repair timer and its privileges are independent of ordinary workers.
-Privileged Codex emits its final answer through the already-open JSONL stream.
-It no longer opens a result pathname in the application-owned spool. Receipts
-and logs stay owned by the application account. Recovery can read an old result
-under the spool identity if it is a regular file, and a completed attempt whose
+The provider is the worker provider: pinned at acceptance for app requests, and read
+from `DATA/repair/worker-provider.json` for watchdog and terminal requests. There is no
+fallback to the other provider. Root provider processes emit their final answer through
+the already-open JSONL stream and never open a result pathname in the application-owned
+spool. Receipts and logs stay owned by the application account. Recovery can read an old
+result under the spool identity if it is a regular file, and a completed attempt whose
 result is unreadable requires review before retrying. Provider login failures
 are evaluated before legacy output retrieval.
 
-Privileged repair uses the pinned standalone Codex executable at
-`/usr/local/lib/linko/host-codex/codex`. Its SHA-256 and an explicit enable flag
-live in root-owned mode 0600 `/etc/linko/host-repair.json`. The launcher checks
-ownership and write permissions on every path component, checks the binary
-digest, and starts in `/var/lib/linko-host-repair/work` with a restricted
-environment. Codex uses the runtime's own home and disables hooks and plugins.
-The root launcher keeps app configuration for spool and request context. It
-never takes its privileged executable, PATH, working directory, or credential
-home from that configuration. App access to the spool continues to be a trust
+Privileged repair uses a pinned executable per provider, `/usr/local/lib/linko/host-codex/codex`
+and `/usr/local/lib/linko/host-claude/claude`. Their SHA-256 digests and an explicit enable flag
+live in root-owned mode 0600 `/etc/linko/host-repair.json`. Each provider is validated on its
+own, so either can be installed alone and a Codex-only file from an earlier release stays valid.
+The launcher checks ownership and write permissions on every path component, checks the binary
+digest, and starts in `/var/lib/linko-host-repair/work` with a fixed environment and the
+provider's own root-only login directory. The root launcher keeps app configuration for spool
+and request context. It never takes its privileged executable, PATH, working directory, or
+credential home from that configuration, and it refuses receipt values that are not plain
+model, effort or session identifiers. App access to the spool continues to be a trust
 assumption. Repository commands and Git run under the application user's
 identity when the agent follows the repair instructions.
 
-The privileged runtime fails closed if disabled or unverified. Install the
-official standalone Codex asset for the host architecture after verifying its
-published digest. Set the runtime JSON to `{"enabled": false, "codex_sha256":
-"<sha256 of installed executable>"}`. Create the root-owned `0700` runtime
-home and its `work`, `.codex`, and `tmp` directories. Run the installed
-launcher with the `runtime-check` command as root to validate the trust path
-without logging in or making a model request. Privileged authentication and
-enabling execution require owner approval. Keep the original launcher backup
-and restore it only with privileged authentication disabled.
+Codex runs with hooks and plugins disabled. The Claude CLI rejects bypass permissions as root,
+so root Claude runs in `dontAsk` mode with `--tools` and `--allowedTools` set to the same fixed
+list, plus `--safe-mode`, empty `--setting-sources`, `--strict-mcp-config` and
+`--disable-slash-commands`. Its environment disables self-updates, memory files and background
+commands. The CLI still denies writes to protected paths (`.git`, `.claude`, shell startup files) and removal of
+critical directories; the agent reports such a denial instead of working around it. Administrator
+policy in `/etc/claude-code` still applies and is trusted because only root can write it.
 
-Claude remains available for the manager, ordinary workers, and unprivileged
-repair. Privileged Claude would need a separate permissions design because
-the Claude CLI rejects bypass permissions when run as root.
+A runtime that is disabled, unverified, unsigned-in or missing fails closed with its reason. The
+launcher publishes the state of both providers in `DATA/repair/heartbeat.json` on every tick. The
+digest itself is checked at launch and by `runtime-check`, which makes no model request.
+Installation, sign-in, the live check, rollback and the temporary Codex bootstrap for an outdated
+launcher are in [INSTALL.md](INSTALL.md#root-host-agent-runtimes). Privileged authentication and
+enabling execution require owner approval. On Main, Codex must stay signed in until the Claude run
+has passed.
 
 ## Activation and rollback
 
@@ -132,10 +137,10 @@ plan.
 | Zero worker | Same assignment, launcher and dispatch. The harness changes the prompt and tools. |
 | Visual | Same assignment and launcher on Main. The existing built-in Full-control VM case can use the owner’s display and identity. |
 | Office, Humanizer and custom worker harnesses | Same worker route. File-delivery harnesses change the delivery stage. Claude Haiku can be upgraded within Claude for untrusted tasks. |
-| Host administration | The app resolves the global Privileged Administration tier and pins the exact pair and its selection rationale on acceptance. An unavailable Automatic pool fails before submission. The unattended repair timer uses its independently configured default. |
+| Host administration | The project's effective worker provider. The manager passes tier or model, effort and rationale; the app pins the resolved pair on acceptance and refuses an unavailable provider, runtime or launcher before submission. Watchdog and terminal requests use the global worker provider from its durable copy. |
 | Interrupted work | Workers re-enter their recorded route. Manager reconciliation uses the provider that owns the retained thread and resumes with the recorded model and harness. Host recovery reads the retained receipt and attempt stream under the spool identity. |
 | Automatic retries | Native worker interruptions follow autonomy and retry limits. Other transient worker connection failures back off within a 24-hour window. Subscription exhaustion honors a known reset or waits one hour. Throttling honors Retry-After or waits five minutes. Manager and worker waits survive restart. |
-| Provider fallback | App model calls retain their selected provider. Legacy same-user repairs may switch providers once on subscription exhaustion. Pinned and trusted-root repairs recover a verifiable completed result and send uncertain side effects to review. The trusted root runtime uses Codex. |
+| Provider fallback | None. App model calls and host repairs retain their provider, including at a usage limit. Pinned and trusted-root repairs recover a verifiable completed result and send uncertain side effects to review. The only exception is the owner-typed launcher update bootstrap, which is reported as such. |
 | Existing tasks | The recorded selection or an older execution's model takes precedence over current Settings. Legacy tasks with neither resolve from the current scope. |
 
 Codex startup checks its own ChatGPT account via the stdio App Server. Claude's

@@ -556,7 +556,8 @@ class Chat:
         if repair_enabled:
             from scripts.emergency_repair import Repair
 
-            context['privileged_administration'] = repair_context(self.db, self.server, Repair(self.db.path.parent))
+            context['emergency_agent'] = repair_context(self.db, self.server, Repair(self.db.path.parent),
+                                                        conversation['project_id'])
         if (self.autopilot and not source and not self.restricted and AUTOPILOT_WORD.search(content or '')
                 and self.autopilot.level() != 'full'):
             # "set up autopilot": the manager cannot sudo before setup, so it hands the owner the one setup command.
@@ -987,9 +988,9 @@ class Chat:
                     project_id = source['project_id'] if source else conversation['project_id']
                     providers = [worker_provider(saved(self.db, project_id)) or self.server.active()]
                     if repair_enabled:
-                        from .model_settings import REPAIR_KEY, repair_provider
-                        if selection := self.db.setting(REPAIR_KEY, {}).get('selection'):
-                            providers.append(repair_provider(selection))
+                        from .emergency_repair import Repair
+                        if Repair(self.db.path.parent).availability(providers[0]).get('bootstrap'):
+                            providers.append('codex')  # its models are offered for the launcher update only
                     for chosen in dict.fromkeys(providers):
                         backend = self.server.backend(chosen)
                         if not backend.catalog and self.server.inactive_retry.get(chosen, 0) <= time.monotonic():

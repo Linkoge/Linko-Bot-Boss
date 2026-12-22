@@ -1445,8 +1445,8 @@ deploy requests use the Deploy path above; the manager never substitutes `emerge
 The host repair role is an explicit exception to the normal task queues. It can diagnose/fix the
 application, restart its user service, and call the existing deploy flow while the app or queue is broken.
 It never creates a normal task. `scripts/emergency_repair.py` uses only host Python's standard library and the
-installed Codex/Claude CLI, with native shell/file tools and arbitrary provider model names, without model catalog,
-usage preflight, queue, project pause or deploy-pending checks. Provider authentication and actual provider limits
+installed Codex or Claude CLI of the worker provider, with native shell/file tools and without usage preflight,
+queue, project pause or deploy-pending checks. Provider authentication and actual provider limits
 still apply. The two stop cases above require specific owner confirmation: unattended agents must stop and return
 a failed result asking for that confirmation. As with other native workers, this is an agent instruction convention,
 not a sandbox; the request authorizes the host work, restarts and deploys it describes.
@@ -1460,7 +1460,7 @@ worker user, re-run `python3 scripts/install_repair.py install` as the service u
 command, and `status` shows `"as_root": true`. The launcher drops to the service user's effective ids for the spool,
 logs and database, so they stay the service user's files. It becomes root only to start the provider CLI turn. The
 agent is told to run the app's commands, Git and deploy script as the service user (`runuser -u USER -- ...`,
-`systemctl --user -M USER@ ...`). The root agent uses the [trusted Codex runtime and its separate login](docs/INSTALL.md#separate-worker-user-and-root-for-the-host-agent).
+`systemctl --user -M USER@ ...`). The root agent uses a [trusted Codex or Claude runtime with its own login](docs/INSTALL.md#root-host-agent-runtimes).
 Requests still enter only through the spool. It belongs to the service user
 and the worker user has an explicit no-access ACL on it, so only the app (owner-typed turns) and the owner's terminal
 can submit them. Re-run `sudo python3 scripts/install_worker_user.py install` after changing `scripts/emergency_repair.py`
@@ -1487,22 +1487,26 @@ that conversation is unknown. A running request with no log activity for longer 
 show nothing. `started_at` is written by the launcher, so re-run `install` to get exact start times (older receipts fall
 back to the deadline).
 
-**Privileged Administration.** Open the model picker on the unrestricted application and use the
-Privileged Administration section. The choice applies across all projects and chats, including locked repositories.
-The app initializes the selection from legacy settings or the catalog default. Later changes to Manager, Worker
-or a repository lock have no effect on the host selection. Saved host choices track tiers and resolve to the
-newest installed versions. When efforts change the app uses the nearest supported effort.
-The manager sees the current selection and launcher compatibility in new threads and when either changes in a
-resumed thread.
+**Provider and model.** The emergency agent always uses the worker provider and has no settings of its own; the Worker
+line of the model picker reads "Workers and emergency agent: Automatic". Restricted instances have no emergency agent
+and keep the worker-only line. Values saved by the former Privileged Administration section are ignored.
 
-- **Manual** uses the saved tier and effort. The app resolves the tier against its catalog before the
-  independent host login runs the request. If the tier is unavailable, choose another
-  pair explicitly. The trusted root launcher supports only its installed Codex runtime. A same-user launcher supports
-  Codex and Claude, using the installed CLI and its login.
-- **Automatic** lets the owner select one provider, tiers and reasoning levels. For each host operation the manager
-  explicitly supplies a supported model and effort from that pool, plus a short rationale tied to the operation's
-  complexity and risk. An unavailable catalog, unsupported pair or missing rationale blocks the request. Both CLIs
-  receive the selected model and effort.
+- An app request uses the effective worker provider of its chat's project. The manager passes a model or tier, an effort
+  and a short rationale for each operation, and the app resolves the tier to its newest installed version. A model of
+  the other provider, an unsupported pair or a missing rationale is refused.
+- Watchdog and terminal requests use the global worker provider from `DATA/repair/worker-provider.json`, which the app
+  writes at startup and on every change, so they work while the app is down. The launcher treats the file as untrusted:
+  only `codex` or `claude` in a small regular file counts. If it is missing or invalid nothing is guessed; the terminal
+  prints the reason and the host agent status shows it for the watchdog.
+- The provider is never switched silently, also not at a usage limit. A runtime that is missing, not signed in, disabled,
+  tampered with or at its limit is named together with what to do. The launcher publishes each provider's state in
+  `DATA/repair/heartbeat.json`, so the app can refuse before accepting.
+- The launcher protocol is checked before every app request. An outdated launcher that can still run the worker provider
+  keeps working and is reported as needing an update. A Codex-only root launcher while workers use Claude is refused,
+  except for the temporary owner-typed [bootstrap](docs/INSTALL.md#root-host-agent-runtimes) that updates it.
+- As root, Claude runs with an explicit tool list (Bash, Read, Edit, Write, Glob, Grep) in `dontAsk` mode: anything else
+  is denied, including writes to protected paths such as `.git` and removal of system directories. It loads no user,
+  project, plugin, hook, skill or MCP configuration. As the service user (no root launcher) the CLI runs as before.
 - Acceptance pins the provider, model, effort and rationale in the request's `selection`. The receipt's
   `execution_attempts` records the pair passed to the CLI on every attempt, along with launch and outcome information
   and the model reported by the CLI when available. It records reported cached, uncached, cache-creation
@@ -1518,12 +1522,6 @@ resumed thread.
   `wait-local PID SECONDS` for 1–600 seconds of passive waiting on an already-running local process. A timeout
   leaves that process running. Check the install result after the wait.
 
-The installer's `--provider` sets the fallback for standalone requests, including the terminal escape hatch and the
-optional watchdog. Its default is the installed, logged-in CLI, with Claude first when both are available. Legacy
-same-user repairs can switch once to the other installed CLI on subscription exhaustion within their attempt budget.
-The receipt and chat notices show the switch, and the next attempt reconciles retained effects. Transient throttling
-keeps the provider. The trusted root runtime uses Codex and applies the same review rule as pinned requests.
-
 For installation, updating the launcher and finding the result chat ID, see
 [install the host repair agent](docs/INSTALL.md#5-install-the-independent-host-repair-agent).
 Use `python3 scripts/install_repair.py status` to inspect state and `uninstall` to remove it. Provider CLI turns
@@ -1531,9 +1529,8 @@ default to two hours; set a per-install timeout with `python3 scripts/install_re
 (300–86400 seconds). Existing hosts must re-run `python3 scripts/install_repair.py install` to refresh the launcher.
 
 Omit `--auto-detect` for explicit requests only. Re-running `install` is idempotent: it rewrites the units, refreshes
-the launcher snapshot and reuses the stored chat ID if `--conversation` is omitted. An optional `--model` passes the
-exact model directly to the CLI for fallback requests only; `--provider` sets the fallback provider. Omitting `--turn-seconds` on a re-run keeps its
-stored value. `status` reports installed/enabled/active state and the stored settings. `uninstall` disables the timer and removes the units, launcher and config but keeps request
+the launcher snapshot and reuses the stored chat ID if `--conversation` is omitted. Omitting `--turn-seconds` on a
+re-run keeps its stored value. `status` reports installed/enabled/active state and the stored settings. `uninstall` disables the timer and removes the units, launcher and config but keeps request
 receipts and logs. The installer copies a standalone launcher to `DATA/repair/launcher.py` outside the
 checkout/venv and enables independent `linko-bot-manager-repair.service` and `.timer` user units (no dependency on
 `linko-bot-manager.service`). It does not deploy or restart the application, and tries `loginctl enable-linger` (it
@@ -1553,13 +1550,13 @@ python3 DATA/repair/launcher.py --data DATA status
 python3 DATA/repair/launcher.py --data DATA tick
 ```
 
-`request` durably accepts only; the timer wakes within about a minute, or `tick` runs immediately. Do not launch that
+`request` takes an optional `--model` of the worker provider; without it the CLI uses its default. It durably accepts only; the timer wakes within about a minute, or `tick` runs immediately. Do not launch that
 manual tick inside the application's service cgroup if you intend to restart it: use an independent terminal or the
 repair systemd unit. The manager's `emergency_repair` action accepts an `objective` and returns its
 receipt; `repair_status` shows the selected pair and latest recorded execution. Authenticated owner endpoints
-`POST /api/repair` (request_id, instructions, conversation_id, and model, effort and rationale in Automatic mode)
-and `GET /api/repair` also bypass task checks, with existing CSRF protection. The POST validates against the same
-global selection as manager chat.
+`POST /api/repair` (request_id, instructions, conversation_id, model, effort and rationale)
+and `GET /api/repair` also bypass task checks, with existing CSRF protection. The POST follows the same rules as
+manager chat, without the bootstrap.
 Those entry points need a responding app; the host launcher is the service-down entry point. The exact original
 conversation ID is retained, including archived chats; missing chats are never silently replaced.
 
@@ -1613,7 +1610,8 @@ that consumer performs the same emergency stop and worker check on its next poll
 repairable checkout/dependencies and a known previous release for code rollback. The agent must diagnose those
 failures instead of claiming this flag fixes corruption or bypasses backup/health safeguards.
 
-Permanent coverage: `tests/test_emergency_repair.py`, emergency cases in `tests/test_deploy_script.py` and
+Permanent coverage: `tests/test_emergency_repair.py`, `tests/test_repair_selection.py` (provider, versions,
+bootstrap), `tests/test_root_runtimes.py` (trusted runtimes, root command lines), emergency cases in `tests/test_deploy_script.py` and
 `tests/test_web.py`: mocked CLIs, disposable spool/database, absent app/queue, deduplication, orphan lock, interruption,
 bounded retries, detection, result delivery, bootstrap snapshot, deploy safeguards and rollback. No paid provider
 probes, live database changes, service restarts or host installation are part of those checks.
@@ -1840,18 +1838,16 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
   even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
   `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
-  On unrestricted instances the response also includes global `privileged_administration`. Its separate save
-  Older responses without its supported-provider list render no privileged provider controls until capabilities are reported; missing provider visibility defaults to showing both providers.
-  endpoint is `PUT /api/privileged-administration/models` with `{revision, selection}`.
+  Missing provider visibility defaults to showing both providers.
   `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
   and scope checks. `PUT /api/projects/{id}/model-lock` accepts `{revision, locked}`. The old worker override API and UI
   are removed. Favorites store manager pairs; Insert reads the current scope and Recall edits the current scope.
   Manager and worker can use different providers. The Manager picker shows each provider's three established
   family buttons and keeps saved or favorited catalog pairs visible, including older versions and other models.
-  Missing catalog models cannot be selected. Privileged Administration has its own saved Manual or Automatic selection.
+  Missing catalog models cannot be selected.
   **Provider show/hide.** The top logo buttons show or hide each provider's cards and favorites. The preference is
   saved across devices and leaves model choices alone. Until saved, providers with no available model are hidden.
-  **Workers.** Automatic is the only mode. The manager chooses a tier and effort per task. The worker section
+  **Workers.** Automatic is the only mode, and the emergency agent uses the same provider. The manager chooses a tier and effort per task. The worker section
   shows the newest installed text model for each available tier. Codex offers Luna, Terra, Sol and Astra.
   Claude offers Haiku, Sonnet and Opus. Favor savings defaults to off and asks the manager to prefer lower cost
   when it fits. Switching providers preserves this preference. When the saved worker provider has no worker

@@ -1,208 +1,346 @@
-"""Global Privileged Administration settings, dispatch, installed launcher and durable receipts."""
+"""The emergency host agent runs on the worker provider: app dispatch, the durable copy, launcher versions, bootstrap."""
 import asyncio
 import importlib.util
 import json
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_model_settings import MODELS, SOL, SONNET, CatalogServer, pool
+from test_model_settings import CLAUDE_AUTO, SOL, SONNET, CatalogServer, codex_worker
 from test_model_settings import system as system_fixture
 from test_project_worker_models import GLOBAL, pick, toggle, two_projects
 from test_web import sign_in
 
 from ai_manager.chat import Chat
-from ai_manager.db import Database
-from ai_manager.model_settings import REPAIR_KEY, RouteBlocked, repair_choice, save_repair_choice
-from ai_manager.repair_agent import compact_summary
+from ai_manager.model_settings import RouteBlocked, save_worker_provider, update_default
+from ai_manager.repair_agent import agent_status, compact_summary
 from ai_manager.web import create_app
-from scripts.emergency_repair import SELECTION_PROTOCOL, ProviderFailure, Repair, atomic
+from scripts.emergency_repair import (
+    CODEX_ONLY_ROOT_PROTOCOL,
+    PROVIDERS,
+    SELECTION_PROTOCOL,
+    UPDATE_LAUNCHER,
+    WORKER_PROVIDER,
+    ProviderFailure,
+    Repair,
+    atomic,
+)
 
 system = system_fixture
-CLAUDE = {'model': SONNET, 'effort': 'high'}
 ROOT = Path(__file__).resolve().parents[1]
 RATIONALE = 'High reasoning fits the cross-service dependency and rollback risk.'
+ON_CLAUDE = {'model': SONNET, 'effort': 'high', 'rationale': RATIONALE}
+ON_CODEX = {'model': SOL, 'effort': 'high', 'rationale': RATIONALE}
+READY = {provider: {'ready': True, 'reason': ''} for provider in PROVIDERS}
 
 
-def installed(data):
-    repair = Repair(data, {'repo': str(data), 'provider': 'claude', 'model': 'legacy-fallback'})
+def installed(data, *, protocol=SELECTION_PROTOCOL, as_root=False, states=READY, launcher=None):
+    """A host agent as the installer and its first tick leave it; `launcher` is where a root-owned copy would live."""
+    repair = Repair(data, {'repo': str(data), 'as_root': as_root, 'codex_bin': sys.executable, 'claude_bin': sys.executable})
     atomic(repair.root / 'installed.json', repair.config)
-    atomic(repair.root / 'heartbeat.json', {'selection_protocol': SELECTION_PROTOCOL, 'as_root': False})
-    shutil.copyfile(ROOT / 'scripts/emergency_repair.py', repair.root / 'launcher.py')
+    beat = {'selection_protocol': protocol, 'as_root': as_root}
+    atomic(repair.root / 'heartbeat.json', {**beat, 'providers': states} if protocol >= 3 else beat)
+    text = (ROOT / 'scripts/emergency_repair.py').read_text()
+    (launcher or repair.root / 'launcher.py').write_text(
+        text.replace(f'\nSELECTION_PROTOCOL = {SELECTION_PROTOCOL}\n', f'\nSELECTION_PROTOCOL = {protocol}\n'))
     return repair
 
 
-async def ask(system, key, project=None, **arguments):
+def root_launcher(system, monkeypatch, **kwargs):
+    data = system[2].data_dir
+    path = data / 'root-launcher.py'
+    for module in ('scripts.emergency_repair', 'ai_manager.emergency_repair'):
+        monkeypatch.setattr(module + '.ROOT_LAUNCHER', path)
+    return installed(data, as_root=True, launcher=path, **kwargs)
+
+
+async def ask(system, key, project=None, objective='Repair a VM', internal=False, **arguments):
     *_, chat, _, scheduler = system
     return await scheduler.manager_action(project, {
-        'tool': 'manager_action', 'callId': key, 'manager_execution_id': key,
+        'tool': 'manager_action', 'callId': key, 'manager_execution_id': key, 'internal': internal,
         'conversation_id': chat.conversation(project)['id'],
-        'arguments': {'action': 'emergency_repair', 'objective': 'Repair a VM', **arguments}})
+        'arguments': {'action': 'emergency_repair', 'objective': objective, **arguments}})
 
 
-async def choose(system, choice):
-    db, _, _, server, *_ = system
-    revision = repair_choice(db, server)['revision']
-    return await save_repair_choice(db, server, {'revision': revision, 'selection': choice}, ('codex', 'claude'))
+async def prompt(system, message, chat=None):
+    server, chat = system[3], chat or system[4]
+    await chat.submit(None, message)
+    await asyncio.wait_for(asyncio.gather(*chat.jobs.values()), timeout=5)
+    return json.loads(server.prompts[-1])
+
+
+# ---- app requests --------------------------------------------------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize('worker,args,other,title', [(CLAUDE_AUTO, ON_CLAUDE, ON_CODEX, 'Claude'),
+                                                     (codex_worker(), ON_CODEX, ON_CLAUDE, 'Codex')])
+async def test_app_requests_follow_the_worker_provider_and_stay_pinned(system, worker, args, other, title):
+    db, _, settings, server, *_ = system
+    repair = installed(settings.data_dir)
+    pick(db, server, manager=GLOBAL, worker=worker)
+    with pytest.raises(RouteBlocked, match=f'Workers use {title}, so the emergency agent does too'):
+        await ask(system, 'other', **other)
+    row = await ask(system, 'mine', **{**args, 'rationale': '  ' + RATIONALE})
+    assert row['selection'] == {'provider': worker['provider'], **args}
+    assert (row['provider'], row['model'], row['effort']) == (worker['provider'], args['model'], 'high')
+    assert RATIONALE in row['notices'][0] and row['execution_attempts'] == [] and 'bootstrap' not in row
+    # A later worker switch changes neither the accepted request nor a repeated submission of it.
+    pick(db, server, worker=codex_worker() if worker is CLAUDE_AUTO else CLAUDE_AUTO)
+    assert (await ask(system, 'mine', **other))['selection'] == row['selection']
+    seen = []
+    repair.healthy = lambda: False
+    repair.run(lambda row, lock: seen.append((row['provider'], row['model'], row['effort'])) or 'Done')
+    assert seen == [(worker['provider'], args['model'], 'high')]
+    assert (await ask(system, 'after', **other))['provider'] != worker['provider']
 
 
 @pytest.mark.asyncio
-async def test_manual_bootstraps_once_from_global_and_survives_projects_and_reload(system, monkeypatch):
+async def test_each_chat_uses_its_projects_effective_worker_provider(system):
     db, _, settings, server, *_ = system
     one, two = two_projects(system)
-    repair = installed(settings.data_dir)
-    db.set_setting('model_choice', {'revision': 0, 'manager': GLOBAL, 'worker': CLAUDE})
-    assert repair_choice(db, server)['selection'] == CLAUDE
-    assert db.setting(REPAIR_KEY)['selection'] == {**CLAUDE, 'model': 'claude-sonnet'}
+    installed(settings.data_dir)
+    pick(db, server, manager=GLOBAL, worker=codex_worker())
     toggle(db, one, True)
-    pick(db, server, one, worker=GLOBAL)
-
-    async def offline():
-        pytest.fail('Manual requests use the host login independently of the app provider')
-
-    monkeypatch.setattr(server, 'start', offline)
-    first = await ask(system, 'one', one)
-    assert first['selection'] == {'provider': 'claude', **CLAUDE,
-                                  'rationale': 'Exact pair from the owner’s Manual Privileged Administration settings.'}
-    command = repair.command(first, '/tmp/out')
-    assert command[0] == 'claude' and command[command.index('--model') + 1] == SONNET
-    assert command[command.index('--effort') + 1] == 'high'
-    pick(db, server, manager=CLAUDE, worker=GLOBAL)
-    assert repair_choice(Database(settings.db_path), server)['selection'] == CLAUDE
-    assert (await ask(system, 'two', two))['selection'] == first['selection']
-    assert (await ask(system, 'all'))['selection'] == first['selection']
-    with pytest.raises(RouteBlocked, match='exact pair'):
-        await ask(system, 'bad', model=SOL, effort='medium')
+    pick(db, server, one, worker=CLAUDE_AUTO)
+    assert (await ask(system, 'one', one, **ON_CLAUDE))['provider'] == 'claude'
+    assert (await ask(system, 'two', two, **ON_CODEX))['provider'] == 'codex'
+    with pytest.raises(RouteBlocked, match='Workers use Codex'):
+        await ask(system, 'all', **ON_CLAUDE)
 
 
 @pytest.mark.asyncio
-async def test_automatic_dispatch_and_manager_context_use_allowed_pair_and_reason(system):
-    db, _, settings, server, chat, *_ = system
+async def test_tier_resolves_to_its_newest_installed_version(system):
+    db, _, settings, server, *_ = system
+    installed(settings.data_dir)
+    pick(db, server, worker=CLAUDE_AUTO)
+    newest = 'claude-sonnet-5-16'
+    server.catalog.append({**next(m for m in server.catalog if m['model'] == SONNET), 'model': newest})
+    for key, model in (('tier', 'Sonnet'), ('older', SONNET)):
+        assert (await ask(system, key, **{**ON_CLAUDE, 'model': model}))['selection']['model'] == newest
+
+
+@pytest.mark.asyncio
+async def test_incomplete_or_unsupported_requests_are_refused_without_a_receipt(system, monkeypatch):
+    db, _, settings, server, *_ = system
     repair = installed(settings.data_dir)
-    candidates = pool([SOL, MODELS['Astra']], ['low', 'high'])
-    await choose(system, candidates)
-    for key, kwargs, match in (
-            ('missing', {}, 'model from'),
-            ('outside_model', {'model': SONNET}, 'model from'),
-            ('outside_effort', {'model': SOL, 'effort': 'medium'}, 'effort from'),
-            ('blank_reason', {'model': SOL, 'effort': 'high', 'rationale': ' '}, 'rationale'),
-            ('long_reason', {'model': SOL, 'effort': 'high', 'rationale': 'x' * 241}, 'rationale')):
+    pick(db, server, worker=CLAUDE_AUTO)
+    for key, changes, match in (
+            ('no_model', {'model': None}, 'Choose a Claude model'),
+            ('no_effort', {'effort': None}, 'reasoning effort'),
+            ('odd_effort', {'effort': 'extreme'}, 'Cannot use the selected Claude'),
+            ('unknown', {'model': 'claude-unlisted-9'}, 'Cannot use the selected Claude'),
+            ('blank_reason', {'rationale': ' '}, 'rationale'),
+            ('long_reason', {'rationale': 'x' * 241}, 'rationale'),
+            ('provider', {'provider': 'codex'}, 'Workers use Claude')):
         with pytest.raises(RouteBlocked, match=match):
-            await ask(system, key, **kwargs)
-    assert not repair.records()
-    await chat.submit(None, 'Explain a host repair')
-    await asyncio.wait_for(asyncio.gather(*chat.jobs.values()), timeout=5)
-    context = json.loads(server.prompts[-1])['context']['privileged_administration']
-    assert {k: context[k] for k in candidates} == candidates
-    assert context['supported_efforts_by_model'][MODELS['Astra']] == ['low', 'high']
-    assert 'complexity and risk' in context['instruction']
-
-    row = await ask(system, 'automatic', model=MODELS['Astra'], effort='high', rationale='  ' + RATIONALE)
-    assert row['selection'] == dict(provider='codex', model=MODELS['Astra'], effort='high', rationale=RATIONALE)
-    assert RATIONALE in row['notices'][0]
-    assert row['execution_attempts'] == []
-    command = repair.command(row, '/tmp/out')
-    assert command[1] == 'exec' and MODELS['Astra'] in command and 'model_reasoning_effort="high"' in command
-    await choose(system, CLAUDE)
-    assert (await ask(system, 'automatic'))['selection'] == row['selection']
-    assert db.setting(REPAIR_KEY)['selection'] == {**CLAUDE, 'model': 'claude-sonnet'}
-
-
-@pytest.mark.asyncio
-async def test_privileged_administration_context_survives_restart_and_tracks_changes(system):
-    db, registry, settings, server, chat, *_ = system
-
-    async def prompt(manager, message):
-        await manager.submit(None, message)
-        await asyncio.wait_for(asyncio.gather(*manager.jobs.values()), timeout=5)
-        return json.loads(server.prompts[-1])
-
-    first = await prompt(chat, 'Hello')
-    assert first['context']['privileged_administration']['available'] is False
-    restored = Chat(db, registry, server)
-    repeated = await prompt(restored, 'Keep talking')
-    assert repeated == {'message': 'Keep talking'}
-
-    repair = installed(settings.data_dir)
-    candidates = pool([SOL], ['low', 'high'])
-    await choose(system, candidates)
-    updated = await prompt(restored, 'Select a pair for a host repair')
-    automatic = updated['context_updates']['privileged_administration']
-    assert {k: automatic[k] for k in candidates} == candidates
-    assert automatic['supported_efforts_by_model'] == {SOL: ['low', 'high']}
-
-    await choose(system, CLAUDE)
-    updated = await prompt(restored, 'What is the current host selection?')
-    manual = updated['context_updates']['privileged_administration']
-    assert {k: manual[k] for k in ('mode', 'model', 'effort')} == {'mode': 'manual', **CLAUDE}
-    assert 'allowed_models' not in manual
-
-    (repair.root / 'launcher.py').write_text('old launcher')
-    updated = await prompt(restored, 'Can the host launcher accept a request?')
-    unavailable = updated['context_updates']['privileged_administration']
-    assert unavailable['available'] is False and 'first tick' in unavailable['instruction']
-    assert 'model' not in unavailable
-    assert not repair.records()
-
-
-@pytest.mark.asyncio
-async def test_unavailable_routes_stale_launcher_and_unsupported_root_provider_do_not_submit(system, monkeypatch):
-    _, _, settings, server, *_ = system
-    repair = installed(settings.data_dir)
-    await choose(system, pool([SONNET], ['medium', 'high'], 'claude'))
-    args = dict(model=SONNET, effort='high', rationale=RATIONALE)
-    sonnet = next(m for m in server.catalog if m['model'] == SONNET)
-    monkeypatch.setitem(sonnet, 'supportedReasoningEfforts', [{'reasoningEffort': 'medium'}])
-    with pytest.raises(RouteBlocked, match='effort from'):
-        await ask(system, 'unsupported_effort', **args)
-    args['effort'] = 'medium'
-    (repair.root / 'launcher.py').write_text('old launcher')
-    with pytest.raises(ValueError, match='Update the installed host repair launcher'):
-        await ask(system, 'old', **args)
-    atomic(repair.root / 'heartbeat.json', {'as_root': True})
-    with pytest.raises(RouteBlocked, match='does not support claude'):
-        await ask(system, 'root', **args)
-    atomic(repair.root / 'heartbeat.json', {'as_root': False})
+            await ask(system, key, **{**ON_CLAUDE, **changes})
 
     async def offline():
-        raise ValueError('selected provider catalog unavailable')
+        raise ValueError('not signed in')
 
     monkeypatch.setattr(server, 'start', offline)
-    with pytest.raises(RouteBlocked, match='selected provider catalog unavailable'):
-        await ask(system, 'offline', **args)
+    with pytest.raises(RouteBlocked, match='Cannot load the Claude model catalog: not signed in'):
+        await ask(system, 'offline', **ON_CLAUDE)
     assert not repair.records()
 
 
 @pytest.mark.asyncio
-async def test_trusted_root_keeps_codex_and_reports_unavailable_manual_pair(system, monkeypatch):
-    _, _, settings, server, *_ = system
+@pytest.mark.parametrize('worker,args', [(CLAUDE_AUTO, ON_CLAUDE), (codex_worker(), ON_CODEX)])
+async def test_unready_host_runtime_is_named_and_never_replaced_by_the_other_provider(system, monkeypatch, worker, args):
+    db, _, _, server, *_ = system
+    provider = worker['provider']
+    reason = f'{provider.title()} is not signed in for the root host agent. The owner runs: sudo example'
+    repair = root_launcher(system, monkeypatch, states={**READY, provider: {'ready': False, 'reason': reason}})
+    pick(db, server, worker=worker)
+    with pytest.raises(RouteBlocked, match='is not signed in for the root host agent'):
+        await ask(system, 'unready', **args)
+    assert not repair.records()
+    context = (await prompt(system, 'Can you fix the host?'))['context']['emergency_agent']
+    assert context == {'provider': provider, 'available': False, 'instruction': reason}
+
+
+@pytest.mark.asyncio
+async def test_manager_context_tracks_worker_provider_and_launcher(system):
+    db, registry, settings, server, chat, *_ = system
+    pick(db, server, manager=GLOBAL, worker=codex_worker())
+    first = (await prompt(system, 'Hello'))['context']
+    assert first['emergency_agent']['available'] is False and 'install_repair.py' in first['emergency_agent']['instruction']
+    assert 'privileged_administration' not in first
+    restored = Chat(db, registry, server)
+    assert await prompt(system, 'Keep talking', restored) == {'message': 'Keep talking'}
+    installed(settings.data_dir)
+    context = (await prompt(system, 'And now?', restored))['context_updates']['emergency_agent']
+    assert context['available'] is True and context['provider'] == 'codex' and 'rationale' in context['instruction']
+    pick(db, server, worker=CLAUDE_AUTO)
+    context = (await prompt(system, 'On Claude?', restored))['context_updates']['emergency_agent']
+    assert context['provider'] == 'claude' and context['available'] is True and 'bootstrap' not in context
+
+
+# ---- the durable copy for unattended requests ----------------------------------------------------------------------
+def test_every_global_worker_change_updates_the_durable_provider(system):
+    db, _, settings, server, *_ = system
+    one, _ = two_projects(system)
+    path = settings.data_dir / 'repair' / WORKER_PROVIDER
+    pick(db, server, manager=GLOBAL, worker=CLAUDE_AUTO)
+    assert not path.parent.exists()  # no host agent spool (restricted instances): nothing is created
+    save_worker_provider(db)
+    repair = Repair(settings.data_dir, {'repo': 'x'})
+    assert repair.worker_provider() == 'claude'
+    assert set(json.loads(path.read_text())) == {'provider', 'updated_at'} and path.stat().st_mode & 0o777 == 0o600
+    pick(db, server, worker=codex_worker())
+    assert repair.worker_provider() == 'codex'
+    toggle(db, one, True)
+    pick(db, server, one, worker=CLAUDE_AUTO)
+    assert repair.worker_provider() == 'codex'  # a locked project never moves the global choice
+    revision = pick(db, server)['revision']
+    update_default(db, revision, 'claude', reset=('worker',))
+    assert repair.worker_provider() == 'claude'
+
+
+@pytest.mark.parametrize('provider', PROVIDERS)
+def test_watchdog_and_terminal_requests_use_the_saved_provider_with_the_app_down(tmp_path, monkeypatch, provider):
+    from scripts import emergency_repair as launcher
+    repair = Repair(tmp_path / 'data', {'repo': str(tmp_path), 'conversation_id': 'origin', 'auto_detect': True,
+                                        'stuck_seconds': 1, 'provider': 'codex', 'model': 'old-installer-model'})
+    atomic(repair.root / 'installed.json', repair.config)
+    monkeypatch.setattr(Repair, 'healthy', lambda self: False)
+    repair.save_worker_provider(provider)
+    instructions = tmp_path / 'request.txt'
+    instructions.write_text('Recover the application')
+    launcher.main(['--data', str(repair.data), 'request', '--key', 'owner', '--conversation', 'origin',
+                   '--instructions-file', str(instructions)])
+    seen = []
+    assert not (repair.data / 'manager.sqlite3').exists()
+    repair.run(lambda row, lock: seen.append((row['key'], row['provider'], row['model'])) or 'Fixed')
+    atomic(repair.root / 'monitor.json', {'down_since': 1})
+    repair.run(lambda row, lock: seen.append((row['key'], row['provider'], row['model'])) or 'Fixed')
+    assert seen == [('owner', provider, None), ('watchdog:outage:1', provider, None)]
+
+
+@pytest.mark.parametrize('content', [
+    None, '', '{', '[]', '"claude"', '{"provider": "gemini"}', '{"provider": ["claude"]}', '{"provider": null}',
+    '{"provider": "claude", "binary": "/tmp/x"}', '{"provider": "claude"}' + ' ' * 2000, 'symlink', 'directory'])
+def test_missing_or_invalid_saved_provider_never_guesses(tmp_path, monkeypatch, capsys, content):
+    from scripts import emergency_repair as launcher
+    repair = Repair(tmp_path / 'data', {'repo': str(tmp_path), 'conversation_id': 'origin', 'auto_detect': True,
+                                        'stuck_seconds': 1, 'provider': 'codex'})
+    atomic(repair.root / 'installed.json', repair.config)
+    path = repair.root / WORKER_PROVIDER
+    if content == 'symlink':
+        (tmp_path / 'elsewhere').write_text('{"provider": "claude"}')
+        path.symlink_to(tmp_path / 'elsewhere')
+    elif content == 'directory':
+        path.mkdir()
+    elif content is not None:
+        path.write_text(content)
+    monkeypatch.setattr(Repair, 'healthy', lambda self: False)
+    with pytest.raises(ValueError, match='no provider was chosen.*model settings'):
+        repair.submit('owner', 'Fix it', 'origin')
+    instructions = tmp_path / 'request.txt'
+    instructions.write_text('Fix it')
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(['--data', str(repair.data), 'request', '--key', 'k', '--conversation', 'origin',
+                       '--instructions-file', str(instructions)])
+    assert stopped.value.code == 1 and 'no provider was chosen' in capsys.readouterr().err
+    atomic(repair.root / 'monitor.json', {'down_since': 1})
+    repair.run(lambda *args: pytest.fail('No provider may be guessed'))
+    assert not repair.records()
+    assert 'no provider was chosen' in agent_status(repair.data)['last_error']
+    if content != 'directory':
+        path.unlink(missing_ok=True)
+        repair.save_worker_provider('claude')
+        repair.run(lambda row, lock: 'on ' + row['provider'])  # the same incident runs once the choice is saved
+        assert repair.records()[0]['result'] == 'on claude'
+        assert not agent_status(repair.data)['last_error']
+
+
+def test_terminal_model_must_belong_to_the_worker_provider(tmp_path):
+    repair = Repair(tmp_path / 'data', {'repo': str(tmp_path)})
+    repair.save_worker_provider('claude')
+    with pytest.raises(ValueError, match='another provider'):
+        repair.submit('k', 'x', 'origin', model=SOL)
+    with pytest.raises(ValueError, match='Workers use Claude'):
+        repair.submit('k', 'x', 'origin', provider='codex')
+    assert repair.submit('k', 'x', 'origin', model=SONNET)['model'] == SONNET
+
+
+# ---- launcher and application versions -----------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_old_codex_only_root_launcher_needs_updating_and_only_the_bootstrap_runs(system, monkeypatch):
+    db, _, settings, server, *_ = system
+    repair = root_launcher(system, monkeypatch, protocol=CODEX_ONLY_ROOT_PROTOCOL)
+    pick(db, server, manager=GLOBAL, worker=CLAUDE_AUTO)
+    with pytest.raises(RouteBlocked, match='launcher needs updating.*only Codex as root.*Nothing was started'):
+        await ask(system, 'claude', **ON_CLAUDE)
+    with pytest.raises(ValueError):  # a worker result can never start it, whatever model it names
+        await ask(system, 'notice', internal=True, **ON_CODEX)
+    from ai_manager.model_settings import submit_repair
+    with pytest.raises(RouteBlocked, match='the owner typed in chat'):
+        await submit_repair(db, server, repair, 'api', 'Update', 'origin', ON_CODEX)
+    assert not repair.records()
+
+    context = (await prompt(system, 'Update the host launcher'))['context']['emergency_agent']
+    assert context['available'] is False and 'needs updating' in context['instruction']
+    assert context['bootstrap']['provider'] == 'codex' and SOL in context['bootstrap']['supported_efforts_by_model']
+    assert 'bootstrap' in context['bootstrap']['instruction']
+
+    row = await ask(system, 'bootstrap', objective='Update the host launcher', **ON_CODEX)
+    assert row['bootstrap'] is True and row['selection'] == {'provider': 'codex', **ON_CODEX}
+    assert row['instructions'].startswith('BOOTSTRAP:') and row['instructions'].endswith('Update the host launcher')
+    assert 'only updates the host launcher' in ' '.join(row['instructions'].split())
+    assert 'Launcher update bootstrap: Codex runs this one request' in row['notices'][0]
+    assert agent_status(settings.data_dir)['launcher_update'] == UPDATE_LAUNCHER
+    assert compact_summary(settings.data_dir)['launcher_update'] == UPDATE_LAUNCHER
+
+    root_launcher(system, monkeypatch)  # updated: Codex is no longer accepted while workers use Claude
+    with pytest.raises(RouteBlocked, match='Workers use Claude'):
+        await ask(system, 'again', **ON_CODEX)
+    assert (await ask(system, 'normal', **ON_CLAUDE))['provider'] == 'claude'
+    assert 'launcher_update' not in agent_status(settings.data_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('as_root,worker,args', [(True, codex_worker(), ON_CODEX), (False, CLAUDE_AUTO, ON_CLAUDE)])
+async def test_older_launcher_that_can_run_the_worker_provider_still_does_and_asks_for_an_update(
+        system, monkeypatch, as_root, worker, args):
+    db, _, settings, server, *_ = system
+    repair = (root_launcher(system, monkeypatch, protocol=CODEX_ONLY_ROOT_PROTOCOL) if as_root else
+              installed(settings.data_dir, protocol=CODEX_ONLY_ROOT_PROTOCOL))
+    pick(db, server, worker=worker)
+    assert repair.availability(worker['provider']) == {'ready': True, 'update': UPDATE_LAUNCHER}
+    row = await ask(system, 'pinned', **args)
+    assert row['provider'] == worker['provider'] and 'bootstrap' not in row
+    context = (await prompt(system, 'Hello'))['context']['emergency_agent']
+    assert context['launcher_update'] == UPDATE_LAUNCHER and 'bootstrap' not in context
+
+
+def test_launcher_version_states_are_told_apart(system, monkeypatch):
+    settings = system[2]
     repair = installed(settings.data_dir)
-    monkeypatch.setattr('scripts.emergency_repair.ROOT_LAUNCHER', repair.root / 'launcher.py')
-    installer().install(ROOT, settings.data_dir, settings.data_dir / 'home', 'origin', activate=False,
-                        privileged=['/usr/bin/sudo', '-n', 'fake-root-launcher'])
-    await choose(system, GLOBAL)
-    with pytest.raises(ValueError, match='first tick'):
-        await ask(system, 'wrong-launcher')
-    atomic(repair.root / 'heartbeat.json', {'selection_protocol': SELECTION_PROTOCOL, 'as_root': True})
-    route = (await ask(system, 'codex'))['selection']
-    assert {k: route[k] for k in ('provider', 'model', 'effort')} == {'provider': 'codex', **GLOBAL}
-    server.catalog = [m for m in server.catalog if m['model'] != SOL]
-    with pytest.raises(RouteBlocked, match='Manual Privileged Administration pair is unavailable'):
-        await ask(system, 'removed')
-    assert len(repair.records()) == 1
+    assert repair.availability('claude') == repair.availability('codex') == {'ready': True}
+    (repair.root / 'launcher.py').write_text('old launcher')
+    assert repair.availability('claude') == {'ready': False, 'reason': UPDATE_LAUNCHER}
+    installed(settings.data_dir, protocol=SELECTION_PROTOCOL + 1)
+    assert 'newer than the application' in repair.availability('claude')['reason']
+    installed(settings.data_dir)
+    atomic(repair.root / 'heartbeat.json', {'selection_protocol': CODEX_ONLY_ROOT_PROTOCOL, 'as_root': False})
+    assert 'first tick' in repair.availability('claude')['reason']  # replaced, but not run yet
+    atomic(repair.root / 'heartbeat.json', {'selection_protocol': SELECTION_PROTOCOL, 'as_root': False})
+    assert 'unavailable' in repair.availability('claude')['reason']  # no published runtime state is not a yes
+    (repair.root / 'heartbeat.json').write_text('{')
+    assert 'has not run' in repair.availability('claude')['reason']
+    with pytest.raises(ValueError, match='has not run'):
+        repair.submit('k', 'x', 'origin', 'claude', SONNET, 'high', rationale='r')
 
 
+# ---- attempts ------------------------------------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_limit_retry_keeps_same_pair_and_preserves_actual_attempts(system, monkeypatch):
-    _, _, settings, _, *_ = system
+    db, _, settings, server, *_ = system
     repair = installed(settings.data_dir)
-    await choose(system, CLAUDE)
-    row = await ask(system, 'retry')
+    pick(db, server, worker=CLAUDE_AUTO)
+    row = await ask(system, 'retry', **ON_CLAUDE)
     monkeypatch.setattr(repair, 'healthy', lambda: False)
-    monkeypatch.setattr(repair, 'alternative', lambda row: pytest.fail('Selected operations never switch providers'))
     attempts = []
 
     def provider(row, lock):
@@ -215,13 +353,13 @@ async def test_limit_retry_keeps_same_pair_and_preserves_actual_attempts(system,
     waiting = repair.records()[0]
     assert waiting['status'] == 'waiting'
     assert waiting['execution_attempts'][0]['error'] == 'usage limit'
-    await choose(system, GLOBAL)
+    pick(db, server, worker=codex_worker())
     waiting['retry_at'] = 0
     repair.save(waiting)
     repair.run(provider)
     finished = repair.records()[0]
     assert finished['selection'] == row['selection']
-    assert attempts == [{'provider': 'claude', **CLAUDE}] * 2
+    assert attempts == [{'provider': 'claude', 'model': SONNET, 'effort': 'high'}] * 2
     assert [a['status'] for a in finished['execution_attempts']] == ['failed', 'succeeded']
     assert [a['model'] for a in finished['execution_attempts']] == [SONNET, SONNET]
     status = compact_summary(settings.data_dir)['last_jobs'][0]
@@ -230,10 +368,10 @@ async def test_limit_retry_keeps_same_pair_and_preserves_actual_attempts(system,
 
 @pytest.mark.asyncio
 async def test_recovery_records_actual_completion_without_launching_again(system, monkeypatch):
-    _, _, settings, _, *_ = system
+    db, _, settings, server, *_ = system
     repair = installed(settings.data_dir)
-    await choose(system, CLAUDE)
-    await ask(system, 'recover')
+    pick(db, server, worker=CLAUDE_AUTO)
+    await ask(system, 'recover', **ON_CLAUDE)
     monkeypatch.setattr(repair, 'healthy', lambda: False)
 
     def interrupted(row, lock):
@@ -254,63 +392,46 @@ async def test_recovery_records_actual_completion_without_launching_again(system
     assert attempt['recovered'] and attempt['reported_model'] == SONNET and attempt['status'] == 'succeeded'
 
 
-def test_settings_api_stays_global_and_cannot_be_bypassed_by_owner_endpoint(system):
+# ---- settings, API and installer -----------------------------------------------------------------------------------
+LEGACY = [{'revision': 3, 'manual': GLOBAL, 'selection': {'mode': 'automatic', 'provider': 'codex',
+                                                          'allowed_models': ['gpt-sol'], 'allowed_efforts': ['high']}},
+          {'revision': 1, 'manual': None, 'selection': GLOBAL}, {'selection': 7}, 'broken']
+
+
+@pytest.mark.parametrize('legacy', LEGACY)
+def test_old_privileged_settings_are_ignored_and_the_endpoint_is_gone(system, legacy):
     db, _, settings, server, *_ = system
-    one, two = two_projects(system)
-    repair = installed(settings.data_dir)
-    toggle(db, one, True)
-    pick(db, server, one, worker=CLAUDE)
+    pick(db, server, manager=GLOBAL, worker=CLAUDE_AUTO)
+    db.set_setting('privileged_admin_model_choice', legacy)
     app = create_app(settings, server, CatalogServer)
     with TestClient(app, base_url='http://localhost') as client:
-        url = '/api/privileged-administration/models'
-        assert client.put(url, json={}).status_code == 401
         sign_in(client, app, settings)
-        panel = client.get('/api/model-settings', params={'project_id': one}).json()
-        choice = panel['privileged_administration']['settings']
-        value = {'revision': choice['revision'], 'selection': pool([SONNET], ['high'], 'claude')}
-        assert client.put(url, json=value, headers={'X-CSRF-Token': 'invalid'}).status_code == 403
-        saved = client.put(url, json=value).json()
-        assert saved['revision'] == choice['revision'] + 1
-        assert client.put(url, json=value).status_code == 409
-        assert client.put(url, json={'revision': saved['revision'], 'selection': {'model': SONNET, 'effort': None}}).status_code == 409
-        assert client.get('/api/model-settings', params={'project_id': two}).json()['privileged_administration']['settings'] == saved
-        assert repair_choice(Database(settings.db_path), server) == saved
-        body = {'request_id': 'owner', 'instructions': 'Repair host',
-                'conversation_id': app.state.chat.conversation(two)['id'],
-                'model': SONNET, 'effort': 'high', 'rationale': RATIONALE}
-        for bad in ({'provider': 'codex'}, {'model': 'outside'}, {'effort': None}):
+        panel = client.get('/api/model-settings')
+        assert panel.status_code == 200 and 'privileged_administration' not in panel.json()
+        assert client.put('/api/privileged-administration/models', json={}).status_code in {404, 405}
+        repair = installed(settings.data_dir)
+        assert repair.worker_provider() == 'claude'  # saved when the application started
+        origin = app.state.chat.conversation(None)['id']
+        body = {'request_id': 'owner', 'instructions': 'Repair host', 'conversation_id': origin}
+        for bad in ({**ON_CLAUDE, 'provider': 'codex'}, ON_CODEX, {**ON_CLAUDE, 'effort': None}, {}):
             assert client.post('/api/repair', json={**body, **bad}).status_code == 409
-        row = client.post('/api/repair', json=body).json()
-        assert row['selection'] == {'provider': 'claude', 'model': SONNET, 'effort': 'high', 'rationale': RATIONALE}
-        assert repair.records()[0]['selection'] == row['selection']
+        row = client.post('/api/repair', json={**body, **ON_CLAUDE}).json()
+        assert row['selection'] == {'provider': 'claude', **ON_CLAUDE}
 
 
-def test_request_without_provider_uses_installed_fallback(tmp_path):
-    repair = Repair(tmp_path / 'data', {'repo': str(tmp_path), 'provider': 'claude', 'model': 'fb'})
-    row = repair.submit('k', 'x', 'origin')
-    assert row['provider'] == 'claude' and row['model'] == 'fb' and row['fallback_provider']
-    assert 'fallback provider' in row['notices'][0]
-    other = Repair(tmp_path / 'd2', {'repo': str(tmp_path), 'provider': 'claude', 'model': 'fb'})
-    assert other.submit('k', 'x', 'origin', 'codex', 'm')['model'] == 'm'  # a recorded provider never takes the fallback model
-
-
-def test_limit_switch_is_visible_in_the_chat_result(tmp_path, monkeypatch):
-    repair = Repair(tmp_path / 'data', {'repo': str(tmp_path), 'conversation_id': 'o'})
-    monkeypatch.setattr(repair, 'healthy', lambda: False)
-    monkeypatch.setattr(repair, 'alternative', lambda row: 'codex')
-    repair.submit('k', 'x', 'o', 'claude', 'm', 'high')
-    calls = []
-
-    def provider(row, lock):
-        calls.append(row['provider'])
-        if len(calls) == 1:
-            raise ProviderFailure('usage limit', True, limit=True)
-        return "Added the requested change."
-    repair.run(provider)
-    repair.run(provider)
-    row = repair.records()[0]
-    assert calls == ['claude', 'codex'] and row['effort'] is None
-    assert 'on Codex after switching from Claude' in row['notices'][-1]
+def test_owner_api_uses_the_provider_of_the_conversations_project(system):
+    db, _, settings, server, *_ = system
+    one, _ = two_projects(system)
+    installed(settings.data_dir)
+    pick(db, server, worker=codex_worker())
+    toggle(db, one, True)
+    pick(db, server, one, worker=CLAUDE_AUTO)
+    app = create_app(settings, server, CatalogServer)
+    with TestClient(app, base_url='http://localhost') as client:
+        sign_in(client, app, settings)
+        body = {'request_id': 'o', 'instructions': 'Repair host',
+                'conversation_id': app.state.chat.conversation(one)['id'], **ON_CLAUDE}
+        assert client.post('/api/repair', json=body).json()['provider'] == 'claude'
 
 
 def installer():
@@ -324,44 +445,21 @@ def installer():
     return module
 
 
-def test_installer_default_prefers_installed_claude_and_status_shows_fallback(tmp_path, monkeypatch):
+def test_installer_has_no_provider_choice_and_status_shows_the_worker_provider(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     module = installer()
-    home, data = tmp_path / 'home', tmp_path / 'data'
-    (home / '.local/bin').mkdir(parents=True)
-    for name in (home / '.local/bin/claude', tmp_path / 'codex'):
-        name.write_text('#!/bin/sh\n')
-        name.chmod(0o755)
-    monkeypatch.setenv('AI_MANAGER_CODEX', str(tmp_path / 'codex'))
-    monkeypatch.delenv('AI_MANAGER_CLAUDE', raising=False)
-    (home / '.codex').mkdir()
-    (home / '.codex/auth.json').write_text('{}')
-    assert module.detect_provider(home) == 'codex'  # only codex is logged in
-    (home / '.claude').mkdir()
-    (home / '.claude/.credentials.json').write_text('{}')
-    assert module.detect_provider(home) == 'claude'  # both logged in: claude
-    monkeypatch.setattr(module, 'systemctl', lambda *a, check=True: subprocess.CompletedProcess(a, 0, 'enabled', ''))
-    module.install(Path(ROOT), data, home, 'origin', activate=False)
-    assert module.read(data / 'repair/installed.json')['provider'] == 'claude'
-    assert module.status(data, home)['fallback_provider'] == 'claude'
-    module.install(Path(ROOT), data, home, 'origin', provider='codex', activate=False)
-    assert module.status(data, home)['fallback_provider'] == 'codex'
+    data, home = tmp_path / 'data', tmp_path / 'home'
+    monkeypatch.setattr(module, 'systemctl', lambda *a, check=True: SimpleNamespace(stdout='enabled'))
+    atomic(data / 'repair/installed.json', {'provider': 'codex', 'model': 'old', 'turn_seconds': 5400})
+    module.install(ROOT, data, home, 'origin', activate=False)
+    config = module.read(data / 'repair/installed.json')
+    assert not {'provider', 'model'} & set(config) and config['turn_seconds'] == 5400
+    assert 'no provider was chosen' in module.status(data, home)['worker_provider']
+    Repair(data, config).save_worker_provider('claude')
+    assert module.status(data, home)['worker_provider'] == 'claude'
+    with pytest.raises(SystemExit):
+        module.main(['install', '--conversation', 'origin', '--provider', 'codex'])
 
 
-@pytest.mark.asyncio
-async def test_versioned_host_and_compaction_settings_follow_newest_tier_and_clamp_efforts(system):
-    from ai_manager import chat_memory
-    db, _, settings, server, *_ = system
-    installed(settings.data_dir)
-    raw = {'revision': 3, 'manual': CLAUDE, 'selection': pool([SONNET], ['high'], 'claude')}
-    db.set_setting(REPAIR_KEY, raw)
-    db.set_setting(chat_memory.SETTINGS_KEY, CLAUDE)
-    newest = 'claude-sonnet-5-16'
-    server.catalog.append({**server.catalog[-1], 'model': newest,
-                           'supportedReasoningEfforts': [{'reasoningEffort': e} for e in ('low', 'medium')]})
-    expected = {'model': newest, 'effort': 'medium'}
-    assert await chat_memory.route(db, server) == expected
-    assert db.setting(chat_memory.SETTINGS_KEY) == {'model': 'claude-sonnet', 'effort': 'medium'}
-    assert repair_choice(db, server)['manual'] == expected
-    assert db.setting(REPAIR_KEY)['selection'] == pool(['claude-sonnet'], ['medium'], 'claude')
-    result = await ask(system, 'updated', model=SONNET, effort='medium', rationale=RATIONALE)
-    assert result['selection'] == {'provider': 'claude', **expected, 'rationale': RATIONALE}
+def test_both_launcher_copies_are_identical():
+    assert (ROOT / 'scripts/emergency_repair.py').read_bytes() == (ROOT / 'ai_manager/emergency_repair.py').read_bytes()

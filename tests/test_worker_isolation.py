@@ -417,7 +417,8 @@ def test_repair_timer_uses_the_root_launcher_only_when_installed_for_this_data_d
 
 
 # ---- the host agent: root only for its CLI turn --------------------------------------------------------------------
-def test_root_repair_launcher_keeps_files_as_the_service_user_and_runs_the_agent_as_root(tmp_path, monkeypatch):
+@pytest.mark.parametrize('provider', ['codex', 'claude'])
+def test_root_repair_launcher_keeps_files_as_the_service_user_and_runs_the_agent_as_root(tmp_path, monkeypatch, provider):
     repair_module = script('emergency_repair')
     monkeypatch.delenv('SUDO_UID', raising=False)
     assert repair_module.drop_privileges() is None  # not started through sudo: unchanged same-user behaviour
@@ -429,21 +430,22 @@ def test_root_repair_launcher_keeps_files_as_the_service_user_and_runs_the_agent
                'env': {'HOME': '/private/repair-home', 'PATH': repair_module.HOST_PATH}}
     for setter in ('seteuid', 'setegid'):
         monkeypatch.setattr(repair_module.os, setter, lambda _identity: None)
-    monkeypatch.setattr(repair_module, 'privileged_runtime', lambda: (root_cwd, trusted))
+    monkeypatch.setattr(repair_module, 'privileged_runtime', lambda name: (root_cwd, {**trusted, 'provider': name}))
     calls = []
 
     def launch(argv, **options):
         calls.append((argv, options))
+        assert options.pop('provider', provider) == provider
         return SimpleNamespace(pid=123, returncode=0, wait=lambda timeout: 0)
 
     monkeypatch.setattr(repair_module.subprocess, 'Popen', launch)
     monkeypatch.setattr(repair_module.os, 'killpg', lambda *args: None)
     monkeypatch.setattr(repair_module.Repair, 'outcome', lambda *args, **kwargs: 'PONG')
     monkeypatch.setenv('AI_MANAGER_TMPDIR', str(tmp_path / 'scratch'))
-    config = {'repo': str(tmp_path), 'path': '/opt/node/bin:/usr/bin', 'codex_bin': '/opt/node/bin/codex'}
+    config = {'repo': str(tmp_path), 'path': '/opt/node/bin:/usr/bin', provider + '_bin': sys.executable}
     privileged = repair_module.Repair(tmp_path / 'privileged', config, invoker=(1000, 1000))
     plain = repair_module.Repair(tmp_path / 'plain', config)
-    row = {'id': 'test-run', 'instructions': 'PONG', 'provider': 'codex', 'attempts': 1}
+    row = {'id': 'test-run', 'instructions': 'PONG', 'provider': provider, 'attempts': 1}
     for repair in (privileged, plain):
         with repair_module.locked(repair.root / 'run.lock') as lock:
             assert repair.provider(dict(row), lock) == 'PONG'
@@ -451,10 +453,10 @@ def test_root_repair_launcher_keeps_files_as_the_service_user_and_runs_the_agent
         assert log.stat().st_uid == os.getuid()
 
     privileged_argv, options = calls[0]
-    assert privileged_argv[0] == str(repair_module.HOST_CODEX) and options['cwd'] == root_cwd
+    assert privileged_argv[0] == str(repair_module.host_binary(provider)) and options['cwd'] == root_cwd
     assert {key: options[key] for key in trusted} == trusted
     plain_argv, options = calls[1]
-    assert plain_argv[0] == config['codex_bin'] and options['cwd'] == config['repo']
+    assert plain_argv[0] == sys.executable and options['cwd'] == config['repo']
     assert 'user' not in options and options['env']['TMPDIR'] == str(tmp_path / 'scratch' / 'repair')
     ids = []
     monkeypatch.setattr(os, 'seteuid', lambda uid: ids.append(('u', uid)))

@@ -7,10 +7,10 @@ Isolated assignment worktrees retain Git-ignored, untracked root pytest caches o
 Cross-user code-view adapters mount required Python and checkout paths. Optional provider CLIs resolve as the instance user, and queued assignments keep their saved provider when the manager's provider is unavailable.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
 Automatic Codex and Claude workers use the newest installed version of the manager’s chosen tier, with optional savings. Tasks pin the resolved pair.
-Privileged Administration pins a model and effort per host repair; missing capability lists leave its provider controls unavailable. The separate launcher tracks liveness, progress and per-attempt usage, and sends uncertain privileged outcomes to review.
+The emergency host agent always uses the worker provider (app requests pin the chat project's; unattended ones read `DATA/repair/worker-provider.json`), with no fallback and per-provider trusted root runtimes. Its separate launcher tracks liveness, progress and usage, publishes runtime state and protocol, and sends uncertain privileged outcomes to review.
 Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
-Each instance can validate and save a default provider for manager, worker and compaction. Managers keep exact versions. Explicit compaction and host repair preferences track tiers. Legacy compaction follows the scoped manager tier until a default or compaction reset is saved.
+Each instance can validate and save a default provider for manager, worker and compaction. Managers keep exact versions. Explicit compaction preferences track tiers. Legacy compaction follows the scoped manager tier until a default or compaction reset is saved.
 Wiki gives each project a local `Wiki/` directory, bounded native manager references, immediate edits in owner-typed turns (Admin included) and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
 Wiki refusals name the step and cause (`wiki_errors.py`), and a folder that cannot be written reaches the manager context as `write_problem`.
 UI is plain JS/CSS under `ai_manager/static/`; pages opened before a deploy detect the newer `X-Asset-Build` and offer Reload; `tests/` holds pytest suites plus Playwright browser tests.

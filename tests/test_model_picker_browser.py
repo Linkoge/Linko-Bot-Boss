@@ -1,6 +1,7 @@
 """Real Chromium: the model picker as the owner sees it. Disposable server and data; the provider is a protocol fixture.
 
 Provider cards, pool toggles, persistence and exact manual choices at desktop and mobile widths."""
+import json
 import os
 import re
 import socket
@@ -32,7 +33,8 @@ uvicorn.run(create_app(s, server, CatalogServer), host='127.0.0.1', port=PORT, l
 '''
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ['Luna', 'Sol', 'Astra', 'Low', 'Medium', 'High', 'Haiku', 'Sonnet', 'Opus', 'Low', 'Medium', 'High']
-LUNA, SOL, SONNET = 'gpt-6-luna', 'gpt-6.1-sol', 'claude-sonnet-5-5'
+LUNA, SOL, SONNET = 'gpt-6-luna', 'gpt-6.1-sol', 'claude-sonnet-5-6'
+WORKER_SUMMARY = 'Workers and emergency agent: Automatic'
 CODEX_AUTO = {'mode': 'automatic', 'provider': 'codex', 'favor_savings': False}
 
 
@@ -129,11 +131,13 @@ def test_menu_has_the_known_good_layout_at_desktop_and_narrow_widths(page, width
     assert box['width'] == dialog_width and box['height'] <= height - 16, box
     assert page.evaluate("()=>modelDialog.scrollWidth<=modelDialog.clientWidth")
     heads = page.locator('.model-section-head h2:visible, .model-favorites h2:visible').all_inner_texts()
-    assert heads == ['Manager', 'Worker', 'Privileged Administration', 'Favorites']
+    assert heads == ['Manager', 'Worker', 'Favorites']
+    assert page.locator('#repair-settings, [data-choice^="repair-"]').count() == 0
+    assert 'Privileged Administration' not in page.locator('#model-dialog').inner_text()
     assert page.locator('#manager-choices .model-choice-row button').all_inner_texts() == FAMILIES
     assert page.locator('#manager-choices .model-choice-row').count() == 4
     assert page.locator('#worker-mode button').count() == 0
-    assert page.locator('.worker-summary').inner_text() == 'Automatic — manager chooses per task'
+    assert page.locator('.worker-summary').inner_text() == WORKER_SUMMARY
     assert page.locator('.worker-tiers span').all_inner_texts() == [
         'Luna · gpt-6-luna', 'Terra · gpt-6.1-terra', 'Sol · gpt-6.1-sol', 'Astra · gpt-6-astra']
     assert page.locator('[data-choice="manager-Sol"]').get_attribute('title') == SOL
@@ -154,9 +158,7 @@ def test_manager_and_worker_are_independent_and_automatic_persists(page, browser
     choose(page, 'manager-claude-high')
     assert saved(page)['manager'] == {'model': SONNET, 'effort': 'high'}
     assert saved(page)['worker'] == CODEX_AUTO
-    repair = page.evaluate("()=>modelPanel.privileged_administration.settings")
     choose(page, 'worker-favor-savings')
-    assert page.evaluate("()=>modelPanel.privileged_administration.settings") == repair
     auto = {**CODEX_AUTO, 'favor_savings': True}
     assert saved(page)['worker'] == auto
     page.locator('#model-close').click()
@@ -416,64 +418,52 @@ def test_provider_show_hide_is_display_only_and_persists(page, browser_context):
         db.set_setting('manager_favorites', before or [None, None])
 
 
-
-
-
-def test_privileged_administration_modes_persist_across_projects_and_reload(page, browser_context):
+def test_worker_switch_moves_the_emergency_agent_and_leaves_no_separate_choice(page, browser_context):
+    """The one worker choice is also the emergency agent's: switching it updates the copy the host launcher reads."""
     _, _, root = browser_context
-    before = saved(page)
+    before, durable = saved(page), root / 'data/repair/worker-provider.json'
+    assert json.loads(durable.read_text())['provider'] == before['worker']['provider']  # written at startup
     open_panel(page)
-    assert page.locator('#repair-settings').is_visible()
-    assert page.locator('#repair-mode button').all_inner_texts() == ['Manual', 'Automatic']
-    if page.locator('[data-choice="show-claude"]').get_attribute('aria-pressed') == 'false':
-        choose(page, 'show-claude')
-    choose(page, 'repair-Sonnet')
-    choose(page, 'repair-claude-high')
-    choose(page, 'repair-automatic')
-    choose(page, 'repair-codex-provider')
-    choose(page, 'repair-Luna')
-    choose(page, 'repair-codex-low')
-    expected = page.evaluate("()=>modelPanel.privileged_administration.settings")
-    assert expected['selection']['provider'] == 'codex'
-    assert LUNA not in expected['selection']['allowed_models']
-    assert 'low' not in expected['selection']['allowed_efforts']
-    assert saved(page) == before
+    try:
+        for provider in ('claude', 'codex'):
+            choose(page, f'worker-{provider}-provider')
+            assert saved(page)['worker']['provider'] == provider
+            assert json.loads(durable.read_text())['provider'] == provider
+            assert page.locator('.worker-summary').inner_text() == WORKER_SUMMARY
+            assert page.locator('#repair-settings').count() == 0
+    finally:
+        save_worker(page, before['worker'])
+    page.locator('#model-close').click()
 
-    path = root / 'projects' / 'host-settings-test'
-    path.mkdir()
-    project = page.evaluate("(path)=>api('/api/projects',{method:'POST',body:JSON.stringify({path})})", str(path))
-    page.reload()
-    page.wait_for_function('()=>state.ready&&!!state.history')
-    page.evaluate('id=>selectProject(id)', project['id'])
-    page.wait_for_function('(id)=>state.project===id', arg=project['id'])
+
+def test_restricted_page_keeps_the_worker_only_wording(page):
     open_panel(page)
-    assert page.evaluate("()=>modelPanel.privileged_administration.settings") == expected
-    assert page.locator('[data-choice="repair-automatic"]').get_attribute('aria-pressed') == 'true'
-    choose(page, 'repair-manual')
-    assert pressed(page, '#repair-choices') == ['Sonnet', 'High']
-    assert page.evaluate("()=>modelPanel.privileged_administration.settings.selection") == {'model': SONNET, 'effort': 'high'}
+    page.evaluate("()=>{state.restricted=true;renderModels();}")
+    assert page.locator('.worker-summary').inner_text() == 'Automatic — manager chooses per task'
+    page.evaluate("()=>{state.restricted=false;renderModels();}")
+    assert page.locator('.worker-summary').inner_text() == WORKER_SUMMARY
 
 
-def test_model_opens_with_legacy_privileged_payload_missing_capabilities(page):
-    def legacy(route):
+@pytest.mark.parametrize('legacy', [{}, {'settings': {'selection': {'mode': 'automatic'}, 'revision': 1}}, None])
+def test_model_opens_with_a_payload_from_before_the_section_was_removed(page, legacy):
+    def older(route):
         if route.request.method != "GET":
             route.continue_()
             return
         response = route.fetch()
-        panel = response.json()
-        panel['privileged_administration'].pop('supported_providers', None)
+        panel = {**response.json(), 'privileged_administration': legacy}
         panel.pop('provider_visibility', None)
         route.fulfill(response=response, json=panel)
 
-    page.route('**/api/model-settings', legacy)
+    page.route('**/api/model-settings', older)
     open_panel(page)
-    assert page.locator('#repair-settings').is_visible()
+    assert page.locator('#repair-settings').count() == 0
     assert page.locator('[data-choice="worker-favor-savings"]').is_enabled()
     choose(page, 'worker-favor-savings')
     choose(page, 'worker-favor-savings')
     choose(page, 'show-claude')
     choose(page, 'show-claude')
-    page.unroute('**/api/model-settings', legacy)
+    page.unroute('**/api/model-settings', older)
 
 
 def test_manager_displays_the_provider_diagnostic_inside_the_picker(page):
@@ -514,7 +504,7 @@ def assert_picker_populated(page, favorites=True):
     assert page.locator('#stale-build').is_hidden()
     assert page.locator('#manager-choices .provider-card').count() >= 1
     assert page.locator('#manager-choices .model-family').count() >= 1
-    assert page.locator('.worker-summary').inner_text() == 'Automatic — manager chooses per task'
+    assert page.locator('.worker-summary').inner_text() == WORKER_SUMMARY
     assert page.locator('#favorites-section').is_visible()
     assert page.locator('#manager-favorites .favorite-row').count() >= (1 if favorites else 0)
     assert page.locator('[data-choice="repo-lock"]').count() == 1
@@ -535,13 +525,10 @@ def without_claude(route):
 
 
 def legacy_shapes(route):
-    # A payload from before Automatic tiers: the worker as a pool and a repair pool missing its effort list.
+    # A payload from before Automatic tiers: the worker as a pool missing its effort list.
     response = route.fetch()
     panel = response.json()
     panel['settings']['worker'] = {'mode': 'automatic', 'provider': 'claude', 'allowed_models': [SONNET]}
-    repair = panel.get('privileged_administration')
-    if repair:
-        repair['settings']['selection'] = {'mode': 'automatic', 'provider': 'claude', 'allowed_models': [SONNET]}
     route.fulfill(response=response, json=panel)
 
 
@@ -571,7 +558,6 @@ def test_picker_opens_for_a_saved_claude_worker_in_every_unready_state(page, sta
         elif state == 'legacy-shapes':
             assert 'older version (Claude)' in notes
             assert page.locator('[data-choice="worker-claude-provider"]').is_enabled()
-            assert page.locator('#repair-choices').inner_text().count('Unavailable selection') == 1
         elif state == 'claude-hidden':
             # Claude rows stay hidden, but the saved Claude worker and its sign-in problem are still named.
             assert page.locator('#worker-choices .worker-tiers').count() == 0

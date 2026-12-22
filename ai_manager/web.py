@@ -388,6 +388,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             registry.discover()
             reviews.recover()
             scheduler.start()
+            if not restricted:
+                from .model_settings import save_worker_provider
+                try:
+                    await asyncio.to_thread(save_worker_provider, db)
+                except OSError as error:
+                    logging.getLogger(__name__).error("repair.worker_provider_not_saved reason=%s", error)
             await asyncio.to_thread(deploy_install.self_heal, settings.data_dir, Path(__file__).resolve().parents[1],
                                     restricted)
             await asyncio.to_thread(publish)
@@ -751,11 +757,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         from scripts.emergency_repair import Repair
 
         from .model_settings import submit_repair
-        conversation = body.get('conversation_id')
-        if not db.one('SELECT id FROM conversations WHERE id=?', (conversation,)):
+        conversation = db.one('SELECT id,project_id FROM conversations WHERE id=?', (body.get('conversation_id'),))
+        if not conversation:
             raise HTTPException(400, 'Select an existing originating conversation')
         return await submit_repair(db, chat.server, Repair(settings.data_dir), body.get('request_id'),
-                                   body.get('instructions', ''), conversation, body)
+                                   body.get('instructions', ''), conversation['id'], body, conversation['project_id'])
 
     @app.get('/api/deployment', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def deployment_status():
@@ -1132,16 +1138,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                           "compaction": compaction["model"] != chat_memory.MANAGER_DEFAULT},
         }
 
-        if not settings.restricted:
-            from scripts.emergency_repair import Repair
-
-            from .model_settings import repair_choice
-            repair = Repair(settings.data_dir)
-            choice = repair_choice(db, chat.server)
-            panel['privileged_administration'] = {
-                'settings': choice, 'providers': picker_providers(chat.server, repair=True),
-                'supported_providers': repair.supported_providers(),
-            }
         return panel
 
     async def probe_provider(provider):
@@ -1182,13 +1178,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         update_default(db, body["revision"], reset=roles, project_id=project_id)
         invalidate_usage()
         return await model_settings(project_id)
-
-    @app.put("/api/privileged-administration/models", dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def save_privileged_administration_models(body: dict):
-        from scripts.emergency_repair import Repair
-
-        from .model_settings import save_repair_choice
-        return await save_repair_choice(db, chat.server, body, Repair(settings.data_dir).supported_providers())
 
     @app.put("/api/model-picker/providers", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def save_picker_providers(body: dict):

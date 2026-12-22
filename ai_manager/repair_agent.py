@@ -1,12 +1,13 @@
 """Read-only status of the host agent (emergency repair): one compact state, plus a bounded summary for the manager.
 
-Standard library only; reads the launcher's files under DATA/repair (installed.json, heartbeat.json, requests/*.json,
-runs/<id>/<attempt>.jsonl) and never writes. Tolerates missing or half-written files."""
+Standard library only; reads the launcher's files under DATA/repair (installed.json, heartbeat.json, monitor.json,
+requests/*.json, runs/<id>/<attempt>.jsonl) and never writes. Tolerates missing or half-written files."""
 import json
 import re
 import time
 from pathlib import Path
 
+from .emergency_repair import SELECTION_PROTOCOL, UPDATE_LAUNCHER
 from .repair_progress import trim
 
 HEARTBEAT_STALE_SECONDS = 600  # the launcher ticks every minute; none for this long means it is not running
@@ -91,7 +92,10 @@ def agent_status(data_dir, now=None):
         if row and isinstance(row.get('id'), str):
             rows.append(row)
     rows.sort(key=lambda r: (r.get('created_at') or 0, r['id']))
-    beat = (_json(root / 'heartbeat.json') or {}).get('at')
+    heartbeat = _json(root / 'heartbeat.json') or {}
+    protocol, beat = heartbeat.get('selection_protocol'), heartbeat.get('at')
+    if type(protocol) is int and protocol < SELECTION_PROTOCOL:
+        out['launcher_update'] = UPDATE_LAUNCHER
     beat = beat if isinstance(beat, (int, float)) else 0
     active = next((r for r in rows if r.get('status') not in {'succeeded', 'failed'}), None)
     finished = [r for r in rows if r.get('status') in {'succeeded', 'failed'}]
@@ -125,6 +129,8 @@ def agent_status(data_dir, now=None):
     last_failed = failed[-1] if failed else None
     if not out['last_error'] and last_failed:
         out['last_error'] = _error(last_failed)
+    if not active and out['last_error'] != AUTH_MESSAGE and (blocked := (_json(root / 'monitor.json') or {}).get('blocked')):
+        out['last_error'] = 'Watchdog could not request a repair: ' + trim(str(blocked), ERROR_CHARS)
     out['auth_expired'] = out['last_error'] == AUTH_MESSAGE
     if out['auth_expired'] and not (active and active.get('status') == 'running' and out['state'] == 'running'):
         out['state'] = 'login_expired'
@@ -142,4 +148,5 @@ def compact_summary(data_dir, now=None):
             'launcher_live': status.get('launcher_live', False), 'last_progress': status.get('last_progress'),
             'progress_stale': status.get('progress_stale', False),
             'last_error': status['last_error'],
+            **({'launcher_update': status['launcher_update']} if 'launcher_update' in status else {}),
             'last_jobs': [{k: r[k] for k in ('id', 'status', 'title', 'result', *metadata) if k in r} for r in status['recent']]}

@@ -421,7 +421,7 @@ function hostAgentText(a){
   const ago=t=>{if(!t)return 'never';const m=Math.max(0,Math.round((Date.now()/1000-t)/60));return m<1?'just now':m+' min ago';};
   const head={idle:'Host agent idle',running:'Host agent running',waiting:'Host agent waiting to retry',stuck:'Host agent stuck',login_expired:'Host agent login expired'}[a.state]||'Host agent';
   const job=a.job?` · ${a.job.title}${a.started_at?' · started '+ago(a.started_at):''}`:'';
-  return `${head}${job} · heartbeat ${ago(a.heartbeat)}${a.last_error?' · '+a.last_error:''}`;
+  return `${head}${job} · heartbeat ${ago(a.heartbeat)}${a.launcher_update?' · launcher needs updating':''}${a.last_error?' · '+a.last_error:''}`;
 }
 function renderHostAgent(){
   const line=$('host-agent-line'),a=state.restricted?null:state.portfolio?.host_agent;
