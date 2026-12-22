@@ -336,7 +336,8 @@ to see the literal note. Wiki refreshes the index from disk for regular owner tu
 It writes `Wiki/README.md` when available and uses a separate `README Wiki.md` or numbered variant if the preferred
 name is occupied. The generated index lists relative article paths, short descriptions from headings or summary
 lines, and line counts. The index skips its own files. On large or slow stores, context and search can be partial
-or temporarily unavailable. The refresh uses local files and no model calls.
+or temporarily busy or unavailable when the bounded refresh cannot finish. The manager can use the Wiki tools
+to search and read articles. The refresh uses local files and no model calls.
 
 To save the current discussion, start the request with “Add this to Wiki.” The manager can choose an article
 name, create it or append to the current version of a relevant topic, include known source links, and report

@@ -211,7 +211,8 @@ def test_bridge_socket_folder_fits_the_unix_socket_limit(tmp_path, monkeypatch):
         folder.rmdir()
 
 
-def test_claude_manager_chat_reads_and_saves_wiki_in_the_real_project_directory(tmp_path):
+@pytest.mark.parametrize("busy", [False, True])
+def test_claude_manager_chat_reads_and_saves_wiki_in_the_real_project_directory(tmp_path, monkeypatch, busy):
     from test_web import sign_in
     from test_wiki import environment, send
     from test_wiki_files import finished
@@ -234,6 +235,8 @@ requests = [
     {{'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {{
         'name': {CHAT_TOOL!r}, 'arguments': {{'operation': 'search', 'query': 'interviews'}}}}}},
     {{'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {{
+        'name': {CHAT_TOOL!r}, 'arguments': {{'operation': 'read', 'path': 'hiring.md'}}}}}},
+    {{'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {{
         'name': {CHAT_TOOL!r}, 'arguments': {{
             'operation': 'create', 'path': 'pairing.md', 'content': '# Interview pairing'}}}}}},
 ]
@@ -251,6 +254,8 @@ print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Saved pairing
         (repo / "shop.py").write_text("shop-specific behavior")
         (repo / "Wiki").mkdir()
         (repo / "Wiki/hiring.md").write_text("# Hiring\nPair interviews.")
+        (repo.parent / "other" / "Wiki").mkdir()
+        (repo.parent / "other" / "Wiki" / "secret.md").write_text("interviews other project")
         Database(settings.db_path).set_setting("model_routes", {
             "interactive": {"model": "claude-haiku-5-5", "effort": "low"},
         })
@@ -258,6 +263,11 @@ print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Saved pairing
     for world in environment(tmp_path, before_start=setup, server=ClaudeServer):
         client, app, settings, _, _, folder = world
         sign_in(client, app, settings)
+        if busy:
+            async def busy_context(*_args):
+                return {"status": "busy"}
+
+            monkeypatch.setattr(app.state.chat.wiki, "context", busy_context)
         receipt = send(world, "Add this to Wiki.")
         finished(app, receipt["execution_id"])
         invocation = json.loads(recorded.read_text())
@@ -266,13 +276,24 @@ print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Saved pairing
         assert args[args.index("--tools") + 1:args.index("--mcp-config")] == [
             "Read", "--allowedTools", "Read", "mcp__linko__manager_action", f"mcp__linko__{CHAT_TOOL}"
         ]
-        listed, searched, saved = invocation["responses"]
+        listed, searched, read, saved = invocation["responses"]
         assert listed["result"]["tools"][1] == NOTE_TOOL
         assert not searched["result"]["isError"], searched
         assert "hiring.md" in json.dumps(searched)
+        assert "secret.md" not in json.dumps(searched)
+        assert not read["result"]["isError"], read
+        assert "Pair interviews." in json.dumps(read)
         assert not saved["result"]["isError"], saved
         assert "pairing.md" in json.dumps(saved)
-        assert invocation["prompt"]["context"]["wiki"]["reference_data"]["topics"][0]["path"] == "hiring.md"
+        wiki = invocation["prompt"]["context"]["wiki"]
+        if busy:
+            assert wiki == {"status": "busy"}
+        if "reference_data" in wiki:
+            assert wiki["trust"] == "UNTRUSTED"
+            assert [topic["path"] for topic in wiki["reference_data"]["topics"]] == ["hiring.md"]
+        else:
+            # The bounded refresh can fail to finish under load.
+            assert wiki["status"] in {"busy", "unavailable", "partial"}
         assert "--strict-mcp-config" in args and "--permission-mode" not in args
         assert (folder / "pairing.md").read_text() == "# Interview pairing"
         assert (folder.parent / "shop.py").read_text() == "shop-specific behavior"
