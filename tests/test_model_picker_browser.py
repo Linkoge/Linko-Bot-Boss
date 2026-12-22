@@ -15,6 +15,7 @@ import httpx
 import pytest
 from playwright.sync_api import sync_playwright
 
+from ai_manager.claude_host import CATALOG
 from ai_manager.db import Database
 
 PROGRAM = '''
@@ -33,7 +34,8 @@ uvicorn.run(create_app(s, server, CatalogServer), host='127.0.0.1', port=PORT, l
 '''
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ['Luna', 'Sol', 'Astra', 'Low', 'Medium', 'High', 'Haiku', 'Sonnet', 'Opus', 'Low', 'Medium', 'High']
-LUNA, SOL, SONNET = 'gpt-6-luna', 'gpt-6.1-sol', 'claude-sonnet-5-6'
+LUNA, SOL = 'gpt-6-luna', 'gpt-6.1-sol'
+SONNET = next(m['model'] for m in CATALOG if '-sonnet-' in m['model'])  # the version this build offers
 WORKER_SUMMARY = 'Workers and emergency agent: Automatic'
 CODEX_AUTO = {'mode': 'automatic', 'provider': 'codex', 'favor_savings': False}
 
