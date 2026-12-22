@@ -58,6 +58,9 @@ def test_next_release_has_new_url_and_existing_process_pins_bytes(tmp_path, monk
     with TestClient(app, base_url='http://localhost') as browser:
         old_html = browser.get('/').text
         old_url = re.search(r'src="([^"]+/app.js)"', old_html)[1]
+        old_build = re.search(r'<meta name="asset-build" content="([0-9a-f]{16})">', old_html)[1]
+        # Every response names the running build so a page loaded earlier can tell its scripts are older.
+        assert browser.get('/api/auth-status').headers['x-asset-build'] == old_build
         old_content = browser.get(old_url).content
         path = tmp_path / 'static/app.js'
         path.write_bytes(old_content + b'\n// next release fixture\n')
@@ -67,6 +70,9 @@ def test_next_release_has_new_url_and_existing_process_pins_bytes(tmp_path, monk
         new_html = browser.get('/').text
         new_url = re.search(r'src="([^"]+/app.js)"', new_html)[1]
         assert new_url != old_url
+        new_build = re.search(r'<meta name="asset-build" content="([0-9a-f]{16})">', new_html)[1]
+        assert new_build != old_build
+        assert browser.get('/api/auth-status').headers['x-asset-build'] == new_build
         assert browser.get(new_url).content == path.read_bytes()
         assert browser.get(old_url).status_code == 404
         assert browser.get('/').headers['cache-control'] == 'no-store'

@@ -1846,7 +1846,11 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   **Workers.** Automatic is the only mode. The manager chooses a tier and effort per task. The worker section
   shows the newest installed text model for each available tier. Codex offers Luna, Terra, Sol and Astra.
   Claude offers Haiku, Sonnet and Opus. Favor savings defaults to off and asks the manager to prefer lower cost
-  when it fits. Switching providers preserves this preference.
+  when it fits. Switching providers preserves this preference. When the saved worker provider has no worker
+  models or (for Claude) fails the worker sign-in probe, the section says so and keeps Use Codex/Use Claude
+  available; a hidden saved provider is named in a note. Older payload shapes render without changing the record.
+  **Stale pages.** Every response carries `X-Asset-Build`; a page whose `asset-build` meta differs (opened before a
+  deploy) shows a Reload banner and the picker shows only Reload instead of reading newer settings with old scripts.
   The worker record stores the provider, mode and `favor_savings`. Existing fixed pairs and pools migrate to
   Automatic on access. A manager can pass a tier name or a versioned ID. Both resolve to the newest installed
   release of that tier by numeric version, using that release's supported efforts. The manager receives these

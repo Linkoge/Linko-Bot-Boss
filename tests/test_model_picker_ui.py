@@ -80,7 +80,7 @@ def test_pool_toggles_are_independent_and_cannot_remove_the_last_member():
     js = _js()
     assert "togglePool(c[role],'allowed_models',m.model)" in js
     assert "togglePool(c[role],'allowed_efforts',e)" in js
-    assert "pair.allowed_models.length===1" in js and "pair.allowed_efforts.length===1" in js
+    assert "poolModels.length===1" in js and "poolEfforts.length===1" in js
     assert "if(values.length>1)values.splice(index,1)" in js
     assert "c[role]=newPool(panel,provider)" in js
     assert 'const automatic=!settings.worker' not in js

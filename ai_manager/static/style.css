@@ -129,6 +129,8 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-focus);outli
 
 /* Notices never consume conversation height; outage state is separate from action feedback. */
 #notice{position:fixed;z-index:60;top:calc(var(--nav-height,100px) + 8px);right:8px;width:max-content;max-width:calc(100vw - 16px);max-height:120px;overflow:auto;margin:0;display:flex;align-items:center;gap:8px;padding:6px 8px;box-shadow:0 4px 16px #0008}
+#stale-build{position:fixed;z-index:61;top:calc(var(--nav-height,100px) + 8px);left:8px;max-width:calc(100vw - 16px);margin:0;display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid #5a4a20;border-radius:8px;background:#2d2615;color:#f4e3b0;box-shadow:0 4px 16px #0008}
+#stale-build-reload{flex:none;min-height:36px}
 #notice-text{max-width:360px;overflow-wrap:anywhere}
 #notice-dismiss{padding:0;width:36px;min-height:36px;flex:none}
 #connection-status{position:fixed;z-index:59;right:8px;bottom:8px;max-width:calc(100vw - 16px);border:1px solid #67553a;border-radius:8px;padding:3px 8px;background:#2e281e;color:#e4c58b;font-size:11px;pointer-events:none}

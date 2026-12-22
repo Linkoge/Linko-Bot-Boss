@@ -91,23 +91,57 @@ function addEffort(row,e,label,selected,run,disabled,key){
 function selectModel(pair,m){pair.model=m.model;if(!m.levels.includes(pair.effort))pair.effort=m.levels[0];}
 const PICKER_LEVELS=['low','medium','high'];
 function isAutomatic(worker){return worker?.mode==='automatic';}
+// The saved worker provider, also from older payloads (an exact pair or a pool) that predate Automatic tiers.
+function workerProvider(worker){
+  if(PROVIDER_NAMES[worker?.provider])return worker.provider;
+  return typeof worker?.model==='string'?providerOf(worker.model):null;
+}
+// Worker sign-in is separate from the manager's: a Claude worker is probed once per picker opening.
+let workerReadiness={};
+function checkWorkerReadiness(provider){
+  if(provider!=='claude'||provider in workerReadiness||state.restricted)return;
+  workerReadiness[provider]=null;
+  api('/api/model-settings/provider-readiness?provider='+encodeURIComponent(provider))
+    .then(r=>{workerReadiness[provider]=r?.readiness?.worker||null;},()=>{})
+    .finally(()=>{if(modelDialog.open&&!modelEnv&&modelPanel)renderModels();});
+}
+const sentence=text=>String(text).trim().replace(/[.\s]*$/,'.');
+function workerNote(panel,provider){
+  const label=PROVIDER_LABELS[provider]||provider,info=panel.providers?.[provider];
+  if(!info?.tiers?.length)return sentence(`${label} is not available for workers: ${info?.error||'no worker models are installed'}`);
+  const ready=panel===modelPanel?workerReadiness[provider]:null;
+  if(ready&&ready.ready===false)return sentence(`${label} is not ready for workers: ${ready.reason||'not signed in'}`);
+  return '';
+}
 function renderWorkers(panel=modelPanel,change=changeModels){
-  const container=$('worker-choices'),worker=panel.settings.worker;
+  const container=$('worker-choices'),worker=panel.settings?.worker||{},selected=workerProvider(worker);
   container.replaceChildren(element('div','Automatic — manager chooses per task','worker-summary'));
+  const current=isAutomatic(worker)&&typeof worker.favor_savings==='boolean'&&selected;
+  if(current&&panel===modelPanel)checkWorkerReadiness(selected);
+  const shown=panel.shownProviders||shownProviders();
+  const providers=['codex','claude'].filter(p=>panel.providers?.[p]&&shown.includes(p));
+  // Hidden rows stay hidden, but the owner still learns where workers run and can switch from here.
+  if(current&&!providers.includes(selected))container.append(element('p',
+    `Workers use ${PROVIDER_LABELS[selected]} (hidden above). ${workerNote(panel,selected)}`.trim(),'harness-description worker-note'));
+  const pick=provider=>change(c=>{c.worker={mode:'automatic',provider,favor_savings:current?worker.favor_savings:false};});
+  if(!current)container.append(element('p',selected
+    ?`The saved worker setting is from an older version (${PROVIDER_LABELS[selected]}). Choose a provider to save it as Automatic.`
+    :'No worker provider is saved. Choose one.','harness-description worker-note'));
   const row=modelRow('Worker preferences');
-  for(const provider of panel.shownProviders||shownProviders()){
+  for(const provider of providers){
     const tiers=panel.providers[provider].tiers||[];
-    if(provider===worker.provider){
+    if(current&&provider===selected){
       const list=element('div',undefined,'worker-tiers');
       for(const tier of tiers)list.append(element('span',tier.name+' · '+tier.model));
       if(!tiers.length)list.textContent=PROVIDER_NAMES[provider]+' catalog unavailable';
       container.append(list);
+      const note=workerNote(panel,provider);
+      if(note)container.append(element('p',note,'harness-description worker-note'));
       addChoice(row,modelButton('Favor savings','Favor savings',worker.favor_savings,
-        ()=>change(c=>{c.worker.favor_savings=!c.worker.favor_savings;})), 'worker-favor-savings');
+        ()=>change(c=>{c.worker={mode:'automatic',provider,favor_savings:!worker.favor_savings};})), 'worker-favor-savings');
     }else{
       const label=provider==='claude'?'Use Claude':'Use Codex';
-      addChoice(row,modelButton(label,label,false,()=>change(c=>{c.worker.provider=provider;}),!tiers.length),
-        'worker-'+provider+'-provider');
+      addChoice(row,modelButton(label,label,false,()=>pick(provider),!tiers.length),'worker-'+provider+'-provider');
     }
   }
   container.append(row);
@@ -117,15 +151,16 @@ function newPool(panel,provider){
   return {mode:'automatic',provider,allowed_models:choices.map(m=>m.model),allowed_efforts:[...new Set(choices.flatMap(m=>m.levels))]};
 }
 function togglePool(pool,key,value){
-  const values=pool[key],index=values.indexOf(value);
+  const values=Array.isArray(pool[key])?pool[key]:(pool[key]=[]),index=values.indexOf(value);
   if(index<0)values.push(value);else if(values.length>1)values.splice(index,1);
 }
 const modelEfforts=choices=>[...new Set([...PICKER_LEVELS,...choices.flatMap(m=>m.levels)])];
 function renderMode(mode,settings,change,label,prefix,panel,role){
   const automatic=isAutomatic(settings[role]),providers=panel.shownProviders||shownProviders();
   const selectedProvider=settings[role]?.model?providerOf(settings[role].model):null;
-  const provider=selectedProvider&&providers.includes(selectedProvider)&&panel.providers[selectedProvider].choices.some(m=>m.levels.length)
-      ?selectedProvider:providers.find(p=>panel.providers[p].choices.some(m=>m.levels.length));
+  const selectable=p=>!!panel.providers?.[p]?.choices?.some(m=>m.levels?.length);
+  const provider=selectedProvider&&providers.includes(selectedProvider)&&selectable(selectedProvider)
+      ?selectedProvider:providers.find(selectable);
   mode.replaceChildren();
   for(const value of ['manual','automatic']){
     const selected=automatic===(value==='automatic');
@@ -145,13 +180,17 @@ function renderPair(container,role,label,panel=modelPanel,change=changeModels,pr
   // An Opus-only manager harness (Admin, Browser): the Manager picker offers Opus alone, with any effort.
   const lock=role==='manager'?panel.manager_lock:null;
   const pair=lock?lock.pair:panel.settings[role],automatic=role!=='manager'&&isAutomatic(pair);
+  // A pool from an older or partial payload may lack either list; draw it as empty rather than failing.
+  const poolModels=automatic&&Array.isArray(pair.allowed_models)?pair.allowed_models:[];
+  const poolEfforts=automatic&&Array.isArray(pair.allowed_efforts)?pair.allowed_efforts:[];
   if(lock)container.append(element('p',`The ${lock.harness} harness runs only on Opus.`,'harness-description'));
   const providers=panel.shownProviders||shownProviders();
   for(const provider of lock?['claude']:providers){
-    const {efforts}=panel.providers[provider],active=automatic&&pair.provider===provider;
+    if(!panel.providers?.[provider])continue;
+    const efforts=panel.providers[provider].efforts||[],active=automatic&&pair.provider===provider;
     const choices=lock?lock.choices:[...panel.providers[provider].choices];
     if(role==='repair'&&active){
-      for(const model of pair.allowed_models){
+      for(const model of poolModels){
         if(!choices.some(m=>m.model===model))choices.push({model,name:model,levels:[]});
       }
     }
@@ -160,18 +199,18 @@ function renderPair(container,role,label,panel=modelPanel,change=changeModels,pr
     const models=modelRow(`${label} ${PROVIDER_NAMES[provider]} model`),levels=modelRow(`${label} ${PROVIDER_NAMES[provider]} effort`);
     const selected=choices.find(m=>m.model===pair?.model);
     for(const m of choices){
-      const lit=automatic?active&&pair.allowed_models.includes(m.model):pair?.model===m.model;
+      const lit=automatic?active&&poolModels.includes(m.model):pair?.model===m.model;
       addModel(models,m,`${label} ${m.name}`,lit,
         ()=>change(c=>{if(automatic)togglePool(c[role],'allowed_models',m.model);else{c[role]={...pair};selectModel(c[role],m);}}),
-        automatic?(!active||(!m.levels.length&&!lit)||(lit&&pair.allowed_models.length===1)):!m.levels.length,`${prefix}-${m.name}`);
+        automatic?(!active||(!m.levels.length&&!lit)||(lit&&poolModels.length===1)):!m.levels.length,`${prefix}-${m.name}`);
       models.lastElementChild.title=m.model;
     }
-    const all=automatic?[...new Set([...modelEfforts(choices),...efforts,...(active?pair.allowed_efforts:[])])]:[...PICKER_LEVELS,...(selected?.levels||[]).filter(e=>!PICKER_LEVELS.includes(e))];
+    const all=automatic?[...new Set([...modelEfforts(choices),...efforts,...(active?poolEfforts:[])])]:[...PICKER_LEVELS,...(selected?.levels||[]).filter(e=>!PICKER_LEVELS.includes(e))];
     for(const e of all){
-      const lit=automatic?active&&pair.allowed_efforts.includes(e):!!selected&&pair.effort===e;
+      const lit=automatic?active&&poolEfforts.includes(e):!!selected&&pair.effort===e;
       addEffort(levels,e,`${label} ${PROVIDER_NAMES[provider]} ${titleLevel(e)}`,lit,
         ()=>change(c=>{if(automatic)togglePool(c[role],'allowed_efforts',e);else{if(lock)c[role]={...pair};c[role].effort=e;}}),
-        automatic?(!active||(!lit&&!efforts.includes(e))||(lit&&pair.allowed_efforts.length===1)):!selected?.levels.includes(e),`${prefix}-${provider}-${e}`);
+        automatic?(!active||(!lit&&!efforts.includes(e))||(lit&&poolEfforts.length===1)):!selected?.levels?.includes(e),`${prefix}-${provider}-${e}`);
     }
     const logo=modelButton('',`${label} ${PROVIDER_NAMES[provider]}${automatic?' automatic pool':''}`,active,
       ()=>{if(automatic&&!active)change(c=>{c[role]=newPool(panel,provider);});},!automatic||!choices.some(m=>m.levels.length));
@@ -214,7 +253,7 @@ function renderRepairModels(){
   const visible=shownProviders().filter(p=>repair.supported_providers.includes(p));
   const shown=repair.supported_providers.filter(p=>visible.includes(p)||p===selectedProvider);
   const manualProvider=manual&&providerOf(manual.model);
-  const restorableManual=repair.supported_providers.includes(manualProvider)&&repair.providers[manualProvider].choices
+  const restorableManual=repair.supported_providers.includes(manualProvider)&&!!repair.providers?.[manualProvider]?.choices
     .some(m=>m.model===manual.model&&m.levels.includes(manual.effort));
   const panel={...repair,shownProviders:shown.length?shown:repair.supported_providers,restorableManual,
     settings:{repair:repairManualDraft?null:selection,manual}};
@@ -227,8 +266,9 @@ function renderRepairModels(){
   renderMode($('repair-mode'),panel.settings,change,'Privileged Administration','repair',panel,'repair');
   const container=$('repair-choices');
   renderPair(container,'repair','Privileged Administration',panel,change);
-  const available=selection&&(isAutomatic(selection)
-    ? selection.allowed_models.every(model=>panel.providers[selectedProvider].choices.some(m=>m.model===model&&m.levels.length))
+  const repairInfo=panel.providers?.[selectedProvider];
+  const available=selection&&repairInfo&&(isAutomatic(selection)
+    ? Array.isArray(selection.allowed_models)&&Array.isArray(selection.allowed_efforts)&&selection.allowed_models.every(model=>panel.providers[selectedProvider].choices.some(m=>m.model===model&&m.levels.length))
       &&selection.allowed_efforts.every(e=>panel.providers[selectedProvider].efforts.includes(e))
       &&panel.providers[selectedProvider].choices.some(m=>selection.allowed_models.includes(m.model)
         &&m.levels.some(e=>selection.allowed_efforts.includes(e)))
@@ -236,12 +276,22 @@ function renderRepairModels(){
   if(repairManualDraft||!selection){
     container.append(element('p','Choose a model to save Manual mode.','harness-description'));
   }else if(!available||!repair.supported_providers.includes(selectedProvider)){
-    const saved=isAutomatic(selection)?selection.allowed_models.join(', '):`${selection.model} · ${titleLevel(selection.effort)}`;
+    const saved=isAutomatic(selection)?(selection.allowed_models||[]).join(', ')||PROVIDER_LABELS[selection.provider]||'Automatic':`${selection.model} · ${titleLevel(selection.effort)}`;
     container.append(element('p',`Unavailable selection: ${saved}`,'harness-description'));
   }
 }
+// Scripts older than the server must not interpret its settings payload: the owner reloads first.
+function renderStaleModels(){
+  clearModels();$('provider-visibility').replaceChildren();$('model-environment').hidden=true;
+  $('favorites-section').hidden=true;$('repo-lock-separator').hidden=true;
+  const container=$('manager-choices');
+  container.append(element('p','Bot Boss was updated while this page was open. Reload to see and change the settings.','harness-description stale-build-note'));
+  const reload=addChoice(container,modelButton('Reload','Reload Bot Boss',false,()=>location.reload()),'stale-reload');
+  reload.removeAttribute('aria-pressed');reload.disabled=false;
+}
 function renderModels(){
   const focused=modelDialog.contains(document.activeElement)?document.activeElement.dataset.choice:null;
+  if(state.staleBuild){renderStaleModels();return;}
   renderModelEnvironments();renderProviderVisibility();
   if(modelEnv){renderEnvironmentModels();if(focused)modelDialog.querySelector(`[data-choice="${focused}"]`)?.focus({preventScroll:true});return;}
   $('model-environment-error').hidden=true;$('favorites-section').hidden=false;$('repo-lock-separator').hidden=false;
@@ -255,9 +305,9 @@ function renderModels(){
 
   renderRepairModels();
   const favorites=$('manager-favorites');favorites.replaceChildren();
-  const managerPair=modelPanel.settings.manager,canInsert=Object.values(modelPanel.providers).some(v=>v.choices.some(m=>m.model===managerPair.model&&m.levels.includes(managerPair.effort)));
+  const managerPair=modelPanel.settings.manager||{},canInsert=Object.values(modelPanel.providers||{}).some(v=>(v.choices||[]).some(m=>m.model===managerPair.model&&m.levels?.includes(managerPair.effort)));
   for(let slot=0;slot<2;slot++){
-    const item=modelPanel.favorites[slot],row=element('div',undefined,'favorite-row');
+    const item=modelPanel.favorites?.[slot],row=element('div',undefined,'favorite-row');
     if(item&&!shownProviders().includes(item.provider))continue;
     const insert=addChoice(row,modelButton('Insert',`Insert current Manager into favorite ${slot+1}`,false,
       ()=>modelMutation(async()=>{modelPanel.favorites=await api(`/api/manager-favorites/${slot}`+modelScope(modelPanel.project_id),{method:'PUT'});}),!canInsert),`favorite-insert-${slot}`);
@@ -318,7 +368,7 @@ $('model-environment').onchange=()=>{modelEnv=$('model-environment').value;loadE
 function titleLevel(value){return value[0].toUpperCase()+value.slice(1);}
 async function openModels(event){
   const project=state.project;
-  repairManualDraft=false;
+  repairManualDraft=false;workerReadiness={};
   const version=++modelOpenVersion;modelOpening=true;
   modelOpener=event?.currentTarget||$('model-settings-button');closeChatMenu();closeProjectMenu();
   if(modelPanel?.project_id===project)renderModels();

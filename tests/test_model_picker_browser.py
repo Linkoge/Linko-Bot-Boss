@@ -2,6 +2,7 @@
 
 Provider cards, pool toggles, persistence and exact manual choices at desktop and mobile widths."""
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -496,3 +497,130 @@ def test_manager_displays_the_provider_diagnostic_inside_the_picker(page):
     assert page.locator('#manager-choices [data-choice="manager-Luna"]').is_disabled()
     assert page.locator('#manager-choices [data-choice="manager-Sonnet"]').is_enabled()
     assert page.evaluate("()=>modelDialog.scrollWidth<=modelDialog.clientWidth")
+
+
+NOT_SIGNED_IN = 'Claude is not signed in for the worker user.'
+
+
+def save_worker(page, worker):
+    current = saved(page)
+    page.evaluate("(body)=>api('/api/model-settings',{method:'PUT',body:JSON.stringify(body)})",
+                  {**current, 'worker': worker})
+
+
+def assert_picker_populated(page, favorites=True):
+    """The picker drew every section; nothing threw (the page fixture also fails on page errors)."""
+    assert page.locator('#notice').is_hidden()
+    assert page.locator('#stale-build').is_hidden()
+    assert page.locator('#manager-choices .provider-card').count() >= 1
+    assert page.locator('#manager-choices .model-family').count() >= 1
+    assert page.locator('.worker-summary').inner_text() == 'Automatic — manager chooses per task'
+    assert page.locator('#favorites-section').is_visible()
+    assert page.locator('#manager-favorites .favorite-row').count() >= (1 if favorites else 0)
+    assert page.locator('[data-choice="repo-lock"]').count() == 1
+
+
+def unready_claude(route):
+    route.fulfill(json={'provider': 'claude', 'readiness': {'worker': {'ready': False, 'reason': NOT_SIGNED_IN}}})
+
+
+def without_claude(route):
+    response = route.fetch()
+    panel = response.json()
+    claude = panel['providers']['claude']
+    claude.update(tiers=[], efforts=[], error='Claude catalog unavailable: not signed in')
+    for choice in claude['choices']:
+        choice['levels'] = []
+    route.fulfill(response=response, json=panel)
+
+
+def legacy_shapes(route):
+    # A payload from before Automatic tiers: the worker as a pool and a repair pool missing its effort list.
+    response = route.fetch()
+    panel = response.json()
+    panel['settings']['worker'] = {'mode': 'automatic', 'provider': 'claude', 'allowed_models': [SONNET]}
+    repair = panel.get('privileged_administration')
+    if repair:
+        repair['settings']['selection'] = {'mode': 'automatic', 'provider': 'claude', 'allowed_models': [SONNET]}
+    route.fulfill(response=response, json=panel)
+
+
+@pytest.mark.parametrize('state', ['claude-not-signed-in', 'claude-hidden', 'claude-catalog-missing', 'legacy-shapes'])
+@pytest.mark.parametrize('width,height', [(1200, 900), (390, 851)])
+def test_picker_opens_for_a_saved_claude_worker_in_every_unready_state(page, state, width, height):
+    """Regression: the picker opened empty with `reading 'includes'` after workers were saved as Claude."""
+    before = saved(page)
+    page.set_viewport_size({'width': width, 'height': height})
+    page.route('**/api/model-settings/provider-readiness*', unready_claude)
+    save_worker(page, {'mode': 'automatic', 'provider': 'claude', 'favor_savings': False})
+    try:
+        if state == 'claude-hidden':
+            page.evaluate("()=>api('/api/model-picker/providers',{method:'PUT',body:JSON.stringify({hidden:['claude']})})")
+        elif state == 'claude-catalog-missing':
+            page.route('**/api/model-settings', without_claude)
+        elif state == 'legacy-shapes':
+            page.route('**/api/model-settings', legacy_shapes)
+        open_panel(page)
+        page.wait_for_function("()=>!Object.values(workerReadiness).includes(null)")
+        assert_picker_populated(page, favorites=state != 'claude-hidden')  # hidden providers' favorites are not drawn
+        notes = ' '.join(page.locator('#worker-choices .worker-note').all_inner_texts())
+        use_codex = page.locator('[data-choice="worker-codex-provider"]')
+        assert use_codex.is_enabled()  # the owner can always move workers back to a ready provider
+        if state == 'claude-catalog-missing':
+            assert 'Claude is not available for workers: Claude catalog unavailable: not signed in.' in notes
+        elif state == 'legacy-shapes':
+            assert 'older version (Claude)' in notes
+            assert page.locator('[data-choice="worker-claude-provider"]').is_enabled()
+            assert page.locator('#repair-choices').inner_text().count('Unavailable selection') == 1
+        elif state == 'claude-hidden':
+            # Claude rows stay hidden, but the saved Claude worker and its sign-in problem are still named.
+            assert page.locator('#worker-choices .worker-tiers').count() == 0
+            assert f'Workers use Claude (hidden above). Claude is not ready for workers: {NOT_SIGNED_IN}' in notes
+        else:
+            assert 'Sonnet · ' + SONNET in page.locator('.worker-tiers').inner_text()
+            assert f'Claude is not ready for workers: {NOT_SIGNED_IN}' in notes
+        page.unroute('**/api/model-settings')
+        # Opening the picker never rewrites the owner's saved worker choice.
+        assert saved(page)['worker'] == {'mode': 'automatic', 'provider': 'claude', 'favor_savings': False}
+        if state != 'legacy-shapes':
+            choose(page, 'worker-codex-provider')
+            assert saved(page)['worker'] == CODEX_AUTO
+            assert_picker_populated(page, favorites=state != 'claude-hidden')
+        page.locator('#model-close').click()
+    finally:
+        page.unroute('**/api/model-settings')
+        page.unroute('**/api/model-settings/provider-readiness*')
+        page.evaluate("()=>api('/api/model-picker/providers',{method:'PUT',body:JSON.stringify({hidden:[]})})")
+        save_worker(page, before['worker'])
+
+
+def test_page_from_an_older_deploy_asks_to_reload_instead_of_misreading_settings(browser_context):
+    """A tab opened before a deploy runs the old scripts against the new payload; it must offer a reload."""
+    context, url, _ = browser_context
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+
+    def older(route):
+        response = route.fetch()
+        html = re.sub(r'(<meta name="asset-build" content=")[0-9a-f]+', r'\g<1>0000000000000000', response.text())
+        route.fulfill(response=response, body=html)
+
+    page.route(url + '/', older)
+    try:
+        page.goto(url)
+        page.wait_for_function('()=>state.ready&&state.staleBuild')
+        assert page.locator('#stale-build').is_visible()
+        page.locator('#model-settings-button').click()
+        page.wait_for_function('()=>modelDialog.open&&!modelOpening')
+        assert page.locator('.stale-build-note').inner_text().startswith('Bot Boss was updated')
+        assert page.locator('[data-choice="stale-reload"]').is_enabled()
+        assert page.locator('#manager-choices .provider-card, #worker-choices *').count() == 0
+        assert page.locator('#notice').is_hidden()
+        page.unroute(url + '/', older)
+        page.locator('[data-choice="stale-reload"]').click()
+        page.wait_for_function('()=>state.ready&&!!state.history&&!state.staleBuild')
+        assert page.locator('#stale-build').is_hidden()
+        assert errors == []
+    finally:
+        page.close()

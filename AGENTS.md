@@ -12,7 +12,7 @@ Manager and worker recovery preserve provider reset waits across restart and dis
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
 Each instance can validate and save a default provider for manager, worker and compaction. Managers keep exact versions. Explicit compaction and host repair preferences track tiers. Legacy compaction follows the scoped manager tier until a default or compaction reset is saved.
 Wiki gives each project a local `Wiki/` directory, bounded native manager references, explicit owner-chat saves and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
-UI is plain JS/CSS under `ai_manager/static/`; `tests/` holds pytest suites plus Playwright browser tests.
+UI is plain JS/CSS under `ai_manager/static/`; pages opened before a deploy detect the newer `X-Asset-Build` and offer Reload; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 
 ## Known pitfalls

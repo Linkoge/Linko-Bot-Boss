@@ -100,6 +100,14 @@ function updatesUnavailable(error,channel='refresh'){
 }
 function updatesRecovered(channel='refresh'){updateFailures.delete(channel);renderUpdateStatus();}
 
+// The server stamps every response with its asset build. A page opened before a deploy still runs the old scripts,
+// which can misread newer payload shapes, so it stops rendering version-sensitive views and offers a reload.
+const pageBuild=document.querySelector('meta[name="asset-build"]')?.content||'';
+function noteAssetBuild(build){
+  if(!build||!pageBuild||build===pageBuild||state.staleBuild)return;
+  state.staleBuild=true;$('stale-build').hidden=false;
+}
+$('stale-build-reload').onclick=()=>location.reload();
 async function api(path, options={}){
   const headers={'Content-Type':'application/json',...(options.headers||{})};
   if(options.method && options.method!=='GET')headers['X-CSRF-Token']=state.csrf||'';
@@ -108,6 +116,7 @@ async function api(path, options={}){
   let response,result;
   try{
     response=await fetch(path,{...options,headers,signal:options.signal||controller.signal});
+    noteAssetBuild(response.headers.get('X-Asset-Build'));
     // Preserve HTTP rejection status even when a proxy returns an HTML error page.
     try{result=await response.json();}catch{result={detail:response.ok?'Invalid server response. Please retry.':`Request failed (${response.status}). Please retry.`};if(response.ok)throw new Error(result.detail);}
   }catch(error){if(error.name==='AbortError')throw new Error('Request timed out. Please retry.');if(error instanceof TypeError)throw new Error('Connection interrupted. Please retry.');throw error;}

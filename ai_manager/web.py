@@ -471,6 +471,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers.setdefault("Cache-Control", "no-store")
+        # A page loaded before a deploy keeps its old scripts; this lets it notice newer payload shapes and reload.
+        response.headers["X-Asset-Build"] = asset_build
         return response
 
     def unrestricted():
@@ -1878,6 +1880,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         digest = hashlib.sha256(content).hexdigest()
         assets[(digest, name)] = content
         index_html = index_html.replace(f'"/static/{name}"', f'"/static/assets/{digest}/{name}"')
+    asset_build = hashlib.sha256("\n".join(sorted(f"{name}:{digest}" for digest, name in assets)).encode()).hexdigest()[:16]
+    index_html = index_html.replace("<head>", f'<head><meta name="asset-build" content="{asset_build}">', 1)
 
     @app.get("/manifest.webmanifest")
     def manifest():
