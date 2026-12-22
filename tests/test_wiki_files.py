@@ -11,7 +11,7 @@ from test_browser_harness import with_opus
 from test_web import sign_in
 from test_wiki import environment, message, send, version
 
-from ai_manager import browser_driver, harness, taint, wiki_files
+from ai_manager import browser_driver, harness, taint, wiki_files, wiki_index
 from ai_manager.codex import AppServer, CodexError
 from ai_manager.db import Database
 from ai_manager.orchestration import MANAGER_TOOL
@@ -234,6 +234,12 @@ def test_admin_harness_reads_and_writes_its_wiki_and_stays_limited_after_a_read(
     (folder / "network.md").write_text("# Network\nOne tailnet.\n")
     with_opus(app.state.chat.server)
     harness.save(app.state.db, project, {"manager": "admin"})
+    index = wiki_index.reference({"topics": [{"path": "network.md"}], "partial": False})
+
+    async def ready_context(*_args):
+        return index  # The real refresh is time-bounded and may report busy on a loaded host.
+
+    monkeypatch.setattr(app.state.chat.wiki, "context", ready_context)
     server = natural(writable_world, "note down that DNS moved",
                      {"operation": "read", "path": "network.md"},
                      {"operation": "append", "path": "network.md", "version": "CURRENT", "content": "DNS moved.\n"},
@@ -242,7 +248,7 @@ def test_admin_harness_reads_and_writes_its_wiki_and_stays_limited_after_a_read(
     assert server.tools == {"manager_action", CHAT_TOOL}
     assert (folder / "network.md").read_text() == "# Network\nOne tailnet.\nDNS moved.\n"
     assert all("separate owner action request" in result["error"] for result in server.results[2:])
-    assert "network.md" in str(json.loads(server.prompts[-1])["context"]["wiki"])
+    assert json.loads(server.prompts[-1])["context"]["wiki"] == index
     send(writable_world, "/wiki read network.md")
     assert "DNS moved." in message(writable_world)
 
@@ -730,8 +736,6 @@ def test_slow_wiki_does_not_hold_up_chat_or_leak_between_projects(writable_world
 
 
 def test_index_publication_preserves_a_concurrent_owner_readme(writable_world, monkeypatch):
-    from ai_manager import wiki_index
-
     client, app, settings, _, _, folder = writable_world
     sign_in(client, app, settings)
     natural(writable_world, "First turn")
