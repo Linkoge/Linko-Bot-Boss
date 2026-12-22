@@ -36,7 +36,7 @@ from ai_manager.registry import Registry
 from ai_manager.web import create_app
 
 MODELS = {'Luna': 'gpt-6-luna', 'Sol': 'gpt-6.1-sol', 'Astra': 'gpt-6-astra'}
-SOL, SONNET = MODELS['Sol'], 'claude-sonnet-5-5'
+SOL, SONNET = MODELS['Sol'], 'claude-sonnet-5-6'
 TERRA = 'gpt-6.1-terra'
 CLAUDE_AUTO = {**codex_worker(), 'provider': 'claude'}
 TERRA_ENTRY = {'model': TERRA, 'displayName': 'GPT-6.1 Terra', 'defaultReasoningEffort': 'low',
