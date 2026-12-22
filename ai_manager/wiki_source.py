@@ -34,16 +34,21 @@ CHANGED = "Wiki source changed during this request. Read it again"
 def parts(value, note=False):
     names = value.split("/")
     if not 1 <= len(names) <= MAX_DEPTH or len(value) > 320:
-        raise ValueError(UNSAFE)
+        raise ValueError(f"Wiki path is unsafe: use at most {MAX_DEPTH} levels and 320 characters")
     for index, name in enumerate(names):
         if note and index == len(names) - 1:
             match = MARKDOWN.fullmatch(name)
-            name = match[1] if match else ""
+            if not match:
+                raise ValueError("Wiki notes need a path ending in .md, such as hiring.md")
+            name = match[1]
         if (not 1 <= len(name.encode("utf-8", errors="surrogatepass")) <= 80
                 or not name[0].isalnum() or name.endswith(" ")
-                or any(not c.isalnum() and c not in " _-" for c in name)
-                or BLOCKED.search(name) or secret_shaped(name)):
-            raise ValueError(UNSAFE)
+                or any(not c.isalnum() and c not in " _-" for c in name)):
+            raise ValueError("Wiki path is unsafe: each name must start with a letter or digit and use only letters, "
+                             "digits, spaces, hyphens and underscores, up to 80 bytes")
+        if BLOCKED.search(name) or secret_shaped(name):
+            raise ValueError("Wiki path uses a reserved name. Names cannot start with words such as project, readme, "
+                             "system, rules, security or deploy, or mention credentials. Choose another name")
     return names
 
 

@@ -120,22 +120,23 @@ Summary of RULES.md 12-18, enforced in code:
 - **Models**: an untrusted task, or any harness that reads outside content (Office), never runs on a Haiku model; the
   app moves it to the cheapest allowed non-Haiku model. Admin and Browser always run on Opus.
 - **Wiki** accepts literal commands and natural note requests through the authenticated, CSRF-protected owner
-  chat endpoint. Only live, direct, trusted owner turns in the regular project manager expose the Wiki tool.
-  Admin, Browser traffic, handoffs, worker results and automated turns have no grant. The application checks
-  the current owner's leading request before writes. An explicit request to save to Wiki can create or append
-  one topic, with a durable receipt for retries. Other natural edits require the relative path in the request.
-  Index descriptions, search matches and read excerpts are labelled untrusted reference data. The application
-  restricts other consequential manager actions on Wiki reference turns and excludes reference-derived replies
-  from compaction memory. Literal displays through `/wiki` and approval previews use the owner-only transcript.
+  chat endpoint. Live, trusted turns started by the owner's own message in a project chat expose the Wiki tool,
+  including under the Admin harness. The Browser harness, requests from the Browser's origin, handoffs, worker results,
+  turns marked untrusted and automated turns have no grant, and the grant is checked again before the file changes.
+  The model decides what the owner wants. No code checks the wording of the message before an edit. Because an article could try to
+  steer an edit, edits stay inside the Wiki, are versioned and can be restored. Index descriptions, search matches and
+  read excerpts are labelled untrusted reference data. The application restricts other consequential manager actions,
+  including Admin's, on Wiki reference turns and excludes reference-derived replies from compaction memory. Literal
+  displays use the owner-only transcript.
   Descriptor-relative operations confine note writes to the registered project's `Wiki/` directory,
   including on fixed-project instances. They reject symlinks, cross-mount traversal, nested repositories and
   hardlinked files. Legacy source notes retain their read-only protections. Git-tracked and unignored write
-  targets are refused. SQLite records a durable intent before an atomic file change. Replacement, archive and
-  restoration over an active note require a one-use owner approval bound to the chat, directory identity, path
-  and version. Interrupted publications are resolved by observing disk state. The Browser harness excludes the
-  app's accepted hosts. Wiki change and access events record metadata. The regular manager context and its
-  snapshots include bounded article metadata, and the selected provider sees excerpts requested by its tool.
-  [Wiki operations and storage](../README.md#wiki-knowledge-editing)
+  targets are refused. Every edit names its base version, and SQLite records a durable intent before an atomic file
+  change. Replacement, archive and restore apply without approval because every version is retained. A durable
+  receipt per identical call in a turn prevents a retry from repeating an edit. Interrupted publications are resolved
+  by observing disk state. The Browser harness excludes the app's accepted hosts. Wiki change and access events record
+  metadata. The manager context and its snapshots include bounded article metadata, and the selected provider sees
+  excerpts requested by its tool. [Wiki operations and storage](../README.md#wiki-knowledge-editing)
 
 ## 7. Not done yet / known gaps
 

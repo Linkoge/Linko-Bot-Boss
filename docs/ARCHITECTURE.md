@@ -14,8 +14,8 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
 2. The **manager** is an AI turn (Codex or Claude) that reads project state and acts through a fixed set of actions
    (delegate a task, read history, To-Dos, deploy, ...). Code: `ai_manager/chat.py`, `codex.py`, `providers.py`.
    At thread start, the Codex transport serializes dynamic tools, including `wiki_note` for direct project owner
-   turns and optional autonomy tools, in canonical format with an explicit `type`. The manager fingerprints the
-   declarations for thread reuse. The Claude transport passes the same declarations to its MCP bridge.
+   turns (Admin included) and optional autonomy tools, in canonical format with an explicit `type`. The manager
+   fingerprints the declarations for thread reuse. The Claude transport passes the same declarations to its MCP bridge.
    Wiki refresh runs off the chat loop with a bounded wait. A bounded topic index enters the persisted manager
    context snapshot and its deltas. Full context after compaction includes the refreshed index.
 3. A delegated job becomes a **task** in that project's **queue**: one running task per project, strict order, different
@@ -185,7 +185,7 @@ Secrets are masked before text reaches either model. README: [Data and history](
   and temporary working folders (for example `chat-compaction-workspace`).
 - **SQLite database**: `manager.sqlite3` in that directory (`ai_manager/db.py`, schema migrations run once at start).
   Projects, chat messages, tasks, task events, To-Dos, conversations and chat archives, and the `memory` and
-  `settings` tables live there, along with Wiki note versions, staged approvals, file publication intents and owner-only chat display
+  `settings` tables live there, along with Wiki note versions, file publication intents and owner-only chat display
   text. History is kept with lossless compression only.
 - **Settings records**: key/value JSON rows in `settings` (for example `chat_compaction`, `model_choice`, `machines`,
   harness choices, `chat_compaction_notice:<chat>` and `chat_autocompact:<conversation>` state, and in office mode

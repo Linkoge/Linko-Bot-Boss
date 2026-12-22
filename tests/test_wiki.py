@@ -65,17 +65,6 @@ def version(world, path):
     return VERSION.search(message(world))[1]
 
 
-def latest_card(world):
-    cards = world[0].get("/api/portfolio").json()["machine_actions"]
-    return next(c for c in reversed(cards) if c["tool"] == "wiki_change")
-
-
-def decide(world, card, approve, status=200, **kwargs):
-    response = world[0].post(f"/api/machine-actions/{card['id']}/decision", json={"approve": approve}, **kwargs)
-    assert response.status_code == status, response.text
-    return response.json()
-
-
 def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     client, app, settings, project, _, source = world
     sign_in(client, app, settings)
@@ -94,24 +83,12 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     assert message(world).count("Take notes.") == 1
 
     send(world, f"/wiki update hiring.md {appended}\nReplacement")
-    card = latest_card(world)
-    assert card["args"]["path"] == "hiring.md"
-    assert card["args"]["expected"] == appended
-    assert "Replacement" not in json.dumps(card)
-    assert version(world, "hiring.md") == appended
-    decide(world, card, "true", 400)
-    decide(world, card, True, 403, headers={"X-CSRF-Token": "bad"})
-    decide(world, card, True, 403, headers={browser_driver.BROWSER_ORIGIN_HEADER: "1"})
-    assert decide(world, card, True)["status"] == "done"
+    assert note.read_text() == "Replacement"
     updated = version(world, "hiring.md")
     assert "Replacement" in message(world)
-    decide(world, card, True, 400)
 
     send(world, f"/wiki archive hiring.md {updated}")
-    card = latest_card(world)
-    send(world, "/wiki search hiring")
-    assert "hiring.md" in message(world)
-    assert decide(world, card, True)["status"] == "done"
+    assert not note.exists()
     send(world, "/wiki search hiring")
     assert message(world) == "No Wiki notes matched."
     archived = version(world, "hiring.md")
@@ -130,13 +107,13 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
     assert [r["kind"] for r in app.state.db.all(
         """SELECT kind FROM events WHERE kind LIKE 'wiki.%' AND project_id=?
            AND kind NOT IN ('wiki.source','wiki.read','wiki.search','wiki.history') ORDER BY seq""", (project,)
-    )] == ["wiki.append", "wiki.requested", "wiki.update", "wiki.decision",
-           "wiki.requested", "wiki.archive", "wiki.decision", "wiki.restore"]
+    )] == ["wiki.append", "wiki.update", "wiki.archive", "wiki.restore"]
+    assert client.get("/api/portfolio").json()["machine_actions"] == []
     assert app.state.db.all("SELECT * FROM tasks") == []
     assert app.state.db.all("SELECT * FROM executions") == []
 
 
-def test_deletion_bypasses_stale_approvals_and_concurrent_updates(world):
+def test_deletion_bypasses_and_concurrent_updates_are_refused(world):
     client, app, settings, _, _, source = world
     sign_in(client, app, settings)
     send(world, "/wiki create sales.md\nKeep this")
@@ -145,57 +122,72 @@ def test_deletion_bypasses_stale_approvals_and_concurrent_updates(world):
     for command in (f"/wiki update sales.md {initial}\n \t", f"/wiki delete sales.md {initial}",
                     f"/wiki append sales.md {initial} --truncate\nErase", "/wiki archive sales.md"):
         send(world, command, 409)
-    send(world, f"/wiki update sales.md {initial}\nX")
-    declined = latest_card(world)
-    assert decide(world, declined, False)["status"] == "declined"
-    assert version(world, "sales.md") == initial
-    send(world, f"/wiki archive sales.md {initial}")
-    stale = latest_card(world)
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda body: client.post("/api/chat", json={
             "project_id": world[3], "content": f"/wiki append sales.md {initial}\n{body}"
         }), ["first", "second"]))
     assert sorted(r.status_code for r in responses) == [200, 409]
     after_append = version(world, "sales.md")
-    result = decide(world, stale, True)
-    assert result["status"] == "failed" and "version changed" in result["error"]
+    for command in ("archive", "update"):
+        body = "\nStale" if command == "update" else ""
+        assert "version changed" in send(world, f"/wiki {command} sales.md {initial}{body}", 409)["detail"]
     assert version(world, "sales.md") == after_append
     send(world, f"/wiki restore sales.md {after_append} {initial}")
-    card = latest_card(world)
-    assert version(world, "sales.md") == after_append
-    assert decide(world, card, True)["status"] == "done"
     assert version(world, "sales.md") != initial
     assert (source / "sales.md").read_text() == "Keep this"
     send(world, f"/wiki read sales.md {after_append}")
     assert ("second" in message(world)) != ("first" in message(world))
-    assert app.state.db.all("SELECT * FROM wiki_pending") == []
 
 
-def test_seed_edits_root_swaps_and_expired_cards_invalidate_approval(world):
+def test_external_edits_and_root_swaps_make_a_version_stale(world):
     client, app, settings, _, _, source = world
     sign_in(client, app, settings)
     file = source / "sales.md"
     file.write_text("One")
     initial = version(world, "sales.md")
-    send(world, f"/wiki archive sales.md {initial}")
-    card = latest_card(world)
     file.write_text("Two")
-    assert decide(world, card, True)["status"] == "failed"
+    send(world, f"/wiki archive sales.md {initial}", 409)
     changed = version(world, "sales.md")
-    assert changed != initial
-    send(world, f"/wiki archive sales.md {changed}")
-    card = latest_card(world)
     source.rename(source.with_name("old-seed"))
     source.mkdir()
-    file.write_text("Two")
-    assert "directory changed" in decide(world, card, True)["error"]
-    send(world, f"/wiki archive sales.md {version(world, 'sales.md')}")
-    card = latest_card(world)
-    app.state.db.run("UPDATE settings SET value=json_set(value,'$.created_at',0) WHERE key=?",
-                     ("machine_action:" + card["id"],))
-    assert "expired" in decide(world, card, True)["error"]
-    assert {"One", "Two"} == {row["content"] for row in app.state.db.all("SELECT * FROM wiki_versions")}
-    assert file.read_text() == "Two"
+    file.write_text("Two, moved")
+    send(world, f"/wiki archive sales.md {changed}", 409)
+    assert file.read_text() == "Two, moved"
+    assert {"One", "Two"} <= {row["content"] for row in app.state.db.all("SELECT * FROM wiki_versions")}
+
+
+def test_upgrade_closes_cards_from_the_approval_release_without_applying_them(tmp_path):
+    def card(project, number, status, tool="wiki_change"):
+        return {"id": str(number) * 32, "tool": tool, "categories": [], "risk": None, "description": "Wiki update",
+                "args": {"project_id": project, "root": "x", "identity": [1, 2], "path": "sales.md", "expected": "v",
+                         "operation": "update", "file_backed": True},
+                "conversation_id": "c", "source": "owner", "status": status, "created_at": number}
+
+    def previous_release(settings, project, project_path):
+        (project_path / "Wiki").mkdir()
+        (project_path / "Wiki" / "sales.md").write_text("Current")
+        with Database(settings.db_path).transaction() as conn:
+            conn.execute("CREATE TABLE wiki_pending(card_id TEXT PRIMARY KEY, content TEXT NOT NULL)")
+            conn.execute("CREATE TABLE wiki_turn_edits(execution_id TEXT, path TEXT)")
+            for row in (card(project, 1, "pending"), card(project, 2, "running", "wikilinko_change"),
+                        card(project, 3, "done"), card(project, 4, "pending", "machine_shell")):
+                conn.execute("INSERT INTO wiki_pending VALUES(?,'Staged')", (row["id"],))
+                conn.execute("INSERT INTO settings VALUES(?,?)", ("machine_action:" + row["id"], json.dumps(row)))
+
+    for world in environment(tmp_path, before_start=previous_release):
+        client, app, settings, _, _, source = world
+        sign_in(client, app, settings)
+        cards = client.get("/api/portfolio").json()["machine_actions"]
+        assert [c["status"] for c in cards] == ["failed", "failed", "done", "pending"]
+        assert "no longer use approval" in cards[0]["error"] and "restarted" in cards[1]["error"]
+        for closed in cards[:2]:
+            response = client.post(f"/api/machine-actions/{closed['id']}/decision", json={"approve": True})
+            assert response.status_code == 400
+        assert (source / "sales.md").read_text() == "Current"
+        assert not app.state.db.all("SELECT name FROM sqlite_master WHERE name IN ('wiki_pending','wiki_turn_edits')")
+        assert "no longer need approval" in send(world, "/wiki approve " + "1" * 8, 409)["detail"]
+        send(world, f"/wiki update sales.md {version(world, 'sales.md')}\nReplaced at once")
+        assert (source / "sales.md").read_text() == "Replaced at once"
 
 
 def test_unsafe_source_paths_content_and_scope_are_refused(world, tmp_path):
@@ -268,11 +260,7 @@ def test_wiki_is_automatic_and_scoped_in_every_project(tmp_path, mode):
             send(world, "/wiki read team/plan.md", 403, project="another-project")
             current = version(world, "team/plan.md")
             send(world, f"/wiki update team/plan.md {current}\nRevised")
-            command = re.search(r"/wiki approve [a-f0-9]{8}", message(world))[0]
-            assert (folder / "team" / "plan.md").read_text() == "Data"
-            send(world, command)
             assert (folder / "team" / "plan.md").read_text() == "Revised"
-            send(world, command, 409)
         else:
             send(world, "/wiki read team/plan.md", 409, project=other)
 

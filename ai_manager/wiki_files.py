@@ -14,7 +14,11 @@ INTERRUPTED = "Wiki did not publish the edit. Read the current note before retry
 RENAME_NOREPLACE = 1
 RENAME_EXCHANGE = 2
 IGNORE_RULES = b"/.gitignore\n/.wiki/\n*.[mM][dD]\n*.[mM][aA][rR][kK][dD][oO][wW][nN]\n"
-GIT_UNSAFE = "Wiki writes require an untracked, Git-ignored note and recovery area"
+GIT_TRACKED = ("This Wiki note or the Wiki recovery folder is tracked by Git. "
+               "Only untracked, Git-ignored notes can be edited")
+GIT_UNIGNORED = ("The project's ignore rules do not cover this Wiki note or the recovery folder. "
+                 "Only Git-ignored notes can be edited")
+GIT_UNAVAILABLE = "Wiki could not check with Git whether this note is private, so nothing was saved"
 SAVE_RECEIPT = "wiki_save:"
 
 
@@ -72,7 +76,7 @@ def protect_from_git(project, seed, path, *, deadline=None):
     def git(*args, input_data=None):
         timeout = 15 if deadline is None else deadline - time.monotonic()
         if timeout <= 0:
-            raise ValueError(GIT_UNSAFE)
+            raise ValueError(GIT_UNAVAILABLE)
         return git_result(project, *git_scope, *args, input_data=input_data, timeout=timeout)
 
     try:
@@ -80,27 +84,31 @@ def protect_from_git(project, seed, path, *, deadline=None):
             targets = [note, recovery, f"{directory}/.gitignore"] if needs_ignore else [note, recovery]
 
             def tracked(result):
-                return result.returncode or any(
+                if result.returncode:
+                    raise ValueError(GIT_UNAVAILABLE)
+                return any(
                     entry == target or entry.startswith(target + "/") or target.startswith(entry + "/")
                     for entry in result.stdout.split("\0") if entry for target in targets)
 
             index = git("ls-files", "-z", "--", directory)
             head = git("rev-parse", "--verify", "HEAD")
             if tracked(index):
-                raise ValueError(GIT_UNSAFE)
+                raise ValueError(GIT_TRACKED)
             if not head.returncode:
                 tree = git("ls-tree", "-rz", "--name-only", "HEAD", "--", directory)
                 if tracked(tree):
-                    raise ValueError(GIT_UNSAFE)
+                    raise ValueError(GIT_TRACKED)
         if needs_ignore:
             install(seed, seed.fd, ".gitignore", IGNORE_RULES)
         if in_repo:
             probes = [note, recovery + "/"]
             ignored = git("check-ignore", "--no-index", "-z", "--stdin", input_data="\0".join(probes) + "\0")
+            if ignored.returncode > 1:
+                raise ValueError(GIT_UNAVAILABLE)
             if ignored.returncode or ignored.stdout.split("\0")[:-1] != probes:
-                raise ValueError(GIT_UNSAFE)
+                raise ValueError(GIT_UNIGNORED)
     except (OSError, subprocess.SubprocessError):
-        raise ValueError(GIT_UNSAFE) from None
+        raise ValueError(GIT_UNAVAILABLE) from None
 
 
 def latest(conn, key):
@@ -115,9 +123,8 @@ def set_head(conn, key, disk_version):
 
 
 class FileNotes:
-    def __init__(self, write, finish_approval):
+    def __init__(self, write):
         self.write = write
-        self.finish_approval = finish_approval
 
     def current(self, conn, key, seed):
         self.settle(conn, key, seed)
@@ -134,7 +141,7 @@ class FileNotes:
         set_head(conn, key, disk["version"] if disk else None)
         return latest(conn, key)
 
-    def publish(self, conn, key, seed, operation, content, approval, authorize, *, receipt=None):
+    def publish(self, conn, key, seed, operation, content, authorize, *, receipt=None):
         version = new_id()
         head = conn.execute("SELECT disk_version FROM wiki_file_heads WHERE project_id=? AND root=? AND path=?",
                             key).fetchone()
@@ -155,7 +162,7 @@ class FileNotes:
                     "before": source["file_state"] if source else None, "candidate": candidate,
                     "root": list(seed.identity), "parent": list(wiki_source.inode(os.fstat(parent))),
                     "recovery": list(wiki_source.inode(os.fstat(recovery))),
-                    "approval": approval, "receipt": receipt}
+                    "receipt": receipt}
             if receipt:
                 conn.execute("INSERT INTO settings VALUES(?,?)",
                              (receipt, json.dumps({"path": key[-1]})))
@@ -230,8 +237,7 @@ class FileNotes:
                         previous = latest(conn, key)
                     if plan["operation"] == "archive" and old:
                         content = old["content"]
-                result = self.write(conn, key, previous, plan["operation"], content, plan["approval"],
-                                    version=plan["version"])
+                result = self.write(conn, key, previous, plan["operation"], content, version=plan["version"])
                 try:
                     disk = seed.note(key[-1])
                 except ValueError:
@@ -254,6 +260,4 @@ class FileNotes:
                                  (json.dumps({"path": key[-1], "version": result["version"], "error": error}), receipt))
                 else:
                     conn.execute("DELETE FROM settings WHERE key=?", (receipt,))
-            if plan["approval"]:
-                self.finish_approval(conn, plan["approval"], result, error)
             return result, error

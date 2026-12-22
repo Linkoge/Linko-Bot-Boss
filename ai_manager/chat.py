@@ -738,7 +738,7 @@ class Chat:
                              (taint.TURN_KEY + execution_id, json.dumps("job handed over by Admin (Browser harness)")))
                 self.db.event(conn, "chat.handoff", {"to": browser_agent.HARNESS}, project_id,
                               execution_id=execution_id)
-            if wiki_owner and not (delivery or handoff or items or todos or parallel):
+            if wiki_owner and not (delivery or handoff):
                 conn.execute("INSERT INTO settings VALUES(?, 'true')", (OWNER_TURN + execution_id,))
             if fenced:
                 self._queue(conn, execution_id, project_id, route, now, conversation["id"], content)

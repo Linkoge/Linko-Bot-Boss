@@ -53,7 +53,7 @@ from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
 from . import admin_api, browser_agent, browser_driver, flaky, host_helper, host_incidents, sensitive
-from .wiki import CARD_TOOLS as WIKI_CARDS, INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
+from .wiki import INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
 from .todos import Todos
 
 
@@ -481,7 +481,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     def owner_wiki_request(request):
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
-            raise HTTPException(403, "Wiki commands and approvals require the owner's own chat")
+            raise HTTPException(403, "Wiki commands require the owner's own chat")
 
     def publish():
         """Publish Main's shared picker preferences and legacy settings."""
@@ -652,16 +652,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     # Machine access on the always-ask list (ai_manager/sensitive.py, RULES.md rule 14): a card until Approve.
     @app.post('/api/machine-actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def machine_action_decide(card_id: str, body: dict, request: Request):
+    async def machine_action_decide(card_id: str, body: dict):
         card = next((c for c in sensitive.MachineActions(db).list() if c['id'] == card_id), None)
         owner_of = chat.browser if card and card['tool'].startswith(browser_agent.PREFIX) else autonomy_switch
         try:
-            if card and card['tool'] in WIKI_CARDS:
-                owner_wiki_request(request)
-                result = await asyncio.to_thread(wiki.decide, card_id, body.get('approve'))
-                if result["status"] == "done":
-                    await wiki.context(card["args"]["project_id"], card["conversation_id"])
-                return result
             return await owner_of.decide(card_id, body.get('approve'))
         except ValueError as error:
             raise HTTPException(400, str(error)) from None

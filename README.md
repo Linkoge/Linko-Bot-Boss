@@ -327,28 +327,28 @@ attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `
 
 ## Wiki knowledge editing
 
-The first regular owner chat or `/wiki` command provisions the project's local `Wiki/` directory. This works
+The first owner chat or `/wiki` command provisions the project's local `Wiki/` directory. This works
 with Codex and Claude for existing, newly registered, offline and fixed-project instances.
 
 The manager sees a compact topic index and can search for articles or read relevant headings and line ranges.
 Ask “What does our Wiki say about interviewing?” for an answer from the articles, or “Show me handbook.md”
-to see the literal note. Wiki refreshes the index from disk for regular owner turns, including after compaction.
+to see the literal note. Wiki refreshes the index from disk for owner turns, including after compaction.
 It writes `Wiki/README.md` when available and uses a separate `README Wiki.md` or numbered variant if the preferred
 name is occupied. The generated index lists relative article paths, short descriptions from headings or summary
 lines, and line counts. The index skips its own files. On large or slow stores, context and search can be partial
 or temporarily busy or unavailable when the bounded refresh cannot finish. The manager can use the Wiki tools
 to search and read articles. The refresh uses local files and no model calls.
 
-To save the current discussion, start the request with “Add this to Wiki.” The manager can choose an article
-name, create it or append to the current version of a relevant topic, include known source links, and report
-the saved path. A retry of the same turn reuses the saved result. For a targeted change, say “Append a reminder
-to take notes to handbook.md.” The application checks save intent against the current owner's own request.
+Ask in your own words, in any language, to save or change something: “yes, save it” is enough. The manager judges
+the request from the conversation, picks a fitting note when you name none, saves directly and reports the path. The
+application checks where and how files are written, never the wording. This works in every project chat turn you
+send yourself, including under the Admin harness and with attachments. One turn can edit several notes, or the same
+note several times. If the manager's identical call is retried within a turn, the first save is reported again.
+The Browser harness, worker results, handed-over jobs and turns marked untrusted have no Wiki access.
 
-Creation, append, insertion after a unique anchor and restoration of an archived note can run directly.
-Replacement, archive and restoration over an active note need a separate owner decision. Use the existing
-**Approve / No** card or send `/wiki approve REQUEST_ID` or `/wiki decline REQUEST_ID` in the same chat.
-Each approval covers one directory, path and version for 15 minutes. If the version changes, read the note and
-send a fresh request.
+Every edit, including replacement, archive and restore, applies immediately, both in chat and through `/wiki`. Earlier
+versions stay in history, so you can restore any of them. Each edit names the version it is based on. If the note
+changed since, the edit is refused until the note is read again.
 
 Markdown files hold the active notes. SQLite keeps version history and records a durable intent before an
 atomic file change. External edits observed by Wiki become revisions. If a change races with publication,
@@ -360,8 +360,8 @@ On upgrade, Wiki imports eligible Markdown and retained versions from `WikiLinko
 directories such as `linko-files`. The legacy environment variables identify earlier locations and their
 former write policy. Imported files keep their permissions when copied and former read-only notes stay
 protected. Existing files in `Wiki/` take precedence in collisions. Imported versions remain available in
-history. Legacy files and recovery entries stay in place, and Wiki retries incomplete imports. Issue a fresh
-request for any pending approval bound to the former directory.
+history. Legacy files and recovery entries stay in place, and Wiki retries incomplete imports. Approval
+cards left pending by an earlier release are closed without being applied. Ask for the edit again.
 
 Wiki creates local ignore rules inside `Wiki/` and requires write targets and recovery files to be
 ignored and untracked in Git projects. Existing ignore files are kept. Back up `Wiki/`, including its
@@ -377,11 +377,10 @@ version returned by `read`.
 | `/wiki read handbook.md [VERSION]` | Read the current note or one retained version |
 | `/wiki create handbook.md` | Create a note with the Markdown supplied on the following lines |
 | `/wiki append handbook.md CURRENT_VERSION` | Append the Markdown supplied on the following lines |
-| `/wiki update handbook.md CURRENT_VERSION` | Propose replacing the note with the Markdown supplied on the following lines |
-| `/wiki archive handbook.md CURRENT_VERSION` | Propose archiving the note |
+| `/wiki update handbook.md CURRENT_VERSION` | Replace the note with the Markdown supplied on the following lines |
+| `/wiki archive handbook.md CURRENT_VERSION` | Archive the note |
 | `/wiki history handbook.md [BEFORE_GENERATION]` | List retained versions, including archived versions |
 | `/wiki restore handbook.md CURRENT_VERSION SAVED_VERSION` | Save a retained version as the active note |
-| `/wiki approve REQUEST_ID` or `/wiki decline REQUEST_ID` | Decide a pending note change in this chat |
 
 Wiki accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
 ARM64 and a filesystem with atomic `renameat2` support for file writes. Hidden, reserved, linked, mounted and
