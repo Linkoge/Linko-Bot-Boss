@@ -22,8 +22,8 @@ import time
 from datetime import datetime, timezone
 
 from .db import new_id
-from .model_settings import global_choice, inherited_route, manager_route
-from .providers import resolve_route
+from .model_settings import global_choice, inherited_route, manager_route, migrate_record, resolve_pair, tier_id
+from .providers import route_provider, start_for
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, USERINFO
 
 ACTIVE, ARCHIVE = "chat_memory", "chat_memory_archive"
@@ -130,7 +130,11 @@ def migrate(saved):
 
 
 def load_settings(db):
-    saved = migrate(db.setting(SETTINGS_KEY) or {})
+    raw = db.setting(SETTINGS_KEY) or {}
+    saved = migrate(raw)
+    if saved.get("model"):
+        saved = {**saved, "model": tier_id(saved["model"])}
+        migrate_record(db, SETTINGS_KEY, raw, saved)
     value = {**DEFAULTS, "revision": 0, **{k: v for k, v in saved.items() if k in (*DEFAULTS, "revision")}}
     value["model"] = value["model"] or DEFAULTS["model"]
     value["effort"] = value["effort"] or DEFAULTS["effort"]
@@ -150,7 +154,18 @@ def selection(db, saved, project_id):
 
 async def route(db, server, project_id=None, *, saved=None):
     """Resolve the same exact pair for display, validation and execution."""
-    return await resolve_route(server, selection(db, saved if saved is not None else load_settings(db), project_id))
+    settings = saved if saved is not None else load_settings(db)
+    pair = selection(db, settings, project_id)
+    backend = await start_for(server, route_provider(pair, None))
+    if not pair.get("model"):
+        pair = {"model": backend.route(None, None)["model"], "effort": pair.get("effort")}
+    result = backend.route(**resolve_pair(backend, pair))
+    if settings["model"] != MANAGER_DEFAULT and result["effort"] != pair["effort"] and "revision" in settings:
+        raw = db.setting(SETTINGS_KEY) or {}
+        if (raw.get("revision", 0) == settings["revision"] and raw.get("model") == pair["model"]
+                and raw.get("effort") == pair["effort"]):
+            migrate_record(db, SETTINGS_KEY, raw, {**raw, "effort": result["effort"]})
+    return result
 
 
 async def save_settings(db, server, body, project_id=None):
@@ -172,7 +187,10 @@ async def save_settings(db, server, body, project_id=None):
     for key, (low, high) in LEAVE_RANGES.items():
         if not isinstance(value[key], int) or isinstance(value[key], bool) or not low <= value[key] <= high:
             raise ValueError(f"{key} must be a whole number from {low} to {high}")
-    await route(db, server, project_id, saved=value)
+    value["model"] = tier_id(value["model"])
+    resolved = await route(db, server, project_id, saved=value)
+    if value["model"] != MANAGER_DEFAULT:
+        value["effort"] = resolved["effort"]
     return write_settings(db, current["revision"], value)
 
 

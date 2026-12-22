@@ -230,8 +230,12 @@ def needs_upgrade(db, task_id, harness_id, model):
 
 def cheapest_non_haiku(models):
     """The cheapest non-Haiku Claude model of `models` (Sonnet before Opus, newest version within a family)."""
+    from .model_settings import _family
+
     def version(model):
-        return tuple(int(n) for n in re.findall(r"\d+", model))
+        family = _family(model)
+        return family[1] if family else ((), '')
+
     for family in FAMILY_ORDER:
         found = [m for m in models if family in m.lower()]
         if found:
@@ -247,22 +251,17 @@ def upgrade(pool, catalog):
 
 def safe_route(db, server, task, harness_id, route):
     """`route` unchanged, or (when the task is untrusted / outside-content and route is Haiku) the cheapest allowed
-    non-Haiku model with the same effort, recorded and noted. ValueError when there is none."""
+    non-Haiku model with the nearest supported effort, recorded and noted. ValueError when there is none."""
     if not needs_upgrade(db, task["id"], harness_id, route.get("model")):
         return route
-    from .model_settings import automatic, current
-    worker = current(db, server, task["project_id"])["worker"]
-    pool = worker.get("allowed_models", []) if automatic(worker) else []
-    catalog = [m["model"] for m in getattr(server, "catalog", []) or []]
-    model = upgrade(pool, catalog)
+    from .model_settings import newest, resolve_pair
+    entries = newest(server, 'claude')
+    model = upgrade([], [m["model"] for m in entries.values()])
     if not model:
         raise ValueError("This task is untrusted or reads outside content, so it never runs on Haiku, and no other "
                          "Claude model is available; choose Sonnet or Opus in Models")
-    pair = {"model": model, "effort": route.get("effort")}
-    try:
-        pair = {k: v for k, v in server.route(model, route.get("effort")).items() if k in ("model", "effort")}
-    except (ValueError, AttributeError, TypeError):
-        pass
+    pair = resolve_pair(server, {"model": model, "effort": route.get("effort")})
+    pair = server.route(**pair)
     why = reasons(db, task["id"])
     note = (f"Model upgraded from {route['model']} to {pair['model']}: "
             + (f"the task is untrusted ({why[0]})" if why else f"the {harness_id} harness reads outside content")

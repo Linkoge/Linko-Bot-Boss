@@ -54,7 +54,9 @@ async def test_manual_bootstraps_once_from_global_and_survives_projects_and_relo
     db, _, settings, server, *_ = system
     one, two = two_projects(system)
     repair = installed(settings.data_dir)
-    pick(db, server, manager=GLOBAL, worker=CLAUDE)
+    db.set_setting('model_choice', {'revision': 0, 'manager': GLOBAL, 'worker': CLAUDE})
+    assert repair_choice(db, server)['selection'] == CLAUDE
+    assert db.setting(REPAIR_KEY)['selection'] == {**CLAUDE, 'model': 'claude-sonnet'}
     toggle(db, one, True)
     pick(db, server, one, worker=GLOBAL)
 
@@ -106,7 +108,7 @@ async def test_automatic_dispatch_and_manager_context_use_allowed_pair_and_reaso
     assert command[1] == 'exec' and MODELS['Astra'] in command and 'model_reasoning_effort="high"' in command
     await choose(system, CLAUDE)
     assert (await ask(system, 'automatic'))['selection'] == row['selection']
-    assert db.setting(REPAIR_KEY)['selection'] == CLAUDE
+    assert db.setting(REPAIR_KEY)['selection'] == {**CLAUDE, 'model': 'claude-sonnet'}
 
 
 @pytest.mark.asyncio
@@ -154,7 +156,7 @@ async def test_unavailable_routes_stale_launcher_and_unsupported_root_provider_d
     args = dict(model=SONNET, effort='high', rationale=RATIONALE)
     sonnet = next(m for m in server.catalog if m['model'] == SONNET)
     monkeypatch.setitem(sonnet, 'supportedReasoningEfforts', [{'reasoningEffort': 'medium'}])
-    with pytest.raises(RouteBlocked, match='not supported'):
+    with pytest.raises(RouteBlocked, match='effort from'):
         await ask(system, 'unsupported_effort', **args)
     args['effort'] = 'medium'
     (repair.root / 'launcher.py').write_text('old launcher')
@@ -343,3 +345,23 @@ def test_installer_default_prefers_installed_claude_and_status_shows_fallback(tm
     assert module.status(data, home)['fallback_provider'] == 'claude'
     module.install(Path(ROOT), data, home, 'origin', provider='codex', activate=False)
     assert module.status(data, home)['fallback_provider'] == 'codex'
+
+
+@pytest.mark.asyncio
+async def test_versioned_host_and_compaction_settings_follow_newest_tier_and_clamp_efforts(system):
+    from ai_manager import chat_memory
+    db, _, settings, server, *_ = system
+    installed(settings.data_dir)
+    raw = {'revision': 3, 'manual': CLAUDE, 'selection': pool([SONNET], ['high'], 'claude')}
+    db.set_setting(REPAIR_KEY, raw)
+    db.set_setting(chat_memory.SETTINGS_KEY, CLAUDE)
+    newest = 'claude-sonnet-5-16'
+    server.catalog.append({**server.catalog[-1], 'model': newest,
+                           'supportedReasoningEfforts': [{'reasoningEffort': e} for e in ('low', 'medium')]})
+    expected = {'model': newest, 'effort': 'medium'}
+    assert await chat_memory.route(db, server) == expected
+    assert db.setting(chat_memory.SETTINGS_KEY) == {'model': 'claude-sonnet', 'effort': 'medium'}
+    assert repair_choice(db, server)['manual'] == expected
+    assert db.setting(REPAIR_KEY)['selection'] == pool(['claude-sonnet'], ['medium'], 'claude')
+    result = await ask(system, 'updated', model=SONNET, effort='medium', rationale=RATIONALE)
+    assert result['selection'] == {'provider': 'claude', **expected, 'rationale': RATIONALE}

@@ -402,9 +402,9 @@ the note folder. [Wiki security boundaries](docs/SECURITY.md#6-prompt-injection-
   sub-agent (Haiku, Sonnet for untrusted or outside-content work; read-only tools plus Bash) the worker may use for broad
   searches and long test runs (optional; it reports tool errors first); `--settings` sets `ENABLE_PROMPT_CACHING_1H=1` so the cache outlives long test runs;
   `--disable-slash-commands` drops the skills listing (about 6k tokens a step). The manager never gets these.
-- **Automatic model picks** (`model_settings.job_size`, `size_order`): when the Claude worker pool is Automatic and the manager
+- **Automatic model picks** (`model_settings.job_size`, `size_order`): when the manager delegates to Claude and
   names no model, small routine edits start on the lowest Claude tier (Haiku, low effort), normal work on Sonnet and
-  large or safety-critical work on Opus (high effort), inside the saved pool. Haiku is never picked for untrusted or
+  large or safety-critical work on Opus (high effort), subject to installed tiers and efforts. Haiku is never picked for untrusted or
   outside-content work (rule 13). Permanent coverage: `tests/test_model_routing.py`, `tests/test_usage_accounting.py`.
 
 ## Harnesses
@@ -675,9 +675,9 @@ and rollback. Keep guidance concise within the existing prompt.
 Deliberately removed machinery and its replacements:
 
 - **Model restrictions / permitted pairs; Pin/Global:** hidden pair policies and overlapping controls could reject or
-  misrepresent a saved choice. Manager and worker are independent; any installed catalog model/effort is valid.
+  misrepresent a saved choice. Manager and worker providers remain independent.
   One global manager/worker record remains. A repo lock owns a complete copy; unlocked repos follow global.
-  Codex workers use Automatic with a savings preference. Claude workers support a fixed pair or a configurable Automatic pool. A task retains its first execution pair.
+  Codex and Claude workers use Automatic with a savings preference. A task retains its first execution pair.
 - **Auto-deploy toggle:** a second delivery policy could strand passing work. Passing Git branches always merge;
   every project with one saved deploy setup requests deployment automatically. Without a setup the application
   queues a Create deploy setup task; the owner is never asked to approve a deploy. Explicit deploy uses the same backup, mandatory health check and rollback path, including this manager.
@@ -1294,8 +1294,8 @@ sudoers rule) in `installed.json`. Deploys of other projects never touch instanc
 
 **Owner-selected user models.** The main instance's model picker has an **Environment** selector at the top: **Main**
 plus every `instances` entry from its own `DATA/deploy/installed.json` (the same `GET /api/environments` list as the
-harness panel). Choosing an instance shows that instance's Manager model/effort and Worker Manual/Automatic and
-models with exactly the controls Main has, and every pick saves to that instance (`GET`/`PUT
+harness panel). Choosing an instance shows that instance's Manager model/effort and Automatic worker preferences
+and resolved tiers with exactly the controls Main has, and every pick saves to that instance (`GET`/`PUT
 /api/instance-model-settings?name=`). Favorites and the repository toggle belong to Main and are hidden there. If the
 instance's database cannot be opened, the picker says “NAME is unreachable” with the reason and shows no controls.
 Restricted instances never show the selector or accept its API; their existing picker stays hidden. Without the main
@@ -1306,8 +1306,7 @@ schema migration), and saves through the existing model validation, optimistic r
 that instance's existing global `settings.model_choice` record and `models.saved` audit event; there is no extra setting
 file, cached choice or second dispatch source. Next chat turns and new tasks read this same record without a restart.
 Existing repository locks and already selected task routes keep their normal semantics. Merely listing an instance never
-saves implicit defaults. Legacy Automatic settings freeze a provider pool on first catalog-backed listing, using the
-same migration as the instance itself; exact legacy choices retain their existing behavior.
+saves implicit defaults. The picker projects older worker pairs and pools as Automatic and retains their provider.
 The catalog is the main instance's installed model/effort catalog, shared by the picker controls.
 
 This local-data mechanism works even when the user's service or URL is offline. The main service's Linux user needs
@@ -1332,7 +1331,7 @@ worker and compaction. `GET /api/model-settings/provider-readiness?provider=clau
 HTTP 409 with a reason for each failing identity. A stale revision also returns HTTP 409. These checks use
 temporary provider processes and run outside the assignment queue.
 
-Model and effort selections and saved automatic pools remain overrides. The initial default on an existing instance
+Saved manager pairs and explicit worker providers remain overrides. The initial default on an existing instance
 comes from its legacy global manager provider. Older project records that contain only a manager pair continue to
 use the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
 `{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for All Projects
@@ -1344,7 +1343,7 @@ The existing picker and Settings screens use their existing controls.
 After a local default is saved, Main's legacy publisher leaves that instance's model routing and compaction
 settings local. Selecting a default on Main also leaves other instances' routing records in place. Run a default
 change from each instance that should inherit a different provider. The Environment picker's offline model edits
-continue to edit pairs and pools. Admin and Browser manager harnesses still require Opus. Delegated tasks keep
+edit manager pairs and Automatic worker preferences. Admin and Browser manager harnesses still require Opus. Delegated tasks keep
 their recorded pair, and a chat changing provider starts a fresh native session with recent saved history in the
 same visible conversation.
 
@@ -1482,17 +1481,17 @@ back to the deadline).
 
 **Privileged Administration.** Open the model picker on the unrestricted application and use the
 Privileged Administration section. The choice applies across all projects and chats, including locked repositories.
-On first use, it copies the global Worker selection, including its Automatic pool or exact Manual pair. If the
-legacy selection needs a catalog to resolve, initialization waits until it can resolve that selection. Later changes
-to Manager, Worker or a repository lock have no effect on the host selection.
+The app initializes the selection from legacy settings or the catalog default. Later changes to Manager, Worker
+or a repository lock have no effect on the host selection. Saved host choices track tiers and resolve to the
+newest installed versions. When efforts change the app uses the nearest supported effort.
 The manager sees the current selection and launcher compatibility in new threads and when either changes in a
 resumed thread.
 
-- **Manual** uses the exact saved model and effort. An unavailable app provider can still be used through the
-  independent host login with an exact saved pair. If the loaded catalog reports that pair unavailable, choose another
+- **Manual** uses the saved tier and effort. The app resolves the tier against its catalog before the
+  independent host login runs the request. If the tier is unavailable, choose another
   pair explicitly. The trusted root launcher supports only its installed Codex runtime. A same-user launcher supports
   Codex and Claude, using the installed CLI and its login.
-- **Automatic** lets the owner select one provider, models and reasoning levels. For each host operation the manager
+- **Automatic** lets the owner select one provider, tiers and reasoning levels. For each host operation the manager
   explicitly supplies a supported model and effort from that pool, plus a short rationale tied to the operation's
   complexity and risk. An unavailable catalog, unsupported pair or missing rationale blocks the request. Both CLIs
   receive the selected model and effort.
@@ -1829,7 +1828,7 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   clearly highlighted when ON. ON creates `model_choice:<project_id>` as a copy of current global `model_choice`;
   OFF deletes it completely. Re-enabling copies global again, with no prior repo state restored.
   One resolution rule applies everywhere: use the repo record if it exists, otherwise global. Every manager model/effort,
-  worker provider, and worker preference or Claude selection edit that scope. Unlocked repos share global changes; locked repos
+  worker provider, and savings preference edit that scope. Unlocked repos share global changes; locked repos
   keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
   even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
   `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
@@ -1844,25 +1843,18 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   Missing catalog models cannot be selected. Privileged Administration has its own saved Manual or Automatic selection.
   **Provider show/hide.** The top logo buttons show or hide each provider's cards and favorites. The preference is
   saved across devices and leaves model choices alone. Until saved, providers with no available model are hidden.
-  **Codex Worker.** Automatic gives the manager access to the live Codex text-model catalog, including Luna, Terra,
-  Sol, and Astra when advertised. `Favor savings` defaults to off. When on, the manager prefers lower cost where
-  it fits the task, with Luna for straightforward, verifiable work, Terra for routine coding, Sol for complex or
-  consequential work, and Astra for exceptional cases. The preference leaves every catalog pair available.
-  Ask in chat for exact model and effort choices. For comparisons, give each delegated task a distinct objective
-  naming its pair. The app validates each explicit pair against the installed Codex catalog. The manager receives
-  worker and catalog updates alongside the project context. Direct tasks without a model or effort use the provider's
-  default pair. The worker record in `model_choice` stores `{mode: "automatic", provider: "codex", favor_savings}`.
-  Legacy Codex fixed pairs and pools resolve to Automatic with savings off until edited. Settings reads preserve
-  those records and the usual global, repository, and instance scopes.
-  **Claude Worker.** Manual uses the saved fixed pair. In Automatic, model and effort buttons independently toggle
-  membership in the saved pool and at least one of each must stay selected. The manager chooses within that pool.
-  Omitted picks resolve to a supported combination from the pool. A legacy Claude Automatic setting
-  (`worker: null`) freezes the newest selectable families and their efforts on first catalog-backed load.
-  Catalog additions stay outside existing Claude pools until selected.
-  Tasks retain their first selected execution pair across later settings changes and record the actual model/effort
+  **Workers.** Automatic is the only mode. The manager chooses a tier and effort per task. The worker section
+  shows the newest installed text model for each available tier. Codex offers Luna, Terra, Sol and Astra.
+  Claude offers Haiku, Sonnet and Opus. Favor savings defaults to off and asks the manager to prefer lower cost
+  when it fits. Switching providers preserves this preference.
+  The worker record stores the provider, mode and `favor_savings`. Existing fixed pairs and pools migrate to
+  Automatic on access. A manager can pass a tier name or a versioned ID. Both resolve to the newest installed
+  release of that tier by numeric version, using that release's supported efforts. The manager receives these
+  versions and efforts in context. Tasks retain their first resolved pair across retries, repairs, catalog
+  changes and restarts. Execution history records the actual model and effort
   used. Permanent coverage in `tests/test_model_settings.py`, `tests/test_model_picker_ui.py`,
   `tests/test_model_picker_browser.py` and `tests/test_project_worker_models.py` checks cards at mobile/desktop sizes,
-  independent pools, scope, reload, migration, catalog additions, validation and real thread/turn arguments.
+  tier selection, scope, reload, migration, catalog additions, validation and real thread/turn arguments.
   Earlier picker visual evidence remains in `docs/evidence/model-picker/`.
 - Project list with display names, visibility/stash, pause, discovery at startup (there is no Discover or Add project button; use Import from GitHub); To-Do list (never executes by itself; Start hands the
   To-Do directly to one queued task); project memory page with the stored, owner-reviewed briefs (kept in the database, no longer sent to the manager or
@@ -1917,9 +1909,10 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   demand with `read_memory` (`path: chat_memory_archive`, `query`). Settings → **Chat memory** edits the one
   `chat_compaction` record. Manual and automatic compaction inherit the configured instance default. Before a
   default provider is saved or the compaction route is reset, the legacy inherited route follows the scoped
-  manager pair. The API still accepts `latest-haiku`, the inherited-route value
+  manager tier and effort. The API still accepts `latest-haiku`, the inherited-route value
   carried by the existing **Latest Haiku** option. The panel's **Used** line shows the resolved pair. Choosing a
-  concrete model uses that model and the saved compaction effort (default `low`). Only the resolved provider starts.
+  model saves its tier and compaction effort (default `low`). Older versioned choices migrate to tiers.
+  Compaction uses the newest installed release and nearest supported effort. Only the resolved provider starts.
   Records with the old `threshold_chars` convert to tokens (150 000 or 60 000 become 150 000 tokens, other values
   use chars / 4). Settings also keep the automatic threshold and, in office mode, the three
   memory-on-leave numbers `leave_messages` (10), `leave_min_messages` (2) and `leave_minutes` (15) (see
@@ -1962,7 +1955,7 @@ confirmation behavior).
 To-Do **Start** uses authenticated, CSRF-protected `POST /api/todos/{id}/start` to queue
 one task directly with its full title and details verbatim in the worker objective,
 including multi-paragraph text and whitespace at the maximum saved length. The backend resolves the
-source project’s effective worker selection (the Codex default pair, the Claude fixed pair, or a pair from the Claude pool),
+source project’s Automatic worker selection from its current catalog,
 retains the original conversation and complete source, and marks the entry in progress
 (`todos.task_id`, schema 19; hidden from the list) in the same transaction that accepts the task.
 The scheduler tick (`Todos.reconcile`) then follows the task: done archives the entry

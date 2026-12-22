@@ -4,7 +4,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
-from test_model_settings import MODELS, SOL, SONNET, CatalogServer, pool
+from test_model_settings import CLAUDE_AUTO, MODELS, SOL, SONNET, CatalogServer, pool
 from test_model_settings import system as system_fixture
 from test_web import sign_in
 
@@ -15,7 +15,6 @@ from ai_manager.model_settings import (
     codex_worker,
     current,
     delegation,
-    initial_pool,
     locked,
     manager_route,
     save,
@@ -78,7 +77,7 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
     assert CatalogServer.threads[-1]['model'] == LOCAL['model']
     assert assignment_route(db, server, task) == LOCAL
     assert manager_route(db, one) == GLOBAL
-    assert delegation(db, server, project_id=one) == MANAGER
+    assert delegation(db, server, project_id=one, **MANAGER) == MANAGER
     # Reports are new manager turns in the task's conversation and use its repo manager.
     toggle(db, one, True)
     pick(db, server, one, manager=MANAGER)
@@ -88,7 +87,7 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
     assert delivery['delivery_execution']
     assert db.one('SELECT model,effort FROM executions WHERE id=?', (delivery['delivery_execution'],)) == MANAGER
     prompt = json.loads(server.prompts[-1])
-    assert prompt['worker'] == MANAGER
+    assert prompt['worker'] == worker_context(db, server, one)
 
 
 def test_lock_copy_delete_reload_and_all_picks_share_one_scope(system):
@@ -102,13 +101,13 @@ def test_lock_copy_delete_reload_and_all_picks_share_one_scope(system):
     reloaded = Database(settings.db_path)
     assert locked(reloaded, one) and not locked(reloaded, two)
     assert manager_route(reloaded, one) == MANAGER
-    assert current(reloaded, server, one)['manual'] == LOCAL
+    assert 'manual' not in current(reloaded, server, one)
     assert delegation(db, server, SOL, 'high', one) == {'model': SOL, 'effort': 'high'}
-    # An unlocked repo edits global; a lock's manager, worker and remembered Manual stay isolated.
+    # An unlocked repo edits global; a lock's manager, worker and savings stay isolated.
     pick(db, server, two, manager=LOCAL, worker=MANAGER)
     assert manager_route(db) == manager_route(db, two) == LOCAL
     assert current(db, server, one)['worker'] == codex_worker()
-    pick(db, server, one, worker=current(db, server, one)['manual'])
+    assert current(db, server, two)['worker'] == CLAUDE_AUTO
     task = Tasks(db).add(one, 'direct task', model_route=LOCAL)
     assert assignment_route(db, server, task) == LOCAL
     toggle(db, one, False)
@@ -118,7 +117,7 @@ def test_lock_copy_delete_reload_and_all_picks_share_one_scope(system):
     assert assignment_route(db, server, task) == LOCAL
     toggle(db, one, True)
     assert saved(db, one) == saved(db)
-    assert current(db, server, one)['worker'] == MANAGER  # no prior local state restored
+    assert current(db, server, one)['worker'] == CLAUDE_AUTO  # no prior local state restored
 
 
 @pytest.mark.parametrize('automatic', [False, True])
@@ -137,7 +136,7 @@ def test_schema16_migrates_worker_overrides_once_into_full_locks(system, automat
     assert locked(reloaded, one) and not locked(reloaded, two)
     assert manager_route(reloaded, one) == MANAGER
     assert current(reloaded, server, one)['worker'] == codex_worker()
-    assert current(reloaded, server, one)['manual'] == LOCAL
+    assert 'manual' not in current(reloaded, server, one)
     assert reloaded.all("SELECT key FROM settings WHERE key GLOB 'project_worker:*'") == []
     toggle(reloaded, one, False)
     assert not locked(Database(settings.db_path), one)  # migration never recreates a discarded lock
@@ -194,7 +193,9 @@ def test_repo_pair_validation_is_atomic_and_all_catalog_pairs_are_accepted(syste
                            'supportedReasoningEfforts': [{'reasoningEffort': 'ultra'}], 'defaultReasoningEffort': 'ultra'})
     custom = {'model': 'custom-worker', 'effort': 'ultra'}
     pick(db, server, one, manager=custom, worker=custom)
-    assert manager_route(db, one) == delegation(db, server, **custom, project_id=one) == custom
+    assert manager_route(db, one) == custom
+    with pytest.raises(ValueError, match='worker catalog'):
+        delegation(db, server, **custom, project_id=one)
 
 
 def test_repo_api_exposes_only_saved_extra_models_in_each_scope(system):
@@ -204,9 +205,9 @@ def test_repo_api_exposes_only_saved_extra_models_in_each_scope(system):
         server.catalog.append({'model': model, 'displayName': model, 'isDefault': False,
                                'supportedReasoningEfforts': [{'reasoningEffort': 'ultra'}],
                                'defaultReasoningEffort': 'ultra'})
-    pick(db, server, worker={'model': 'custom-global', 'effort': 'ultra'})
+    pick(db, server, manager={'model': 'custom-global', 'effort': 'ultra'})
     toggle(db, one, True)
-    pick(db, server, one, worker={'model': 'custom-repo', 'effort': 'ultra'})
+    pick(db, server, one, manager={'model': 'custom-repo', 'effort': 'ultra'})
     app = create_app(settings, server, CatalogServer)
     with TestClient(app, base_url='http://localhost') as client:
         sign_in(client, app, settings)
@@ -230,12 +231,12 @@ def test_lock_freezes_the_current_default_pairs_before_global_provider_changes(s
     assert saved(db, one)['worker'] == before['worker']
 
 
-def test_lock_migrates_legacy_global_automatic_and_keeps_its_pool_after_catalog_growth(system):
+def test_lock_migrates_legacy_global_automatic_and_keeps_its_provider_after_catalog_growth(system):
     db, _, settings, server, *_ = system
     one, two = two_projects(system)
     db.set_setting('model_choice', {'revision': 4, 'manager': MANAGER, 'worker': None})
     set_lock(db, one, {'revision': 4, 'locked': True}, server)
-    pool = initial_pool(server, 'claude')
+    pool = CLAUDE_AUTO
     assert saved(db, one)['worker'] == saved(db)['worker'] == pool
     assert delegation(db, server, project_id=one)['model'].startswith('claude-')
     pick(db, server, two, worker=GLOBAL)
@@ -243,4 +244,4 @@ def test_lock_migrates_legacy_global_automatic_and_keeps_its_pool_after_catalog_
     reloaded = Database(settings.db_path)
     assert current(reloaded, server, one)['worker'] == pool
     assert current(reloaded, server, two)['worker'] == codex_worker()
-    assert 'claude-fable-9' not in worker_context(reloaded, server, one)['allowed_models']
+    assert 'claude-fable-9' not in worker_context(reloaded, server, one)['supported_efforts_by_model']

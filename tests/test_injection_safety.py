@@ -113,7 +113,7 @@ async def test_delegating_an_untrusted_task_never_routes_it_to_haiku(world):
     world.db.run("INSERT INTO executions(id,project_id,agent_id,status,started_at,conversation_id) "
                  "VALUES(?,?,'manager','running',0,?)", (manager, world.project, world.conversation))
     result = await world.act("delegate", manager, internal=False,
-                             objective="Summarize the article at https://news.example.org/story and keep notes")
+                             model="claude-haiku-5-5", effort="low", objective="Summarize the article at https://news.example.org/story and keep notes")
     assert taint.reasons(world.db, result["id"])  # outside URL: untrusted from the start
     assert "claude-sonnet-5-5" in result["model_note"]
     local = await world.act("delegate", manager, internal=False, objective="Rename a local helper function")

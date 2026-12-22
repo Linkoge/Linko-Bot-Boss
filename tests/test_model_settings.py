@@ -27,7 +27,6 @@ from ai_manager.model_settings import (
     picker_providers,
     recall_favorite,
     save,
-    selection_models,
     worker_context,
 )
 from ai_manager.orchestration import Scheduler
@@ -39,6 +38,7 @@ from ai_manager.web import create_app
 MODELS = {'Luna': 'gpt-6-luna', 'Sol': 'gpt-6.1-sol', 'Astra': 'gpt-6-astra'}
 SOL, SONNET = MODELS['Sol'], 'claude-sonnet-5-5'
 TERRA = 'gpt-6.1-terra'
+CLAUDE_AUTO = {**codex_worker(), 'provider': 'claude'}
 TERRA_ENTRY = {'model': TERRA, 'displayName': 'GPT-6.1 Terra', 'defaultReasoningEffort': 'low',
                'supportedReasoningEfforts': [{'reasoningEffort': e} for e in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')]}
 
@@ -103,13 +103,13 @@ async def test_explicit_sol_dispatch_is_pinned_even_with_a_claude_manager(system
     # Changing the saved worker later never moves a pinned task.
     save(db, server, {**current(db, server), 'worker': {'model': SONNET, 'effort': 'low'}})
     assert assignment_route(db, server, Tasks(db).get(task['id'])) == {'model': SOL, 'effort': 'medium'}
-    assert delegation(db, server)['model'] == SONNET
+    assert delegation(db, server, 'Sonnet')['model'] == SONNET
 
 
 def test_one_global_choice_any_provider_validation_and_revisions(system):
     db, _, _, server, *_ = system
     config = current(db, server)
-    assert set(config) == {'revision', 'manager', 'worker', 'manual'} and config['revision'] == 0
+    assert set(config) == {'revision', 'manager', 'worker'} and config['revision'] == 0
     first = save(db, server, {**config, 'manager': {'model': 'claude-opus-5-5', 'effort': 'low'},
                               'worker': {'model': MODELS['Luna'], 'effort': 'high'}})
     assert first['revision'] == 1 and manager_route(db) == first['manager']
@@ -178,10 +178,10 @@ def test_initial_pool_uses_only_newest_family_models(system, provider, older, ne
                                'supportedReasoningEfforts': [{'reasoningEffort': 'low'},
                                                             {'reasoningEffort': 'ultra' if model == custom else 'high'}]})
     fresh = initial_pool(server, provider)
-    assert set(fresh['allowed_models']) == {c['model'] for c in choices(server, provider)}
+    assert set(fresh['allowed_models']) == {c['model'] for c in picker_providers(server)[provider]['tiers']}
     assert newest in fresh['allowed_models']
     assert older not in fresh['allowed_models'] and custom not in fresh['allowed_models']
-    assert 'ultra' not in fresh['allowed_efforts']
+    assert ('ultra' in fresh['allowed_efforts']) == (provider == 'codex')  # Terra supports ultra
     assert 'ultra' in picker_providers(server)[provider]['efforts']  # Exact catalog efforts remain available.
 
 
@@ -199,7 +199,7 @@ async def test_codex_automatic_keeps_all_catalog_pairs_and_pins_comparisons(syst
     assert before['supported_efforts_by_model'][TERRA] == ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 
     auto = save(db, server, {**current(db, server), 'worker': codex_worker(True)})
-    assert auto['worker'] == codex_worker(True) and auto['manual'] == manual
+    assert auto['worker'] == codex_worker(True) and 'manual' not in auto
     assert current(Database(settings.db_path), server) == auto
     context = worker_context(db, server)
     assert context['favor_savings'] is True and all(name in context['automatic'] for name in (*MODELS, 'Terra'))
@@ -257,21 +257,20 @@ async def test_claude_manager_loads_its_codex_worker_catalog_on_first_turn(syste
 
 
 @pytest.mark.parametrize('legacy', [None, {'model': SOL, 'effort': 'medium'}, pool()])
-def test_legacy_codex_choices_use_the_live_catalog_without_writing_on_read(system, legacy):
+def test_legacy_codex_choices_use_the_live_catalog_and_migrate_on_read(system, legacy):
     db, _, settings, server, *_ = system
     assert current(db, server)['worker'] == codex_worker()
     stored = {'revision': 3, 'manager': {'model': SOL, 'effort': 'low'}, 'worker': legacy}
     db.set_setting('model_choice', stored)
     assert current(db, server)['worker'] == codex_worker()
-    assert db.setting('model_choice') == stored
+    assert db.setting('model_choice') == {**stored, 'worker': codex_worker()}
     server.catalog.append({**TERRA_ENTRY, 'model': 'gpt-6.2-terra'})
     assert current(Database(settings.db_path), server)['worker'] == codex_worker()
     assert delegation(db, server, 'gpt-6.2-terra', 'ultra') == {'model': 'gpt-6.2-terra', 'effort': 'ultra'}
     assert delegation(db, server) == {'model': SOL, 'effort': 'low'}
     server.catalog[:] = [{**entry, 'hidden': True} if entry['model'] == TERRA else entry for entry in server.catalog]
     assert TERRA not in worker_context(db, server)['supported_efforts_by_model']
-    with pytest.raises(ValueError, match='not in the Codex worker catalog'):
-        delegation(db, server, TERRA, 'ultra')
+    assert delegation(db, server, TERRA, 'ultra')['model'] == 'gpt-6.2-terra'
     server.catalog[:] = [m for m in server.catalog if m['model'] == SONNET]
     with pytest.raises(ValueError, match='Codex worker catalog is unavailable'):
         delegation(db, server)
@@ -290,21 +289,19 @@ def test_invalid_pools_are_refused_atomically(system, worker):
     assert current(db, server) == before
 
 
-def test_claude_pool_still_uses_intersection_of_saved_models_and_efforts(system):
+def test_claude_pool_migrates_to_all_current_tiers_and_efforts(system):
     db, _, _, server, *_ = system
     haiku = 'claude-haiku-5-5'
     server.catalog = [{**m, 'supportedReasoningEfforts': [{'reasoningEffort': 'low'}]}
                       if m['model'] == haiku else m for m in server.catalog]
     worker = pool([haiku, SONNET], ['high'], 'claude')
     save(db, server, {**current(db, server), 'worker': worker})
-    assert delegation(db, server) == {'model': SONNET, 'effort': 'high'}
-    with pytest.raises(ValueError, match='No supported execution pair.*automatic worker pool'):
-        delegation(db, server, model=haiku)
+    assert delegation(db, server, 'Sonnet', 'high') == {'model': SONNET, 'effort': 'high'}
+    assert delegation(db, server, model=haiku) == {'model': haiku, 'effort': 'low'}
     with pytest.raises(ValueError, match='not supported'):
         delegation(db, server, haiku, 'high')
     db.set_setting('model_choice', {**current(db, server), 'worker': {**worker, 'allowed_models': []}})
-    with pytest.raises(ValueError, match='pool is empty'):
-        delegation(db, server)
+    assert delegation(db, server, 'Opus')['model'] == 'claude-opus-5-5'
 
 
 def test_claude_legacy_pool_and_catalog_temporarily_unavailable(system):
@@ -312,13 +309,13 @@ def test_claude_legacy_pool_and_catalog_temporarily_unavailable(system):
     db.set_setting('model_choice', {'revision': 2, 'manager': {'model': SONNET, 'effort': 'low'},
                                   'worker': None, 'manual': {'model': SONNET, 'effort': 'high'}})
     catalog, server.catalog = server.catalog, []
-    assert current(db, server)['worker']['allowed_models'] == []
-    assert db.setting('model_choice')['worker'] is None  # wait for a real catalog to freeze migration
+    assert current(db, server)['worker'] == CLAUDE_AUTO
+    assert db.setting('model_choice')['worker'] == CLAUDE_AUTO
     with pytest.raises(ValueError, match='pool is empty'):
         delegation(db, server)
     server.catalog = catalog
     migrated = current(db, server)['worker']
-    assert migrated == initial_pool(server, 'claude')
+    assert migrated == CLAUDE_AUTO
     assert delegation(db, server)['model'].startswith('claude-')
 
 
@@ -374,7 +371,7 @@ def test_api_saves_exactly_what_the_panel_sent(tmp_path):
         assert client.get('/api/model-settings').status_code == 401
         sign_in(client, app, settings)
         panel = client.get('/api/model-settings').json()
-        assert set(panel['providers']) == {'codex', 'claude'} and set(panel['settings']) == {'revision', 'manager', 'worker', 'manual'}
+        assert set(panel['providers']) == {'codex', 'claude'} and set(panel['settings']) == {'revision', 'manager', 'worker'}
         assert [c['name'] for c in panel['providers']['codex']['choices']] == ['Luna', 'Sol', 'Astra']
         assert [c['name'] for c in panel['providers']['claude']['choices']] == ['Haiku', 'Sonnet', 'Opus']
         choice = {**panel['settings'], 'manager': {'model': SONNET, 'effort': 'high'}, 'worker': {'model': SOL, 'effort': 'medium'}}
@@ -403,12 +400,12 @@ def test_api_saves_exactly_what_the_panel_sent(tmp_path):
         assert client.put('/api/model-settings', json={**now, 'manager': {'model': SOL, 'effort': 'low'}}).status_code == 200
         assert client.get('/api/model-settings').json()['providers']['codex']['choices'][-1]['model'] == 'custom-model-x'
         app.state.db.set_setting('manager_favorites', [None, None])
-        # A legacy manual choice still appears as a retained extra, without limiting Codex dispatch.
+        # Legacy worker settings never add a manager button.
         now = client.get('/api/model-settings').json()['settings']
         assert client.put('/api/model-settings', json={**now, 'worker': {'model': 'custom-model-x', 'effort': 'minimal'}}).status_code == 200
         now = client.get('/api/model-settings').json()['settings']
         assert client.put('/api/model-settings', json={**now, 'worker': pool()}).status_code == 200
-        assert client.get('/api/model-settings').json()['providers']['codex']['choices'][-1]['model'] == 'custom-model-x'
+        assert client.get('/api/model-settings').json()['providers']['codex']['choices'][-1]['model'] == MODELS['Astra']
 
 
 def test_legacy_provider_settings_migrate_automatic_without_reusing_the_pair_policy(system):
@@ -416,8 +413,8 @@ def test_legacy_provider_settings_migrate_automatic_without_reusing_the_pair_pol
     db.set_setting('model_settings:claude', {'revision': 12, 'manager': {'model': SONNET, 'effort': 'low'},
         'bot': {'mode': 'automatic', 'manual': {'model': SONNET, 'effort': 'high'},
                 'policy': {'allowed_pairs': []}}})
-    assert current(db, server)['worker'] == initial_pool(server, 'claude')
-    assert db.setting('model_choice')['worker'] == initial_pool(server, 'claude')
+    assert current(db, server)['worker'] == CLAUDE_AUTO
+    assert db.setting('model_choice')['worker'] == CLAUDE_AUTO
     assert delegation(db, server)['model'].startswith('claude-')
 
 
@@ -426,12 +423,12 @@ def test_a_non_catalog_saved_id_never_becomes_a_picker_button(system):
     db.set_setting('manager_favorites', [{'provider': 'codex', 'pair': {'model': 'gpt-9-ghost', 'effort': 'low'}}, None])
     extra = {'gpt-9-ghost', 'claude-ghost-1'}
     for provider in ('codex', 'claude'):
-        assert [c['name'] for c in choices(server, provider, extra)] == list(FAMILIES[provider])
+        assert [c['name'] for c in choices(server, provider, extra)] == [n for n in FAMILIES[provider] if n != 'Terra']
     # The favorite itself stays, shown as unavailable.
     assert favorites(db, server)[0]['available'] is False
     # Even with no catalog at all (provider logged out) the families stay disabled and nothing else appears.
     server.catalog[:] = []
-    assert [(c['name'], c['levels']) for c in choices(server, 'codex', extra)] == [(n, []) for n in FAMILIES['codex']]
+    assert [(c['name'], c['levels']) for c in choices(server, 'codex', extra)] == [(n, []) for n in MODELS]
 
 
 def test_schema_18_upgrade_keeps_sol_now_that_codex_advertises_the_id(tmp_path):
@@ -476,3 +473,25 @@ def test_provider_visibility_defaults_to_available_providers_and_persists(tmp_pa
     from ai_manager.model_settings import provider_visibility
     empty = Database(tmp_path / 'empty' / 'manager.sqlite3')
     assert provider_visibility(empty, picker_providers(server)) == {'hidden': [], 'saved': False}
+
+
+@pytest.mark.parametrize('provider,name,old,latest,older', [
+    ('codex', 'Terra', TERRA, 'gpt-12.10-terra', 'gpt-12.9-terra'),
+    ('claude', 'Sonnet', SONNET, 'claude-sonnet-7.1', 'claude-sonnet-7-20270101'),
+])
+def test_live_tiers_project_new_efforts_without_moving_manager_or_pinned_tasks(system, provider, name, old, latest, older):
+    db, registry, settings, server, *_ = system
+    pair = {'model': old, 'effort': 'high'}
+    db.set_setting('model_choice', {'revision': 5, 'manager': pair, 'worker': pair, 'manual': pair})
+    task = Tasks(db).add(registry.list()[0]['id'], 'retain pin', model_route=delegation(db, server, name, 'high'))
+    assert db.setting('model_choice') == {'revision': 5, 'manager': pair, 'worker': {**codex_worker(), 'provider': provider}}
+    server.catalog.extend({**TERRA_ENTRY, 'model': model, 'defaultReasoningEffort': 'medium',
+                           'supportedReasoningEfforts': [{'reasoningEffort': 'medium'}]} for model in (latest, older))
+    restarted = Database(settings.db_path)
+    context = worker_context(restarted, server)
+    assert context['tiers'][name] == latest
+    assert context['supported_efforts_by_model'][latest] == ['medium']
+    assert not {old, older}.intersection(context['supported_efforts_by_model'])
+    assert delegation(restarted, server, old, 'medium') == delegation(restarted, server, name, 'medium') == {
+        'model': latest, 'effort': 'medium'}
+    assert manager_route(restarted) == assignment_route(restarted, server, task) == pair

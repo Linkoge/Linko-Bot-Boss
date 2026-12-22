@@ -450,7 +450,7 @@ def test_legacy_settings_migrate_threshold_and_keep_concrete_overrides(system):
         assert migrated(model=None, effort=None, threshold_chars=chars)["threshold_tokens"] == 150000
     value = migrated(model="claude-haiku-4-9", effort="medium", threshold_chars=80000)
     assert (value["threshold_tokens"], value["model"], value["effort"], value["revision"]) == (
-        20000, "claude-haiku-4-9", "medium", 3) and "threshold_chars" not in value
+        20000, "claude-haiku", "medium", 3) and "threshold_chars" not in value
     value = migrated(model="test-model", effort="high", threshold_chars=40000)
     assert (value["model"], value["effort"]) == ("test-model", "high")
     assert "short_term_days" not in migrated(model="m", effort="low")  # a stored old value is ignored
@@ -526,7 +526,12 @@ async def test_explicit_claude_compaction_does_not_start_the_manager_provider(sy
     monkeypatch.setattr(codex, "start", unavailable)
     project = registry.list()[0]["id"]
     expected = {"model": "claude-haiku-4-9", "effort": "medium"}
+    db.set_setting(model_settings.KEY, {"manager": expected, "worker": expected, "revision": 1})
+    assert (await chat_memory.route(db, chat.server, project))["model"] == "claude-haiku-5-10"
+    assert model_settings.manager_route(db) == expected
     saved = await chat_memory.save_settings(db, chat.server, {**expected, "revision": 0}, project)
+    assert saved["model"] == "claude-haiku"
+    expected["model"] = "claude-haiku-5-10"
     assert await chat_memory.route(db, chat.server, project, saved=saved) == expected
     conversation = chat.conversation(project)
     seed(db, conversation["id"], [("user", "Keep the decision in memory")])

@@ -978,7 +978,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             effective, error = await chat_memory.route(db, chat.server, project_id, saved=saved), ""
         except Exception as failure:
             effective, error = None, str(failure)[:300]
-        models = sorted({m["model"] for m in getattr(chat.server, "catalog", []) or [] if not m.get("hidden")})
+        from .model_settings import FAMILIES, newest, tier_id
+        models = sorted({m["model"] for p in FAMILIES for m in newest(chat.server, p).values()} |
+                        {m["model"] for m in (getattr(chat.server, "catalog", None) or [])
+                         if not m.get("hidden") and tier_id(m["model"]) == m["model"]})
+        if effective and saved["model"] != chat_memory.MANAGER_DEFAULT:
+            saved = {**saved, **effective}
         return {"settings": saved, "effective": effective, "error": error, "models": models,
                 "defaults": chat_memory.DEFAULTS, "latest_haiku": chat_memory.MANAGER_DEFAULT,
                 "threshold_range": chat_memory.THRESHOLD_RANGE, "promote_after": chat_memory.PROMOTE_AFTER,
@@ -1134,11 +1139,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if not settings.restricted:
             from scripts.emergency_repair import Repair
 
-            from .model_settings import repair_choice, repair_models
+            from .model_settings import repair_choice
             repair = Repair(settings.data_dir)
             choice = repair_choice(db, chat.server)
             panel['privileged_administration'] = {
-                'settings': choice, 'providers': picker_providers(chat.server, repair_models(choice)),
+                'settings': choice, 'providers': picker_providers(chat.server, repair=True),
                 'supported_providers': repair.supported_providers(),
             }
         return panel

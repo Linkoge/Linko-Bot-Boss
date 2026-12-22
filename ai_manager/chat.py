@@ -981,17 +981,22 @@ class Chat:
             if browsing:
                 prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
             else:
+                repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
                 if isinstance(self.server, ProviderServer):
                     source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
                     project_id = source['project_id'] if source else conversation['project_id']
-                    chosen = worker_provider(saved(self.db, project_id)) or self.server.active()
-                    backend = self.server.backend(chosen)
-                    if not backend.catalog and self.server.inactive_retry.get(chosen, 0) <= time.monotonic():
-                        try:
-                            await asyncio.wait_for(backend.start(), timeout=6)
-                        except Exception:
-                            self.server.inactive_retry[chosen] = time.monotonic() + INACTIVE_RETRY_SECONDS
-                repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
+                    providers = [worker_provider(saved(self.db, project_id)) or self.server.active()]
+                    if repair_enabled:
+                        from .model_settings import REPAIR_KEY, repair_provider
+                        if selection := self.db.setting(REPAIR_KEY, {}).get('selection'):
+                            providers.append(repair_provider(selection))
+                    for chosen in dict.fromkeys(providers):
+                        backend = self.server.backend(chosen)
+                        if not backend.catalog and self.server.inactive_retry.get(chosen, 0) <= time.monotonic():
+                            try:
+                                await asyncio.wait_for(backend.start(), timeout=6)
+                            except Exception:
+                                self.server.inactive_retry[chosen] = time.monotonic() + INACTIVE_RETRY_SECONDS
                 if wiki_enabled and reference_request(content):
                     last_context = self.db.setting("manager_context:" + conversation["id"], {})
                     wiki_question = ("reference_data" in wiki_context or (

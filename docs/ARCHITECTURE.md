@@ -92,8 +92,8 @@ one owner login. See README
 - **Settings publication.** Main publishes shared favorites and picker visibility to registered instances. Legacy
   model and compaction settings continue syncing until local provider routing is configured on Main or the target.
   The target service handles default changes and resets through its authenticated Settings endpoints. The
-  `model_choice` record holds the provider default alongside saved model selections and pools. Existing exact
-  selections and automatic pools stay as overrides. An authenticated readiness check uses the service user's
+  `model_choice` record holds the provider default alongside exact manager choices and Automatic worker preferences.
+  Legacy worker pairs and pools retain their provider. An authenticated readiness check uses the service user's
   manager runtime and the ordinary worker launcher detected in that instance.
 - **Main's access to instance databases.** The instance's own startup chmods (data dir 0700, database 0600) go through
   `ai_manager/fsmode.py` `private()`, which keeps named ACL entries and the mask, so Main's `u:codex:rw-` grant on an

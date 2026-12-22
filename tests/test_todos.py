@@ -445,7 +445,7 @@ def test_start_uses_source_project_worker_and_distinct_entries_are_distinct_task
         save(db, server, {**current(db, server), 'worker': claude})
         worker, pair = codex_worker(True), {'model': 'test-model', 'effort': 'low'}
     else:
-        worker = pair = claude
+        worker, pair = claude, {**claude, 'effort': 'low'}  # Legacy effort is discarded.
     set_lock(db, project, {'revision': current(db)['revision'], 'locked': True}, server)
     save(db, server, {**current(db, server, project), 'worker': worker}, project)
     first, second = [Todos(app.state.db).save(project, 'Identical idea', 'Identical details') for _ in range(2)]

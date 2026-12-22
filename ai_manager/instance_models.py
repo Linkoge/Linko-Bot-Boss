@@ -65,7 +65,7 @@ def access_error(name, error, what='model settings'):
 
 def panel(entry, server):
     db = ExistingDatabase(entry['data'])
-    settings = model_settings.current(db, InstanceCatalog(db, server))
+    settings = model_settings.current(db, InstanceCatalog(db, server), migrate=False)
     keep = model_settings.selection_models(settings)
     return {'name': entry['name'], 'settings': settings,
             'providers': model_settings.picker_providers(server, keep)}

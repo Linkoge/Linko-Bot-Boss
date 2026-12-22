@@ -8,7 +8,6 @@ import pytest
 STATIC = Path(__file__).resolve().parents[1] / 'ai_manager' / 'static'
 digest = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
 LOCK_HEADER = '<span id="repo-lock-separator" aria-hidden="true">·</span><div id="repo-lock-container" class="model-choice-row"></div>'
-SWITCH = '<div id="worker-mode" class="model-choice-row" role="group" aria-label="Worker selection mode"></div>'
 TOP = ('<div class="model-top"><select id="model-environment" aria-label="Environment" hidden></select>'
        '<div id="provider-visibility" class="model-choice-row" role="group" aria-label="Shown providers"></div>'
        '<button id="model-close" type="button" aria-label="Close model settings">×</button></div>'
@@ -20,18 +19,18 @@ def _js():
 
 
 @pytest.mark.smoke
-def test_dialog_markup_is_the_original_manager_worker_favorites_layout_plus_the_worker_switch():
+def test_dialog_markup_is_the_original_manager_worker_favorites_layout_without_a_worker_switch():
     html = (STATIC / 'index.html').read_text()
     dialog = re.search(r'<dialog id="model-dialog".*?</dialog>', html)[0]
     repair = re.search(r'<section id="repair-settings".*?</section>', dialog)[0]
     assert 'Privileged Administration' in repair and 'id="repair-mode"' in repair
-    assert digest(dialog.replace(repair, '').replace(SWITCH, '').replace(LOCK_HEADER, '').replace(TOP, '')) == 'a404aa4d497009e79397bba3ae81fd4a20a731c698cdc58292136896a7e82b96'
+    assert digest(dialog.replace(repair, '').replace(LOCK_HEADER, '').replace(TOP, '')) == 'a404aa4d497009e79397bba3ae81fd4a20a731c698cdc58292136896a7e82b96'
     # Environment selector and provider show/hide sit on top; there is no separate Users section any more.
     assert dialog.startswith('<dialog id="model-dialog" aria-label="Manager and worker settings">' + TOP)
     assert 'users-heading' not in dialog and 'instance-models' not in dialog
     assert '<h2 id="manager-heading">Manager</h2>' + LOCK_HEADER in dialog
     assert 'id="repo-lock-container" class="model-choice-row"' in dialog
-    assert '<h2 id="worker-heading">Worker</h2>' + SWITCH + '</div>' in dialog  # in the heading row, as Bot's was
+    assert '<h2 id="worker-heading">Worker</h2></div>' in dialog and 'worker-mode' not in dialog
     assert dialog.index('id="manager-choices"') < dialog.index('id="worker-choices"') < dialog.index('id="manager-favorites"')
 
 
@@ -43,7 +42,7 @@ def test_provider_cards_have_distinct_backgrounds_and_a_vertical_logo():
     assert '.provider-logo[aria-pressed=true]' in css
     assert '.automatic-pool .model-choice-row button.effort-choice[aria-pressed=true]' in css
     assert '#repo-lock-container button{width:100%;overflow:hidden;text-overflow:ellipsis;' in css
-    assert '#worker-mode,#repair-mode{grid-template-columns:1fr 1fr;margin:0;flex:0 1 240px}' in css
+    assert '#repair-mode{grid-template-columns:1fr 1fr;margin:0;flex:0 1 240px}' in css
 
 
 def test_client_uses_one_settings_write_path_and_one_repo_toggle():
@@ -59,15 +58,15 @@ def test_client_uses_one_settings_write_path_and_one_repo_toggle():
     assert 'setUsageProvider(provider,forceUsage)' in js
     assert 'setProviderIcon(modelPanel.provider,true)' in js
     assert 'setUsageProvider(null,true)' in js
-    assert "const changeWorker=changeModels" in js
+    assert "function renderWorkers(panel=modelPanel,change=changeModels)" in js
     assert 'modelWriteScope(project)' in js and 'model-lock' in js
     assert 'worker-model' not in js and 'project_worker' not in js and 'worker-default' not in js
 
 
-def test_codex_automatic_has_its_own_preference_and_keeps_other_mode_switches():
+def test_automatic_workers_keep_savings_and_only_repair_has_mode_switches():
     js = _js()
-    assert "'worker-favor-savings'" in js and "'worker-codex-automatic'" in js
-    assert "if(role==='worker'&&isCodexWorker(settings.worker))return;" in js
+    assert "'worker-favor-savings'" in js and "Automatic — manager chooses per task" in js
+    assert "worker-mode" not in js and "renderMode($('repair-mode')" in js
     assert js.count("['manual','automatic']") == 1 and "`${label} ${titleLevel(value)}`" in js
 
 

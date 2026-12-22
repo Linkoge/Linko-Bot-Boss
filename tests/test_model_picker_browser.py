@@ -132,7 +132,10 @@ def test_menu_has_the_known_good_layout_at_desktop_and_narrow_widths(page, width
     assert page.locator('#manager-choices .model-choice-row button').all_inner_texts() == FAMILIES
     assert page.locator('#manager-choices .model-choice-row').count() == 4
     assert page.locator('#worker-mode button').count() == 0
-    assert page.locator('#worker-choices .codex-worker').inner_text().splitlines() == ['Automatic', 'Favor savings']
+    assert page.locator('.worker-summary').inner_text() == 'Automatic — manager chooses per task'
+    assert page.locator('.worker-tiers span').all_inner_texts() == [
+        'Luna · gpt-6-luna', 'Terra · gpt-6.1-terra', 'Sol · gpt-6.1-sol', 'Astra · gpt-6-astra']
+    assert page.locator('[data-choice="manager-Sol"]').get_attribute('title') == SOL
     assert page.locator('#worker-choices .model-family, #worker-choices .effort-choice').count() == 0
     control = page.get_by_role('button', name='Favor savings', exact=True)
     assert control.is_visible() and control.get_attribute('aria-pressed') == 'false'
@@ -183,27 +186,17 @@ def test_manager_and_worker_are_independent_and_automatic_persists(page, browser
     with sqlite3.connect(root / 'data/manager.sqlite3') as connection:
         route = connection.execute("SELECT model,effort FROM executions WHERE task_id IS NULL ORDER BY started_at DESC LIMIT 1").fetchone()
     assert route == (SONNET, 'high')
-    # Claude still offers a configurable pool and a Manual pair.
     open_panel(page)
     choose(page, 'worker-claude-provider')
-    pool = saved(page)['worker']
-    assert pool['provider'] == 'claude' and all(m.startswith('claude-') for m in pool['allowed_models'])
-    assert page.locator('[data-choice="worker-codex-automatic"]').is_enabled()
-    choose(page, 'worker-Opus')
-    choose(page, 'worker-Sonnet')
-    choose(page, 'worker-claude-low')
-    choose(page, 'worker-claude-medium')
-    assert page.locator('[data-choice="worker-Haiku"]').is_disabled()
-    assert page.locator('[data-choice="worker-claude-high"]').is_disabled()
-    assert saved(page)['worker']['allowed_efforts'] == ['high']
-    assert saved(page)['manager'] == {'model': SONNET, 'effort': 'high'}
+    assert saved(page)['worker'] == {**auto, 'provider': 'claude'}
+    assert 'Sonnet · ' + SONNET in page.locator('.worker-tiers').inner_text()
+    assert page.locator('#worker-choices .model-family, #worker-mode button').count() == 0
+    choose(page, 'worker-favor-savings')
     page.locator('#model-close').click()
     open_panel(page)
-    choose(page, 'worker-manual')
-    choose(page, 'worker-Sonnet')
-    choose(page, 'worker-claude-high')
-    assert saved(page)['worker'] == {'model': SONNET, 'effort': 'high'}
-    choose(page, 'worker-codex-automatic')
+    assert saved(page)['worker'] == {**CODEX_AUTO, 'provider': 'claude'}
+    assert saved(page)['manager'] == {'model': SONNET, 'effort': 'high'}
+    choose(page, 'worker-codex-provider')
     assert saved(page)['worker'] == CODEX_AUTO
     page.locator('#model-close').click()
 
@@ -343,14 +336,11 @@ def test_environment_selector_edits_that_instance_and_shows_unreachable(page, br
         choose(page, 'manager-Luna')
         choose(page, 'manager-codex-high')
         choose(page, 'worker-claude-provider')
-        choose(page, 'worker-manual')
-        choose(page, 'worker-Sonnet')
-        choose(page, 'worker-claude-high')
+        assert page.locator('#worker-choices .model-family, #worker-mode button').count() == 0
         expected = user_db.setting('model_choice')
         assert expected['manager'] == {'model': LUNA, 'effort': 'high'}
-        assert expected['worker'] == {'model': SONNET, 'effort': 'high'}
+        assert expected['worker'] == {**CODEX_AUTO, 'provider': 'claude', 'favor_savings': True}
         assert saved(page) == original  # Main is untouched
-        choose(page, 'worker-automatic')
         assert user_db.setting('model_choice')['worker']['provider'] == 'claude'
         page.locator('#model-close').click()
         page.reload()
@@ -359,8 +349,7 @@ def test_environment_selector_edits_that_instance_and_shows_unreachable(page, br
         page.wait_for_function('()=>!document.getElementById("model-environment").hidden')
         select_environment(page, 'Kaxa')
         lit = ', '.join(f'{c} button[aria-pressed=true]:not(.provider-logo)' for c in controls.split(', '))
-        assert page.locator(lit).all_inner_texts() == ['Luna', 'High', 'Automatic', 'Haiku', 'Sonnet', 'Opus', 'Low', 'Medium', 'High']
-        choose(page, 'worker-manual')
+        assert page.locator(lit).all_inner_texts() == ['Luna', 'High', 'Favor savings']
         assert user_db.setting('model_choice')['worker'] == expected['worker']
         page.screenshot(path=str(tmp_path / 'environment-writer.png'))
         # A real filesystem denial after opening produces an inline error and retains the saved pair.
@@ -405,7 +394,7 @@ def test_provider_show_hide_is_display_only_and_persists(page, browser_context):
         page.locator('[data-choice="show-codex"]').click()
         page.wait_for_function("()=>modelPanel.provider_visibility.saved&&!modelSaving")
         assert page.locator('#manager-choices .provider-card').evaluate_all('ns=>ns.map(n=>n.dataset.provider)') == ['claude']
-        assert page.locator('#worker-choices .codex-worker').count() == 0
+        assert page.locator('#worker-choices .worker-tiers').count() == 0
         assert page.get_by_role('button', name='Use Claude').is_visible()
         assert page.locator('.favorite-row').count() == 1  # the ChatGPT favorite is hidden, the empty slot stays
         # At least one provider stays visible: the last shown one cannot be hidden.
