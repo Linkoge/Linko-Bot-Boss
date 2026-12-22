@@ -110,7 +110,7 @@ def test_one_global_choice_any_provider_validation_and_revisions(system):
     db, _, _, server, *_ = system
     config = current(db, server)
     assert set(config) == {'revision', 'manager', 'worker'} and config['revision'] == 0
-    first = save(db, server, {**config, 'manager': {'model': 'claude-opus-5-5', 'effort': 'low'},
+    first = save(db, server, {**config, 'manager': {'model': 'claude-opus-5-6', 'effort': 'low'},
                               'worker': {'model': MODELS['Luna'], 'effort': 'high'}})
     assert first['revision'] == 1 and manager_route(db) == first['manager']
     with pytest.raises(ValueError, match='changed'):
@@ -301,7 +301,7 @@ def test_claude_pool_migrates_to_all_current_tiers_and_efforts(system):
     with pytest.raises(ValueError, match='not supported'):
         delegation(db, server, haiku, 'high')
     db.set_setting('model_choice', {**current(db, server), 'worker': {**worker, 'allowed_models': []}})
-    assert delegation(db, server, 'Opus')['model'] == 'claude-opus-5-5'
+    assert delegation(db, server, 'Opus')['model'] == 'claude-opus-5-6'
 
 
 def test_claude_legacy_pool_and_catalog_temporarily_unavailable(system):
