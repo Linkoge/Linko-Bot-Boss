@@ -77,8 +77,3 @@ Do: update the label list, focus steps and height bound in the same commit; run 
 When: a Playwright test asserts a text driven by the browser clock or timers (the recording clock `00:00` in `tests/test_audio_continuity.py`).
 Symptom: deploy full suite fails once with `assert '00:01' == '00:00'` on a loaded host.
 Do: freeze the page clock (override its now function) before starting, as `test_starting_microphone_shows_starting_text` does.
-
-### Browser test measures layout before the resize event ran (last helped 2026-12-23)
-When: a Playwright test reads element boxes right after `set_viewport_size`.
-Symptom: one box is off by the viewport height difference, e.g. `'y': 743` != `'y': 794`, only on some runs.
-Do: use `resized(page, width, height)` from `tests/browser_sync.py`, which waits until the app applied `--app-height`.
