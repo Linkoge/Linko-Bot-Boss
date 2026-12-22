@@ -337,7 +337,8 @@ It writes `Wiki/README.md` when available and uses a separate `README Wiki.md` o
 name is occupied. The generated index lists relative article paths, short descriptions from headings or summary
 lines, and line counts. The index skips its own files. On large or slow stores, context and search can be partial
 or temporarily busy or unavailable when the bounded refresh cannot finish. The manager can use the Wiki tools
-to search and read articles. The refresh uses local files and no model calls.
+to search and read articles. The refresh uses local files and no model calls. If notes cannot be saved, for example
+because the folder is not writable, the manager's Wiki context carries a `write_problem` with the cause.
 
 Ask in your own words, in any language, to save or change something: “yes, save it” is enough. The manager judges
 the request from the conversation, picks a fitting note when you name none, saves directly and reports the path. The
@@ -383,11 +384,18 @@ version returned by `read`.
 | `/wiki restore handbook.md CURRENT_VERSION SAVED_VERSION` | Save a retained version as the active note |
 
 Wiki accepts UTF-8 `.md` and `.markdown` files up to 48 KiB. It requires Linux with `openat2` on x86-64 or
-ARM64 and a filesystem with atomic `renameat2` support for file writes. Hidden, reserved, linked, mounted and
-non-regular entries are excluded. Paths support letters, digits,
+ARM64 and a filesystem with atomic `renameat2` support for file writes. Hidden, linked, mounted and
+non-regular entries are excluded, as are file names that coding tools load as instructions (such as `AGENTS.md`,
+`CLAUDE.md` and `SKILL.md`) and the generated index names. Ordinary names such as `security-plan.md` are fine. Paths support letters, digits,
 spaces, hyphens and underscores with up to eight components. Search is bounded and warns when results may be
-incomplete. The application rejects known credential shapes, so keep credentials and other private material out of
-the note folder. [Wiki security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
+incomplete. Notes can discuss credentials and list settings with empty, placeholder, variable, boolean or number
+values. Actual secret values and URLs with embedded credentials are refused with the line number. The check cannot
+recognize every secret, so keep credentials and other private material out of the note folder.
+
+A refused save names the folder or step, the cause and the fix. The app restores its own `Wiki/.wiki/` folder to private
+when a later permission change opened it. These states need a repair on the host: `.wiki/` owned by another user
+(`chown` it to the app's user), `Wiki/` or `.wiki/` without write access, a read-only or full filesystem, and a file,
+link or mount in place of either folder. [Wiki security boundaries](docs/SECURITY.md#6-prompt-injection-and-models)
 
 ## Worker token economy
 

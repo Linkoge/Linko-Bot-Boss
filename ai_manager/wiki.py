@@ -182,7 +182,8 @@ class Wiki:
         registry = self.chat.registry
         if ((registry.fixed and project != registry.fixed)
                 or not any(project.is_relative_to(base) for base in registry.roots)):
-            raise ValueError(wiki_source.UNSAFE)
+            raise ValueError("Wiki is unavailable: this project is outside the folders the app may use. Check the "
+                             "configured project roots")
         others = [Path(row["path"]) for row in conn.execute("SELECT path FROM projects WHERE id!=?", (project_id,))]
         protected = (self.settings.data_dir, self.settings.env_file, self.settings.onboarding_config,
                      self.settings.github_token_file, self.settings.github_company_token_file)
@@ -193,7 +194,8 @@ class Wiki:
             if ((not own_wiki and wiki_source.overlaps(root, CODE_ROOT))
                     or any(location and wiki_source.overlaps(root, location.resolve()) for location in protected)
                     or any(wiki_source.overlaps(root, other) for other in others if not project.is_relative_to(other))):
-                raise ValueError(wiki_source.UNSAFE)
+                raise ValueError(f"Wiki refuses {relative}/ because it overlaps the app's own files or another registered "
+                                 "project. Unregister or move the overlapping project")
             return root
 
         relative = wiki_source.DIRECTORY_NAME
@@ -224,9 +226,11 @@ class Wiki:
                     with self.scope(conn, project_id, conversation_id, prepare=False) as (_, current, verified, _):
                         if (current, verified.identity) != (root, seed.identity):
                             raise ValueError(wiki_source.CHANGED)
-                        wiki_index.publish(project, verified, wiki_index.rendered(entries, limited))
-                    return wiki_index.context(entries, limited)
-        except (OSError, ValueError, sqlite3.OperationalError):
+                        problem = wiki_index.publish(project, verified, wiki_index.rendered(entries, limited))
+                    return wiki_index.context(entries, limited, problem)
+        except ValueError as error:
+            return {"status": "unavailable", "problem": str(error)}
+        except (OSError, sqlite3.OperationalError):
             return {"status": "unavailable"}
         finally:
             self.operation_lock.release()

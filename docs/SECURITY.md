@@ -130,7 +130,13 @@ Summary of RULES.md 12-18, enforced in code:
   displays use the owner-only transcript.
   Descriptor-relative operations confine note writes to the registered project's `Wiki/` directory,
   including on fixed-project instances. They reject symlinks, cross-mount traversal, nested repositories and
-  hardlinked files. Legacy source notes retain their read-only protections. Git-tracked and unignored write
+  hardlinked files. The `.wiki/` recovery folder must belong to the app's user and stay private. If a later `chmod` or
+  `setfacl` opened it, the app clears the group and other bits (and with them the ACL mask) through the verified
+  descriptor. A folder owned by another user is refused and left as it is. Refusals name the project-relative folder,
+  the errno or the owner and mode, and the fix. Names that coding tools load as instructions (`AGENTS`, `CLAUDE`,
+  `GEMINI`, `CODEX`, `SKILL` and similar) are refused. Credential values are refused by line number and kind, without
+  the value (`wiki_secrets.py`). This is a heuristic: unlabelled secrets and passphrases written as prose can pass.
+  The shared redaction patterns are separate and stricter. Legacy source notes retain their read-only protections. Git-tracked and unignored write
   targets are refused. Every edit names its base version, and SQLite records a durable intent before an atomic file
   change. Replacement, archive and restore apply without approval because every version is retained. A durable
   receipt per identical call in a turn prevents a retry from repeating an edit. Interrupted publications are resolved

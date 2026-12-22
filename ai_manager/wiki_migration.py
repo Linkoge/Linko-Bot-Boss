@@ -113,7 +113,7 @@ class Migration:
                 wiki_source.parts(path, note=True)
                 if self.files.pending(conn, old_key):
                     if not old_seed:
-                        raise ValueError(wiki_source.UNSAFE)
+                        raise ValueError("Wiki has an interrupted edit in a missing legacy folder")
                     self.files.settle(conn, old_key, old_seed)
                 disk = old_seed.note(path) if old_seed else None
                 if file_mode and old_seed:

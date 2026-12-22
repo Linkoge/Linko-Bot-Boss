@@ -1,13 +1,16 @@
 """Markdown files are the current notes. SQLite records snapshots and publication intents."""
 import ctypes
+import errno
 import json
 import os
 import subprocess
 import time
+from contextlib import suppress
 
 from . import wiki_source
 from .db import new_id
 from .registry import git_result
+from .wiki_errors import Transient, explain, step
 
 CONFLICT = "Wiki found an external edit during publication. Check the file and its history before editing again."
 INTERRUPTED = "Wiki did not publish the edit. Read the current note before retrying."
@@ -17,8 +20,8 @@ IGNORE_RULES = b"/.gitignore\n/.wiki/\n*.[mM][dD]\n*.[mM][aA][rR][kK][dD][oO][wW
 GIT_TRACKED = ("This Wiki note or the Wiki recovery folder is tracked by Git. "
                "Only untracked, Git-ignored notes can be edited")
 GIT_UNIGNORED = ("The project's ignore rules do not cover this Wiki note or the recovery folder. "
-                 "Only Git-ignored notes can be edited")
-GIT_UNAVAILABLE = "Wiki could not check with Git whether this note is private, so nothing was saved"
+                 "Only Git-ignored notes can be edited. Add `/.wiki/` and `*.md` to Wiki/.gitignore")
+GIT_UNAVAILABLE = "Wiki could not check with Git whether this note is private, so nothing was saved: "
 SAVE_RECEIPT = "wiki_save:"
 
 
@@ -41,22 +44,38 @@ def identity(parent, name):
 def stage(recovery, name, body, mode=0o600):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600, dir_fd=recovery)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(body)
-        stream.flush()
-        os.fchmod(stream.fileno(), mode)
-        os.fsync(stream.fileno())
-        return list(wiki_source.inode(os.fstat(stream.fileno())))
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(body)
+            stream.flush()
+            os.fchmod(stream.fileno(), mode)
+            os.fsync(stream.fileno())
+            return list(wiki_source.inode(os.fstat(stream.fileno())))
+    except OSError:
+        # A full disk must not leave a partial draft behind.
+        with suppress(OSError):
+            os.unlink(name, dir_fd=recovery)
+        raise
+
+
+def staging(seed, recovery):
+    return step(f"write a draft in {seed.recovery_label}", recovery, (".", seed.recovery_label))
+
+
+def moving(seed, parent, name):
+    return step(f"move the draft to {name} in {seed.label}/", parent, (".", "The target folder"))
 
 
 def install(seed, parent, name, body, mode=0o600):
     """Initialize a local file without replacing any existing entry."""
     with seed.recovery_directory(create=True) as recovery:
         candidate = new_id()
-        stage(recovery, candidate, body, mode)
+        with staging(seed, recovery):
+            stage(recovery, candidate, body, mode)
         try:
-            rename(recovery, candidate, parent, name, RENAME_NOREPLACE)
-            os.fsync(parent)
+            with moving(seed, parent, name):
+                rename(recovery, candidate, parent, name, RENAME_NOREPLACE)
+                os.fsync(parent)
         except FileExistsError:
             pass
         finally:
@@ -75,40 +94,48 @@ def protect_from_git(project, seed, path, *, deadline=None):
 
     def git(*args, input_data=None):
         timeout = 15 if deadline is None else deadline - time.monotonic()
-        if timeout <= 0:
-            raise ValueError(GIT_UNAVAILABLE)
-        return git_result(project, *git_scope, *args, input_data=input_data, timeout=timeout)
+        try:
+            if timeout <= 0:
+                raise subprocess.TimeoutExpired("git", 0)
+            return git_result(project, *git_scope, *args, input_data=input_data, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise Transient(GIT_UNAVAILABLE + f"git {args[0]} did not finish in time. Retry") from None
+        except OSError as error:
+            code = errno.errorcode.get(error.errno, "unknown error")
+            raise ValueError(GIT_UNAVAILABLE + f"git could not start ({code}). Install or repair Git on the host"
+                             ) from None
 
-    try:
-        if in_repo:
-            targets = [note, recovery, f"{directory}/.gitignore"] if needs_ignore else [note, recovery]
+    def failed(command, result):
+        return ValueError(GIT_UNAVAILABLE + f"git {command} exited with status {result.returncode}. Check the project's "
+                          "repository on the host")
 
-            def tracked(result):
-                if result.returncode:
-                    raise ValueError(GIT_UNAVAILABLE)
-                return any(
-                    entry == target or entry.startswith(target + "/") or target.startswith(entry + "/")
-                    for entry in result.stdout.split("\0") if entry for target in targets)
+    if in_repo:
+        targets = [note, recovery, f"{directory}/.gitignore"] if needs_ignore else [note, recovery]
 
-            index = git("ls-files", "-z", "--", directory)
-            head = git("rev-parse", "--verify", "HEAD")
-            if tracked(index):
+        def tracked(command, result):
+            if result.returncode:
+                raise failed(command, result)
+            return any(
+                entry == target or entry.startswith(target + "/") or target.startswith(entry + "/")
+                for entry in result.stdout.split("\0") if entry for target in targets)
+
+        index = git("ls-files", "-z", "--", directory)
+        head = git("rev-parse", "--verify", "HEAD")
+        if tracked("ls-files", index):
+            raise ValueError(GIT_TRACKED)
+        if not head.returncode:
+            tree = git("ls-tree", "-rz", "--name-only", "HEAD", "--", directory)
+            if tracked("ls-tree", tree):
                 raise ValueError(GIT_TRACKED)
-            if not head.returncode:
-                tree = git("ls-tree", "-rz", "--name-only", "HEAD", "--", directory)
-                if tracked(tree):
-                    raise ValueError(GIT_TRACKED)
-        if needs_ignore:
-            install(seed, seed.fd, ".gitignore", IGNORE_RULES)
-        if in_repo:
-            probes = [note, recovery + "/"]
-            ignored = git("check-ignore", "--no-index", "-z", "--stdin", input_data="\0".join(probes) + "\0")
-            if ignored.returncode > 1:
-                raise ValueError(GIT_UNAVAILABLE)
-            if ignored.returncode or ignored.stdout.split("\0")[:-1] != probes:
-                raise ValueError(GIT_UNIGNORED)
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError(GIT_UNAVAILABLE) from None
+    if needs_ignore:
+        install(seed, seed.fd, ".gitignore", IGNORE_RULES)
+    if in_repo:
+        probes = [note, recovery + "/"]
+        ignored = git("check-ignore", "--no-index", "-z", "--stdin", input_data="\0".join(probes) + "\0")
+        if ignored.returncode > 1:
+            raise failed("check-ignore", ignored)
+        if ignored.returncode or ignored.stdout.split("\0")[:-1] != probes:
+            raise ValueError(GIT_UNIGNORED)
 
 
 def latest(conn, key):
@@ -153,10 +180,13 @@ class FileNotes:
         # The durable intent precedes any change to the note name. The candidate and note share a filesystem.
         with seed.parent(key[-1], create=source is None and operation != "archive") as (parent, name), \
                 seed.recovery_directory(create=True) as recovery:
+            # Refuse before staging, so an unwritable folder leaves neither a draft nor an intent.
+            wiki_source.access(parent, seed.folder(key[-1].split("/")[:-1]))
             candidate = None
             if operation != "archive":
                 mode = source["file_state"][2] & 0o777 if source else 0o600
-                candidate = stage(recovery, version, content.encode("utf-8"), mode)
+                with staging(seed, recovery):
+                    candidate = stage(recovery, version, content.encode("utf-8"), mode)
             os.fsync(recovery)
             plan = {"version": version, "operation": operation, "content": content,
                     "before": source["file_state"] if source else None, "candidate": candidate,
@@ -185,18 +215,21 @@ class FileNotes:
                         raise ValueError(wiki_source.CHANGED)
                     if operation == "archive":
                         attempted = True
-                        rename(verified, name, verified_recovery, version, RENAME_NOREPLACE)
+                        with step(f"archive {name} in {seed.recovery_label}", verified, (".", "The note's folder")):
+                            rename(verified, name, verified_recovery, version, RENAME_NOREPLACE)
                     else:
                         staged = seed.recovery_note(verified_recovery, version)
                         if not staged or list(staged["identity"]) != candidate or staged["content"] != content:
                             raise ValueError(wiki_source.CHANGED)
                         flags = RENAME_EXCHANGE if source else RENAME_NOREPLACE
                         attempted = True
-                        rename(verified_recovery, version, verified, name, flags)
+                        with moving(seed, verified, name):
+                            rename(verified_recovery, version, verified, name, flags)
             except ValueError as failure:
                 error = str(failure)
-            except OSError:
-                error = wiki_source.CHANGED
+            except OSError as failure:
+                raced = failure.errno in {errno.ENOENT, errno.EEXIST}
+                error = wiki_source.CHANGED if raced else explain(failure)
             return self.settle(conn, key, seed, error, attempted=attempted)
 
     @staticmethod

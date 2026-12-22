@@ -8,7 +8,8 @@ from itertools import islice
 
 from . import wiki_source
 from .db import new_id
-from .wiki_files import RENAME_EXCHANGE, identity, install, protect_from_git, rename, stage
+from .wiki_errors import Transient, explain
+from .wiki_files import RENAME_EXCHANGE, identity, install, moving, protect_from_git, rename, stage, staging
 
 INDEX_BYTES = 3600
 SCAN_FILES = 256
@@ -75,15 +76,16 @@ def scan(seed, *, query=None, after=""):
     return entries, limited or more, cursor if more else None
 
 
-def context(entries, limited):
+def context(entries, limited, problem=None):
+    warning = {"write_problem": problem} if problem else {}
     if not entries:
-        return {"status": "partial" if limited else "empty"}
+        return {"status": "partial" if limited else "empty", **warning}
     selected = []
     for entry in entries:
         if len(json.dumps([*selected, entry], ensure_ascii=False).encode("utf-8")) > INDEX_BYTES:
             break
         selected.append(entry)
-    return reference({"topics": selected, "partial": limited or len(selected) < len(entries)})
+    return {**reference({"topics": selected, "partial": limited or len(selected) < len(entries)}), **warning}
 
 
 def read(content, start, end, section):
@@ -143,6 +145,13 @@ def generated(content):
 
 
 def publish(project, seed, content):
+    """Write the index when possible. Return why saves, or only the index, cannot be written now."""
+    try:
+        seed.check_writable()
+    except OSError as error:
+        return "Notes cannot be saved now. " + explain(error)
+    except ValueError as error:
+        return "Notes cannot be saved now. " + str(error)
     # Prefer an existing generated index so a newly available README never produces two indexes.
     available = []
     for name in NAMES:
@@ -154,6 +163,7 @@ def publish(project, seed, content):
             available.insert(0, (name, existing))
         elif existing is None:
             available.append((name, None))
+    problem = None
     for name, existing in available:
         try:
             if existing and existing["content"] == content:
@@ -167,20 +177,30 @@ def publish(project, seed, content):
             else:
                 replace(seed, name, existing, content)
             return
-        except (OSError, ValueError):
+        except FileNotFoundError:
             continue
+        except OSError as error:
+            # Disk and permission failures are the same for every index name.
+            problem = explain(error)
+            break
+        except ValueError as error:
+            if not isinstance(error, Transient) and str(error) != wiki_source.CHANGED:
+                problem = str(error)
+    return problem and "The Wiki index could not be written, so saves may fail too. " + problem
 
 
 def replace(seed, name, existing, content):
     with seed.recovery_directory(create=True) as recovery:
         candidate = new_id()
-        staged = stage(recovery, candidate, content.encode(), existing["file_state"][2] & 0o777)
+        with staging(seed, recovery):
+            staged = stage(recovery, candidate, content.encode(), existing["file_state"][2] & 0o777)
         keep = False
         try:
             found = seed._note(name, [name], False)
             if not found or found["version"] != existing["version"]:
                 raise ValueError(wiki_source.CHANGED)
-            rename(recovery, candidate, seed.fd, name, RENAME_EXCHANGE)
+            with moving(seed, seed.fd, name):
+                rename(recovery, candidate, seed.fd, name, RENAME_EXCHANGE)
             # Preserve anything that raced the exchange. An exact generated inode is disposable.
             keep = True
             displaced = seed.recovery_note(recovery, candidate)

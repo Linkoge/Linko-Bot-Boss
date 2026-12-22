@@ -17,7 +17,8 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
    turns (Admin included) and optional autonomy tools, in canonical format with an explicit `type`. The manager
    fingerprints the declarations for thread reuse. The Claude transport passes the same declarations to its MCP bridge.
    Wiki refresh runs off the chat loop with a bounded wait. A bounded topic index enters the persisted manager
-   context snapshot and its deltas. Full context after compaction includes the refreshed index.
+   context snapshot and its deltas, with a `write_problem` when saves would fail. Full context after
+   compaction includes the refreshed index.
 3. A delegated job becomes a **task** in that project's **queue**: one running task per project, strict order, different
    projects in parallel; on Main the owner's **parallel send** button lets a task run beside its project's running one
    (at most 3, merged one at a time, conflicts redone on main; README [How work runs](../README.md#how-work-runs)).
@@ -57,7 +58,7 @@ Other components worth knowing:
 | Auto mode and follow-ups | `auto_mode.py`, `followups.py` |
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
-| Wiki reference context, owner-directed editing, history and publication | `wiki.py`, `wiki_index.py`, `wiki_source.py`, `wiki_files.py`, `wiki_migration.py` |
+| Wiki reference context, owner-directed editing, history and publication | `wiki.py`, `wiki_index.py`, `wiki_source.py`, `wiki_files.py`, `wiki_secrets.py`, `wiki_errors.py`, `wiki_migration.py` |
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
