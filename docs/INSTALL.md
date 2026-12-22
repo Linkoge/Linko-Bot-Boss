@@ -203,7 +203,7 @@ Existing optional configuration (no need to set these unless used):
 
 | Variable | Purpose / default |
 | --- | --- |
-| `AI_MANAGER_CLAUDE_MODELS` | Comma-separated Claude picker IDs; default `claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5` |
+| `AI_MANAGER_CLAUDE_MODELS` | Comma-separated Claude picker IDs; default `claude-haiku-5-5,claude-sonnet-5-6,claude-opus-5-6` |
 | `AI_MANAGER_PUBLIC_HOSTS` | Additional accepted public hostnames; empty by default |
 | `AI_MANAGER_TRUSTED_PROXIES` | Trusted direct proxy IPs/CIDRs; default `127.0.0.1,::1`; scope to your proxy |
 | `AI_MANAGER_SECURE_COOKIE` | `1` for HTTPS; `0` only for local HTTP development |

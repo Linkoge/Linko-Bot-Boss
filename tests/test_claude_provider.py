@@ -313,7 +313,7 @@ def test_claude_model_list_comes_from_the_environment_with_names_derived_from_id
         spec.loader.exec_module(module)
         return module.CATALOG
 
-    default = catalog('claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5')
+    default = catalog('claude-haiku-5-5,claude-sonnet-5-6,claude-opus-5-6')
     assert [(m['displayName'], m['isDefault']) for m in default] == [('Haiku', False), ('Sonnet', True), ('Opus', False)]
     custom = catalog('claude-fable-5-1,claude-opus-5-5')
     assert [m['model'] for m in custom] == ['claude-fable-5-1', 'claude-opus-5-5'] and custom[0]['displayName'] == 'Fable'

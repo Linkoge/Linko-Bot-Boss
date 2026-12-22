@@ -23,7 +23,7 @@ from pathlib import Path
 
 LEVELS = ('low', 'medium', 'high')
 # Comma-separated Claude model ids; any id the installed `claude` accepts works. Names come from the id.
-MODELS = os.environ.get('AI_MANAGER_CLAUDE_MODELS', 'claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5').split(',')
+MODELS = os.environ.get('AI_MANAGER_CLAUDE_MODELS', 'claude-haiku-5-5,claude-sonnet-5-6,claude-opus-5-6').split(',')
 CATALOG = [
     {'model': model, 'displayName': model.removeprefix('claude-').split('-')[0].title(), 'isDefault': 'sonnet' in model,
      'inputModalities': ['text', 'image'], 'supportedReasoningEfforts': [{'reasoningEffort': e} for e in LEVELS],
