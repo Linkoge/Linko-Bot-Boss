@@ -210,7 +210,7 @@ def test_selection_is_per_project_persists_and_reports_the_next_turn(tmp_path):
     state = harness.state(world.db, world.project)
     assert state["manager"]["id"] == "lean" and state["worker"]["id"] == "docs" and state["autonomy"] == "ask"
     assert [o["id"] for o in state["options"]["manager"]] == ["zero", "lean"]
-    assert [o["id"] for o in state["options"]["worker"]] == ["coding", "zero-worker", "office", "humanizer", "visual", "docs"]
+    assert [o["id"] for o in state["options"]["worker"]] == ["automatic", "coding", "zero-worker", "office", "humanizer", "visual", "docs"]
     assert {level["id"]: level["available"] for level in state["autonomy_levels"]} == {
         "ask": True, "finish_request": True, "full": False}  # no machine view: another instance never offers Full
     assert state["autonomy_levels"][2]["reason"] == "VM only"
@@ -252,6 +252,63 @@ def test_saved_selections_of_the_retired_linko_manager_fall_back_to_zero_and_nev
         harness.save(world.db, world.project, {"worker": "office"})  # saving other fields keeps working
     write(tmp_path / "data/harnesses/mine", manager_manifest(id="linko"))  # a real external id wins over the alias
     assert harness.get(world.db, "manager", "linko").source == "external"
+
+
+# ---- default worker: Automatic or forced ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_automatic_is_the_default_worker_and_never_reaches_a_task(tmp_path):
+    world = World(tmp_path)
+    state = harness.state(world.db, world.project)
+    assert state["worker"] == state["options"]["worker"][0] == harness.AUTOMATIC
+    assert state["worker"]["description"] == "The manager picks the best worker for each task."
+    context = harness.context(world.db, world.project)
+    assert "automatic" not in [o["id"] for o in context["worker_options"]] and context["worker_default"] == "coding"
+    assert context["worker_choice"].startswith("Automatic: you pick") and "falls back to coding" in context["worker_choice"]
+    # The manager names none: Coding. It names one: that one. Automatic itself is refused, so it is never stored.
+    unnamed = await world.act("delegate", "turn-1", internal=False, objective="No worker named")
+    named = await world.act("delegate", "turn-2", internal=False, objective="Named", harness="visual")
+    assert unnamed["harness"] == {"id": "coding", "name": "Coding"} and named["harness"]["id"] == "visual"
+    with pytest.raises(ValueError, match="Unknown worker harness 'automatic'"):
+        await world.act("delegate", "turn-3", internal=False, objective="Bad", harness="automatic")
+    assert not world.db.one("SELECT 1 FROM tasks WHERE harness LIKE '%utomatic%'")
+
+
+@pytest.mark.asyncio
+async def test_a_forced_worker_is_the_default_and_automatic_can_be_chosen_again(tmp_path):
+    world = World(tmp_path)
+    harness.save(world.db, world.project, {"worker": "office"})
+    context = harness.context(world.db, world.project)
+    assert context["worker_default"] == "office" and "The owner chose office" in context["worker_choice"]
+    assert "you pick" not in context["worker_choice"]
+    overview = harness.context(world.db, None)  # All Projects sees where a worker is forced
+    assert overview["owner_project_workers"] == {world.project: "office"} and "worker_default" not in overview
+    forced = await world.act("delegate", "turn-1", internal=False, objective="Forced")
+    named = await world.act("delegate", "turn-2", internal=False, objective="Owner named it", harness="humanizer")
+    assert forced["harness"]["id"] == "office" and named["harness"]["id"] == "humanizer"
+    harness.save(world.db, world.project, {"worker": "automatic"})
+    world.boot()
+    assert harness.state(world.db, world.project)["worker"] == harness.AUTOMATIC
+    assert harness.default_worker(world.db, world.project) == "coding"
+    assert "owner_project_workers" not in harness.context(world.db, None)
+    assert world.db.one("SELECT harness FROM tasks WHERE id=?", (forced["id"],))["harness"] == \
+        '{"id": "office", "name": "Office"}'
+
+
+def test_other_fields_never_save_a_worker_and_a_saved_coding_stays_forced(tmp_path):
+    """Why there is no migration: only an explicit worker choice was ever written, so a saved coding is the owner's."""
+    world = World(tmp_path)
+    harness.save(world.db, world.project, {"autonomy": "ask"})
+    harness.save(world.db, world.project, {"manager": "zero"})
+    assert "worker" not in harness.saved(world.db, world.project)
+    world.db.set_setting(harness.SELECTION + world.project, {"worker": "coding"})
+    world.boot()
+    assert harness.state(world.db, world.project)["worker"]["id"] == "coding"
+    assert "The owner chose coding" in harness.context(world.db, world.project)["worker_choice"]
+
+
+def test_the_automatic_id_is_reserved(tmp_path):
+    with pytest.raises(ValueError, match="reserved"):
+        harness.load(write(tmp_path / "automatic", worker_manifest(id="automatic")))
 
 
 # ---- enforcement in code -----------------------------------------------------------------------------------------
@@ -386,6 +443,7 @@ async def test_manager_turn_uses_the_scope_harness_from_the_next_turn(tmp_path):
     (instructions, tools, _), prompt = await turn("Hello")
     assert instructions == MANAGER_INSTRUCTIONS and tools == [MANAGER_TOOL]
     assert prompt["context"]["harness"] == {"manager": "zero", "autonomy": "finish_request", "worker_default": "coding",
+                                            "worker_choice": harness.context(world.db, world.project)["worker_choice"],
                                             "worker_options": [{"id": h, "name": harness.builtin(h).name,
                                                                 "description": harness.builtin(h).description}
                                                                for h in ("coding", "zero-worker", "office", "humanizer", "visual")]}
@@ -404,11 +462,14 @@ def test_http_picker_saves_shows_and_posts_a_chat_notice(client):  # noqa: F811
     project = app.state.registry.add(settings.project_roots[0] / "one")["id"]
     write(settings.data_dir / "harnesses/broken", worker_manifest(deploy=True))
     state = browser.get("/api/harnesses", params={"project_id": project}).json()
-    assert state["manager"]["id"] == "zero" and state["worker"]["id"] == "coding" and state["autonomy"] == "finish_request"
+    assert state["manager"]["id"] == "zero" and state["worker"]["id"] == "automatic" and state["autonomy"] == "finish_request"
     assert state["invalid"][0]["folder"] == "broken" and "workers never deploy" in state["invalid"][0]["error"]
     write(settings.data_dir / "harnesses/lean", manager_manifest())
     saved = browser.put("/api/harnesses", params={"project_id": project}, json={"manager": "lean"}).json()
     assert saved["manager"]["id"] == "lean" and saved["notice"].startswith("Manager harness: Lean (autonomy: Finish request)")
+    for choice in ("visual", "automatic"):  # shown after a reload, Automatic included
+        browser.put("/api/harnesses", params={"project_id": project}, json={"worker": choice}).raise_for_status()
+        assert browser.get("/api/harnesses", params={"project_id": project}).json()["worker"]["id"] == choice
     rejected = browser.put("/api/harnesses", params={"project_id": project}, json={"worker": "broken"})
     assert rejected.status_code == 409 and "invalid" in rejected.json()["detail"]
     history = browser.get("/api/history", params={"project_id": project}).json()

@@ -5,9 +5,13 @@ import json
 from browser_sync import refreshed
 from test_model_picker_browser import browser_context, page, server  # noqa: F401
 
+from ai_manager import harness
 from ai_manager.core import Tasks
 from ai_manager.db import Database
 from ai_manager.registry import Registry
+
+
+AUTOMATIC_HELP = 'The manager picks the best worker for each task.'
 
 
 def harness_folder(root, name, manifest, prompt='Prompt.\n', data='data'):
@@ -62,7 +66,9 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert page.locator('#harness-button').get_attribute('aria-expanded') == 'true'
     assert page.locator('#harness-manager').input_value() == 'zero'
     assert page.locator('#harness-manager option').all_inner_texts() == ['Zero', 'Brief']
-    assert page.locator('#harness-worker').input_value() == 'coding'
+    assert page.locator('#harness-worker').input_value() == 'automatic'  # nothing saved yet
+    assert page.locator('label[for=harness-worker]').inner_text() == 'Default worker'
+    assert page.locator('#harness-worker-description').inner_text() == AUTOMATIC_HELP
     assert page.locator('#harness-autonomy').input_value() == 'finish_request'
     # One Autonomy select: Full is the machine's level, disabled with a short reason where the VM locks are missing.
     assert page.locator('#harness-autonomy option').all_inner_texts() == ['Ask', 'Finish request', 'Full (not set up)']
@@ -74,7 +80,8 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert 'Harness default' not in page.locator('#harness-autonomy-description').inner_text()
     invalid = page.locator('#harness-invalid').inner_text()
     assert 'sneaky' in invalid and 'cannot set deploy' in invalid
-    assert page.locator('#harness-worker option').all_inner_texts() == ['Coding', 'Zero worker', 'Office', 'Humanizer', 'Visual', 'Docs writer']
+    assert page.locator('#harness-worker option').all_inner_texts() == [
+        'Automatic', 'Coding', 'Zero worker', 'Office', 'Humanizer', 'Visual', 'Docs writer']
     menu = page.locator('#harness-menu').bounding_box()
     assert menu['x'] >= 0 and menu['x'] + menu['width'] <= 390.5
     page.keyboard.press('Tab')
@@ -83,7 +90,7 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert page.evaluate('document.activeElement.id') == 'autonomy-jobs'
     page.keyboard.press('Shift+Tab')
     page.keyboard.press('Shift+Tab')
-    page.keyboard.press('Shift+Tab')  # wraps inside the menu, to its last control: the default worker harness
+    page.keyboard.press('Shift+Tab')  # wraps inside the menu, to its last control: the default worker
     assert page.evaluate('document.activeElement.id') == 'harness-worker'
     page.keyboard.press('Shift+Tab')
     assert page.evaluate('document.activeElement.id') == 'autopilot-setup-link'  # the suite is never set up
@@ -100,6 +107,7 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     page.wait_for_function("()=>document.getElementById('autonomy-limits').hidden")  # Ask: no limits to set
     page.locator('#harness-worker').select_option('docs-writer')
     page.wait_for_function("()=>document.getElementById('harness-status').textContent==='Saved.'")
+    assert page.locator('#harness-worker-description').inner_text() == 'Writes documents.'
     page.keyboard.press('Escape')
     assert page.locator('#harness-menu').is_hidden()
     assert page.evaluate('document.activeElement.id') == 'harness-button'
@@ -122,6 +130,24 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     page.wait_for_function("()=>harnessMenu.data&&harnessMenu.project===state.project")
     assert page.locator('#harness-manager').input_value() == 'brief'
     assert page.locator('#harness-worker').input_value() == 'docs-writer'
+    for width, height in ((1280, 800), (390, 845)):  # both states fit: nothing overflows, the helper text is in view
+        page.set_viewport_size({'width': width, 'height': height})
+        for worker in ('visual', 'automatic'):
+            page.locator('#harness-worker').select_option(worker)
+            page.wait_for_function("id=>harnessMenu.data.worker.id===id&&!harnessMenu.saving", arg=worker)
+            assert page.evaluate("()=>{const m=$('harness-menu'),r=m.getBoundingClientRect();m.scrollTop=0;"
+                                 "if($('harness-worker-description').getBoundingClientRect().bottom>r.bottom)return false;"
+                                 "return m.scrollWidth<=m.clientWidth&&r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}")
+    assert page.locator('#harness-worker-description').inner_text() == AUTOMATIC_HELP
+    assert 'worker' not in harness.saved(db, project)
+    page.reload()  # Automatic chosen again is shown after a reload, and a task then gets a real worker
+    page.wait_for_function('()=>state.ready&&!!state.history')
+    page.evaluate('(id)=>selectProject(id)', project)
+    page.wait_for_function('(id)=>state.project===id&&!!state.history', arg=project)
+    page.locator('#harness-button').click()
+    page.wait_for_function("()=>harnessMenu.data&&harnessMenu.project===state.project")
+    assert page.locator('#harness-worker').input_value() == 'automatic'
+    assert Tasks(db).add(project, 'Fix the parser')['harness'] == {'id': 'coding', 'name': 'Coding'}
     page.mouse.click(5, 800)  # outside closes
     assert page.locator('#harness-menu').is_hidden()
     page.locator('#harness-button').click()
@@ -130,7 +156,6 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
 
 
 def test_environment_picker_sets_another_instance_and_shows_unreachable(page, browser_context, tmp_path):
-    from ai_manager import harness
     _, _, root = browser_context
     user_db = Database(tmp_path / 'writer' / 'manager.sqlite3')
     (tmp_path / 'kaxa-project').mkdir()
@@ -162,12 +187,12 @@ def test_environment_picker_sets_another_instance_and_shows_unreachable(page, br
         page.wait_for_function("()=>harnessMenu.data&&harnessMenu.env==='kaxa'&&"
                                "document.getElementById('harness-status').textContent===''")
         assert 'kaxa' in page.locator('#harness-scope').inner_text()
-        # The same controls as Main: manager harness, autonomy and the default worker harness; no model or effort.
+        # The same controls as Main: manager harness, autonomy and the default worker; no model or effort.
         labels = page.locator('#harness-menu label:visible').all_inner_texts()
-        assert labels == ['Environment', 'Manager harness', 'Autonomy', 'Default worker harness']
+        assert labels == ['Environment', 'Manager harness', 'Autonomy', 'Default worker']
         assert set(labels) >= set(main_labels)
         assert page.locator('#harness-menu select:visible').count() == 4
-        assert page.locator('#harness-worker').input_value() == 'coding'
+        assert page.locator('#harness-worker').input_value() == 'automatic'
         page.locator('#harness-worker').select_option('coding')
         page.wait_for_function("()=>document.getElementById('harness-status').textContent.startsWith('Saved for kaxa')")
         assert harness.saved(user_db, user_project)['worker'] == 'coding'

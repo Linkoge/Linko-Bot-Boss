@@ -318,7 +318,7 @@ class Tasks:
     def add(self, project_id, description, origin_conversation=None, request_key=None, acceptance="", selected=None,
             model_route=None, todos=None, reuse_objective=True, chain_root=None, chain_parent=None, on_create=None,
             harness=None, parallel=False):
-        """harness: a worker harness id, else the project's default; recorded once and kept (shown = dispatched).
+        """harness: a worker harness id, else the project's default (Coding under Automatic); recorded once and kept (shown = dispatched).
         parallel: the owner's parallel send (Main only, checked by the caller): may run beside the project's running
         tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge."""
         if not description.strip() or len(description) > MAX_OBJECTIVE_CHARS:

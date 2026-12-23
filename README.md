@@ -437,7 +437,7 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
   refusals, taint, sensitive checks, Main-only rules), not from hidden tools.
 - The former **Linko manager** is retired and kept in `harnesses/archive/linko-manager` (never loaded or shown). A
   saved selection of `linko` falls back to Zero.
-- **Coding** (`coding`, the default worker harness): today's worker: worktree, permanent checks, repair rounds,
+- **Coding** (`coding`, the fallback when a task names no worker): today's worker: worktree, permanent checks, repair rounds,
   then merge and deploy by the application. Prompt: the worker view of RULES.md plus `harnesses/coding/prompt.md`.
 - **Office** (`office`, worker): summaries, translations, extracts and writing from large documents (books, long PDFs,
   email threads). Prompt: RULES.md rules 1, 2, 3, 5, 10 and 11 plus `harnesses/office/prompt.md` (the large-input
@@ -532,18 +532,25 @@ typical AI, exclamation marks rare, hyphens moderate, colons occasional, no semi
 Humanizer's default rates.
 
 **Choosing.** The round ☼ button left of the chat menu (▾) opens the harness picker for the current chat. It has the
-manager harness, its autonomy (a separate setting) and, for a project, the default worker harness, each with a short
+manager harness, its autonomy (a separate setting) and, for a project, the **Default worker**, each with a short
 description. Every
 change saves at once (`GET`/`PUT /api/harnesses?project_id=`). All Projects has its own manager choice. A manager change
 applies from the next manager turn and posts a short notice in that chat. A new prompt or tool starts a fresh native
 thread, which still gets the recent chat history. Keyboard: ArrowDown/ArrowUp on the button opens it, Tab cycles
 inside, Escape closes it and returns focus.
 
+**Default worker.** **Automatic** is the first entry and the default: the manager picks the worker that fits each task,
+and a task it names no worker for runs Coding. Automatic is stored as no saved worker, so it is never a harness on a
+task: the card always shows the real worker. Choosing Coding, Visual, Office or another worker instead forces it: tasks
+use it unless the owner names another one in chat. The manager context says which case applies
+(`harness.worker_choice`); in All Projects it also lists the projects with a forced worker. The id `automatic` is
+reserved, so an external harness cannot use it.
+
 **Environments (Main only).** When the deploy registry (`DATA/deploy/installed.json` `instances`, the list deploy and
 doctor use) has instances, an **Environment** selector sits at the top of the picker: **Main** (the default, the panel
 as above) plus every registered instance by name (for example kaxa), so a new instance appears by itself. For another
 environment the panel looks and works the same as for Main: manager harness, autonomy and, when the instance has a
-project, the default worker harness. It has no model controls; models are chosen only in the model picker (⚙), which
+project, the default worker. It has no model controls; models are chosen only in the model picker (⚙), which
 has the same Environment selector (“Owner-selected user models”). Main reads and writes the instance's own existing
 `manager.sqlite3`. No HTTP call or restart is needed: the instance reads them at its next manager turn. Manager and
 autonomy are written to its All Projects scope and to each live project's scope (a restricted instance's chat is its one
@@ -567,7 +574,7 @@ cannot be checked from outside), so a disabled instance never rolls a deploy bac
 `tests/test_deploy_instances.py`.
 
 **Per task.** `delegate` accepts an optional `harness` (a worker harness id from the manager context
-`harness.worker_options`). Without it the project's default is used. Every new task records its harness once (`tasks.harness` column plus event
+`harness.worker_options`). Without it the project's forced worker is used, or Coding under Automatic. Every new task records its harness once (`tasks.harness` column plus event
 `task.harness`). The task card shows it (“Harness: Coding”), `read_task`/`list_tasks` return it, and every turn,
 repair round and continue of that task runs it. A later default change does not move it, just like the task's model
 pair. A task from before harnesses records its project's default at its first dispatch. If a task's harness becomes

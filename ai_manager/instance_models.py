@@ -142,8 +142,8 @@ def save_harness(data, server, name, body):
         scopes = harness_scopes(db)
         if 'worker' in body:
             if len(scopes) == 1:
-                raise ValueError(f'{name} has no project; the default worker harness is chosen per project')
-            harness.get(db, 'worker', body['worker'])  # validate before writing any scope
+                raise ValueError(f'{name} has no project; the default worker is chosen per project')
+            harness.worker_setting(db, body['worker'])  # validate before writing any scope
         for scope in scopes:
             part = body if scope else {k: v for k, v in body.items() if k != 'worker'}
             if part:

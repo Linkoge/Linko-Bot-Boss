@@ -11,6 +11,7 @@ The emergency host agent always uses the worker provider (app requests pin the c
 Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
 Each instance can validate and save a default provider for manager, worker and compaction. Managers keep exact versions. Explicit compaction preferences track tiers. Legacy compaction follows the scoped manager tier until a default or compaction reset is saved.
+The ☼ menu's Default worker is Automatic (the manager picks per task; Coding if it names none) unless the owner forces one.
 Wiki gives each project a local `Wiki/` directory, bounded native manager references, immediate edits in owner-typed turns (Admin included) and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
 Wiki notes always open; `wiki_secrets.py` masks confident secrets for the model and refuses new ones on save.
 Wiki refusals name the step and cause (`wiki_errors.py`), and a folder that cannot be written reaches the manager context as `write_problem`.

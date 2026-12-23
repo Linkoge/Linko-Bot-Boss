@@ -1,8 +1,8 @@
 'use strict';
 // Harness picker (☼, left of the chat menu): the chat scope's manager harness and autonomy, and per project the
-// default worker harness. Shown = saved = used: every change is saved at once and the next manager turn uses it.
+// default worker: Automatic (first, the default: the manager picks per task) or one forced worker. Shown = saved = used: every change is saved at once and the next manager turn uses it.
 // Main only: an Environment picker on top lists Main plus every registered instance (the deploy registry). For another
-// instance the panel shows the same controls (manager harness, autonomy, default worker harness) and saves them in that
+// instance the panel shows the same controls (manager harness, autonomy, default worker) and saves them in that
 // instance's own database. Models are chosen only in the model picker (⚙).
 // Access switch (another instance only, never Main): "Disable access" asks for confirmation, then the instance answers
 // every request with only "Error 69" and everyone is signed out; "Enable access" works at once (ai_manager/access.py).

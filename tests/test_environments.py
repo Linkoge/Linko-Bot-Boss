@@ -40,7 +40,7 @@ def test_instance_harness_autonomy_and_model_apply_to_that_instance_only(pair):
     shown = owner.get('/api/instance-harness?name=Writer').json()
     assert shown['name'] == 'Writer'
     assert shown['harness']['manager']['id'] == 'zero' and shown['harness']['autonomy'] == 'finish_request'
-    assert shown['harness']['worker']['id'] == 'coding' and shown['harness']['has_projects']
+    assert shown['harness']['worker']['id'] == 'automatic' and shown['harness']['has_projects']
     assert 'models' not in shown  # models are chosen only in the model picker
 
     saved = owner.put('/api/instance-harness?name=Writer', json={'autonomy': 'ask'}).json()
@@ -56,6 +56,8 @@ def test_instance_harness_autonomy_and_model_apply_to_that_instance_only(pair):
     assert harness.manager_turn(app.state.db, None)[0].id == 'zero'  # Main is untouched
     saved = owner.put('/api/instance-harness?name=Writer', json={'worker': 'coding'}).json()
     assert saved['harness']['worker']['id'] == 'coding' and harness.saved(user_app.state.db, project)['worker'] == 'coding'
+    saved = owner.put('/api/instance-harness?name=Writer', json={'worker': 'automatic'}).json()
+    assert saved['harness']['worker']['id'] == 'automatic' and 'worker' not in harness.saved(user_app.state.db, project)
     assert 'worker' not in harness.saved(user_app.state.db, None)  # All Projects has no worker harness
 
     current = owner.get('/api/instance-model-settings?name=Writer').json()['settings']

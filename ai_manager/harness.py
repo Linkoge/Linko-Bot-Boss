@@ -41,6 +41,9 @@ OPUS_ONLY = frozenset({"admin", "browser"})
 OPUS_EFFORTS = ("low", "medium", "high")
 HARNESS_DIR = "{{HARNESS_DIR}}"  # in a prompt: the harness folder's absolute path (for the tools it ships)
 DEFAULTS = {"manager": "zero", "worker": "coding"}
+# The menu's "no forced worker" choice, stored as no saved worker; never a harness: not in worker_options, not on a task.
+AUTOMATIC = {"id": "automatic", "name": "Automatic", "role": "worker",
+             "description": "The manager picks the best worker for each task."}
 RETIRED = {"linko": "zero"}  # a saved selection of a retired manager harness id falls back to its replacement
 DEFAULT_AUTONOMY = "finish_request"  # the one app default; only the owner's saved choice (or machine Full) changes it
 HARD_RULES = (1, 3, 10)  # always in every harness prompt
@@ -155,6 +158,8 @@ def load(folder, source="external"):
         raise ValueError(f"missing field(s): {', '.join(missing)}")
     if not isinstance(data["id"], str) or not ID.fullmatch(data["id"]):
         raise ValueError("id must be 1-40 lowercase letters, digits, '-' or '_'")
+    if data["id"] == AUTOMATIC["id"]:
+        raise ValueError(f"id '{AUTOMATIC['id']}' is reserved for the menu's Automatic choice")
     for key, limit in (("name", 40), ("description", 500)):
         if not isinstance(data[key], str) or not data[key].strip() or len(data[key]) > limit:
             raise ValueError(f"{key} must be text of 1-{limit} characters")
@@ -308,8 +313,19 @@ def manager_turn(db, project_id):
     return get(db, "manager", choice.get("manager") or DEFAULTS["manager"]), saved_autonomy(choice)
 
 
+def owner_worker(db, project_id):
+    """The worker the owner forced for this project, or None: Automatic, the manager picks per task."""
+    return (saved(db, project_id).get("worker") if project_id else None) or None
+
+
 def default_worker(db, project_id):
-    return (saved(db, project_id).get("worker") if project_id else None) or DEFAULTS["worker"]
+    """The harness of a task that names none: the owner's forced worker, else Coding. Always a real harness id."""
+    return owner_worker(db, project_id) or DEFAULTS["worker"]
+
+
+def worker_setting(db, value):
+    """Validate a Default worker choice: a worker harness id, or None for Automatic."""
+    return None if value == AUTOMATIC["id"] else get(db, "worker", value).id
 
 
 def manager_tool(harness, restricted=False):
@@ -348,6 +364,22 @@ def context(db, project_id):
                                 for h in found.values() if h.role == "worker"]}
     if project_id:
         value["worker_default"] = default_worker(db, project_id)
+    forced = owner_worker(db, project_id)
+    if forced:
+        value["worker_choice"] = (
+            f"The owner chose {forced} as this project's default worker. Omit harness so tasks run it, instead of "
+            "picking by job; name another only when the owner asks for that worker in chat.")
+    else:
+        value["worker_choice"] = (
+            "Automatic: you pick the harness from worker_options that fits each task and name it in delegate. "
+            f"If you name none, the application falls back to {DEFAULTS['worker']}. A worker the owner names wins.")
+    if not project_id:  # All Projects delegates into any project, so it must see where the owner forced a worker
+        chosen = {row["id"]: worker for row in db.all("SELECT id FROM projects WHERE status!='removed' ORDER BY id")
+                  if (worker := owner_worker(db, row["id"]))}
+        if chosen:
+            value["owner_project_workers"] = chosen
+            value["worker_choice"] += (" In the projects of owner_project_workers the owner chose that worker: omit "
+                                       "harness there unless the owner names another.")
     return value
 
 
@@ -367,9 +399,13 @@ def state(db, project_id, machine=None):
                                   "available": key in AVAILABLE_AUTONOMY or (key == FULL and full_ok),
                                   **({"reason": reason} if key == FULL and not full_ok else {})}
                                  for key, (label, text) in AUTONOMY.items()]}
+    value["options"]["worker"].insert(0, dict(AUTOMATIC))
     if machine:
         value["machine"] = machine
     for role in ("manager", "worker") if project_id else ("manager",):
+        if role == "worker" and not owner_worker(db, project_id):
+            value[role] = dict(AUTOMATIC)
+            continue
         harness_id = choice.get(role) or DEFAULTS[role]
         try:
             value[role] = get(db, role, harness_id).public()
@@ -383,7 +419,7 @@ def state(db, project_id, machine=None):
 
 
 def save(db, project_id, body):
-    """Update the scope's manager harness, autonomy (independent of it) and (per project) default worker harness.
+    """Update the scope's manager harness, autonomy (independent of it) and (per project) default worker (or Automatic).
 
     Returns the text of a chat notice when the next manager turn changes, else None."""
     if not isinstance(body, dict) or not body or body.keys() - {"manager", "worker", "autonomy"}:
@@ -394,8 +430,10 @@ def save(db, project_id, body):
         choice["manager"] = get(db, "manager", body["manager"]).id  # autonomy is never touched by the harness
     if "worker" in body:
         if not project_id:
-            raise ValueError("The default worker harness is chosen per project")
-        choice["worker"] = get(db, "worker", body["worker"]).id
+            raise ValueError("The default worker is chosen per project")
+        choice["worker"] = worker_setting(db, body["worker"])
+        if not choice["worker"]:
+            del choice["worker"]
     if "autonomy" in body:
         autonomy = body["autonomy"]
         if autonomy in (None, ""):
