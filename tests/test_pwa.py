@@ -32,7 +32,10 @@ def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
         height = int.from_bytes(response.content[20:24], 'big')
         assert icon['sizes'] == f'{width}x{height}'
     urls = re.findall(r'(?:src|href)="(/static/assets/[^\"]+)"', html.text)
-    assert len(urls) == 19
+    # Every script and stylesheet we ship is loaded exactly once, through a versioned address.
+    static = Path(web.__file__).parent / 'static'
+    shipped = [path.relative_to(static).as_posix() for path in static.rglob('*') if path.suffix in {'.js', '.css'}]
+    assert sorted(url.split('/', 4)[4] for url in urls) == sorted(shipped)
     for url in urls:
         response = browser.get(url)
         _, _, _, digest, name = url.split('/', 4)
