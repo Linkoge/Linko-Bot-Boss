@@ -6,7 +6,7 @@ import re
 import time
 from itertools import islice
 
-from . import wiki_source
+from . import wiki_secrets, wiki_source
 from .db import new_id
 from .wiki_errors import Transient, explain
 from .wiki_files import RENAME_EXCHANGE, identity, install, moving, protect_from_git, rename, stage, staging
@@ -67,9 +67,14 @@ def scan(seed, *, query=None, after=""):
             continue
         if not note:
             continue
-        searchable = f"{path} {note['content']}".casefold() if query else ""
-        if not query or all(word in searchable for word in query):
-            entries.append(article(path, note["content"]))
+
+        def matches(content):
+            searchable = f"{path} {content}".casefold() if query else ""
+            return not query or all(word in searchable for word in query)
+
+        # Match the masked text too, so that searching cannot be used to guess a hidden value.
+        if matches(note["content"]) and matches(content := wiki_secrets.mask(note["content"])):
+            entries.append(article(path, content))
             if query is not None and len(entries) == SEARCH_RESULTS:
                 break
     more = bool(candidates and cursor != candidates[-1])

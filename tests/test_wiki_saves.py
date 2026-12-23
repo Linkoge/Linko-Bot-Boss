@@ -9,10 +9,10 @@ import time
 
 import pytest
 from test_web import sign_in
-from test_wiki import message, send, version
-from test_wiki_files import natural, writable_world  # noqa: F401  (fixture)
+from test_wiki import environment, message, send, version
+from test_wiki_files import WikiServer, natural, writable_world  # noqa: F401  (fixture)
 
-from ai_manager import wiki_errors, wiki_files, wiki_secrets, wiki_source
+from ai_manager import wiki_errors, wiki_files, wiki_index, wiki_secrets, wiki_source
 from ai_manager.push_diagnosis import ASSIGNMENT
 
 needs_user = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses folder permissions")
@@ -254,6 +254,15 @@ Tokens:
 - GitHub
 password:
   ask-the-owner
+token: short-lived
+PasswordAuthentication yes
+PasswordAuthentication: yes
+password login: enabled
+password_hash: argon2id
+token = createAccessTokenFromRefreshToken()
+Token: https://vault.example/items/a1b2c3d4e5
+Connect to ssh://root@server.example/
+Search for `-----BEGIN """ + """PRIVATE KEY-----` in the repository
 """
 
 
@@ -277,32 +286,56 @@ def secrets():
         "url": f"https://bot:{word}@example.com/x",
         "url-token": f"https://{value}@example.com/x",
         "env": f"API_TOKEN={value}",
-        "word": f"DB_PASSWORD={word}",
-        "comment": f"password = {word} # staging",
-        "yaml": f"password: {word}",
-        "json": f'{{"password": "{word}"}}',
-        "quoted-phrase": f'password = "correct {word} staple"',
-        "bold": f"**Password:** {word}",
         "code": f"Use `api_key={value}` for staging",
         "spaced": f"Access key: {value}",
         "prose": f"Password: the staging one is {value}",
         "default": f"password: ${{DB_PASSWORD:-{value}}}",
         "after-placeholder": f"password: none or {value}",
-        "second": f"token=none&password={word}",
+        "second": f"token=none&password={value}",
+        "json": f'{{"password": "{value}"}}',
+        "quoted-phrase": f'password = "correct {value} staple"',
+        "bold": f"**Password:** {value}",
+        "symbols": "password: " + "#".join(("K7", "mP2$vL9", "xw")),
         "weak-name": f"key: {value}",
         "bracketed": f"password: <{value}>",
         "next-line": f"password:\n  {value}",
     }
 
 
+@pytest.mark.parametrize("line", [
+    "DB_PASSWORD={}", "password = {} # staging", "password: {}", '{{"password": "{}"}}', 'password = "correct {} staple"',
+    "**Password:** {}", "token=none&password={}",
+])
+def test_ordinary_words_after_a_credential_name_are_accepted(line):
+    line = line.format("sword" + "fish")
+    assert wiki_secrets.find(line) is None and wiki_secrets.mask(line) == line
+
+
 @pytest.mark.parametrize("kind", secrets())
 def test_actual_secrets_are_refused_by_line_without_their_value(kind):
     secret = secrets()[kind]
     with pytest.raises(ValueError) as refused:
-        wiki_source.markdown("# Notes\nIntro\n" + secret)
+        wiki_source.refuse_secrets("# Notes\nIntro\n" + secret)
     error = str(refused.value)
     assert f"line {4 if kind == 'next-line' else 3} has a" in error
-    assert not any(part in error for part in ("q7Zp", "swordfish", "a1B2", "BEGIN", "staple"))
+    assert not any(part in error for part in ("q7Zp", "swordfish", "a1B2", "BEGIN", "staple", "mP2"))
+
+
+@pytest.mark.parametrize("kind", secrets())
+def test_masking_hides_only_the_value_and_keeps_every_line(kind):
+    text = f"# Notes\nBefore\n{secrets()[kind]}\nAfter\n"
+    masked = wiki_secrets.mask(text, "version")
+    assert not any(part in masked for part in ("q7Zp", "2m", "swordfish", "a1B2", "abc", "mP2"))
+    assert masked.startswith("# Notes\nBefore\n") and masked.endswith("\nAfter\n")
+    assert len(masked.splitlines()) == len(text.splitlines())
+    assert wiki_secrets.unmask(masked, text, "version") == text
+
+
+def test_masking_covers_long_and_truncated_values():
+    value = secrets()["env"].partition("=")[2]
+    key = "-----BEGIN " + "RSA PRIVATE KEY-----\n" + "Ab1/" * 16 + "\nAb==\n"
+    assert wiki_secrets.mask(f"API_KEY={value * 60} tail") == "API_KEY=[masked secret] tail"
+    assert wiki_secrets.mask(key + "\nLater text") == "[masked secret]\n" * 3 + "\nLater text"
 
 
 def test_secret_is_refused_through_the_manager_tool(started):
@@ -312,12 +345,141 @@ def test_secret_is_refused_through_the_manager_tool(started):
     assert not (folder / "plan.md").exists()
 
 
+@pytest.fixture
+def audit(started):
+    """A note that was already on disk, with a line the old check refused and a real-looking secret."""
+    world, folder, _ = started
+    note, secret = folder / "audit.md", secrets()["env"]
+    note.write_text(f"# Audit\nIntro\ntoken: short-lived\n## Access {secret}\n{secret}\nLast line\n")
+    return world, note, secret
+
+
+def masked(result, lines=2):
+    assert "q7Zp" not in json.dumps(result)
+    assert json.dumps(result).count("API_TOKEN=[masked secret ") >= lines
+
+
+def test_flagged_note_opens_without_its_value(audit):
+    world, note, secret = audit
+    before = note.read_bytes(), note.stat()
+    read = {"operation": "read", "path": note.name}
+    server = natural(world, "Open the audit.", read, {**read, "start_line": 5, "end_line": 5},
+                     {**read, "section": "Audit"}, {"operation": "history", "path": note.name})
+    full, line, section, history = server.results
+    data = full["reference_data"]
+    assert data["total_lines"] == 6 and "token: short-lived" in data["text"] and "Last line" in data["text"]
+    assert "still has them" in full["masked"]
+    masked(full, 3)
+    assert line["reference_data"]["text"].startswith("API_TOKEN=[masked secret ")
+    masked(section)
+    assert history["current_version"] == full["version"]
+
+    assert (note.read_bytes(), note.stat().st_mtime_ns) == (before[0], before[1].st_mtime_ns)
+
+    send(world, "/wiki read audit.md")
+    assert secret in message(world)
+    owner = natural(world, "Show me the audit.", {**read, "display": "owner"}).results[0]
+    assert owner["status"] == "Displayed in owner chat" and "q7Zp" not in json.dumps(owner)
+    assert any(secret in row["content"] for row in world[1].state.db.all("SELECT content FROM wiki_chat"))
+
+
+def test_flagged_note_is_in_search_and_index_but_its_value_cannot_be_probed(audit, monkeypatch):
+    world, note, secret = audit
+    note.write_text(f"Summary: hardening {secret}\n")
+    clock = time.monotonic()
+    monkeypatch.setattr(wiki_index.time, "monotonic", lambda: clock)  # No scan deadline on a loaded host.
+    search = {"operation": "search", "query": "hardening"}
+    found, probed, shaped = natural(world, "Find it.", search, {**search, "query": "q7Zp"},
+                                    {**search, "query": secret}).results
+    assert [entry["path"] for entry in found["reference_data"]["matches"]] == ["audit.md"]
+    assert found["reference_data"]["matches"][0]["description"] == "hardening API_TOKEN=[masked secret]"
+    assert probed["reference_data"]["matches"] == shaped["reference_data"]["matches"] == []
+    with wiki_source.seed_directory(note.parent.parent, "Wiki") as seed:
+        entries, limited, _ = wiki_index.scan(seed)
+    index = wiki_index.context(entries, limited)
+    assert "audit.md" in json.dumps(index) and "q7Zp" not in json.dumps(index) + wiki_index.rendered(entries, limited)
+    send(world, f"/wiki search {secret}")
+    assert "audit.md" in message(world)
+
+
+def test_flagged_note_can_be_edited_archived_and_restored(audit):
+    world, note, secret = audit
+    original = note.read_text()
+    change = {"path": note.name, "version": "CURRENT"}
+    first = natural(world, "Open it.", {"operation": "read", "path": note.name}).results[0]
+    results = natural(world, "Edit it.", {"operation": "read", "path": note.name},
+                      {**change, "operation": "append", "content": "PasswordAuthentication: yes\n"},
+                      {**change, "operation": "insert", "anchor": "Intro", "content": "\nInserted"},
+                      {**change, "operation": "archive"},
+                      {**change, "operation": "restore", "target": first["version"]}).results
+    assert not any("error" in result for result in results)
+    assert note.read_text() == original
+    refused = natural(world, "Add it.", {"operation": "read", "path": note.name},
+                      {**change, "operation": "append", "content": "Fine\n" + secret}).results[1]["error"]
+    assert "line 2 has a value assigned" in refused and "q7Zp" not in refused
+    assert note.read_text() == original
+
+
+def test_update_from_a_masked_read_keeps_the_original_value(audit):
+    world, note, secret = audit
+    original = note.read_text()
+    read = {"operation": "read", "path": note.name}
+    first = natural(world, "Open it.", read).results[0]
+    text = first["reference_data"]["text"] + "\n"
+    update = {"operation": "update", "path": note.name, "version": first["version"]}
+    marker = wiki_secrets.MARKER.search(text)[0]
+    new = secrets()["github"]
+    stale, bare, added = natural(world, "Tidy it.", {**update, "content": text.replace(marker, "[masked secret 1]")},
+                                 {**update, "content": f"Notes\n{marker}\n"},
+                                 {**update, "content": text + new}).results
+    assert "Read the note again" in stale["error"] and "would reveal it" in bare["error"]
+    assert "line 7 has a value shaped like" in added["error"]
+    assert not any(value in json.dumps([stale, bare, added]) for value in ("q7Zp", new))
+    assert note.read_text() == original
+
+    saved = natural(world, "Tidy it.", {**update, "content": text.replace("Intro", "Better intro")}).results[0]
+    assert saved["status"].startswith("Wiki saved")
+    assert note.read_text() == original.replace("Intro", "Better intro")
+    # Removing the lines, or updating with the literal text as the owner, stays possible.
+    send(world, f"/wiki update audit.md {saved['version']}\n{original}")
+    assert note.read_text() == original
+    send(world, f"/wiki update audit.md {version(world, 'audit.md')}\nClean")
+    assert note.read_text() == "Clean"
+
+
+def test_insert_cannot_move_a_masked_value_away_from_its_name(audit):
+    world, note, secret = audit
+    note.write_text(secret + "\n")
+    read = {"operation": "read", "path": note.name}
+    insert = {"operation": "insert", "path": note.name, "version": "CURRENT"}
+    error = natural(world, "Edit it.", read, {**insert, "anchor": "API_TOKEN=", "content": "\nmoved\n"}).results[1]["error"]
+    assert "would reveal it" in error and note.read_text() == secret + "\n"
+    line = natural(world, "Open it.", read).results[0]["reference_data"]["text"]
+    natural(world, "Edit it.", read, {**insert, "anchor": line, "content": "\nBelow"})
+    assert note.read_text() == secret + "\nBelow\n"
+
+
+def test_flagged_legacy_note_is_migrated(tmp_path):
+    secret = secrets()["env"]
+
+    def legacy(_settings, _project, project_path):
+        (project_path / "linko-files").mkdir()
+        (project_path / "linko-files" / "old.md").write_text(secret)
+
+    for world in environment(tmp_path, configured=True, server=WikiServer, before_start=legacy):
+        client, app, settings, *_, folder = world
+        sign_in(client, app, settings)
+        send(world, "/wiki read old.md")
+        assert secret in message(world) and (folder / "old.md").read_text() == secret
+
+
 def test_shared_redaction_stays_strict():
     assert ASSIGNMENT.search("password=changeme") and ASSIGNMENT.search("token: ask")
 
 
 def test_credential_scan_stays_fast_on_a_full_size_note():
     started_at = time.monotonic()
-    for text in ("a" * 48_000, "key-" * 12_000, "token: " * 6_800, "key=\n" * 9_600, "`" * 48_000):
-        wiki_secrets.find(text)
+    for text in ("a" * 48_000, "key-" * 12_000, "token: " * 6_800, "key=\n" * 9_600, "`" * 48_000,
+                 "token:a1b2c3d4" * 3_400, "://a:" * 9_600, ("-----BEGIN " + "PRIVATE KEY-----") * 1_700):
+        wiki_secrets.mask(text)
     assert time.monotonic() - started_at < 5

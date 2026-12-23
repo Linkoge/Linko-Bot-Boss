@@ -55,6 +55,7 @@ def parts(value, note=False):
 
 
 def markdown(text, allow_empty=False):
+    """Check the format only. Existing notes always open, whatever they contain."""
     try:
         length = len(text.encode("utf-8"))
     except UnicodeError:
@@ -63,10 +64,14 @@ def markdown(text, allow_empty=False):
         raise ValueError("Wiki requires text Markdown up to 48 KiB")
     if not allow_empty and not text.strip():
         raise ValueError("Wiki requires nonempty Markdown. Use archive to hide a note")
-    if found := wiki_secrets.find(text):
+    return text
+
+
+def refuse_secrets(text, known=""):
+    """Refuse a confident secret in text being saved, unless the known current note already has it."""
+    if found := wiki_secrets.find(text, known):
         raise ValueError(f"Wiki refuses credentials: line {found[0]} has {found[1]}. Remove the value or use a "
                          "placeholder such as <token>. Setting names and prose are fine")
-    return text
 
 
 # Linux openat2 checks the whole lookup against a directory descriptor in the kernel,

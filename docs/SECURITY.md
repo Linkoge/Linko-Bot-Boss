@@ -134,8 +134,14 @@ Summary of RULES.md 12-18, enforced in code:
   `setfacl` opened it, the app clears the group and other bits (and with them the ACL mask) through the verified
   descriptor. A folder owned by another user is refused and left as it is. Refusals name the project-relative folder,
   the errno or the owner and mode, and the fix. Names that coding tools load as instructions (`AGENTS`, `CLAUDE`,
-  `GEMINI`, `CODEX`, `SKILL` and similar) are refused. Credential values are refused by line number and kind, without
-  the value (`wiki_secrets.py`). This is a heuristic: unlabelled secrets and passphrases written as prose can pass.
+  `GEMINI`, `CODEX`, `SKILL` and similar) are refused. One detector (`wiki_secrets.py`) finds confident secrets:
+  private key blocks, known token shapes, URLs with embedded credentials, and generated-looking values assigned to a
+  credential name. Saves refuse new ones by line number and kind, without the value. Reads, search and the topic index
+  never fail on them: text for the model carries a marker instead, files are not altered, and the owner's literal
+  display is unmasked. Model search matches the masked text, so it cannot be used to guess a value. An update that
+  repeats a marker from the current version keeps the value. A stale marker is refused, as is a manager edit that would
+  separate a masked value from its setting name. This is a heuristic: unlabelled secrets, dictionary-word passwords and
+  passphrases can pass, and the model then sees them.
   The shared redaction patterns are separate and stricter. Legacy source notes retain their read-only protections. Git-tracked and unignored write
   targets are refused. Every edit names its base version, and SQLite records a durable intent before an atomic file
   change. Replacement, archive and restore apply without approval because every version is retained. A durable

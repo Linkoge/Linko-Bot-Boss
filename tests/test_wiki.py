@@ -207,7 +207,7 @@ def test_unsafe_source_paths_content_and_scope_are_refused(world, tmp_path):
     (source / "AGENTS.md").write_text("outside marker")
     (source / "note.md").write_text("safe")
     for path in ("../sensitive.md", str(outside), "linked.md", "linked/sensitive.md", "hard.md", "pipe.md",
-                 "repo/notes.md", "keys.md", "AGENTS.md", "Rules.md", "CLAUDE-local.md", "script.py", ".git/data.md",
+                 "repo/notes.md", "AGENTS.md", "Rules.md", "CLAUDE-local.md", "script.py", ".git/data.md",
                  ".env.md", "internal/info.md", "secrets/note.md", "src/docs.md", "info.md/notes.md"):
         send(world, f"/wiki read {path}", 409)
     send(world, "/wiki create linked.md\nShould fail", 409)

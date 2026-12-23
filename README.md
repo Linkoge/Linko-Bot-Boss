@@ -388,9 +388,13 @@ ARM64 and a filesystem with atomic `renameat2` support for file writes. Hidden, 
 non-regular entries are excluded, as are file names that coding tools load as instructions (such as `AGENTS.md`,
 `CLAUDE.md` and `SKILL.md`) and the generated index names. Ordinary names such as `security-plan.md` are fine. Paths support letters, digits,
 spaces, hyphens and underscores with up to eight components. Search is bounded and warns when results may be
-incomplete. Notes can discuss credentials and list settings with empty, placeholder, variable, boolean or number
-values. Actual secret values and URLs with embedded credentials are refused with the line number. The check cannot
-recognize every secret, so keep credentials and other private material out of the note folder.
+incomplete. Every existing note opens, lists, searches and can be edited, whatever its lines contain. Notes can discuss
+credentials freely: `token: short-lived` or `PasswordAuthentication yes` saves normally. Only confident secrets count:
+private key blocks, known token shapes, URLs with embedded credentials, and generated-looking values assigned to a
+credential name. Saves refuse a new one with its line number. In an existing note, the manager sees
+`[masked secret ...]` in its place, while the file and the literal display to you keep the value. An update that repeats
+the marker keeps the original value. The check cannot recognize every secret, so keep credentials and other private
+material out of the note folder.
 
 A refused save names the folder or step, the cause and the fix. The app restores its own `Wiki/.wiki/` folder to private
 when a later permission change opened it. These states need a repair on the host: `.wiki/` owned by another user

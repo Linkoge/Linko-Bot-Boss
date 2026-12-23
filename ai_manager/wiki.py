@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 
-from . import browser_agent, harness, taint, wiki_index, wiki_source
+from . import browser_agent, harness, taint, wiki_index, wiki_secrets, wiki_source
 from .config import CODE_ROOT
 from .db import new_id
 from .sensitive import MachineActions
@@ -62,6 +62,8 @@ NOTE_TOOL = {
         "additionalProperties": False,
     },
 }
+MASKED = ("Values that look like secrets are shown as [masked secret ...]. The file still has them. In an update, repeat "
+          "each marker exactly where its value belongs. Append and insert leave them alone.")
 POLITE = r"(?:please[ ,]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?"
 SAVE = re.compile(POLITE + r"(?:add|save|record|capture|put|append|write|document)\b"
                   r"[^.!?;`“”\"]{1,280}?\b(?:to|in|into) (?:the |this |our |this project's )?"
@@ -418,8 +420,10 @@ class Wiki:
                              f"Wiki note `{path}` is archived. Use history to choose a version to read or restore")
         note = self.saved(conn, key, args["version"], current) if args.get("version") else current
         self.db.event(conn, "wiki.read", {"path": path, "version": note["version"]}, scope[0])
-        data = wiki_index.read(note["content"], start, end, section)
-        return {"version": note["version"], **wiki_index.reference({"path": path, **data})}
+        content = wiki_secrets.mask(note["content"], note["version"])
+        data = wiki_index.read(content, start, end, section)
+        warning = {"masked": MASKED} if content != note["content"] else {}
+        return {"version": note["version"], **warning, **wiki_index.reference({"path": path, **data})}
 
     @staticmethod
     def saved(conn, key, version, current):
@@ -559,16 +563,24 @@ class Wiki:
             self.expect(current, path, versions[0])
             if current["archived"] and operation != "restore":
                 raise ValueError(f"Wiki note `{path}` is archived. Restore it first")
+        if operation == "update":
+            body = wiki_source.markdown(wiki_secrets.unmask(body, current["content"], current["version"]))
+        if operation in {"create", "append", "insert", "update"}:
+            # Only new text is checked, so an existing line never blocks editing the rest of the note.
+            wiki_source.refuse_secrets(body, current["content"] if operation == "update" else "")
         if operation == "append":
             separator = "\n" if current["content"] and not current["content"].endswith("\n") else ""
             body = wiki_source.markdown(current["content"] + separator + body)
         if operation == "insert":
-            wiki_source.markdown(anchor)
+            anchor = wiki_source.markdown(wiki_secrets.unmask(anchor, current["content"], current["version"]))
             before, found, after = current["content"].partition(anchor)
             if not found or current["content"].find(anchor, len(before) + 1) >= 0:
                 raise ValueError("Wiki insertion needs an anchor found exactly once in the current note: this one "
                                  + ("occurs more than once" if found else "was not found"))
             body = wiki_source.markdown(before + found + body + after)
+        if execution_id and operation in {"insert", "update"} and wiki_secrets.exposes(body, current["content"]):
+            raise ValueError("Wiki edit separates a masked secret from its setting name, which would reveal it. Keep "
+                             "the name and the value together, or remove both")
         if operation == "archive":
             body = current["content"]
         if operation == "restore":

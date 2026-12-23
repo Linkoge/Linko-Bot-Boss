@@ -17,7 +17,8 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
    turns (Admin included) and optional autonomy tools, in canonical format with an explicit `type`. The manager
    fingerprints the declarations for thread reuse. The Claude transport passes the same declarations to its MCP bridge.
    Wiki refresh runs off the chat loop with a bounded wait. A bounded topic index enters the persisted manager
-   context snapshot and its deltas, with a `write_problem` when saves would fail. Full context after
+   context snapshot and its deltas, with a `write_problem` when saves would fail. Existing notes always open.
+   Confident secrets in them are masked in text for the model (`wiki_secrets.py`), and only new ones are refused on save. Full context after
    compaction includes the refreshed index.
 3. A delegated job becomes a **task** in that project's **queue**: one running task per project, strict order, different
    projects in parallel; on Main the owner's **parallel send** button lets a task run beside its project's running one
