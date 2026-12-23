@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -23,10 +24,16 @@ import sys
 sys.path.insert(0, 'tests')
 import uvicorn
 from test_model_settings import CatalogServer
+from ai_manager import provider_settings
 from ai_manager.config import Settings
 from ai_manager.web import create_app
 s = Settings()
 server = CatalogServer(s)
+
+
+async def ready(*args):  # Never probe this machine's own CLIs; tests route the readiness they need.
+    return {'manager': {'ready': True}, 'worker': {'ready': True}}
+provider_settings.readiness = ready
 for model, efforts in (('gpt-5.6-sol', ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')), ('gpt-5.6-terra', ('low', 'xhigh', 'ultra'))):
     server.catalog.append({'model': model, 'displayName': model, 'isDefault': False, 'defaultReasoningEffort': 'low',
                            'supportedReasoningEfforts': [{'reasoningEffort': e} for e in efforts]})
@@ -40,9 +47,9 @@ WORKER_SUMMARY = 'Workers and emergency agent: Automatic'
 CODEX_AUTO = {'mode': 'automatic', 'provider': 'codex', 'favor_savings': False}
 
 
-@pytest.fixture(scope='module')
-def server(tmp_path_factory):
-    root = tmp_path_factory.mktemp('model-picker')
+@contextmanager
+def serving(root, program):
+    """A disposable application process; yields (url, root)."""
     (root / 'projects').mkdir()
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -50,7 +57,7 @@ def server(tmp_path_factory):
     # The shared fixture exercises the unconfigured role. Main-only browser tests set their role separately.
     env = {**os.environ, 'AI_MANAGER_DATA': str(root / 'data'), 'AI_MANAGER_PROJECT_ROOTS': str(root / 'projects'),
            'AI_MANAGER_SECURE_COOKIE': '0', 'AI_MANAGER_MACHINE_ROLE': '', 'PYTHONPATH': str(ROOT)}
-    process = subprocess.Popen([sys.executable, '-c', PROGRAM.replace('PORT', str(port))], env=env, cwd=ROOT)
+    process = subprocess.Popen([sys.executable, '-c', program.replace('PORT', str(port))], env=env, cwd=ROOT)
     url = f'http://127.0.0.1:{port}'
     try:
         deadline = time.monotonic() + 20
@@ -71,6 +78,12 @@ def server(tmp_path_factory):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+@pytest.fixture(scope='module')
+def server(tmp_path_factory):
+    with serving(tmp_path_factory.mktemp('model-picker'), PROGRAM) as running:
+        yield running
 
 
 @pytest.fixture(scope='module')
@@ -550,7 +563,7 @@ def test_picker_opens_for_a_saved_claude_worker_in_every_unready_state(page, sta
         elif state == 'legacy-shapes':
             page.route('**/api/model-settings', legacy_shapes)
         open_panel(page)
-        page.wait_for_function("()=>!Object.values(workerReadiness).includes(null)")
+        page.wait_for_function("()=>!Object.values(providerReadiness).includes(null)")
         assert_picker_populated(page, favorites=state != 'claude-hidden')  # hidden providers' favorites are not drawn
         notes = ' '.join(page.locator('#worker-choices .worker-note').all_inner_texts())
         use_codex = page.locator('[data-choice="worker-codex-provider"]')

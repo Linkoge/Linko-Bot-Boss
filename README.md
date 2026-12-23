@@ -1315,7 +1315,7 @@ sudoers rule) in `installed.json`. Deploys of other projects never touch instanc
 plus every `instances` entry from its own `DATA/deploy/installed.json` (the same `GET /api/environments` list as the
 harness panel). Choosing an instance shows that instance's Manager model/effort and Automatic worker preferences
 and resolved tiers with exactly the controls Main has, and every pick saves to that instance (`GET`/`PUT
-/api/instance-model-settings?name=`). Favorites and the repository toggle belong to Main and are hidden there. If the
+/api/instance-model-settings?name=`). Favorites, the repository toggle and the provider switch belong to Main and are hidden there. If the
 instance's database cannot be opened, the picker says “NAME is unreachable” with the reason and shows no controls.
 Restricted instances never show the selector or accept its API; their existing picker stays hidden. Without the main
 deploy registry the selector is not shown.
@@ -1350,14 +1350,36 @@ worker and compaction. `GET /api/model-settings/provider-readiness?provider=clau
 HTTP 409 with a reason for each failing identity. A stale revision also returns HTTP 409. These checks use
 temporary provider processes and run outside the assignment queue.
 
-Saved manager pairs and explicit worker providers remain overrides. The initial default on an existing instance
+**One switch for everything.** The top of the model settings window (⚙) has **Use for everything** with ChatGPT and
+Claude. A tap sends `PUT /api/model-settings/default-provider` with `"everything": true`. After the checks pass, one
+transaction saves the default and clears the manager, worker and compaction choices that point to the other provider.
+Choices already on the chosen provider, effort (moved to the nearest level the new model has), Favor savings,
+compaction thresholds, favorites and logins stay. The manager then runs on the new provider's default model. Running
+and already queued tasks keep their recorded pair, and messages sent during the check wait for its result.
+
+- The lines show the provider and readiness of Manager, Workers, Compaction and Admin (the emergency host agent, which
+  follows the workers): ready, sign-in needed, limit reached with its reset time, or unavailable. The readiness response
+  gives each part a `state` (`ready`, `sign_in`, `limit`, `unavailable`). Compaction shares the manager's runtime. The
+  limit comes from the cached account reading of the usage panel and applies to every part, also when a separate worker
+  or host login uses another account. The window opens first and shows "checking…" for at most 15 seconds.
+- A part of manager, workers or compaction that is not ready refuses the switch with HTTP 409, names the part and
+  changes nothing. Admin never blocks it. The Admin line exists only where the host agent is installed, and never on
+  restricted instances.
+- `routing.instance` in the settings response holds what the lines show. With different providers neither button is
+  ticked. A locked project keeps its settings and the section names them. An Opus-only manager harness keeps its
+  manager on Claude and is named too.
+- The section is hidden while the Environment selector shows another instance, because its logins can only be checked
+  from inside that instance.
+
+Permanent coverage: `tests/test_provider_switch.py` and `tests/test_provider_switch_browser.py`.
+
+Without `everything`, saved manager pairs and explicit worker providers remain overrides. The initial default on an existing instance
 comes from its legacy global manager provider. Older project records that contain only a manager pair continue to
 use the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
 `{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for All Projects
 or specify a locked project. When saving a pair that matches an inherited projection, clients can send
 `"override":["manager"]` (or `"worker"`) to make the selection explicit. Use `PATCH /api/chat-memory/settings`
 with `{"reset":"route","revision":0}` to inherit the instance default while keeping the compaction thresholds.
-The existing picker and Settings screens use their existing controls.
 
 After a local default is saved, Main's legacy publisher leaves that instance's model routing and compaction
 settings local. Selecting a default on Main also leaves other instances' routing records in place. Run a default
@@ -1856,7 +1878,8 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   Manager and worker can use different providers. The Manager picker shows each provider's three established
   family buttons and keeps saved or favorited catalog pairs visible, including older versions and other models.
   Missing catalog models cannot be selected.
-  **Provider show/hide.** The top logo buttons show or hide each provider's cards and favorites. The preference is
+  **Provider show/hide.** The logo buttons under **Models shown**, beside the model list, show or hide each provider's cards and favorites
+  and never switch providers. The preference is
   saved across devices and leaves model choices alone. Until saved, providers with no available model are hidden.
   **Workers.** Automatic is the only mode, and the emergency agent uses the same provider. The manager chooses a tier and effort per task. The worker section
   shows the newest installed text model for each available tier. Codex offers Luna, Terra, Sol and Astra.

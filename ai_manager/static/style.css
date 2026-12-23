@@ -185,10 +185,26 @@ input,textarea,select{accent-color:var(--accent-solid)}
 #model-close{min-height:36px;width:36px;padding:0;font-size:22px}
 .model-top{display:flex;align-items:center;gap:6px;margin-bottom:4px}
 #model-environment{flex:1;min-width:0;min-height:36px}
-#provider-visibility{display:flex;gap:5px;margin:0 auto 0 0}
-#model-environment:not([hidden])+#provider-visibility{margin:0}
+/* Without the environment selector, × shares the first section's heading line. */
+.model-top:has(#model-environment[hidden]){float:right;margin:0}
+#provider-switch{margin-bottom:12px;overflow-wrap:anywhere}
+#provider-switch h2{min-height:36px;display:flex;align-items:center}
+#provider-switch-choices{grid-template-columns:repeat(2,minmax(0,1fr))}
+#provider-switch-choices button{min-height:44px;font-size:14px}
+#provider-switch-choices button[aria-disabled=true]{opacity:.6}
+#provider-parts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:8px 0 0;font-size:13px}
+#provider-parts dt{color:var(--muted)}
+#provider-parts dd{margin:0}
+#provider-parts dd[data-state=problem]{color:#e9c27a}
+#provider-parts dd[data-state=checking]{color:var(--muted)}
+#provider-switch-notes p{margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.4}
+#provider-switch-error{color:#f2a7a7;font-size:12px;line-height:1.4;margin:6px 0}
+#provider-switch-error:empty{display:none}
+.provider-shown{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:5px;color:var(--muted);font-size:12px}
+.provider-shown:has(#provider-visibility:empty){display:none}
+#provider-visibility{display:flex;gap:5px}
 #model-close{margin-left:auto}
-#provider-visibility button{width:40px;min-height:36px;padding:6px;color:var(--muted);opacity:.45}
+#provider-visibility button{width:40px;min-width:0;min-height:36px;padding:6px;color:var(--muted);opacity:.45}
 #provider-visibility button[aria-pressed=true]{opacity:1;color:var(--accent)}
 #provider-visibility svg{display:block;width:100%;height:20px}
 #model-environment-error{color:#f2a7a7;font-size:12px;margin:6px 0}

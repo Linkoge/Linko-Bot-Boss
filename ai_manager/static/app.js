@@ -121,7 +121,7 @@ async function api(path, options={}){
     try{result=await response.json();}catch{result={detail:response.ok?'Invalid server response. Please retry.':`Request failed (${response.status}). Please retry.`};if(response.ok)throw new Error(result.detail);}
   }catch(error){if(error.name==='AbortError')throw new Error('Request timed out. Please retry.');if(error instanceof TypeError)throw new Error('Connection interrupted. Please retry.');throw error;}
   finally{if(timeout)clearTimeout(timeout);}
-  if(!response.ok){if(response.status===401 && !path.includes('login'))showAuth();const error=new Error(result.detail||result.message||'Request failed');error.status=response.status;error.result=result.result||(response.status<500?'rejected':'failed');throw error;}
+  if(!response.ok){if(response.status===401 && !path.includes('login'))showAuth();const error=new Error(result.detail||result.message||'Request failed');error.status=response.status;error.readiness=result.readiness;error.result=result.result||(response.status<500?'rejected':'failed');throw error;}
   return result;
 }
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}

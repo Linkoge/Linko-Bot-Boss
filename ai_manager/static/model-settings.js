@@ -7,21 +7,122 @@ const modelDialog=$('model-dialog');
 function modelScope(project){return project?'?project_id='+encodeURIComponent(project):'';}
 function modelWriteScope(project=modelPanel.project_id){return modelScope(project)+(project?'&':'?')+'locked='+modelPanel.locked;}
 function modelURL(project=modelPanel?.project_id){return '/api/model-settings'+modelScope(project);}
-function clearModels(){for(const id of ['manager-choices','worker-choices','manager-favorites','repo-lock-container'])$(id).replaceChildren();}
+function clearModels(){$('provider-switch').hidden=true;for(const id of ['manager-choices','worker-choices','manager-favorites','repo-lock-container'])$(id).replaceChildren();}
 const PROVIDER_LOGOS={
   codex:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></svg>',
   claude:'<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></svg>'};
 const PROVIDER_NAMES={codex:'OpenAI',claude:'Anthropic'};
 const PROVIDER_LABELS={codex:'ChatGPT',claude:'Claude'};
+// One switch for the whole instance. The lines show what each part runs on; readiness arrives after the window opened.
+const PROVIDER_PARTS=[['manager','Manager'],['worker','Workers'],['compaction','Compaction'],['admin','Admin']];
+let providerReadiness={},switchingTo=null,switchError='';
+function checkReadiness(provider){
+  if(!PROVIDER_LABELS[provider]||provider in providerReadiness||state.restricted)return;
+  const checks=providerReadiness;checks[provider]=null;
+  api('/api/model-settings/provider-readiness?provider='+encodeURIComponent(provider)) // api() gives up after 15 s.
+    .then(r=>{checks[provider]=r?.readiness||{};},error=>{checks[provider]={failed:error.message};})
+    .finally(()=>{if(checks===providerReadiness&&modelDialog.open&&!modelEnv&&modelPanel)renderModels();});
+}
+function partState(check){
+  if(!check)return 'not checked';
+  if(check.ready)return 'ready';
+  if(check.state==='sign_in')return 'sign-in needed';
+  if(check.state==='limit')return 'limit reached'+(check.resets_at?', resets in '+usageDuration(check.resets_at):'');
+  return 'unavailable';
+}
+function joinNames(names){return names.length<2?names.join(''):names.slice(0,-1).join(', ')+' and '+names.at(-1);}
+// [[part names], state, reason] for every part that is not ready; parts with the same problem share one entry.
+function partProblems(entries){
+  const found=new Map();
+  for(const [name,check] of entries){
+    if(!check||check.ready!==false)continue;
+    const text=partState(check),key=text+'|'+(check.reason||'');
+    if(!found.has(key))found.set(key,[[],text,check.state==='limit'?'':check.reason||'']);
+    found.get(key)[0].push(name);
+  }
+  return [...found.values()];
+}
+function refusedSwitch(provider,readiness){
+  const problems=partProblems(PROVIDER_PARTS.filter(([part])=>part!=='admin').map(([part,name])=>[name,readiness[part]]));
+  return [`${PROVIDER_LABELS[provider]} is not ready, so nothing was changed.`,
+    ...problems.map(([names,text,reason])=>sentence(`${joinNames(names)}: ${text}`)+(reason?' '+sentence(reason):''))].join(' ');
+}
+function renderProviderSwitch(){
+  const section=$('provider-switch'),routing=modelPanel?.routing,parts=routing?.instance;
+  section.hidden=!parts||!!modelEnv||!!state.restricted;
+  if(section.hidden)return;
+  const choices=$('provider-switch-choices'),lines=$('provider-parts'),notes=$('provider-switch-notes');
+  const used=new Set(PROVIDER_PARTS.map(([part])=>parts[part]).filter(Boolean)),all=used.size===1?[...used][0]:null;
+  choices.replaceChildren();lines.replaceChildren();notes.replaceChildren();
+  for(const [provider,label] of Object.entries(PROVIDER_LABELS)){
+    const busy=switchingTo===provider;
+    const b=addChoice(choices,modelButton((all===provider?'✓ ':'')+label,`${label} for everything`,all===provider,
+      ()=>{if(!modelSaving&&!modelOpening&&all!==provider)switchProvider(provider);}),'switch-'+provider);
+    // The tapped button keeps the focus while its provider is checked.
+    if(busy){b.disabled=false;b.setAttribute('aria-disabled','true');b.setAttribute('aria-busy','true');}
+  }
+  $('provider-switch-error').textContent=switchError;
+  const note=text=>notes.append(element('p',text)),entries=[];
+  if(switchingTo)note(`Checking ${PROVIDER_LABELS[switchingTo]} before switching…`);
+  for(const [part,name] of PROVIDER_PARTS){
+    const provider=parts[part];
+    if(!provider)continue; // No Admin line where the emergency agent does not exist.
+    checkReadiness(provider);
+    const checks=providerReadiness[provider],check=checks?.[part],line=element('dd');
+    line.dataset.state=!checks?'checking':check?.ready?'ready':'problem';
+    line.textContent=`${PROVIDER_LABELS[provider]||provider} · ${checks?partState(check):'checking…'}`;
+    line.dataset.part=part;lines.append(element('dt',name),line);entries.push([name,check]);
+  }
+  if(modelPanel.locked){
+    const own=routing.effective||{};
+    note(`${modelPanel.repo_name} is locked to its own model settings, so this switch does not change it: Manager ${
+      PROVIDER_LABELS[own.manager]}, Workers ${PROVIDER_LABELS[own.worker]}.`);
+  }
+  if(routing.manager_harness)note(`The ${routing.manager_harness} harness always runs its manager on ${PROVIDER_LABELS[parts.manager]}.`);
+  if(!all)note('Parts use different providers. Choose one to move everything.');
+  for(const [names,,reason] of partProblems(entries))if(reason)note(`${joinNames(names)}: ${reason}`); // As sent: it can end in a command to copy.
+  for(const provider of used)if(providerReadiness[provider]?.failed)
+    note(`${PROVIDER_LABELS[provider]} could not be checked: ${sentence(providerReadiness[provider].failed)} Reopen this window to check again.`);
+}
+function switchProvider(provider){
+  const project=modelPanel.project_id,revision=modelPanel.routing.revision;
+  if(typeof clearUsage==='function')clearUsage();
+  switchingTo=provider;switchError='';modelPending++;modelSaving=true;
+  $('model-save-status').textContent=`Checking ${PROVIDER_LABELS[provider]}`;renderModels();
+  const reload=async()=>{
+    modelPanel=await api(modelURL(project));
+    if(project===state.project)setProviderIcon(modelPanel.provider,true);
+    else if(typeof setUsageProvider==='function')setUsageProvider(null,true);
+  };
+  return orderModelIntent(async()=>{
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),45000);
+    try{
+      const saved=await api('/api/model-settings/default-provider',
+        {method:'PUT',body:JSON.stringify({provider,revision,everything:true}),signal:controller.signal});
+      providerReadiness={[provider]:saved.readiness};
+      await reload();modelSelectionError=null;$('model-error').textContent='';
+      $('model-save-status').textContent=`Everything now uses ${PROVIDER_LABELS[provider]}`;
+    }catch(error){
+      if(error.readiness)providerReadiness[provider]=error.readiness;
+      switchError=error.readiness?refusedSwitch(provider,error.readiness):'The switch was not confirmed: '+sentence(error.message);
+      $('model-save-status').textContent='Provider not switched';
+      if(!modelDialog.open)notice(switchError);
+      // A refused switch leaves the saved choice in force, so messages keep going out once the settings are read again.
+      try{await reload();}
+      catch{modelSelectionError=switchError+' Saved settings could not be refreshed; reopen settings when connected.';
+        $('model-error').textContent=modelSelectionError;notice(modelSelectionError);}
+    }finally{clearTimeout(timeout);switchingTo=null;modelPending--;modelSaving=modelPending>0;if(modelPanel)renderModels();}
+  });
+}
 // Display only: hidden providers' manager, worker and favorite rows are not drawn; saved choices never change.
 function shownProviders(){const hidden=modelPanel?.provider_visibility?.hidden||[];return ['codex','claude'].filter(p=>!hidden.includes(p));}
 function renderProviderVisibility(){
   const row=$('provider-visibility'),shown=shownProviders();row.replaceChildren();
   for(const provider of ['codex','claude']){
     const on=shown.includes(provider);
-    const b=modelButton('',`Show ${PROVIDER_LABELS[provider]}`,on,()=>toggleProviderVisibility(provider),!modelPanel||(on&&shown.length===1));
+    const b=modelButton('',`Show ${PROVIDER_LABELS[provider]} models`,on,()=>toggleProviderVisibility(provider),!modelPanel||(on&&shown.length===1));
     b.dataset.choice=`show-${provider}`;b.dataset.provider=provider;b.innerHTML=PROVIDER_LOGOS[provider];
-    b.title=on?`${PROVIDER_LABELS[provider]} shown; tap to hide`:`${PROVIDER_LABELS[provider]} hidden; tap to show`;row.append(b);
+    b.title=`${PROVIDER_LABELS[provider]} models are ${on?'shown; tap to hide':'hidden; tap to show'}. This does not switch providers.`;row.append(b);
   }
 }
 async function toggleProviderVisibility(provider){
@@ -95,20 +196,11 @@ function workerProvider(worker){
   if(PROVIDER_NAMES[worker?.provider])return worker.provider;
   return typeof worker?.model==='string'?providerOf(worker.model):null;
 }
-// Worker sign-in is separate from the manager's: a Claude worker is probed once per picker opening.
-let workerReadiness={};
-function checkWorkerReadiness(provider){
-  if(provider!=='claude'||provider in workerReadiness||state.restricted)return;
-  workerReadiness[provider]=null;
-  api('/api/model-settings/provider-readiness?provider='+encodeURIComponent(provider))
-    .then(r=>{workerReadiness[provider]=r?.readiness?.worker||null;},()=>{})
-    .finally(()=>{if(modelDialog.open&&!modelEnv&&modelPanel)renderModels();});
-}
 const sentence=text=>String(text).trim().replace(/[.\s]*$/,'.');
 function workerNote(panel,provider){
   const label=PROVIDER_LABELS[provider]||provider,info=panel.providers?.[provider];
   if(!info?.tiers?.length)return sentence(`${label} is not available for workers: ${info?.error||'no worker models are installed'}`);
-  const ready=panel===modelPanel?workerReadiness[provider]:null;
+  const ready=panel===modelPanel?providerReadiness[provider]?.worker:null;
   if(ready&&ready.ready===false)return sentence(`${label} is not ready for workers: ${ready.reason||'not signed in'}`);
   return '';
 }
@@ -118,7 +210,7 @@ function renderWorkers(panel=modelPanel,change=changeModels){
   const shared=!state.restricted&&panel===modelPanel;
   container.replaceChildren(element('div',shared?'Workers and emergency agent: Automatic':'Automatic — manager chooses per task','worker-summary'));
   const current=isAutomatic(worker)&&typeof worker.favor_savings==='boolean'&&selected;
-  if(current&&panel===modelPanel)checkWorkerReadiness(selected);
+  if(current&&panel===modelPanel)checkReadiness(selected);
   const shown=panel.shownProviders||shownProviders();
   const providers=['codex','claude'].filter(p=>panel.providers?.[p]&&shown.includes(p));
   // Hidden rows stay hidden, but the owner still learns where workers run and can switch from here.
@@ -207,7 +299,7 @@ function renderStaleModels(){
 function renderModels(){
   const focused=modelDialog.contains(document.activeElement)?document.activeElement.dataset.choice:null;
   if(state.staleBuild){renderStaleModels();return;}
-  renderModelEnvironments();renderProviderVisibility();
+  renderModelEnvironments();renderProviderVisibility();renderProviderSwitch();
   if(modelEnv){renderEnvironmentModels();if(focused)modelDialog.querySelector(`[data-choice="${focused}"]`)?.focus({preventScroll:true});return;}
   $('model-environment-error').hidden=true;$('favorites-section').hidden=false;$('repo-lock-separator').hidden=false;
   if(!modelPanel||modelPanel.project_id!==state.project){clearModels();return;}
@@ -281,7 +373,7 @@ $('model-environment').onchange=()=>{modelEnv=$('model-environment').value;loadE
 function titleLevel(value){return value[0].toUpperCase()+value.slice(1);}
 async function openModels(event){
   const project=state.project;
-  workerReadiness={};
+  if(!modelSaving){providerReadiness={};switchError='';}
   const version=++modelOpenVersion;modelOpening=true;
   modelOpener=event?.currentTarget||$('model-settings-button');closeChatMenu();closeProjectMenu();
   if(modelPanel?.project_id===project)renderModels();

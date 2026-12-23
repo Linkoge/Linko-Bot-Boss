@@ -22,8 +22,17 @@ import time
 from datetime import datetime, timezone
 
 from .db import new_id
-from .model_settings import global_choice, inherited_route, manager_route, migrate_record, resolve_pair, tier_id
-from .providers import route_provider, start_for
+from .model_settings import (
+    default_levels,
+    global_choice,
+    inherited_route,
+    manager_route,
+    migrate_record,
+    nearest,
+    resolve_pair,
+    tier_id,
+)
+from .providers import provider_of, route_provider, start_for
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, USERINFO
 
 ACTIVE, ARCHIVE = "chat_memory", "chat_memory_archive"
@@ -146,7 +155,9 @@ def load_settings(db):
 def selection(db, saved, project_id):
     if saved["model"] == MANAGER_DEFAULT:
         choice = global_choice(db.setting)
-        if saved.get("inherit_instance") or "default_provider" in choice:
+        if saved.get("inherit_instance"):
+            return inherited_route(choice, saved["effort"])
+        if "default_provider" in choice:
             return inherited_route(choice)
         return manager_route(db, project_id)
     return {key: saved[key] for key in ("model", "effort")}
@@ -158,7 +169,7 @@ async def route(db, server, project_id=None, *, saved=None):
     pair = selection(db, settings, project_id)
     backend = await start_for(server, route_provider(pair, None))
     if not pair.get("model"):
-        pair = {"model": backend.route(None, None)["model"], "effort": pair.get("effort")}
+        pair = {"model": backend.route(None, None)["model"], "effort": nearest(pair.get("effort"), default_levels(backend))}
     result = backend.route(**resolve_pair(backend, pair))
     if settings["model"] != MANAGER_DEFAULT and result["effort"] != pair["effort"] and "revision" in settings:
         raw = db.setting(SETTINGS_KEY) or {}
@@ -198,6 +209,18 @@ def reset_route(db, revision):
     current = load_settings(db)
     return write_settings(db, revision, {**current, "model": MANAGER_DEFAULT, "effort": DEFAULTS["effort"],
                                          "inherit_instance": True})
+
+
+def follow_default(conn, provider):
+    """Inside the caller's transaction: drop a compaction model of another provider and keep effort and thresholds."""
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (SETTINGS_KEY,)).fetchone()
+    saved = migrate(json.loads(row["value"])) if row else {}
+    model = saved.get("model")
+    if not model or model == MANAGER_DEFAULT or provider_of(tier_id(model)) == provider:
+        return False
+    conn.execute("UPDATE settings SET value=? WHERE key=?", (encode(
+        {**saved, "model": MANAGER_DEFAULT, "inherit_instance": True, "revision": saved.get("revision", 0) + 1}), SETTINGS_KEY))
+    return True
 
 
 def write_settings(db, expected_revision, value):
