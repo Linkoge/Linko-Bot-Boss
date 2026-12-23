@@ -2123,8 +2123,11 @@ Node ids come from pytest's junit `file`, which is relative to the invocation di
 another path (a bind mount or symlink): `flaky.repo_path` maps them back to repository-relative ids, because ids that
 cannot be found made the rerun report nothing and blocked deploys on tests that pass on rerun. The rerun runs from the repository root. With the deploy's
 `AI_MANAGER_FLAKY_JOURNAL` set, each failure is appended to `<data dir>/flaky-journal.jsonl` (JSON lines: time, commit, test,
-error, `flaky`|`real`; a later green run appends `fixed` lines with the fix commit). A test that was flaky once (within 14 days) becomes one
-ready To-Do "Fix flaky test <id>" in the manager's To-Do/Fixes list (never again, even if archived). Main's Settings > Flaky tests lists the top 5.
+error, `flaky`|`real`; a later green run appends `fixed` lines with the fix commit). A test flaky once is only journaled (and named
+in the deploy receipt); flaky twice within 14 days, it becomes one ready To-Do "Fix flaky test <id>" in the manager's
+To-Do/Fixes list (never again once archived). Each sync also removes an open automatic flaky To-Do none of whose tests met
+that threshold, unless it was edited or ever linked to a task; it is deleted rather than archived, so a later repeat creates
+it again. Main's Settings > Flaky tests lists the top 5.
 
 Fresh-machine setup, service environment, audio prerequisites, provider login, host repair,
 extra instances, updates and troubleshooting: [Installation guide](docs/INSTALL.md).

@@ -6,6 +6,7 @@
   failure {time, commit, test, error, kind: flaky|real}, and later {time, test, kind: 'fixed', fix_commit} lines.
 * `sync_todos` turns a test recorded flaky REPEAT time(s) within DAYS days into one ready To-Do "Fix flaky test <id>";
   GROUP+ such tests sharing an error signature become one grouped To-Do; a later 'fixed' record archives them.
+  An open automatic To-Do below that threshold that nobody used is removed (`remove_unrepeated`).
 """
 import json
 import os
@@ -17,7 +18,7 @@ from pathlib import Path
 JOURNAL_NAME = 'flaky-journal.jsonl'
 JOURNAL_ENV = 'AI_MANAGER_FLAKY_JOURNAL'  # set by the deploy for the suite it runs; unset = no journal (plain dev runs)
 COMMIT_ENV = 'AI_MANAGER_FLAKY_COMMIT'
-REPEAT, DAYS, GROUP = 1, 14, 3  # one flaky pass-on-rerun is enough for a Fix To-Do: nothing else ever looks at it again
+REPEAT, DAYS, GROUP = 2, 14, 3  # a one-off pass-on-rerun is only journaled: a To-Do for each one filled the owner's list
 TITLE = 'Fix flaky test '
 ERROR_LENGTH = 200
 
@@ -180,12 +181,19 @@ def group_details(sig, tests, offending):
             f'Signature: {sig}\nLatest error: {last.get("error", "")}\n\nTests:\n{rows}')
 
 
+def named_tests(row):
+    """The tests a "Fix flaky test(s)" To-Do is about."""
+    tests = set(re.findall(r'`([^`\n]+::[^`\n]+)`', row['details']))
+    if row['title'].startswith(TITLE):
+        tests.add(row['title'][len(TITLE):])
+    return tests
+
+
 def covered_tests(db, project_id):
     """Every test already named by a "Fix flaky test(s)" To-Do of the project, archived ones included."""
     seen = set()
     for row in db.all("SELECT title,details FROM todos WHERE project_id=? AND title LIKE 'Fix flaky test%'", (project_id,)):
-        seen.update(re.findall(r'`([^`\s]+::[^`\s]+)`', row['details']))
-        seen.add(row['title'][len(TITLE):]) if row['title'].startswith(TITLE) else None
+        seen |= named_tests(row)
     return seen
 
 
@@ -198,9 +206,7 @@ def archive_fixed(db, project_id, records):
     done = []
     for row in db.all("SELECT id,title,details,created_at FROM todos WHERE project_id=? AND archived_at IS NULL "
                       "AND title LIKE 'Fix flaky test%'", (project_id,)):
-        tests = set(re.findall(r'`([^`\s]+::[^`\s]+)`', row['details']))
-        if row['title'].startswith(TITLE):
-            tests.add(row['title'][len(TITLE):])
+        tests = named_tests(row)
         if tests and all(fixed.get(test, 0) > row['created_at'] for test in tests):
             now = time.time()
             db.run('UPDATE todos SET archived_at=?,updated_at=?,task_id=NULL WHERE id=?', (now, now, row['id']))
@@ -208,13 +214,42 @@ def archive_fixed(db, project_id, records):
     return done
 
 
+def repeated(times):
+    """Whether REPEAT of these times fall within DAYS days of each other."""
+    times = sorted(times)
+    return any(last - first <= DAYS * 86400 for first, last in zip(times, times[REPEAT - 1:]))
+
+
+def remove_unrepeated(db, project_id, records):
+    """Delete open automatic flaky To-Dos none of whose tests ever met the threshold, if nobody used them.
+
+    Judged from DAYS days before the To-Do was created, so a justified one does not expire as time passes. Used means
+    edited (updated_at moved; starting one does that too) or ever linked to a task. The row is deleted, not archived:
+    archived To-Dos cover their tests for good, and a removed one must come back if its test is flaky again."""
+    if not records:
+        return  # a missing or unreadable journal proves nothing
+    unused = ("archived_at IS NULL AND task_id IS NULL AND last_task_id IS NULL AND source_task_id IS NULL "
+              "AND auto>0 AND updated_at=created_at")
+    for row in db.all(f"SELECT id,title,details,created_at FROM todos WHERE project_id=? AND {unused} "
+                      "AND title LIKE 'Fix flaky test%'", (project_id,)):
+        since = row['created_at'] - DAYS * 86400
+        if any(repeated([r.get('time', 0) for r in records
+                         if r['kind'] == 'flaky' and r['test'] == test and r.get('time', 0) >= since])
+               for test in named_tests(row)):
+            continue
+        with db.transaction() as conn:
+            if conn.execute(f"DELETE FROM todos WHERE id=? AND {unused}", (row['id'],)).rowcount:
+                db.event(conn, 'todo.removed', {'todo_id': row['id'], 'title': row['title']}, project_id)
+
+
 def sync_todos(db, todos, project_id, now=None):
-    """Create the missing flaky-test To-Dos and archive fixed ones; returns the new titles.
+    """Create the missing flaky-test To-Dos, archive fixed ones, remove unused one-off ones; returns the new titles.
 
     A test is covered once (archived ones count). GROUP+ uncovered tests sharing an error signature become ONE
     grouped To-Do; the others get "Fix flaky test <id>" each. New ones are marked auto=1 for the manager's context."""
     records = read(Path(db.path).parent / JOURNAL_NAME)
     archive_fixed(db, project_id, records)
+    remove_unrepeated(db, project_id, records)
     covered = covered_tests(db, project_id)
     offending = {test: items for test, items in offenders(records, now).items() if test not in covered}
     groups = {}

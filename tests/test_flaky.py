@@ -76,7 +76,7 @@ def test_top_counts_flaky_only_and_offenders_are_flaky_within_fourteen_days():
                flaky.record('b', 'e', 'flaky', now=now - day), flaky.record('b', 'e', 'flaky', now=now - 2 * day),
                flaky.record('b', 'e', 'flaky', now=now), flaky.record('c', 'e', 'real', now=now)]
     assert [(t['test'], t['count']) for t in flaky.top(records)] == [('b', 3), ('a', 2)]
-    assert list(flaky.offenders(records, now)) == ['a', 'b']  # a's older record is outside 14 days, its recent one counts
+    assert list(flaky.offenders(records, now)) == ['b']  # a's older record is outside 14 days: one recent one is not enough
 
 
 def test_todo_for_a_repeat_offender_is_created_once(client):
@@ -86,8 +86,9 @@ def test_todo_for_a_repeat_offender_is_created_once(client):
     journal = settings.db_path.parent / flaky.JOURNAL_NAME
     now = time.time()
     flaky.append(journal, [flaky.record('tests/t.py::x', 'boom', 'flaky', 'abc1234567', now=now - 60)])
-    assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == ['Fix flaky test tests/t.py::x']  # once is enough
+    assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == []  # a one-off is only journaled
     flaky.append(journal, [flaky.record('tests/t.py::x', 'boom', 'flaky', 'def1234567', now=now)])
+    assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == ['Fix flaky test tests/t.py::x']
     assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == []
     [todo] = Todos(app.state.db).list(project)
     assert todo['kind'] == 'ready' and 'abc1234567' in todo['details']
@@ -95,6 +96,73 @@ def test_todo_for_a_repeat_offender_is_created_once(client):
     assert flaky.sync_todos(app.state.db, Todos(app.state.db), project) == []  # archived is not recreated
     top = browser.get('/api/flaky').json()['top']
     assert top == [{'test': 'tests/t.py::x', 'count': 2, 'last_seen': pytest.approx(now, abs=1)}]
+
+
+def flaky_project(client):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    project = app.state.registry.add(settings.project_roots[0] / 'one')['id']
+    return app.state.db, Todos(app.state.db), project, settings.db_path.parent / flaky.JOURNAL_NAME
+
+
+def seen(journal, test, *days_ago):
+    flaky.append(journal, [flaky.record(test, 'boom', 'flaky', now=time.time() - d * 86400) for d in days_ago])
+
+
+def test_two_flakes_further_apart_than_fourteen_days_make_no_todo(client):
+    db, todos, project, journal = flaky_project(client)
+    seen(journal, 't.py::x', 15, 0)
+    assert flaky.sync_todos(db, todos, project) == [] and todos.list(project) == []
+
+
+def old_todo(db, todos, project, test, age_days=0):
+    """An automatic To-Do as the once-is-enough rule left it."""
+    entry = todos.save(project, flaky.TITLE + test, f'reran `{test}`')
+    at = time.time() - age_days * 86400
+    db.run('UPDATE todos SET auto=2,created_at=?,updated_at=? WHERE id=?', (at, at, entry['id']))
+    return entry['id']
+
+
+def test_unused_one_off_todos_are_removed_and_come_back_on_a_repeat(client):
+    db, todos, project, journal = flaky_project(client)
+    one = old_todo(db, todos, project, 't.py::one')
+    seen(journal, 't.py::one', 1)
+    edited, tried, started, archived = (old_todo(db, todos, project, f't.py::{n}') for n in ('e', 't', 's', 'a'))
+    for name in 'etsa':
+        seen(journal, f't.py::{name}', 1)
+    todos.save(project, flaky.TITLE + 't.py::e', 'reran `t.py::e`, owner note', edited)
+    db.run("UPDATE todos SET last_task_id='gone' WHERE id=?", (tried,))
+    db.run("UPDATE todos SET task_id='running' WHERE id=?", (started,))
+    todos.archive([archived])
+    manual = todos.save(project, 'Fix flaky test by hand', '')['id']
+    # Justified when created (two within 14 days): it does not expire just because the records have aged.
+    aged = old_todo(db, todos, project, 't.py::aged', age_days=30)
+    seen(journal, 't.py::aged', 32, 31)
+    assert flaky.sync_todos(db, todos, project) == []
+    assert {r['id'] for r in db.all('SELECT id FROM todos')} == {edited, tried, started, archived, manual, aged}
+    assert db.one("SELECT 1 FROM events WHERE kind='todo.removed'") and not db.one('SELECT 1 FROM todos WHERE id=?', (one,))
+    for name in ('one', 'a'):
+        seen(journal, f't.py::{name}', 0)
+    assert flaky.sync_todos(db, todos, project) == ['Fix flaky test t.py::one']  # the archived one stays suppressed
+
+
+def test_an_unreadable_journal_removes_nothing(client):
+    db, todos, project, journal = flaky_project(client)
+    kept = old_todo(db, todos, project, 't.py::x')
+    flaky.sync_todos(db, todos, project)
+    assert [t['id'] for t in todos.list(project)] == [kept]
+
+
+def test_a_grouped_todo_stays_while_one_of_its_tests_repeats_and_goes_when_none_does(client):
+    db, todos, project, journal = flaky_project(client)
+    kept = todos.save(project, 'Fix flaky tests (2) failing with: a', '- `t.py::p[a b]`\n- `t.py::q`')['id']
+    gone = todos.save(project, 'Fix flaky tests (2) failing with: b', '- `t.py::r`\n- `t.py::s`')['id']
+    db.run('UPDATE todos SET auto=1')
+    seen(journal, 't.py::p[a b]', 2, 1)
+    for name in 'qrs':
+        seen(journal, f't.py::{name}', 1)
+    assert flaky.sync_todos(db, todos, project) == []
+    assert [t['id'] for t in todos.list(project)] == [kept] and not db.one('SELECT 1 FROM todos WHERE id=?', (gone,))
 
 
 def run_suite(tmp_path, monkeypatch, capsys, parallel_code, rerun_code, journal=True):
