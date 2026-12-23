@@ -6,7 +6,7 @@ from contextlib import nullcontext
 
 from . import fence
 from .git_commands import GitError, git_bytes
-from .github_backup import github_remote, token_auth
+from .github_backup import github_remote, https_remote, token_auth
 from .push_diagnosis import OPERATIONS, diagnose_incoming, redact
 
 PREFIX = 'github_sync:'
@@ -107,6 +107,8 @@ class GitHubSync:
         project = self.registry.get(project_id)
         if self.pipeline.restricted or self.pipeline.backups.offline(project_id):
             return {'state': 'excluded', 'reason': 'Offline or restricted project; no GitHub sync.'}
+        if project['status'] == 'removed':  # read after the job was registered: see project_delete.py settle()
+            return {'state': 'excluded', 'reason': 'Project was removed.'}
         root = self.registry.allowed_path(project['path'])
         def git(*args, **kwargs):
             return git_bytes(root, *args, **kwargs).decode().strip()
@@ -131,12 +133,7 @@ class GitHubSync:
                 return {'state': 'busy', 'reason': 'Work or deploy is active; update deferred.'}
             token = self.pipeline.backups.credentials(project) if project.get('github_tier') else None
             # Fetch off the checkout fence: an unreachable host cannot hold other projects' queues.
-            destination = remote
-            if token:
-                if remote.startswith('git@github.com:'):
-                    destination = 'https://github.com/' + remote.split(':', 1)[1]
-                elif remote.startswith('ssh://git@github.com/'):
-                    destination = 'https://github.com/' + remote.split('github.com/', 1)[1]
+            destination = https_remote(remote) if token else remote
             step = 'fetch'
             with (token_auth(token) if token else nullcontext(None)) as env:
                 for attempt in range(FETCH_ATTEMPTS):

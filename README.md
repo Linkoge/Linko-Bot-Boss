@@ -41,7 +41,7 @@ and worker each omit sections marked only for the other role (manager-only: rule
 [Harnesses](#harnesses)).
 
 1. **Worker.** The oldest eligible queued task gets an isolated Git worktree and branch
-   (`linko/assignment-<id>`, kept on disk, never deleted). The worker implements, adds the permanent tests for its change
+   (`linko/assignment-<id>`, kept on disk until the owner [deletes the project](#delete-a-project-from-this-computer)). The worker implements, adds the permanent tests for its change
    and commits. Projects that are not Git repositories run in place, with no checks and no merge.
    Workers read the repo-root `AGENTS.md` at the start: `## About this project` (at most 5 short lines, updated by the
    worker when its change alters what the project does; the manager sees these lines for the selected project) and
@@ -841,7 +841,8 @@ by a single **Settings** entry, which opens the settings view at **GitHub Settin
 focused, alongside the Company token and organization fields. The menu has no duplicate GitHub settings shortcut or
 disabled rename hint. The token forms are absent from the main project navigation. Restricted instances continue to
 hide the project menu, All Projects, and GitHub settings.
-The repository actions are create, rename and Pull updates now (see Incoming GitHub updates); **there is no repository delete code or route**. The API client
+The repository actions are create, rename and Pull updates now (see Incoming GitHub updates); **no code or route deletes a repository on GitHub**
+([Delete project…](#delete-a-project-from-this-computer) removes the local folder only). The API client
 refuses every request except `GET /user`, `GET /user/memberships/orgs/{configured-org}`, `GET /orgs/{configured-org}`,
 `POST /user/repos`, `POST /orgs/{configured-org}/repos` (exactly the saved organization only), and
 `PATCH /repos/{owner}/{repo}` (`ai_manager/github_projects.py`).
@@ -921,6 +922,35 @@ lifecycles, menu labels/grouping and repository details, All Projects ordering, 
 viewport fit and sticky close controls, and visible fields after opening Settings at desktop/mobile widths with a long
 project menu.
 `tests/test_restricted_browser.py` checks that both fields remain hidden on restricted instances at both widths.
+
+### Delete a project from this computer
+
+**Settings → Projects → Delete project…** (main instance only) permanently deletes the selected project's folder and
+removes the project from Bot Boss. There is no trash or backup, and nothing on GitHub is deleted, pushed or changed.
+The dialog shows the exact folder and needs the project name typed before **Delete forever** works. It lists what exists
+only here (`GET /api/projects/<id>/delete-check`, `ai_manager/local_only.py`): commits of any branch, tag or detached
+HEAD that GitHub lacks (asked live with `git ls-remote`, else compared with the last fetched copy), stashes,
+uncommitted, untracked and ignored files, or no GitHub copy at all, plus task workspaces and waiting tasks. Each list
+shows at most 5 entries and a count. Any part that could not be checked is named; the dialog never calls it safe.
+
+`POST /api/projects/<id>/delete` (`name`, `path`; owner session and CSRF; `ai_manager/project_delete.py`) verifies the
+typed name and the shown folder again. No manager or worker tool can call it. It refuses with a plain reason while
+- a worker, a manager turn, a held message, a merge or any deploy is pending or running, or a GitHub update of the
+  project does not finish within 30 seconds;
+- the path is reached through a symbolic link, is outside the projects folder, is or contains that folder or a home
+  folder, overlaps Bot Boss's checkout, installation or data or another project, or has something mounted inside.
+
+The check and the change to status `removed` are one transaction under the checkout fence, with a
+`project_deleting:<id>` marker, so no task, chat, sync, push, merge or deploy can start in the folder afterwards; other
+projects keep working. Waiting and held tasks are cancelled, the project's own `assignment-workspaces/` folders go
+first, then the project folder. Symbolic links are removed, never followed. If something cannot be deleted (for example
+files of the worker user), the rest is still deleted, the message names what remains, and the project stays visible and
+**paused** for another try; there is no sudo or host-helper step. A restart during a deletion ends the same way.
+
+Chats, task history and saved Wiki versions stay in the database. Settings of the old folder (deploy setup, GitHub
+receipts, tier) are cleared and Autopilot goals are stopped. Discovery leaves a removed project alone; importing the
+repository again, creating a project with that name or adding the path (`Registry.add`) brings the same project back.
+Tests: `tests/test_project_delete.py`, `tests/test_project_delete_browser.py`.
 
 ## Deploy
 

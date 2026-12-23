@@ -40,6 +40,7 @@ from .pipeline import IDENTITY, MainMoved, git, merge_tree
 from .push_diagnosis import precheck
 from .real_capture import RealCapture
 from .recovery import turn_error
+from .registry import DELETING
 from .resume import Resume
 from .runner import STALL_SECONDS, Runner, plain
 
@@ -330,6 +331,7 @@ class Tasks:
         worker_harness = harnesses.get(self.db, "worker", harness or harnesses.default_worker(self.db, project_id))
         now, task_id = time.time(), new_id()
         with self.db.transaction() as conn:
+            self.available(conn, project_id)
             previous = conn.execute(
                 """SELECT id,project_id FROM tasks WHERE request_key=? OR id=(
                     SELECT task_id FROM events WHERE kind='task.reused' AND json_extract(history_text(payload),'$.request_key')=?
@@ -369,6 +371,13 @@ class Tasks:
                 on_create(conn, task_id)  # may refuse (automatic follow-up limit): the task is then not created
         return self.get(task_id)
 
+    @staticmethod
+    def available(conn, project_id):
+        """Checked inside the writing transaction: no work may be queued for a project removed or deleted meanwhile."""
+        project = conn.execute("SELECT status FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project and project["status"] == "removed":
+            raise ValueError("Project was removed; add it again first")
+
     def control(self, task_id, action, revision=None, additions="", acceptance=""):
         """hold | release | continue | cancel (a queued task). Cancelling a running task goes through Core."""
         if action not in {"hold", "release", "continue", "cancel"}:
@@ -379,6 +388,8 @@ class Tasks:
                 raise ValueError("Task changed; refresh before editing")
             if task_id in self.db.setting("archived_tasks", {}):
                 raise ValueError("Task was archived; its history is preserved")
+            if action in {"release", "continue"}:
+                self.available(conn, task["project_id"])
             state, now, fields = task["state"], time.time(), {}
             if action == "hold" and (state != "queued" or task["held"]):
                 raise ValueError("Only a queued task can be held")
@@ -431,13 +442,16 @@ class Tasks:
             running = {r["project_id"]: r["n"] for r in conn.execute(
                 "SELECT project_id,count(*) AS n FROM tasks WHERE state='running' GROUP BY project_id")}
             waiting = set()  # projects whose earlier queued task cannot start yet: later ones keep their place
-            for task in conn.execute("""SELECT t.*,p.path,p.status AS project_status FROM tasks t
+            for task in conn.execute("""SELECT t.*,p.path,p.status AS project_status,
+                    EXISTS(SELECT 1 FROM settings WHERE key=?||p.id) AS deleting FROM tasks t
                     JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.held=0
-                    ORDER BY t.queued_at,t.rowid""").fetchall():
+                    ORDER BY t.queued_at,t.rowid""", (DELETING,)).fetchall():
                 busy = running.get(task["project_id"], 0)
                 beside = parallel and task["parallel"] and busy  # owner's parallel send: never waits its turn
                 if busy and task["project_id"] in waiting and not beside:
                     continue
+                if task["deleting"]:
+                    continue  # project_delete.py cancels it, or keeps it when nothing could be deleted
                 if task["project_status"] == "removed":
                     self.fail_queued(conn, task, "Project was removed")
                     continue
@@ -472,6 +486,7 @@ class Tasks:
             task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not task or not task["workspace_branch"]:
                 raise ValueError("Task has no branch to merge")
+            self.available(conn, task["project_id"])
             receipt = json.loads(task["merge"]) if task["merge"] else {}
             if receipt.get("state") == "merged":
                 raise ValueError("Task is already merged")

@@ -51,10 +51,18 @@ def github_remote(url):
     return parsed.scheme in {'https', 'ssh'} and parsed.hostname == 'github.com'
 
 
+def https_remote(url):
+    """The HTTPS address of a GitHub SSH remote, for token authentication; any other address is unchanged."""
+    for prefix in ('git@github.com:', 'ssh://git@github.com/'):
+        if url.startswith(prefix):
+            return 'https://github.com/' + url.removeprefix(prefix)
+    return url
+
+
 class GitHubBackup:
     def __init__(self, db, registry, has_setup=None):
         self.db, self.registry = db, registry
-        self.job, self.started = None, False
+        self.job, self.job_project, self.started = None, None, False
         self.credentials = None
         self.stuck_checked = {}
         self.manual = set()  # projects with an owner-requested push running; the background job stays out
@@ -101,6 +109,7 @@ class GitHubBackup:
                 self.request(project['id'])
                 continue
             if state.get('state') in {'pending', 'needs-attention'} and state.get('retry_at', 0) <= time.time():
+                self.job_project = project['id']
                 self.job = asyncio.create_task(self.attempt(project, state))
                 return
 
@@ -187,8 +196,12 @@ class GitHubBackup:
         conn.execute("INSERT OR IGNORE INTO messages(id,conversation_id,role,content,status,created_at) "
                      "VALUES(?,?,'assistant',?,'completed',?)", (message_id, conversation_id, text[:600], time.time()))
 
+    def removed(self, project_id):
+        """Read after the job is registered, so a deletion (project_delete.py) either sees the job or stops it here."""
+        return bool(self.db.one("SELECT 1 FROM projects WHERE id=? AND status='removed'", (project_id,)))
+
     async def attempt(self, project, state):
-        if project.get('github_tier') == 'offline' or self.offline(project['id']):
+        if project.get('github_tier') == 'offline' or self.offline(project['id']) or self.removed(project['id']):
             return
         if not state.get('target_commit') and self.has_setup(project['id']):
             self.request(project['id'])
@@ -319,6 +332,8 @@ class GitHubBackup:
             raise ValueError('A GitHub push is already running for this project')
         self.manual.add(project_id)
         try:
+            if self.removed(project_id):
+                raise ValueError('Project was removed')
             if self.job and not self.job.done():
                 await asyncio.gather(self.job, return_exceptions=True)
             result = await self.run_push(project, unverified=True)

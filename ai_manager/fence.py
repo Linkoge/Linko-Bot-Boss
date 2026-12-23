@@ -32,9 +32,17 @@ def hold(data, exclusive=True, wait=0.0):
                 if time.monotonic() >= deadline:
                     raise Busy('a deploy or merge holds the live checkout') from None
                 time.sleep(0.1)
-        yield
+        yield stream
     finally:
         stream.close()  # closing releases the flock
+
+
+def share(stream):
+    """Turn an exclusive hold() into a shared one: other work may go on, but no merge, rename or deploy starts."""
+    try:
+        fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        raise Busy('a deploy or merge holds the live checkout') from None
 
 
 def main_branch(repo, configured=None):

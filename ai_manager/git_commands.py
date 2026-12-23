@@ -11,12 +11,12 @@ class GitError(ValueError):
         self.output = output  # redacted tail of Git's output, safe to parse and show
 
 
-def git_bytes(root, *args, check=True, env=None):
+def git_bytes(root, *args, check=True, env=None, timeout=60):
     """Git failures must never disclose a remote URL, diff, hook output or credential."""
     try:
         result = subprocess.run(
             ['git', '-C', str(root), '-c', 'core.hooksPath=/dev/null', *args],
-            capture_output=True, timeout=60,
+            capture_output=True, timeout=timeout,
             env={**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'Never', **(env or {})},
         )
     except subprocess.TimeoutExpired:

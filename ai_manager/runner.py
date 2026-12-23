@@ -28,6 +28,7 @@ from .recovery import (
     turn_error,
     waiting_text,
 )
+from .registry import DELETING
 
 WATCHDOG_SECONDS, STALL_SECONDS, IDLE_STALL_SECONDS = 60, 1800, 300
 log = logging.getLogger(__name__)
@@ -225,5 +226,6 @@ class Runner:
             self.give_back(task, why)
         with core.db.transaction() as conn:
             for task in conn.execute("""SELECT t.* FROM tasks t JOIN projects p ON p.id=t.project_id
-                    WHERE t.state='queued' AND p.status='removed'""").fetchall():
+                    WHERE t.state='queued' AND p.status='removed'
+                    AND NOT EXISTS(SELECT 1 FROM settings WHERE key=?||p.id)""", (DELETING,)).fetchall():
                 core.tasks.fail_queued(conn, task, "Project was removed")

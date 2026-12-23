@@ -8,6 +8,7 @@ from .codex import process_start
 from .db import Database, new_id
 
 OFFLINE = 'offline'  # github_tier value: local-only project, never uploaded anywhere
+DELETING = 'project_deleting:'  # settings prefix: its folder is being deleted right now (project_delete.py)
 MEMORY_NAMES = ("PROJECT.md", "STATE.md", "TASKS.md", "DECISIONS.md", "HANDOFF.md")
 
 
@@ -72,7 +73,12 @@ class Registry:
             raise ValueError("Project directory does not exist")
         return resolved
 
-    def add(self, path: str | Path, name: str | None = None, *, github_tier: str | None = None) -> dict:
+    def deleting(self, project_id):
+        return self.db.setting(DELETING + project_id) is not None
+
+    def add(self, path: str | Path, name: str | None = None, *, github_tier: str | None = None, revive=True) -> dict:
+        """Register a folder. An explicit add or import of a removed project's path brings that project back with its
+        chats and history; discover() passes revive=False, so a project the owner removed stays removed."""
         if github_tier not in {None, 'personal', 'company', OFFLINE}:
             raise ValueError('Invalid GitHub tier')
         name = validate_display_name(name)
@@ -81,6 +87,8 @@ class Registry:
             raise ValueError("This instance has one fixed project")
         existing = self.db.one("SELECT * FROM projects WHERE path=?", (str(path),))
         if existing:
+            if revive and existing["status"] == "removed":
+                return self.revive(existing["id"], path, name, github_tier)
             return self.get(existing["id"])
         project_id, now = new_id(), time.time()
         with self.db.transaction() as conn:
@@ -104,6 +112,21 @@ class Registry:
             self.update(project_id, 0, {"display_name": name})
         return self.get(project_id)
 
+    def revive(self, project_id, path, name=None, github_tier=None):
+        repository = safe_remote(git(path, "remote", "get-url", "origin"))
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM settings WHERE key=?", (DELETING + project_id,)).fetchone():
+                raise ValueError("The project at this path is being deleted; try again when that has finished")
+            conn.execute("UPDATE projects SET status='active',repository=?,display_name=COALESCE(?,display_name),"
+                         "revision=revision+1,updated_at=? WHERE id=? AND status='removed'",
+                         (repository, name, time.time(), project_id))
+            conn.execute("DELETE FROM settings WHERE key=?", ("project_visible:" + project_id,))
+            if github_tier:
+                conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                             ("github_tier:" + project_id, json.dumps(github_tier)))
+            self.db.event(conn, "project.added_again", {"path": str(path)}, project_id)
+        return self.get(project_id)
+
     def discover(self) -> list[dict]:
         if self.fixed:
             for other in self.db.all("SELECT id FROM projects WHERE path!=? AND status!='removed'", (str(self.fixed),)):
@@ -117,7 +140,7 @@ class Registry:
             if depth > 3 or not path.is_dir() or path.is_symlink():
                 return
             if (path / ".git").exists():
-                found.append(self.add(path))
+                found.append(self.add(path, revive=False))
                 return
             for child in sorted(path.iterdir()):
                 if not child.name.startswith(".") and child.name not in skip:
@@ -187,6 +210,12 @@ class Registry:
         if "display_name" in changes:
             changes = {**changes, "display_name": validate_display_name(changes["display_name"])}
         with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM settings WHERE key=?", (DELETING + project_id,)).fetchone():
+                raise ValueError("This project is being deleted")
+            row = conn.execute("SELECT status,path FROM projects WHERE id=?", (project_id,)).fetchone()
+            if row and row["status"] == "removed" and changes.get("status", "removed") != "removed" \
+                    and not Path(row["path"]).is_dir():
+                raise ValueError("The project's folder no longer exists; import or add the project again")
             assignments = ",".join(f"{key}=?" for key in changes)
             cursor = conn.execute(
                 f"UPDATE projects SET {assignments},revision=revision+1,updated_at=? WHERE id=? AND revision=?",

@@ -44,6 +44,7 @@ from .pipeline import RESTRICTED, Pipeline
 from .progress import progress
 from .repair_agent import agent_status
 from .repair_progress import host_requests
+from .project_delete import ProjectDeletion
 from .project_ideas import ProjectIdeas
 from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
@@ -95,6 +96,12 @@ class OfflineCreate(BaseModel):
 
 class GitHubRename(BaseModel):
     name: str = Field(max_length=200)
+
+
+class ProjectDelete(BaseModel):
+    model_config = {"extra": "forbid"}
+    name: str = Field(max_length=200)  # what the owner typed
+    path: str = Field(max_length=4096)  # the folder the dialog showed
 
 
 class ProjectVisibility(BaseModel):
@@ -334,6 +341,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     github = GitHubProjects(db, registry, settings, pipeline, fetch=github_fetch)
     onboarding = Onboarding(db, settings, settings.onboarding_config)
     pipeline.backups.credentials = github.push_credentials
+    deletion = ProjectDeletion(db, registry, settings, pipeline, core, chat)
     memory = ProjectMemory(db, registry)
     reviews = MemoryReviews(memory, settings)
     release_commit = release_head(Path(__file__).resolve().parents[1])
@@ -385,6 +393,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             auth.bootstrap()
+            deletion.recover()
             registry.discover()
             reviews.recover()
             scheduler.start()
@@ -418,6 +427,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     app.state.db, app.state.registry, app.state.chat, app.state.auth = db, registry, chat, auth
     app.state.core, app.state.scheduler = core, scheduler
     app.state.github_projects = github
+    app.state.project_deletion = deletion
     app.state.onboarding = onboarding
     app.state.audio = audio
     app.state.attachments = attachments
@@ -1579,7 +1589,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def add_project(body: ProjectBody):
         return registry.add(body.path, body.name)
 
-    # GitHub actions and incoming updates. There is intentionally no delete route or delete code.
+    # GitHub actions and incoming updates. There is intentionally no code that deletes anything on GitHub.
     @app.post("/api/projects/{project_id}/pull", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def github_pull(project_id: str):
         registry.get(project_id)
@@ -1641,6 +1651,17 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def update_project(project_id: str, body: ProjectUpdate):
         scope(project_id)
         return registry.update(project_id, body.revision, body.model_dump(exclude={"revision"}, exclude_none=True))
+
+    # Deletes the local folder only (project_delete.py). The owner's page is the one caller: no manager or worker tool.
+    @app.get("/api/projects/{project_id}/delete-check", dependencies=owner_only)
+    def project_delete_check(project_id: str):
+        return deletion.check(project_id)
+
+    @app.post("/api/projects/{project_id}/delete", dependencies=owner_only)
+    def project_delete(project_id: str, body: ProjectDelete, request: Request):
+        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
+            raise HTTPException(403, "Only the owner can delete a project")
+        return deletion.delete(project_id, body.name, body.path)
 
     @app.put("/api/projects/{project_id}/visibility", dependencies=[Depends(require_owner)])
     def project_visibility(project_id: str, body: ProjectVisibility):

@@ -96,7 +96,7 @@ def test_restricted_ui_selects_the_one_project_and_hides_rejected_controls(tmp_p
             assert [t.strip() for t in page.locator('#view-settings > article:visible h2').all_inner_texts()] == ['Version', 'Language', 'Instructions', 'Session']
             for shown in ('#global-instructions', '#logout'):
                 assert page.locator(shown).is_visible(), shown
-            for hidden in ('#rename-project', '#project-settings', '#chat-memory-panel', '#chat-memory-model',
+            for hidden in ('#rename-project', '#project-settings', '#delete-project', '#chat-memory-panel', '#chat-memory-model',
                            '#revoke-sessions', '#load-models'):
                 assert not page.locator(hidden).is_visible(), hidden
             assert page.evaluate("async()=>(await fetch('/api/deployment')).status") == 403

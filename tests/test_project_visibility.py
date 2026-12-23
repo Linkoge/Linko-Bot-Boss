@@ -43,9 +43,12 @@ def test_visibility_retains_all_project_state_and_survives_discovery(system, sta
     assert new['visible'] is True
     removed = reopened.update(p['id'], p['revision'], {'status': 'removed'})
     assert removed['id'] not in {x['id'] for x in reopened.discover()}
-    assert reopened.add(path)['status'] == 'removed'
     with pytest.raises(ValueError):
         reopened.set_visibility(p['id'], True)
+    # Discovery leaves a removed project alone; an explicit add brings the same project back.
+    again = reopened.add(path)
+    assert (again['id'], again['status'], again['visible']) == (p['id'], 'active', True)
+    assert p['id'] in {x['id'] for x in reopened.discover()}
 
 
 def test_visibility_api_auth_csrf_strict_boolean_and_portfolio(client):

@@ -494,3 +494,22 @@ body:not(.office) .office-only{display:none!important}
 .worker-summary{font-size:14px}
 .worker-tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:3px 8px;font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin:6px 0}
 #worker-choices .model-choice-row{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}
+/* Delete project: the folder, the local-only warnings and the typed confirmation. */
+#delete-project-dialog{max-width:520px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:14px 16px}
+#delete-project{margin-left:10px}
+#delete-project-dialog h2{margin:0 0 8px;font-size:18px}
+#delete-project-dialog p{margin:8px 0;font-size:14px;overflow-wrap:anywhere}
+#delete-project-dialog [hidden]{display:none}
+#delete-project-path{padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-family:ui-monospace,monospace;font-size:13px}
+#delete-project-check{padding:2px 12px;border:1px solid #6f5a33;border-radius:6px;font-size:14px}
+#delete-project-check.clear{border-color:var(--border)}
+#delete-project-check ul{margin:2px 0 8px;padding-left:18px}
+#delete-project-check li{overflow-wrap:anywhere}
+#delete-project-check .delete-project-examples{color:var(--muted);font-size:13px}
+#delete-project-dialog .warning{color:#e4c58b}
+#delete-project-label{display:block;margin:12px 0 4px;font-size:14px;overflow-wrap:anywhere}
+#delete-project-expected{white-space:pre-wrap}
+#delete-project-name{width:100%;min-width:0;font-size:16px}
+#delete-project-error{color:#f2a7a7}
+#delete-project-error:empty{display:none}
+#delete-project-dialog .dialog-actions{margin-top:12px}

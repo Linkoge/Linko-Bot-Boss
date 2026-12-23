@@ -291,6 +291,10 @@ class GitHubProjects:
         self.db.set_setting('github_validation:' + tier, {})
         return self.token_status(tier)
 
+    def registered(self, folder):
+        """A removed or deleted project does not reserve its path: Registry.add brings it back."""
+        return self.db.one("SELECT 1 FROM projects WHERE path=? AND status!='removed'", (str(folder),))
+
     # ---- create -----------------------------------------------------------------------------------------------
 
     def create(self, name, tier='personal', public_confirmed=False):
@@ -307,7 +311,7 @@ class GitHubProjects:
         private = not company
         root = self.settings.project_roots[0]
         folder = root / name
-        if folder.exists() or folder.is_symlink() or self.db.one('SELECT 1 FROM projects WHERE path=?', (str(folder),)):
+        if folder.exists() or folder.is_symlink() or self.registered(folder):
             raise GitHubError(f'The folder {name} already exists; nothing was created')
         steps = []
         self.require_token(tier)
@@ -407,7 +411,7 @@ class GitHubProjects:
             project = self.registry.add(existing)
             return {'project': project, 'path': str(existing), 'cloned': False, 'message': f'Imported to {existing}'}
         folder = self.settings.project_roots[0] / repo
-        if folder.exists() or folder.is_symlink() or self.db.one('SELECT 1 FROM projects WHERE path=?', (str(folder),)):
+        if folder.exists() or folder.is_symlink() or self.registered(folder):
             raise GitHubError(f'The folder {repo} already exists and is a different repository')
         env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_GLOBAL': os.devnull,
                'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'}
@@ -442,7 +446,7 @@ class GitHubProjects:
         self.guard()
         self.check_name(name)
         folder = self.settings.project_roots[0] / name
-        if folder.exists() or folder.is_symlink() or self.db.one('SELECT 1 FROM projects WHERE path=?', (str(folder),)):
+        if folder.exists() or folder.is_symlink() or self.registered(folder):
             raise GitHubError(f'The folder {name} already exists; nothing was created')
         steps = []
         folder.mkdir(parents=True)

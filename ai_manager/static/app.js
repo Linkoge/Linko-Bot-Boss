@@ -146,7 +146,9 @@ async function refresh(loadChat=true,older=null){
   if(older==='tasks')state.taskPaging=true;
   if(older==='executions')state.executionPaging=true;
   preserveChatPosition(()=>{state.portfolio=portfolio;renderProjects();renderTasks();renderAgents();renderQuestions();renderProgress();});
-  if(state.project&&portfolio.projects.find(p=>p.id===state.project)?.visible===false){await selectProject(null);return false;}
+  // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
+  const current=portfolio.projects.find(p=>p.id===state.project);
+  if(state.project&&(!current||current.visible===false)){await selectProject(null);return false;}
   if(portfolio.queue_error)notice(portfolio.queue_error);
   if(state.view==='todo')await loadTodos(selection);
   if(loadChat&&!state.source&&!state.pending.has(project))await loadHistory(selection);

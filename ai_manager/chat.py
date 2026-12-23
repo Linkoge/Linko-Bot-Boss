@@ -692,6 +692,9 @@ class Chat:
                 (conversation["id"], project_id, bool(delivery), project_id or "global"),
             ).fetchone():
                 raise ValueError("Chat changed. Refresh before sending")
+            if project_id and conn.execute("SELECT 1 FROM projects WHERE id=? AND status='removed'",
+                                           (project_id,)).fetchone():
+                raise ValueError("Project removed")  # also while its folder is being deleted (project_delete.py)
             if todos:
                 if len(set(todos)) != len(todos):
                     raise ValueError("Select distinct To-Do entries")
@@ -1239,7 +1242,13 @@ class Chat:
                         )
                     continue
             else:
-                conversation = self.conversation(result["project_id"])
+                conversation = None
+            chat_project = conversation["project_id"] if conversation else result["project_id"]
+            if chat_project and self.registry.get(chat_project)["status"] == "removed":
+                if not self.registry.deleting(chat_project):  # a failed deletion brings the project and its chat back
+                    self.db.run("UPDATE executions SET delivery='discarded' WHERE id=? AND delivery='pending'", (result["id"],))
+                continue
+            conversation = conversation or self.conversation(result["project_id"])
             if self.db.one(
                 "SELECT 1 FROM messages m LEFT JOIN executions e ON e.id=m.execution_id WHERE m.conversation_id=? AND (m.status IN ('queued','streaming') OR (e.agent_id='manager' AND e.finished_at IS NULL))",
                 (conversation["id"],),

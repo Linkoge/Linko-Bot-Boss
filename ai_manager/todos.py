@@ -69,6 +69,10 @@ def migrate_lifecycle(conn):
             conn.execute(f"ALTER TABLE todos ADD COLUMN {name} {definition}")
 
 
+# All Projects lists leave out removed and deleted projects; their entries return when the project is added again.
+LIVE = " AND project_id IN (SELECT id FROM projects WHERE status!='removed')"
+
+
 class Todos:
     def __init__(self, db):
         self.db = db
@@ -77,7 +81,7 @@ class Todos:
         """The active list: not archived and not in progress."""
         return self.db.all(
             "SELECT * FROM todos WHERE archived_at IS NULL AND task_id IS NULL"
-            + (" AND project_id=?" if project_id else "")
+            + (" AND project_id=?" if project_id else LIVE)
             + " ORDER BY created_at,id",
             (project_id,) if project_id else (),
         )
@@ -85,14 +89,14 @@ class Todos:
     def in_progress(self, project_id=None):
         return self.db.all(
             "SELECT * FROM todos WHERE archived_at IS NULL AND task_id IS NOT NULL"
-            + (" AND project_id=?" if project_id else "") + " ORDER BY created_at,id",
+            + (" AND project_id=?" if project_id else LIVE) + " ORDER BY created_at,id",
             (project_id,) if project_id else (),
         )
 
     def archived(self, project_id=None):
         return self.db.all(
             "SELECT * FROM todos WHERE archived_at IS NOT NULL"
-            + (" AND project_id=?" if project_id else "") + " ORDER BY archived_at DESC,id LIMIT 100",
+            + (" AND project_id=?" if project_id else LIVE) + " ORDER BY archived_at DESC,id LIMIT 100",
             (project_id,) if project_id else (),
         )
 

@@ -636,8 +636,9 @@ class Engine:
                 and (self.level is None or self.level.full()))
 
     def due(self, now):
-        return self.db.all("""SELECT g.id FROM autopilot_goals g LEFT JOIN tasks t ON t.id=g.task_id
-            WHERE g.status='active' AND (g.next_wake<=? OR (json_extract(g.loop,'$.phase')='working'
+        return self.db.all("""SELECT g.id FROM autopilot_goals g JOIN projects p ON p.id=g.project_id
+            LEFT JOIN tasks t ON t.id=g.task_id
+            WHERE g.status='active' AND p.status!='removed' AND (g.next_wake<=? OR (json_extract(g.loop,'$.phase')='working'
                 AND t.state IN ('done','failed') AND t.lease_owner IS NULL))
             ORDER BY g.next_wake""", (now,))
 
