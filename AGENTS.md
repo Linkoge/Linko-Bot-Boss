@@ -5,6 +5,7 @@ Workers run in git worktrees; the app runs the checks, merges and deploys. Rules
 Workers use focused development checks with optional light-gate reproduction. Same-execution repairs send compact diagnostics on the native thread.
 Isolated assignment worktrees retain Git-ignored, untracked root pytest caches outside the workspace ACL walk.
 Cross-user code-view adapters mount required Python and checkout paths. Optional provider CLIs resolve as the instance user, and queued assignments keep their saved provider when the manager's provider is unavailable.
+Root cloud approver (`scripts/cloud_approver.py`, menu `cloud_operations.py`): passkey-signed Tailscale/Cloudflare changes by a root service; not connected to the app yet. It installs `scripts/linko_cloud.py` (the key tool), `risk.py` and `dns_rules.py` as root copies, so keep those free of app imports.
 Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
 Automatic Codex and Claude workers use the newest installed version of the manager’s chosen tier, with optional savings. Tasks pin the resolved pair.
 The emergency host agent always uses the worker provider (app requests pin the chat project's; unattended ones read `DATA/repair/worker-provider.json`), with no fallback and per-provider trusted root runtimes. Its separate launcher tracks liveness, progress and usage, publishes runtime state and protocol, and sends uncertain privileged outcomes to review.

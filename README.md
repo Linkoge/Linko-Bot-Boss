@@ -1775,6 +1775,89 @@ deduplication, and isolation), and `tests/test_host_helper_browser.py` (card, Ap
 fakes in place of mount, chown and systemctl.
 
 
+## Root cloud approver
+
+Tailscale and Cloudflare changes that the owner approves with a **passkey**, run by a small root service that is the only
+user of the keys for chat work. The app user, its database, its session and the manager AI are all the same Linux user, so
+none of them can prove an approval; a fingerprint, face or PIN on the owner's own device can. Code:
+`scripts/cloud_approver.py` (service, socket, installer, root commands), `scripts/cloud_operations.py` (the fixed menu and
+the texts), `scripts/cloud_webauthn.py` (passkey checks), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
+root-owned copies. The app is not connected to it yet: until that part exists, and until the owner installs it, nothing changes.
+
+**Keys** stay where `cloud-keys` puts them (`/root/linko-cloud-keys`, root only). The approver reads them there and never copies,
+prints, logs or passes them on. `scripts/linko_cloud.py` is the source of that key tool (`cloud-keys`, `linko-cloudflare`,
+`linko-tailscale`; tests `tests/test_linko_cloud.py`): the installer replaces the installed copy, so its rules, masking and
+HTTPS code exist once. Answers of the services are masked: the keys, the bearer token, key-shaped text and secret fields.
+
+**How a change runs**
+
+1. `propose`: the service checks the arguments, reads the live state itself, writes the summary, the complete diff, the
+   warnings (`risk.py`) and what undo can do, and stores everything root-only as one *plan* with a random id. It lasts 10
+   minutes. A change too large to show whole is refused, never cut.
+2. The browser signs the plan's `challenge`: SHA-256 over the canonical JSON of the whole plan (id, exact request, previous state, texts).
+3. `approve` carries only the plan id and the signature. Checked: type, challenge, exact origin, site (RP ID), someone present
+   **and** verified, an enrolled passkey, the ES256 signature (`/usr/bin/openssl`), and the counter where the passkey has one.
+4. The plan is marked as used on disk **before** anything is sent. Then the live state is read again; if it or the request would
+   differ, nothing is sent. The way back is saved, and the one stored request is sent once.
+5. No clear answer, or a stop in between, gives `unknown` ("look before repeating"). It is never repeated by itself.
+
+**Undo** is a new plan with its own passkey approval, made from the root-only saved state (the last 100 plans are kept). The
+Tailscale policy is handled as its original HuJSON text, comments included, and written with `If-Match`. Cloudflare has no
+such condition: between the second read and the write a small gap (well under a second as a rule) remains in which someone else's change
+could be overwritten. What cannot come back (a deleted device, revoked key, tunnel, Worker or Pages project) is said on the card.
+
+**What needs what**
+
+| | |
+| --- | --- |
+| No approval (`call`) | Reads, except addresses that hand out secrets; Tailscale policy validate and preview; and exactly what `linko-cloudflare --change` allows, by the same code: cache purge, speed settings (the old value is returned), a DNS record at a new name, a new Worker, Worker versions and deployments, Pages deployments. |
+| Passkey (`propose`) | Tailscale: the policy; devices (authorize, tags, routes, key expiry, rename, expire, delete); auth keys (join a VM, revoke). Cloudflare: DNS records (add, change, delete); SSL, security and other zone settings; custom firewall rules; IP access rules; tunnels and their configuration; self-hosted Access apps and policies; deleting Workers and Pages projects. The action `operations` lists names and arguments. |
+| Never | Cloudflare API tokens, members, billing, account settings, deleting a zone; Tailscale OAuth clients, users and other account administration; anything not listed. A second fixed list of methods and paths (`WRITES`) guards the way out. |
+
+**Joining a VM** (`tailscale_create_auth_key`): the target must be on a root-only list (empty at first). The service first asks the VM's QEMU guest
+agent whether Tailscale is there and not joined; only then it creates a key (one use, pre-authorized, tagged, at most 1 hour)
+and hands it to a fixed script in the VM as input. The key is in no reply, log, file or command line. If joining
+fails it is revoked at once, and the result says whether that worked.
+
+**Socket**: `/run/linko-cloud-approver/approver.sock`, mode 0600, owned by the app user, peer uid checked. One JSON line
+`{"action", "args"}` in, one line out: `{"ok": true, "action", "result"}` or `{"ok": false, "code", "error"}` (`code` is stable, `error` is for the owner).
+
+| Action | Arguments | Result |
+| --- | --- | --- |
+| `status` | | `version` (installed file hashes, to tell "outdated"), `origin`, `rp_id`, `keys`, `passkeys`, `enrolment {open, offered}`, `targets`, `pending`, `next_step` |
+| `operations` | | name → `args`, `optional`, `does` |
+| `call` | `service`, `method`, `path`, and `body` or `body_base64`, `content_type` | `success`, `data`, `note` |
+| `propose` | `operation`, `args` | a card |
+| `undo` | `plan_id` | a new card |
+| `card`, `list` | `plan_id` / none | a card / the last 30 without `diff` |
+| `approve` | `plan_id`, `assertion {id, clientDataJSON, authenticatorData, signature}` | the card with its result; waits until the change is finished |
+| `decline` | `plan_id` | the card (no passkey needed) |
+| `enrol_options` | | `public_key` for `navigator.credentials.create()` |
+| `enrol_register` | `credential {id, clientDataJSON, attestationObject}` | `fingerprint` to show in the browser |
+
+A card has `id`, `service`, `operation`, `summary`, `diff`, `warnings`, `undoable` (`yes`, `partly`, `no`), `undo_text`, `undo_of`,
+`undo_status`, `created_at`, `expires_at`, `status` (`pending`, `running`, `done`, `failed`, `refused`, `unknown`, `declined`, `expired`),
+`result {status, text, code, ...}` and, while pending, `public_key` for `navigator.credentials.get()`. All binary values, `challenge` and
+credential ids included, are base64url text: the page turns them into bytes and back. Limits: 20 waiting plans, 8 connections, 2 MB per request
+(12 MB for `call`). Joining a VM can take about 4 minutes, everything else seconds.
+
+**Enrolling a passkey** needs a person at a root terminal: `sudo linko-cloud-approver enrol` opens one 5-minute window, the
+browser registers through the app, the terminal and the browser show the same fingerprint, and the passkey counts only after `yes` in the
+terminal. The service itself cannot write the list of passkeys (its unit has `/etc` read-only). Several are allowed;
+`passkeys` lists them, `passkey-remove FINGERPRINT` takes effect at once. Without one, `propose` answers `no_passkey` with the command to run.
+Only ES256 passkeys work (phones, security keys, macOS, password managers; a Windows Hello that offers only RS256 does not).
+
+Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, proposal, decision and result is one line without
+bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
+
+**Limits.** Root can bypass all of this, and so can the emergency host agent. On Main the app user is in the `docker` group, which amounts
+to root for a process that can run code. The app serves the page: tampered app code could show a misleading text (or fingerprint) while it asks for a
+signature, though the signed plan itself cannot be altered. Anything running as the app user can make the changes that need no approval, fill the 20
+waiting places, and read what the keys may read. The masking of reads knows usual secret fields, not every one a service may add.
+
+Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent and real signatures (`tests/fake_cloud.py`).
+
+
 ## Admin harness
 
 The `admin` manager harness (`harnesses/admin/`, code `ai_manager/admin_api.py`) looks after the owner's Tailscale

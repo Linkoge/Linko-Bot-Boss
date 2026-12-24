@@ -23,7 +23,6 @@ Phase 2 (root-level egress allowlist for the app user) is documented in the READ
 import copy
 import difflib
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -35,6 +34,21 @@ import urllib.request
 
 from . import risk
 from .db import new_id
+from .dns_rules import (
+    DNS_FIELDS,
+    DNS_TYPES,
+    PROXIABLE,
+    Refused,
+    check_bool,
+    check_choice,
+    check_int,
+    check_ttl,
+    dns_body,
+    dns_line,
+    dns_name,
+    dns_record,
+    record_key,
+)
 from .push_diagnosis import redact
 
 ROLE_ENV = 'AI_MANAGER_MACHINE_ROLE'
@@ -55,10 +69,6 @@ PREFIX, UNDO_PREFIX = 'admin_action:', 'admin_undo:'
 KEEP = 40
 TIMEOUT, RESPONSE_LIMIT, POLICY_LIMIT, DIFF_LINES = 30, 2_000_000, 200_000, 200
 MAIN_ONLY = 'The Admin harness works only on Main (AI_MANAGER_MACHINE_ROLE=main)'
-
-
-class Refused(ValueError):
-    """A request the allowlist or the operation menu does not allow; nothing was sent."""
 
 
 class ApiError(ValueError):
@@ -258,12 +268,6 @@ SSH_KEY = re.compile(r'(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk
                      r'@openssh\.com) [A-Za-z0-9+/]{16,8000}={0,3}(?: [^\n\r]{0,200})?')
 RULE_ACTIONS = ('block', 'managed_challenge', 'js_challenge', 'challenge', 'log')
 FIREWALL_PHASE = 'http_request_firewall_custom'
-DNS_TYPES = ('A', 'AAAA', 'CNAME', 'TXT', 'MX', 'CAA')
-PROXIABLE = ('A', 'AAAA', 'CNAME')
-DNS_NAME = re.compile(r'(?:\*\.)?(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?\.)*'
-                      r'[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?')
-CAA_VALUE = re.compile(r'(\d{1,3}) (issue|issuewild|iodef) "?([^"\s\x00-\x1f]{1,255})"?')
-DNS_FIELDS = ('name', 'content', 'ttl', 'proxied', 'priority')
 
 
 def _name(value, what):
@@ -280,22 +284,10 @@ def _text(value, what, limit, required=True):
     return value.strip()
 
 
-def _bool(value, what):
-    if not isinstance(value, bool):
-        raise Refused(f'{what} must be true or false')
-    return value
-
-
 def _match(pattern, value, message, extra=lambda v: True):
     if isinstance(value, str) and pattern.fullmatch(value.strip()) and extra(value.strip()):
         return value.strip()
     raise Refused(message)
-
-
-def _choice(value, options, what):
-    if value not in options:
-        raise Refused(f'{what} must be one of {", ".join(options)}')
-    return value
 
 
 ARG_RULES = {
@@ -307,94 +299,24 @@ ARG_RULES = {
     'rule_id': lambda v: _match(CF_ID, v, 'rule_id must be a 32-character Cloudflare rule id'),
     'title': lambda v: _text(v, 'title', 100),
     'key': lambda v: _match(SSH_KEY, v, 'key must be one SSH public key line (ssh-ed25519 AAAA… comment)'),
-    'read_only': lambda v: _bool(v, 'read_only'),
-    'enabled': lambda v: _bool(v, 'enabled'),
+    'read_only': lambda v: check_bool(v, 'read_only'),
+    'enabled': lambda v: check_bool(v, 'enabled'),
     'description': lambda v: _text(v, 'description', 500),
     'expression': lambda v: _text(v, 'expression', 4096),
-    'action': lambda v: _choice(v, RULE_ACTIONS, 'action'),
+    'action': lambda v: check_choice(v, RULE_ACTIONS, 'action'),
     'policy': lambda v: _policy(v),
     'record_id': lambda v: _match(CF_ID, v, 'record_id must be a 32-character Cloudflare DNS record id'),
-    'type': lambda v: _choice(v, DNS_TYPES, 'type'),
-    'name': lambda v: _dns_name(v),
+    'type': lambda v: check_choice(v, DNS_TYPES, 'type'),
+    'name': lambda v: dns_name(v),
     'content': lambda v: _text(v, 'content', 2048),
-    'ttl': lambda v: _ttl(v),
-    'proxied': lambda v: _bool(v, 'proxied'),
-    'priority': lambda v: _int(v, 'priority', 0, 65535),
+    'ttl': lambda v: check_ttl(v),
+    'proxied': lambda v: check_bool(v, 'proxied'),
+    'priority': lambda v: check_int(v, 'priority', 0, 65535),
 }
 
 # Arguments that may be left out (everything else in an op's list is required).
 OPTIONAL = {'cloudflare_dns_records': ('name', 'type'), 'cloudflare_add_dns_record': ('ttl', 'proxied', 'priority'),
             'cloudflare_update_dns_record': ('name', 'content', 'ttl', 'proxied', 'priority')}
-
-
-def _int(value, what, low, high):
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise Refused(f'{what} must be a whole number from {low} to {high}')
-    return value
-
-
-def _ttl(value):
-    if isinstance(value, bool) or not isinstance(value, int) or not (value == 1 or 60 <= value <= 86400):
-        raise Refused('ttl must be 1 (automatic) or 60 to 86400 seconds')
-    return value
-
-
-def _dns_name(value):
-    name = value.strip().rstrip('.').lower() if isinstance(value, str) else ''
-    if not name or len(name) > 253 or not DNS_NAME.fullmatch(name):
-        raise Refused('name must be a full DNS name such as www.example.com (letters, digits, - and _; no spaces)')
-    return name
-
-
-def _hostname(value, what):
-    name = _dns_name(value)
-    if name.startswith('*') or re.fullmatch(r'[0-9.]+', name):
-        raise Refused(f'{what} must be a host name, not an address or a wildcard')
-    return name
-
-
-def dns_record(kind, fields):
-    """One DNS record fully checked for its type (strict): the same fields Cloudflare would send back."""
-    kind = _choice(kind, DNS_TYPES, 'type')
-    name, content = _dns_name(fields.get('name')), fields.get('content')
-    ttl = _ttl(fields['ttl']) if fields.get('ttl') is not None else 1
-    proxied, priority = fields.get('proxied'), fields.get('priority')
-    if not isinstance(content, str) or not content.strip() or len(content) > 2048 or '\x00' in content:
-        raise Refused('content must be text of 1-2048 characters')
-    content = content.strip()
-    try:
-        if kind == 'A':
-            content = str(ipaddress.IPv4Address(content))
-        elif kind == 'AAAA':
-            content = str(ipaddress.IPv6Address(content))
-    except ValueError:
-        raise Refused(f'content of an {kind} record must be an {"IPv4" if kind == "A" else "IPv6"} address') from None
-    if kind in ('CNAME', 'MX'):
-        content = _hostname(content, f'content of a {kind} record')
-    if kind == 'TXT' and re.search(r'[\x00-\x08\x0a-\x1f]', content):
-        raise Refused('content of a TXT record must be one line of text')
-    if kind == 'CAA':
-        found = CAA_VALUE.fullmatch(content)
-        if not found or int(found[1]) > 255:
-            raise Refused('content of a CAA record must look like: 0 issue "letsencrypt.org"')
-        content = f'{int(found[1])} {found[2]} "{found[3]}"'
-    if kind == 'MX':
-        if priority is None:
-            raise Refused('an MX record needs a priority (0-65535)')
-    elif priority is not None:
-        raise Refused('priority is only for MX records')
-    if kind in PROXIABLE:
-        proxied = False if proxied is None else _bool(proxied, 'proxied')
-        if proxied and ttl != 1:
-            raise Refused('a proxied record always uses automatic ttl (1)')
-    elif proxied is not None:
-        raise Refused(f'proxied is only for A, AAAA and CNAME records, not {kind}')
-    record = {'type': kind, 'name': name, 'content': content, 'ttl': ttl}
-    if kind in PROXIABLE:
-        record['proxied'] = proxied
-    if kind == 'MX':
-        record['priority'] = priority
-    return record
 
 
 def _policy(value):
@@ -689,22 +611,6 @@ def _update_rule_undo(args, before, result):
                                                      'rule_id': args['rule_id']}}, ''
 
 
-def _dns_body(record):
-    body = {k: record[k] for k in ('type', 'name', 'ttl', 'proxied', 'priority') if record.get(k) is not None}
-    if record['type'] == 'CAA':
-        flags, tag, value = CAA_VALUE.fullmatch(record['content']).groups()
-        body['data'] = {'flags': int(flags), 'tag': tag, 'value': value}
-    else:
-        body['content'] = record['content']
-    return body
-
-
-def _dns_line(record):
-    extra = f' priority {record["priority"]}' if record.get('priority') is not None else ''
-    mode = '' if 'proxied' not in record else ', proxied' if record['proxied'] else ', DNS only'
-    return f'{record["type"]} {record["name"]} -> {record["content"]}{extra} (ttl {"auto" if record["ttl"] == 1 else record["ttl"]}{mode})'
-
-
 def _same_name(client, zone_id, kind, name):
     return [_dns(r) for r in client.request('cloudflare', 'GET', f'/zones/{zone_id}/dns_records?' + urllib.parse.urlencode(
         {'per_page': '1000', 'type': kind, 'name': name})) or []]
@@ -713,23 +619,16 @@ def _same_name(client, zone_id, kind, name):
 def _add_dns_plan(client, args):
     record = {k: v for k, v in args.items() if k != 'zone_id'}
     before = {'same_name': _same_name(client, args['zone_id'], record['type'], record['name'])}
-    if any(_ident(r) == _ident(record) for r in before['same_name']):
+    if any(record_key(r) == record_key(record) for r in before['same_name']):
         raise Refused('That DNS record already exists; nothing to change')
-    return before, {'summary': f'Add DNS record {_dns_line(record)} to zone {args["zone_id"]}. Admin cannot undo '
+    return before, {'summary': f'Add DNS record {dns_line(record)} to zone {args["zone_id"]}. Admin cannot undo '
                                f'an added record: remove it in the Cloudflare dashboard if needed.',
-                    'diff': '+ ' + json.dumps(_dns_body(record), sort_keys=True)}
-
-
-def _ident(record):
-    content = record.get('content') or ''
-    if record.get('type') == 'CAA' and (found := CAA_VALUE.fullmatch(content)):
-        content = f'{int(found[1])} {found[2]} "{found[3]}"'
-    return record.get('type'), (record.get('name') or '').lower(), content, record.get('priority')
+                    'diff': '+ ' + json.dumps(dns_body(record), sort_keys=True)}
 
 
 def _add_dns_apply(client, args, before):
     record = {k: v for k, v in args.items() if k != 'zone_id'}
-    reply = client.request('cloudflare', 'POST', f'/zones/{args["zone_id"]}/dns_records', _dns_body(record)) or {}
+    reply = client.request('cloudflare', 'POST', f'/zones/{args["zone_id"]}/dns_records', dns_body(record)) or {}
     return {'id': reply.get('id')}
 
 
@@ -760,14 +659,14 @@ def _update_dns_plan(client, args):
     if new == old_record:
         raise Refused('That DNS record already has these settings; nothing to change')
     before = {'record': old_record, 'new': new, 'record_id': args['record_id']}
-    return before, {'summary': f'Change DNS record {_dns_line(old_record)} to {_dns_line(new)} in zone '
+    return before, {'summary': f'Change DNS record {dns_line(old_record)} to {dns_line(new)} in zone '
                                f'{args["zone_id"]}. The previous record is saved so this can be undone.',
                     'diff': text_diff(old_record, new, 'dns record')}
 
 
 def _update_dns_apply(client, args, before):
     client.request('cloudflare', 'PATCH', f'/zones/{args["zone_id"]}/dns_records/{args["record_id"]}',
-                   _dns_body(before['new']))
+                   dns_body(before['new']))
     return {'applied': True}
 
 

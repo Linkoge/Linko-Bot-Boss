@@ -495,6 +495,36 @@ sudo python3 scripts/host_helper.py install
 It prints the installed file's sha256 and starts `linko-host-helper.service`. `sudo python3 scripts/host_helper.py
 uninstall` removes it. Details: [Root host helper](../README.md#root-host-helper).
 
+### 5.2 Optional: root cloud approver
+
+Main only. Lets the owner approve Tailscale and Cloudflare changes with a passkey, without any AI process getting the keys
+([Root cloud approver](../README.md#root-cloud-approver)). The keys themselves are entered once with `cloud-keys`, before or after this.
+**HUMAN STEP** throughout: these are root commands for the owner, and the first one runs the checkout's code as root.
+
+```bash
+# the exact address of Bot Boss in the browser; later installs keep it
+sudo python3 scripts/cloud_approver.py install --origin https://HOSTNAME.TAILNET.ts.net:8787
+sudo linko-cloud-approver enrol --label "my phone"     # in a real terminal; compare the fingerprint, then type yes
+sudo linko-cloud-approver status                       # service, versions, passkeys, targets
+```
+
+Verify: `status` says `Service: active`. The installer needs `/usr/bin/openssl` 3 and stops before changing anything if that cannot check a
+signature. It is safe to repeat and is also the upgrade: repeat it after an update that changes one of its files. It also installs the key tool from
+`scripts/linko_cloud.py`; every file it replaces is first copied to `/root/linko-cloud-approver-backup/TIME/`.
+
+Passkeys and VMs that may be joined to the tailnet (the list is empty at first; needs `python3-libvirt`, and in the VM the QEMU guest agent and Tailscale):
+
+```bash
+sudo linko-cloud-approver passkeys
+sudo linko-cloud-approver passkey-remove FINGERPRINT
+sudo linko-cloud-approver targets
+sudo linko-cloud-approver target-add NAME VM           # VM: its name in `virsh list --all`
+sudo linko-cloud-approver target-remove NAME
+sudo linko-cloud-approver uninstall                    # keeps the keys and the key tool; --purge also removes passkeys, undo states and the log
+```
+
+A changed address (another host name) needs `install --origin ...` again and new passkeys: they belong to the host name.
+
 ## 6. Optional extra instances
 
 For another instance of the same checkout, each instance needs a separate data
