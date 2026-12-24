@@ -165,16 +165,16 @@ def test_a_signed_plan_runs_exactly_once(box):
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize('changes, code', [
-    ({'origin': 'https://evil.example'}, 'wrong_origin'), ({'origin': 'https://main.example.ts.net'}, 'wrong_origin'),
-    ({'crossOrigin': True}, 'wrong_origin'), ({'topOrigin': 'https://evil.example'}, 'wrong_origin'),
-    ({'rp_id': 'example.ts.net'}, 'wrong_rp'), ({'challenge': b64(bytes(32))}, 'wrong_challenge'), ({'kind': 'webauthn.create'}, 'wrong_type'),
-    ({'flags': 0x01}, 'not_verified'), ({'flags': 0x04}, 'not_present'),
-])
-def test_wrong_signatures_are_refused_and_leave_the_card_waiting(box, changes, code):
+def test_wrong_signatures_are_refused_and_leave_the_card_waiting(box):
     card = box.propose('cloudflare_set_zone_setting', **SSL)
-    assert box.approve(card, **changes)['code'] == code
+    for changes, code in (
+            ({'origin': 'https://evil.example'}, 'wrong_origin'), ({'origin': 'https://main.example.ts.net'}, 'wrong_origin'),
+            ({'crossOrigin': True}, 'wrong_origin'), ({'topOrigin': 'https://evil.example'}, 'wrong_origin'),
+            ({'rp_id': 'example.ts.net'}, 'wrong_rp'), ({'challenge': b64(bytes(32))}, 'wrong_challenge'), ({'kind': 'webauthn.create'}, 'wrong_type'),
+            ({'flags': 0x01}, 'not_verified'), ({'flags': 0x04}, 'not_present')):
+        assert box.approve(card, **changes)['code'] == code, changes
     assert box.cloud.writes == [] and box.ask('card', plan_id=card['id'])['result']['status'] == 'pending'
+    assert box.approve(card)['status'] == 'done'
 
 
 def test_other_keys_bad_signatures_and_malformed_answers_are_refused(box, tmp_path):
