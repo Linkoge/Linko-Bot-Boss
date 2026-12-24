@@ -174,6 +174,7 @@ class Database:
                 ("chain_parent", "TEXT"),  # the task whose result notice caused this automatic follow-up
                 ("harness", "TEXT"),  # {"id","name"} of the worker harness, recorded once (ai_manager/harness.py)
                 ("parallel", "INTEGER NOT NULL DEFAULT 0"),  # owner's parallel send (Main only): may run beside others
+                ("start_at", "REAL"),  # owner's schedule: not before this time; never the recovery wait `retry_at`
             ):
                 if name not in task_columns:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")

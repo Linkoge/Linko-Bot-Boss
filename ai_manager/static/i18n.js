@@ -13,6 +13,8 @@ const KA={
   'Add To-Do':'გასაკეთებლის დამატება','Add idea':'იდეის დამატება','Delete selected':'მონიშნულის წაშლა','Start':'დაწყება',
   'Move to To-Do':'გასაკეთებელში გადატანა','Move to Ideas':'იდეებში გადატანა','Running now':'ახლა სრულდება','Up next':'შემდეგი რიგში',
   'Nothing running or scheduled.':'არაფერი სრულდება და არაფერია რიგში.','Running':'სრულდება','Next':'შემდეგი','Queued':'რიგშია',
+  'Schedule':'დაგეგმვა','Reschedule':'გადაგეგმვა','Start now':'ახლავე დაწყება','Scheduled':'დაგეგმილია','Start in':'დაწყება ამდენ ხანში',
+  'Start at':'დაწყება ამ დროს','Hours':'საათი','Minutes':'წუთი','Time':'დრო','Date':'თარიღი','Quick choices':'სწრაფი არჩევანი',
   'Held':'შეჩერებულია','Waiting':'ელოდება','Hold':'შეჩერება','Release':'გაშვება','Description':'აღწერა',
   'What the agent is doing':'რას აკეთებს აგენტი','No output yet.':'შედეგი ჯერ არ არის.',
   'Chat controls':'ჩატის მართვა','Chat history actions':'ჩატის ისტორიის მოქმედებები','Clear this chat':'ჩატის გასუფთავება',

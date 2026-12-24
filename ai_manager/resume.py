@@ -45,6 +45,12 @@ def load(db, task_id):
     return value if isinstance(value, dict) else {}
 
 
+def restart_wait(conn, task_id, at):
+    """The owner scheduled a task that waits to resume: its 24-hour wait limit counts from the new start time."""
+    conn.execute("""UPDATE settings SET value=json_set(value,'$.waiting_since',?) WHERE key=?
+        AND json_extract(value,'$.waiting_since') IS NOT NULL""", (at, SETTING + task_id))
+
+
 def note(db, task_id):
     """What the manager's result notice says about interruptions of this task, or None."""
     rec = load(db, task_id)
@@ -151,7 +157,8 @@ class Resume:
     async def gate(self):
         """Before the queue claims work: a task waiting to resume starts only when every free pre-check passes."""
         now = time.time()
-        for task in self.db.all("SELECT * FROM tasks WHERE state='queued' AND COALESCE(retry_at,0)<=?", (now,)):
+        for task in self.db.all("SELECT * FROM tasks WHERE state='queued' AND COALESCE(retry_at,0)<=? "
+                                "AND COALESCE(start_at,0)<=?", (now, now)):
             rec = load(self.db, task["id"])
             if not rec.get("pending"):
                 continue

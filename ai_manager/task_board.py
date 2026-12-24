@@ -34,13 +34,16 @@ def waits_for(task, now):
     """Why the queue skips this task for now; '' when it only waits its turn (the same tests as Tasks._claim)."""
     if task['held']:
         return 'held'
+    if task['start_at'] and task['start_at'] > now:
+        return 'scheduled'  # in a paused project too: the card then says both
     if task['project_status'] != 'active':
         return 'project'
     return 'retry' if task['retry_at'] and task['retry_at'] > now else ''
 
 
 def board(db, project_id=None, now=None):
-    """Task cards in display order: running, then queued in start order, then waiting ones, then unreported failures."""
+    """Task cards in display order: running, then queued in start order, then waiting ones, then scheduled ones by start
+    time, then unreported failures."""
     now = now or time.time()
     rows = db.all(f"""SELECT {Tasks.CARD},stage,held,queued_at,rowid AS position,
         (SELECT status FROM projects p WHERE p.id=tasks.project_id) AS project_status FROM tasks
@@ -53,7 +56,9 @@ def board(db, project_id=None, now=None):
         if row['state'] == 'running':
             return (0, *turn)
         if row['state'] == 'failed':
-            return (6, *turn)
+            return (7, *turn)
+        if row['waiting'] == 'scheduled':
+            return (6, row['start_at'], *turn)
         if not row['waiting']:  # a parallel task starts beside its project's running one, ahead of the line
             return (1 if row['parallel'] and row['project_id'] in busy else 2, *turn)
         return ({'retry': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)

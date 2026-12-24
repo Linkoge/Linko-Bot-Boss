@@ -126,7 +126,7 @@ async function api(path, options={}){
 }
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
-function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('model-dialog')?.open)$('model-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
+function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
 async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const initial=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)].sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
 let refreshVersion=0;
@@ -446,18 +446,20 @@ function taskControlButton(task,label,command){
 }
 function appendTaskControls(controls,t){
   if(t.status==='running')controls.append(taskControlButton(t,'Cancel','cancel'));
-  else if(t.status==='queued')controls.append(taskControlButton(t,'Hold','hold'),taskControlButton(t,'Cancel','cancel'));
-  else if(t.status==='held')controls.append(taskControlButton(t,'Release','release'),taskControlButton(t,'Cancel','cancel'));
+  else if(t.waiting==='scheduled')controls.append(taskScheduleButton(t,'Reschedule'),taskControlButton(t,'Start now','start_now'),taskControlButton(t,'Cancel','cancel'));
+  else if(t.status==='queued')controls.append(taskControlButton(t,'Hold','hold'),taskScheduleButton(t,'Schedule'),taskControlButton(t,'Cancel','cancel'));
+  else if(t.status==='held')controls.append(taskControlButton(t,'Release','release'),taskScheduleButton(t,'Schedule'),taskControlButton(t,'Cancel','cancel'));
   else if(t.status==='failed')controls.append(taskControlButton(t,'Continue','continue'));
 }
-const taskSections={running:'Running now',next:'Up next',failed:'Failed, not reported in the chat'};
-const taskSection=t=>t.status==='running'?'running':t.status==='failed'?'failed':'next';
-function taskChip(t){return t.status==='running'?'Running':t.status==='failed'?'Failed':({held:'Held',retry:'Waiting',project:'Paused'})[t.waiting]||(t.next?'Next':'Queued');}
+const taskSections={running:'Running now',next:'Up next',scheduled:'Scheduled',failed:'Failed, not reported in the chat'};
+const taskSection=t=>t.status==='running'?'running':t.status==='failed'?'failed':t.waiting==='scheduled'?'scheduled':'next';
+function taskChip(t){return t.status==='running'?'Running':t.status==='failed'?'Failed':({held:'Held',retry:'Waiting',project:'Paused',scheduled:'Scheduled'})[t.waiting]||(t.next?'Next':'Queued');}
 function taskReason(t){
-  if(t.waiting==='held')return 'Skipped until you release it.'+(t.blocker?' '+t.blocker:'');
+  if(t.waiting==='held')return 'Skipped until you release it.'+(t.start_at*1000>Date.now()?` It is scheduled for ${startMoment(t.start_at)}.`:'')+(t.blocker?' '+t.blocker:'');
+  if(t.waiting==='scheduled')return [t.project_status!=='active'&&`The project is ${t.project_status}, so this waits until it is active again.`,t.blocker].filter(Boolean).join(' ');
   if(t.waiting==='project')return `The project is ${t.project_status}, so this does not start.`+(t.blocker?' '+t.blocker:'');
   if(t.waiting==='retry')return `${t.blocker||'Waiting to try again'} · Next attempt ${localTime(t.retry_at)}`;
-  return t.blocker;
+  return t.blocker||(t.start_at&&t.status==='queued'?'Its scheduled time has come. It starts when its turn comes.':'');
 }
 function elapsed(since){const minutes=Math.max(0,Math.floor(Date.now()/1000-since)/60|0),hours=Math.floor(minutes/60);return hours?`${hours} h ${minutes%60} min`:minutes?`${minutes} min`:'under a minute';}
 function setAgentOutput(output,text){
@@ -495,6 +497,7 @@ function updateTaskCard(row,t){
     line.append(element('small',projectName(t.project_id)));
     head.replaceChildren(line,title);
     if(running&&started){const time=element('p',undefined,'task-time');time.append(timestamp('Started',started),element('span',undefined,'task-elapsed'));head.append(time);}
+    if(t.waiting==='scheduled')head.append(element('p',undefined,'task-start'));
     const reason=taskReason(t);if(reason)head.append(element('p',reason,'task-reason'));
     if(t.harness)head.append(element('small',`Harness: ${t.harness}`,'task-harness'));
     if(t.rounds&&!/repair round/i.test(t.phase_label||''))head.append(element('small',`Repair rounds ${t.rounds} of ${t.repair_limit}`));
@@ -503,16 +506,18 @@ function updateTaskCard(row,t){
   }
   row.querySelector('.task-usage').textContent=t.usage_line?'Tokens: '+t.usage_line+(t.cost_line?' · '+t.cost_line:''):'';
   const clock=row.querySelector('.task-elapsed');if(clock)clock.textContent=' · '+elapsed(started);
+  const start=row.querySelector('.task-start');
+  if(start){const text=`Starts ${startMoment(t.start_at)} · ${startsIn(t.start_at)}`;if(start.textContent!==text)start.textContent=text;}
   const brief=row.querySelector('.task-brief');brief.dataset.revision=t.revision;loadTaskBrief(brief).catch(()=>{});
   row.querySelector('.task-agent').hidden=!running;
   if(running)setAgentOutput(row.querySelector('pre'),[run?.output,run?.error].filter(Boolean).join('\n')||'No output yet.');
 }
 function renderTasks(){
   const tasks=state.portfolio.tasks.filter(t=>!state.project||t.project_id===state.project);
-  const running=tasks.filter(t=>t.status==='running').length,waiting=tasks.filter(t=>['queued','held'].includes(t.status)).length;
-  const badge=$('task-count'),count=running+waiting,label=`${running} running, ${waiting} waiting · ${projectName(state.project)}`;
+  const running=tasks.filter(t=>t.status==='running').length,scheduled=tasks.filter(t=>t.waiting==='scheduled').length,waiting=tasks.filter(t=>['queued','held'].includes(t.status)).length-scheduled;
+  const badge=$('task-count'),count=running+waiting,label=`${running} running, ${waiting} waiting${scheduled?`, ${scheduled} scheduled`:''} · ${projectName(state.project)}`;
   badge.textContent=count;badge.hidden=count===0;badge.title=label;badge.classList.toggle('running',running>0);
-  document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(count?' · '+label:''));
+  document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(count||scheduled?' · '+label:''));
   const list=$('task-list'),top=window.scrollY,focused=document.activeElement;
   const selection=window.getSelection(),selected=selection?.rangeCount&&list.contains(selection.anchorNode)&&list.contains(selection.focusNode)?{anchor:selection.anchorNode,start:selection.anchorOffset,focus:selection.focusNode,end:selection.focusOffset}:null;
   const reading=[...list.querySelectorAll('details[open] pre')].find(node=>{const box=node.getBoundingClientRect();return box.bottom>0&&box.top<innerHeight;});
@@ -970,7 +975,7 @@ function renderParallelSend(){
   $('send').after(button);
 }
 const PARALLEL_TITLE='Send in parallel: the task this message starts runs alongside the project\'s running or queued work (up to 3 at once) instead of waiting its turn';
-function parallelAvailable(){return !state.restricted&&!!state.project&&(state.portfolio?.tasks||[]).some(t=>t.project_id===state.project&&['running','queued'].includes(t.status));}
+function parallelAvailable(){return !state.restricted&&!!state.project&&(state.portfolio?.tasks||[]).some(t=>t.project_id===state.project&&['running','queued'].includes(t.status)&&t.waiting!=='scheduled');}
 function renderParallelBadge(row,m){
   const content=row.querySelector('.message-content');if(!content)return;
   const badge=row.querySelector('.message-parallel');
@@ -1223,7 +1228,8 @@ function renderTodoList(view,force){
       if(entry.note){const n=element('small',entry.note+' ','todo-note');if(entry.last_task_id){const a=element('a','job');a.href='/api/tasks/'+encodeURIComponent(entry.last_task_id)+'/execution-records';a.target='_blank';a.dataset.todoJob=entry.last_task_id;n.append(a);}row.append(n);}
       if(entry.source_task_id)row.append(element('small','Linked recording assignment: '+entry.source_task_id));
       const controls=element('div',undefined,'task-controls'),edit=element('button','Edit'),move=element('button',kind==='idea'?'Move to To-Do':'Move to Ideas');
-      if(kind==='ready'){const start=element('button','Start','primary');start.type='button';start.dataset.todoStart=entry.id;start.onclick=action(()=>startTodo(entry));controls.append(start);}
+      if(kind==='ready'){const start=element('button','Start','primary');start.type='button';start.dataset.todoStart=entry.id;start.onclick=action(()=>startTodo(entry));
+        const later=element('button','Schedule');later.type='button';later.dataset.todoSchedule=entry.id;later.onclick=()=>openSchedule({title:entry.title,save:start_at=>startTodo(entry,start_at)});controls.append(start,later);}
       edit.dataset.todo=entry.id;edit.type='button';edit.onclick=()=>editTodo(kind,entry);
       move.type='button';move.dataset.todoMove=entry.id;move.onclick=action(()=>moveTodo(entry));
       controls.append(edit,move);row.append(controls);list.append(row);
@@ -1232,15 +1238,17 @@ function renderTodoList(view,force){
     if(listFocused&&focusId)list.querySelector(`[data-todo="${focusId}"][type="${focusKind}"]`)?.focus({preventScroll:true});
   }
   for(const box of list.querySelectorAll('input[type=checkbox]'))box.checked=chosen.has(box.dataset.todo);
-  for(const button of list.querySelectorAll('[data-todo-start],[data-todo-move]'))button.disabled=todoStarts.has(button.dataset.todoStart||button.dataset.todoMove);
+  for(const button of list.querySelectorAll('[data-todo-start],[data-todo-schedule],[data-todo-move]'))button.disabled=todoStarts.has(button.dataset.todoStart||button.dataset.todoSchedule||button.dataset.todoMove);
 }
 function renderTodoExtra(view){
   const {kind}=todoViews[view],all=state.todoExtra||{progress:[],archived:[]},of=rows=>rows.filter(t=>(t.kind==='idea'?'idea':'ready')===kind);
-  const box=$(view+'-extra'),extra={progress:of(all.progress),archived:of(all.archived)},signature=JSON.stringify(extra);
+  const later=t=>t.start_at&&t.start_at*1000>Date.now(),started=of(all.progress);
+  const box=$(view+'-extra'),extra={progress:started.filter(t=>!later(t)),scheduled:started.filter(later).map(t=>`${t.title} (${startMoment(t.start_at)})`),archived:of(all.archived)},signature=JSON.stringify(extra);
   if(box.dataset.signature===signature)return;
   const open=box.querySelector('details')?.open;
   box.replaceChildren();box.dataset.signature=signature;
   if(extra.progress.length){const p=element('p','Running: '+extra.progress.map(t=>t.title).join(' · '),'todo-progress');box.append(p);}
+  if(extra.scheduled.length)box.append(element('p','Scheduled: '+extra.scheduled.join(' · '),'todo-progress'));
   if(!extra.archived.length)return;
   const details=element('details'),summary=element('summary','Archive ('+extra.archived.length+')');details.open=!!open;details.append(summary);
   for(const entry of extra.archived){
@@ -1257,13 +1265,13 @@ async function moveTodo(entry){
   await loadTodos();
 }
 const todoStarts=new Map();
-async function startTodo(entry){
+async function startTodo(entry,start_at=null){
   if(todoStarts.has(entry.id))return todoStarts.get(entry.id);
   const selection=state.selection;
   const pending=orderModelIntent(async()=>{
     if(modelSelectionError)throw new Error('Choose model settings again before starting: '+modelSelectionError);
-    const result=await api('/api/todos/'+encodeURIComponent(entry.id)+'/start',{method:'POST'});
-    notice('To-Do started · Assignment '+result.task_id+' · '+result.status);
+    const result=await api('/api/todos/'+encodeURIComponent(entry.id)+'/start',{method:'POST',...(start_at?{body:JSON.stringify({start_at})}:{})});
+    notice(start_at?`To-Do scheduled · Starts ${startMoment(result.start_at)}`:'To-Do started · Assignment '+result.task_id+' · '+result.status);
     if(selection===state.selection){
       state.todos=state.todos.filter(todo=>todo.id!==entry.id);state.todoSelection.ready.delete(entry.id);renderTodos();
       await refresh().catch(error=>updatesUnavailable(error));

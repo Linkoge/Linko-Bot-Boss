@@ -269,7 +269,13 @@ class MemoryCancel(BaseModel):
 
 class TaskControl(BaseModel):
     revision: int
-    action: Literal["hold", "release", "continue", "cancel"]
+    action: Literal["hold", "release", "continue", "cancel", "schedule", "start_now"]
+    start_at: float | None = None  # with "schedule": epoch seconds, not before this time
+
+
+class TodoStart(BaseModel):
+    model_config = {"extra": "forbid"}
+    start_at: float | None = None  # epoch seconds; none starts it as soon as the queue allows
 
 
 class AnswerBody(BaseModel):
@@ -498,6 +504,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def owner_wiki_request(request):
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
             raise HTTPException(403, "Wiki commands require the owner's own chat")
+
+    def owner_schedule(request):
+        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
+            raise HTTPException(403, "Only the owner can schedule work")
 
     def publish():
         """Publish Main's shared picker preferences and legacy settings."""
@@ -1510,14 +1520,19 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return Todos(db).archive(body.selected, body.project_id)
 
     @app.post("/api/todos/{entry_id}/start", dependencies=[Depends(require_owner)])
-    async def todo_start(entry_id: str):
+    async def todo_start(entry_id: str, request: Request, body: TodoStart | None = None):
         # Only Ready To-Dos start; an Idea is refined in chat first. Replay the durable handoff even after a lost reply.
         def receipt():
             handoff = db.setting("todo_handoff:" + entry_id)
             return tasks.get(handoff["task_id"]) if handoff else None
 
+        start_at = body.start_at if body else None
+        if start_at is not None:
+            owner_schedule(request)
         task = receipt()
         if not task:
+            if start_at is not None:
+                start_at = Tasks.start_time(start_at)
             from .model_settings import delegation, start_worker
 
             entry = db.one("SELECT * FROM todos WHERE id=? AND archived_at IS NULL", (entry_id,))
@@ -1539,8 +1554,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 task = tasks.add(project_id, objective, chat.conversation(project_id)["id"],
                                  request_key="todo-start:" + entry_id + (f":{tries}" if (tries := db.setting("todo_tries:" + entry_id, 0)) else ""), model_route=route, todos=[entry_id],
                                  selected={"selected_context": "To-Do " + entry_id + ": " + entry["title"]},
-                                 reuse_objective=False)
-        return {"result": "accepted", "task_id": task["id"], "status": task["status"]}
+                                 reuse_objective=False, start_at=start_at)
+        if task["start_at"] != start_at and (start_at is not None or task["state"] == "queued"):
+            raise ValueError("This To-Do is already " + ("scheduled" if task["start_at"] else "started")
+                             + ". Open the Tasks tab to change it")
+        return {"result": "accepted", "task_id": task["id"], "status": task["status"], "start_at": task["start_at"]}
 
     @app.get("/api/portfolio", dependencies=[Depends(require_owner)])
     def portfolio(project_id: str | None = None):
@@ -1745,8 +1763,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         )
 
     @app.patch("/api/tasks/{task_id}", dependencies=[Depends(require_owner)])
-    async def task_control(task_id: str, body: TaskControl):
-        return await core.control(task_id, body.action, body.revision)
+    async def task_control(task_id: str, body: TaskControl, request: Request):
+        if body.action in {"schedule", "start_now"}:
+            owner_schedule(request)
+        elif body.start_at is not None:
+            raise ValueError("A start time belongs to the schedule action only")
+        return await core.control(task_id, body.action, body.revision, start_at=body.start_at)
 
     @app.get("/api/tasks/{task_id}/execution-records", dependencies=[Depends(require_owner)])
     def records(task_id: str, offset: int = 0, before_event: int | None = None, before_execution: str | None = None):

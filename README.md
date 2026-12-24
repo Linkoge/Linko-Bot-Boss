@@ -26,6 +26,29 @@ projects run in parallel (no global cap, no exceptions per project). States: **q
 **held** task is a queued task with the hold flag set; it is skipped until released. Order within a project is the only
 dependency. The code is `ai_manager/core.py`.
 
+**Scheduling.** The owner picks when a ready To-Do or a waiting task (queued, held or already scheduled) starts. Both use one
+dialog (`static/schedule.js`) and one column, `tasks.start_at` (epoch seconds, empty = no schedule). The dialog offers
+**Start in** (hours and minutes, with 1 h, 3 h and 5 h) and **Start at** (a time, with a date that defaults to today, in the
+time zone of the device). A time without a chosen date that has already passed today means tomorrow; a past moment with a
+chosen date is refused, and so is anything more than 366 days ahead. The dialog shows the resulting time ("Starts today
+at 16:00"), and exactly that minute is stored.
+- The time means **not before**. Until then the queue skips the task like a held one, so later tasks of the project run.
+  When due it is an ordinary queued task at its own place in the line: it never interrupts and never runs beside other
+  work, so scheduling a parallel-sent task drops its `parallel` flag. If Bot Boss was off or a deploy was running, it starts
+  soon afterwards. A paused project keeps it waiting, and the card says so.
+- `POST /api/todos/{id}/start` accepts an optional `{"start_at": …}` and creates the task at once, so the To-Do is in
+  progress and cannot start twice; a cancelled task returns it to the list. `PATCH /api/tasks/{id}` accepts `schedule`
+  (with `start_at`; it also reschedules and releases a hold) and `start_now` (removes the schedule), both with the revision
+  check. A task that has started or finished is refused. Both need the owner's session and reject the Browser harness;
+  the manager has no action for it but sees `start_at` in `list_tasks` and `read_task`.
+- A task whose time has not come is not active work: it does not delay deploys, restarts or updates, shows no progress
+  label, is not in the tab badge and is never a queue stall. Deleting the project lists and cancels it.
+- `retry_at` stays separate: usage-limit and network recovery owns it, and a task with both waits for the later one. The
+  24-hour recovery limits count from the scheduled start. Worker model and harness are chosen when the task is created,
+  as for Start; if that model is unavailable when due, the normal recovery applies.
+
+Coverage: `tests/test_schedule.py`, `tests/test_schedule_browser.py` (desktop and phone).
+
 **Parallel send (Main only).** Whenever a worker task of the current project is running or queued, a double-arrow
 button (⇈) shows beside the Send arrow (also with an empty composer and while the manager is replying; the 3-second
 poll shows and hides it as tasks start and finish; its tooltip explains it). A message sent with it is saved with a `parallel` flag (a settings record
@@ -130,7 +153,7 @@ and worker each omit sections marked only for the other role (manager-only: rule
    of the queue and deployment; workers never push. See GitHub backups below.
 5. **Queue runner** (`ai_manager/runner.py`; independent of any open chat or owner message). A tick every second starts
    the oldest eligible queued task of every project that has nothing running, so a project runs one task at a time and
-   different projects run in parallel. Not eligible: held, project paused, waiting for its retry time, or a
+   different projects run in parallel. Not eligible: held, project paused, waiting for its retry time or scheduled start, or a
    deploy request pending (for at most 30 minutes, see Deploy). On service start, interrupted work resumes
    without penalty using its retained branch and worker thread. Queued retry deadlines survive restart.
    Network errors and HTTP 408/5xx retry after 2 seconds, doubling up to 30 seconds for up to 24 hours for
@@ -158,9 +181,9 @@ and worker each omit sections marked only for the other role (manager-only: rule
    Other permanent errors still fail the reply. The watchdog (every
    minute) requeues a dead or hung worker (30 min without activity) once, then fails it; fails queued tasks of a removed
    project; withdraws a deploy request that is still waiting after 30 min; and reports an idle-queue stall: eligible work
-   (not held, project active, retry time passed, no deploy pending) that nothing has started for 5 minutes gets a
+   (not held, project active, retry time and scheduled start passed, no deploy pending) that nothing has started for 5 minutes gets a
    `queue.stalled` event and a visible reason on the task (for example a deploy or merge holding the live checkout), once per
-   stall. Held, paused, retry-waiting and deploy-waiting work is never a stall. Nothing stays blocked without a visible reason.
+   stall. Held, paused, scheduled, retry-waiting and deploy-waiting work is never a stall. Nothing stays blocked without a visible reason.
 5b. **Interrupted tasks resume on their own** (`ai_manager/resume.py`; the manager tool text is untouched). An
    interruption is not a failed job: the worker connection was lost, or the worker process crashed or stalled without a
    result (`transportLost`; a second dead-worker finding by the watchdog). A provider usage limit never fails a task: it
@@ -280,7 +303,7 @@ error output); injected instructions must not reach root, keys or the host agent
   Its opt-in probe `LINKO_ISOLATION_PROBE=1 python -m pytest tests/test_worker_isolation.py -k installed` checks a real
   installation.
 
-Owner controls on a task: **Hold / Release** (queued), **Cancel** (queued or running; the branch is kept),
+Owner controls on a task: **Hold / Release** (queued), **Schedule** (waiting; see Scheduling above), **Cancel** (queued or running; the branch is kept),
 **Continue** appends instructions to queued/held tasks and releases a hold; failed/done tasks re-queue at the end,
 with counters preserved. Manager `continue` accepts added instructions in `objective`, `details`, or both;
 distinct text from both fields is appended to the original objective and reaches the worker's execution input,
@@ -299,7 +322,7 @@ one phase from existing state (task and execution rows, `task.check_started`/`ta
 first: a running task (`agent` "Working"/"Starting", `checks` "Running checks", `repair` "Repair round N of 5",
 `merge` "Merging", `question` "Waiting for your answer"), a pending deploy (`deploy`: "Deploying: running tests / waiting
 for idle / backing up / restarting / updating", "Health check", "Rolling back"), an interactive manager turn
-("Responding"), a queued task ("Queued", "Queued to merge", "Waiting to retry"; held and paused work is not progress), and
+("Responding"), a queued task ("Queued", "Queued to merge", "Waiting to retry"; held, paused and scheduled work is not progress), and
 the hand-off of a finished result to the chat ("Reporting result", at most 5 minutes). Done, failed, cancelled, deployed,
 rolled back and withdrawn all clear it, and the final result message appears as before. Bounds: lease reconciliation and
 the 30-minute deploy withdrawal end their phases; a deploy request older than 3.5 hours, or whose script process is gone and
@@ -2062,7 +2085,7 @@ and can never be dispatched (`POST /api/todos/{id}/start`, chat `todos` and
 `delegate`/`continue` with `todos:[id]` all reject it with a message asking to refine it
 first). When chat has refined an idea the manager rewrites it into a full brief with
 `save_todo` (`kind: "ready"`), or the owner uses **Move to To-Do** (or Kind in the Edit dialog).
-The UI has one tab per kind: **To-Do** (ready, with Start and **Move to Ideas**) and **Ideas** (no
+The UI has one tab per kind: **To-Do** (ready, with Start, Schedule and **Move to Ideas**) and **Ideas** (no
 Start). Each has its own add button, selection, delete and Archive (the latest 100 of that kind), so
 deleting in one never touches the other. The Ideas tab is view `todo-ideas`; view `ideas` is the
 separate global Project ideas notebook. `list_todos` accepts an optional `kind` filter,
@@ -2260,10 +2283,12 @@ project or for every project in All Projects. It has no page limit, so an unfini
   round n of 5, merge), Cancel, and **What the agent is doing** with the worker's latest output (a tail of at most 1,200
   characters). Open expanders, scroll, selection and focus survive the polling refresh: cards are updated in place.
 - **Up next**: queued tasks in the queue's own start order (a parallel task goes ahead of its busy project's line), then
-  tasks waiting for a retry, in a paused project, or held, each with the reason. Hold, Release and Cancel as before.
+  tasks waiting for a retry, in a paused project, or held, each with the reason, and with Hold or Release, Schedule and Cancel.
+- **Scheduled**: tasks waiting for their start time, earliest first, each with the time and how long until then, and with
+  **Reschedule**, **Start now** and Cancel.
 - The card shows the title; **Description** loads the full brief and acceptance criteria when opened. **History** opens
   the stored record with its executions, events and full output.
-- The tab badge counts running plus waiting tasks and is highlighted while something runs.
+- The tab badge counts running plus waiting tasks (scheduled ones only in its tooltip) and is highlighted while something runs.
 - **Finished tasks are not listed**; the chat reports them, failures included. A failed task whose failure did not reach the
   chat stays for 14 days under "Failed, not reported in the chat" with **Continue**. That covers a queued task failed without
   a run (its project was removed or deleted), a lost run record, a result whose chat was deleted, and a manager reply that

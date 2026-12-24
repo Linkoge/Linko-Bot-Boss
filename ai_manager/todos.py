@@ -87,8 +87,10 @@ class Todos:
         )
 
     def in_progress(self, project_id=None):
+        """start_at: the owner's scheduled start of its task, while that task still waits for it."""
         return self.db.all(
-            "SELECT * FROM todos WHERE archived_at IS NULL AND task_id IS NOT NULL"
+            "SELECT *,(SELECT start_at FROM tasks WHERE tasks.id=todos.task_id) AS start_at FROM todos "
+            "WHERE archived_at IS NULL AND task_id IS NOT NULL"
             + (" AND project_id=?" if project_id else LIVE) + " ORDER BY created_at,id",
             (project_id,) if project_id else (),
         )

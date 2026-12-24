@@ -158,7 +158,7 @@ def test_ideas_have_their_own_tab_without_start_and_can_be_moved(page, browser_c
     todos, ideas = page.locator('#todo-list article'), page.locator('#todo-ideas-list article')
     expect(todos).to_have_count(1)
     expect(todos).to_contain_text('Complete brief')
-    assert todos.locator('button').all_inner_texts() == ['Start', 'Edit', 'Move to Ideas']
+    assert todos.locator('button').all_inner_texts() == ['Start', 'Schedule', 'Edit', 'Move to Ideas']
     page.locator('.tabs [data-view=todo-ideas]').click()
     expect(page.locator('#view-todo')).to_be_hidden()
     expect(ideas).to_have_count(1)

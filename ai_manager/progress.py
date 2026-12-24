@@ -88,8 +88,8 @@ def progress(db, pipeline, project_id=None, now=None):
         return phase('agent', 'Responding', row['project_id'], None, row['started_at'])
     scope = ' AND t.project_id=?' if project_id else ''
     if row := db.one(f"""SELECT t.id,t.project_id,t.stage,t.retry_at,t.queued_at FROM tasks t
-            JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.held=0 AND p.status='active'{scope}
-            ORDER BY t.queued_at,t.rowid LIMIT 1""", args):
+            JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.held=0 AND p.status='active'
+            AND COALESCE(t.start_at,0)<=?{scope} ORDER BY t.queued_at,t.rowid LIMIT 1""", (now, *args)):
         label = ('Waiting to retry' if row['retry_at'] and row['retry_at'] > now
                  else 'Queued to merge' if row['stage'] == 'merge' else 'Queued')
         return phase('queued', label, row['project_id'], row['id'], row['queued_at'])

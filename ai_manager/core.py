@@ -15,6 +15,7 @@ import contextlib
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -41,12 +42,13 @@ from .push_diagnosis import precheck
 from .real_capture import RealCapture
 from .recovery import turn_error
 from .registry import DELETING
-from .resume import Resume
+from .resume import Resume, restart_wait
 from .runner import STALL_SECONDS, Runner, plain
 
 REPAIR_ROUNDS = 5
 # Parallel send (Main only): an owner-flagged task may start beside the project's running ones, at most this many.
 MAX_PARALLEL = 3
+MAX_SCHEDULE_DAYS = 366  # refuses a mistyped year; the owner can always reschedule
 # A To-Do can contain a 200-character title, a separator and 24000 characters of details.
 MAX_OBJECTIVE_CHARS = 24202
 SMOKE_SECONDS, SUITE_SECONDS, PROBE_SECONDS = 180, 600, 60
@@ -264,6 +266,18 @@ class Tasks:
         self.db = db
 
     @staticmethod
+    def start_time(value, now=None):
+        """The owner's chosen start as epoch seconds: always later than now, at most MAX_SCHEDULE_DAYS ahead."""
+        now = time.time() if now is None else now
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("Choose a start time")
+        if value <= now:
+            raise ValueError("That time has already passed. Choose a later one")
+        if value > now + MAX_SCHEDULE_DAYS * 86400:
+            raise ValueError(f"Choose a time within the next {MAX_SCHEDULE_DAYS} days")
+        return float(value)
+
+    @staticmethod
     def record(row):
         row = dict(row)
         row["merge"] = json.loads(row["merge"]) if row["merge"] else None
@@ -283,7 +297,7 @@ class Tasks:
     @staticmethod
     def context(task):
         keys = ("id", "description", "acceptance", "status", "blocker", "lease_owner", "revision", "rounds",
-                "workspace", "workspace_branch", "merge", "retry_at", "chain_root", "chain_parent", "parallel")
+                "workspace", "workspace_branch", "merge", "retry_at", "start_at", "chain_root", "chain_parent", "parallel")
         return {k: task.get(k) for k in keys} | {"worker_route": task.get("worker_route"), "harness": task.get("harness")}
 
     STATUS = "CASE WHEN held=1 AND state='queued' THEN 'held' ELSE state END"
@@ -291,7 +305,7 @@ class Tasks:
     # and workspace references remain available from get()/read_task/history.
     CARD = f"""id,project_id,substr(description,1,300) AS description,
             length(description)>300 AS description_truncated,state,{STATUS} AS status,
-            blocker,lease_owner,revision,rounds,created_at,updated_at,retry_at,
+            blocker,lease_owner,revision,rounds,created_at,updated_at,retry_at,start_at,
             (SELECT history_preview(output) FROM executions e WHERE e.task_id=tasks.id
                 ORDER BY e.rowid DESC LIMIT 1) AS result_summary,
             json_extract(harness,'$.name') AS harness,parallel"""
@@ -322,10 +336,11 @@ class Tasks:
 
     def add(self, project_id, description, origin_conversation=None, request_key=None, acceptance="", selected=None,
             model_route=None, todos=None, reuse_objective=True, chain_root=None, chain_parent=None, on_create=None,
-            harness=None, parallel=False):
+            harness=None, parallel=False, start_at=None):
         """harness: a worker harness id, else the project's default (Coding under Automatic); recorded once and kept (shown = dispatched).
         parallel: the owner's parallel send (Main only, checked by the caller): may run beside the project's running
-        tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge."""
+        tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge.
+        start_at: the owner's schedule, already checked by start_time()."""
         if not description.strip() or len(description) > MAX_OBJECTIVE_CHARS:
             raise ValueError(f"Objective must be 1–{MAX_OBJECTIVE_CHARS} characters")
         if not isinstance(acceptance, str) or len(acceptance) > 12000:
@@ -356,10 +371,12 @@ class Tasks:
                 return self.get(previous["id"])
             conn.execute(
                 """INSERT INTO tasks(id,project_id,description,acceptance,created_at,updated_at,queued_at,state,
-                origin_conversation,request_key,chain_root,chain_parent,parallel) VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?)""",
+                origin_conversation,request_key,chain_root,chain_parent,parallel,start_at)
+                VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)""",
                 (task_id, project_id, description, acceptance, now, now, now, origin_conversation, request_key,
-                 chain_root, chain_parent, int(bool(parallel))))
-            self.db.event(conn, "task.created", {"objective": description, **({"parallel": True} if parallel else {})},
+                 chain_root, chain_parent, int(bool(parallel)), start_at))
+            self.db.event(conn, "task.created", {"objective": description, **({"parallel": True} if parallel else {}),
+                                                 **({"start_at": start_at} if start_at else {})},
                           project_id, task_id)
             if model_route:
                 self.db.event(conn, "task.model_selected", model_route, project_id, task_id)
@@ -382,17 +399,25 @@ class Tasks:
         if project and project["status"] == "removed":
             raise ValueError("Project was removed; add it again first")
 
-    def control(self, task_id, action, revision=None, additions="", acceptance=""):
-        """hold | release | continue | cancel (a queued task). Cancelling a running task goes through Core."""
-        if action not in {"hold", "release", "continue", "cancel"}:
+    def control(self, task_id, action, revision=None, additions="", acceptance="", start_at=None):
+        """hold | release | continue | cancel (a queued task). Cancelling a running task goes through Core.
+        schedule | start_now: the owner sets, moves or removes a queued task's start time (the owner's page only)."""
+        if action not in {"hold", "release", "continue", "cancel", "schedule", "start_now"}:
             raise ValueError("Unknown task action")
         with self.db.transaction() as conn:
             task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if task and action in {"schedule", "start_now"}:  # before the revision: starting is what changed it
+                if task["state"] == "running":
+                    raise ValueError("This task has already started, so its start time can no longer be changed")
+                if task["state"] != "queued":
+                    raise ValueError("This task has already finished, so it cannot be scheduled")
+                if task["revision"] != revision:
+                    raise ValueError("This task changed meanwhile. Check it and try again")
             if not task or (revision is not None and task["revision"] != revision):
                 raise ValueError("Task changed; refresh before editing")
             if task_id in self.db.setting("archived_tasks", {}):
                 raise ValueError("Task was archived; its history is preserved")
-            if action in {"release", "continue"}:
+            if action in {"release", "continue", "schedule", "start_now"}:
                 self.available(conn, task["project_id"])
             state, now, fields = task["state"], time.time(), {}
             if action == "hold" and (state != "queued" or task["held"]):
@@ -410,7 +435,17 @@ class Tasks:
             elif action == "release":
                 fields = {"held": 0}
             elif action == "cancel":
-                fields = {"state": "failed", "blocker": "Cancelled by owner", "held": 0}
+                fields = {"state": "failed", "blocker": "Cancelled by owner", "held": 0, "start_at": None}
+            elif action == "schedule":
+                # It starts in its own turn then, never beside other work, so an earlier parallel send no longer applies.
+                fields = {"start_at": self.start_time(start_at, now), "held": 0, "parallel": 0, "connection_waits": 0}
+                if not (task["retry_at"] and task["retry_at"] > now):
+                    fields["blocker"] = ""
+                restart_wait(conn, task_id, fields["start_at"])
+            elif action == "start_now":
+                if not task["start_at"]:
+                    raise ValueError("This task is not scheduled")
+                fields = {"start_at": None, "held": 0}
             else:
                 text, extra = task["description"], task["acceptance"]
                 if additions.strip() and additions.strip() not in text:
@@ -426,10 +461,11 @@ class Tasks:
                     merge_retry = task["stage"] == "merge"
                     fields |= {"state": "queued", "queued_at": now, "blocker": "",
                                "stage": "merge" if merge_retry else "work", "requeues": 0,
-                               "retry_at": None, "gate_history": task["gate_history"] if merge_retry else "[]"}
+                               "retry_at": None, "start_at": None, "gate_history": task["gate_history"] if merge_retry else "[]"}
             sets = ",".join(f"{k}=?" for k in fields)
             conn.execute(f"UPDATE tasks SET {sets},revision=revision+1,updated_at=? WHERE id=?", (*fields.values(), now, task_id))
-            self.db.event(conn, "task." + action, {}, task["project_id"], task_id)
+            self.db.event(conn, "task." + action, {"start_at": fields["start_at"]} if action == "schedule" else {},
+                          task["project_id"], task_id)
         return self.get(task_id)
 
     def claim(self, ready=None, parallel=True):
@@ -463,6 +499,8 @@ class Tasks:
                     continue  # paused or archived by the owner: skipped like a hold
                 if task["retry_at"] and task["retry_at"] > now:
                     continue  # waiting for a usage limit or the network: skipped like a hold until its retry time
+                if task["start_at"] and task["start_at"] > now:
+                    continue  # scheduled by the owner: skipped the same way, then an ordinary queued task
                 if busy and not (beside and busy < MAX_PARALLEL):
                     waiting.add(task["project_id"])  # default: one running task per project, strict order
                     continue
@@ -470,7 +508,7 @@ class Tasks:
                 if not busy and ready is not None and not ready(task["project_id"], (task["id"], task["revision"])):
                     continue
                 execution_id = new_id()
-                conn.execute("UPDATE tasks SET state='running',blocker='',retry_at=NULL,lease_owner=?,revision=revision+1,"
+                conn.execute("UPDATE tasks SET state='running',blocker='',retry_at=NULL,start_at=NULL,lease_owner=?,revision=revision+1,"
                              "updated_at=? WHERE id=?", (execution_id, now, task["id"]))
                 conn.execute("""INSERT INTO executions(id,task_id,project_id,agent_id,status,started_at,worktree,branch,launch_key)
                     VALUES(?,?,?,'execution','queued',?,?,?,'not-started')""",
@@ -511,7 +549,7 @@ class Tasks:
             return False
 
     def fail_queued(self, conn, task, reason):
-        conn.execute("UPDATE tasks SET state='failed',blocker=?,revision=revision+1,updated_at=? WHERE id=?",
+        conn.execute("UPDATE tasks SET state='failed',blocker=?,start_at=NULL,revision=revision+1,updated_at=? WHERE id=?",
                      (reason, time.time(), task["id"]))
         self.db.event(conn, "task.failed", {"reason": reason}, task["project_id"], task["id"])
 
@@ -563,12 +601,12 @@ class Core:
         self.jobs[execution_id] = job
         job.add_done_callback(lambda _: self.jobs.pop(execution_id, None))
 
-    async def control(self, task_id, action, revision=None, additions="", acceptance=""):
+    async def control(self, task_id, action, revision=None, additions="", acceptance="", start_at=None):
         task = self.tasks.get(task_id)
         if action == "cancel" and task["state"] == "running":
             await self.cancel(task["lease_owner"])
             return self.tasks.get(task_id)
-        return self.tasks.control(task_id, action, revision, additions, acceptance)
+        return self.tasks.control(task_id, action, revision, additions, acceptance, start_at)
 
     async def cancel(self, execution_id):
         """Signal the owned process group at once, retain the workspace, and fail the task as cancelled."""

@@ -537,3 +537,21 @@ body:not(.office) .office-only{display:none!important}
 #delete-project-error{color:#f2a7a7}
 #delete-project-error:empty{display:none}
 #delete-project-dialog .dialog-actions{margin-top:12px}
+/* Schedule: one dialog with two areas, "Start in" and "Start at". */
+#schedule-dialog{max-width:420px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:14px 16px}
+#schedule-dialog h2{margin:0;font-size:18px}
+#schedule-name{margin:2px 0 10px;color:var(--muted);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.schedule-area{margin:0 0 10px;padding:6px 12px 12px;border:1px solid var(--border);border-radius:8px}
+.schedule-area.chosen{border-color:var(--accent-border);background:var(--accent-bg)}
+.schedule-choice{margin:0;display:flex;align-items:center;gap:10px;min-height:40px;font-weight:600;cursor:pointer}
+.schedule-choice input{width:18px;height:18px;min-height:0;margin:0;padding:0;flex:none}
+.schedule-quick{display:flex;gap:8px;margin-bottom:8px}.schedule-quick button{flex:1;min-height:40px}
+.schedule-quick button[aria-pressed=true]{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--accent-text)}
+.schedule-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.schedule-fields label{display:block;margin:0;min-width:0;font-size:13px}
+.schedule-fields input{display:block;width:100%;min-width:0;min-height:44px;margin:2px 0 0;font-size:16px}
+#schedule-zone{display:block;margin-top:8px;color:var(--muted)}.schedule-area.chosen #schedule-zone{color:#c0cbda}
+#schedule-preview{margin:0;font-size:16px;font-weight:650;min-height:26px}#schedule-preview.warning{color:#e4c58b;font-weight:500}
+#schedule-error{margin:4px 0 0;color:#f2a7a7}#schedule-error:empty{display:none}
+#schedule-dialog .dialog-actions{margin-top:12px}
+.task-start{font-weight:600}

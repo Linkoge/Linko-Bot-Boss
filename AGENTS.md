@@ -12,6 +12,7 @@ Manager and worker recovery preserve provider reset waits across restart and dis
 Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
 Each instance can validate and save a default provider for manager, worker and compaction. The model window's “Use for everything” switch saves it and clears overrides on the other provider in one transaction (`model_settings.update_default(everything=True)`); `provider_settings.parts` names each part's readiness. Managers keep exact versions. Explicit compaction preferences track tiers. Legacy compaction follows the scoped manager tier until a default or compaction reset is saved.
 The ☼ menu's Default worker is Automatic (the manager picks per task; Coding if it names none) unless the owner forces one.
+The owner can schedule a To-Do or waiting task: `tasks.start_at` is a "not before" time, separate from the recovery wait `retry_at`.
 The Tasks tab lists only running and waiting tasks plus failures the chat never reported (`task_board.py`); finished ones stay in history. To-Dos have a tab per `kind`.
 Wiki gives each project a local `Wiki/` directory, bounded native manager references, immediate edits in owner-typed turns (Admin included) and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
 Wiki notes always open; `wiki_secrets.py` masks confident secrets for the model and refuses new ones on save.
