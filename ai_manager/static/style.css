@@ -12,6 +12,7 @@ main{padding:0 16px 12px;max-width:1600px;margin:auto}
 #project-menu{z-index:2;position:absolute;right:8px;top:calc(44px + env(safe-area-inset-top));width:min(360px,calc(100vw - 16px));max-height:min(75dvh,560px);overflow-y:auto;overscroll-behavior:contain;scroll-padding-top:60px;border:1px solid var(--border);border-radius:12px;background:var(--panel);box-shadow:0 10px 30px #0008}
 #project-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;overflow-wrap:anywhere;min-height:40px;padding:7px 10px;line-height:1.4}
 #project-menu button.selected{background:var(--accent-bg);color:var(--accent)}
+#project-menu button.danger{color:#f3b4b5;background:#412b30}#project-menu button.danger:hover{color:#ffd9da;background:#55343c}
 .project-menu-header{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--border)}
 .project-menu-header h2{margin:0;font-size:15px;letter-spacing:0}
 #project-menu #project-menu-close{flex:none;width:40px;height:40px;text-align:center;padding:0;font-size:24px;color:var(--muted)}
@@ -497,6 +498,13 @@ body:not(.office) .office-only{display:none!important}
 /* Delete project: the folder, the local-only warnings and the typed confirmation. */
 #delete-project-dialog{max-width:520px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:14px 16px}
 #delete-project{margin-left:10px}
+/* Only the details scroll: the reason, the name field and the buttons stay on screen. 46px = dialog margin, padding and border. */
+#delete-project-form{display:flex;flex-direction:column;max-height:calc(var(--app-height,100dvh) - 46px)}
+#delete-project-form>*{flex:none}
+#delete-project-form>#delete-project-details{flex:0 1 auto;min-height:64px;overflow-y:auto;overscroll-behavior:contain;border-bottom:1px solid var(--border)}
+#delete-project-state{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px}
+#delete-project-state p{flex:1 1 200px;min-width:0}
+#delete-project-recheck{min-height:40px}
 #delete-project-dialog h2{margin:0 0 8px;font-size:18px}
 #delete-project-dialog p{margin:8px 0;font-size:14px;overflow-wrap:anywhere}
 #delete-project-dialog [hidden]{display:none}

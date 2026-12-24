@@ -500,9 +500,11 @@ def test_project_menu_labels_groups_repository_and_global_order(page, browser_ap
     page.screenshot(path=str(browser_app[2] / f'project-overview-{width}.png'))
     page.locator('#project-menu-button').click()
     menu = page.locator('#project-menu')
-    assert all('…' not in label and '...' not in label for label in menu.locator('button, summary').all_inner_texts())
+    # Delete project… alone carries an ellipsis: it opens a confirmation rather than acting at once.
+    assert all('…' not in label and '...' not in label
+               for label in menu.locator('button:not([data-project=delete]), summary').all_inner_texts())
     actions = menu.get_by_role('group', name='Project actions', exact=True)
-    assert actions.locator('button').all_inner_texts() == ['Change display name', 'Pull updates now', 'Push to GitHub now', 'Rename project', 'Create project', 'Import from GitHub', 'Create offline project']
+    assert actions.locator('button').all_inner_texts() == ['Change display name', 'Pull updates now', 'Push to GitHub now', 'Rename project', 'Create project', 'Import from GitHub', 'Create offline project', 'Delete project…']
     assert actions.locator('[data-project=rename] + p').inner_text() == page.evaluate(
         '()=>state.portfolio.projects.find(p=>p.id===state.project).repository')
     assert menu.get_by_role('button', name='GitHub settings', exact=True).count() == 0
@@ -710,3 +712,77 @@ def test_open_project_menu_rerenders_changed_data_and_skips_identical_refresh(pa
     page.evaluate("()=>{state.portfolio.projects[0].display_name='Fresh name';renderProjects();}")
     expect(page.locator('#project-menu')).to_contain_text('Fresh name')
     assert not page.evaluate("()=>document.body.contains(window.menuNode)")
+
+
+def expect_view(page, view):
+    expect(page.locator(f'#view-{view}')).to_be_visible()
+    assert page.evaluate('()=>state.view') == view
+
+
+def new_project(page):
+    name = 'tap-' + uuid.uuid4().hex[:8]
+    return page.evaluate('''async name=>{const r=await api('/api/projects/offline',{method:'POST',body:JSON.stringify({name})});
+      await refresh(false);return r.project.id}''', name)
+
+
+@pytest.mark.parametrize('width', [1200, 390])
+def test_tapping_any_project_shows_the_conversation(page, width):
+    page.set_viewport_size({'width': width, 'height': 844})
+    alpha, other = page.evaluate('()=>state.project'), new_project(page)
+    page.locator('#message-input').fill('A draft for alpha')
+    for source, view in [('tabs', 'todo'), ('menu', 'agents'), ('tabs', 'settings'), ('menu', 'memory')]:
+        for target in (other, other, None, None, alpha):  # another project, the selected one again, All Projects
+            page.evaluate('view=>showView(view)', view)
+            expect_view(page, view)
+            if source == 'menu':
+                page.locator('#project-menu-button').click()
+                page.locator(f'#project-menu button[data-project="{target or ""}"]').click()
+            else:
+                page.locator(f'#projects button[data-project="{target or ""}"]').click()
+            expect_view(page, 'chat')
+            page.wait_for_function('id=>state.project===id&&state.history?.conversation.project_id===id', arg=target)
+        expect(page.locator('#message-input')).to_have_value('A draft for alpha')
+
+
+def test_internal_reselection_and_refreshes_keep_the_view(page):
+    other = new_project(page)
+    page.evaluate("async()=>{showView('settings');await selectProject(state.project);await refresh(false);"
+                  "document.dispatchEvent(new Event('visibilitychange'))}")
+    expect_view(page, 'settings')
+    page.locator('#project-settings').click()  # saving reselects the project
+    page.locator('#editor .primary').click()
+    expect(page.locator('#editor')).not_to_be_visible()
+    assert page.evaluate('()=>editorChecks.select') >= 2
+    expect_view(page, 'settings')
+    # Stashing the selected project moves to All Projects without leaving the view.
+    page.evaluate('id=>selectProject(id)', other)
+    page.locator('#project-menu-button').click()
+    page.locator(f'#project-menu [data-visibility="{other}"]').click()
+    page.wait_for_function('()=>state.project===null')
+    expect_view(page, 'settings')
+
+
+@pytest.mark.parametrize('operation', ['github-create', 'offline-create', 'github-import'])
+def test_created_and_imported_projects_open_their_conversation(page, operation):
+    other = new_project(page)
+    page.locator('#message-input').fill('Stays with alpha')
+    alpha = page.evaluate('()=>state.project')
+    page.evaluate("()=>showView('settings')")
+    if operation == 'github-import':
+        page.route('**/api/github/repos', lambda route: route.fulfill(json=STUBBED_REPOS))
+        page.route('**/api/github/import', lambda route: route.fulfill(
+            json={'project': {'id': other}, 'path': '/p/x', 'cloned': True, 'message': 'Imported'}))
+        menu_action(page, operation)
+        page.locator('#import-list .import-repo button').first.click()
+        expect(page.locator('#import-status')).to_have_text('Imported')
+        page.locator('#import-x').click()
+    else:
+        menu_action(page, operation)
+        page.locator('#editor-fields input[name=name]').fill('new-' + uuid.uuid4().hex[:8])
+        page.locator('#editor .primary').click()
+        expect(page.locator('#editor')).not_to_be_visible()
+    expect_view(page, 'chat')
+    page.wait_for_function('id=>state.project!==id&&state.history?.conversation.project_id===state.project', arg=alpha)
+    expect(page.locator('#message-input')).to_have_value('')  # the other project's draft does not follow
+    page.locator(f'#projects button[data-project="{alpha}"]').click()
+    expect(page.locator('#message-input')).to_have_value('Stays with alpha')

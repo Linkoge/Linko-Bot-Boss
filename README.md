@@ -822,7 +822,10 @@ calls per request, offline projects excluded). Rendering never calls GitHub. Tes
 The project menu (▾ left of the model picker, main instance only) groups projects/stashed projects, project actions,
 and **Settings** with dividers. **All Projects** is always available at the end of both the project tab strip and the
 menu's project list; it has no visibility checkbox. Project tabs otherwise keep their recent-use order, while menu
-projects are alphabetical. On mobile the menu fills the visible viewport with a sticky **Projects** header and close
+projects are alphabetical. Tapping a project (tab or menu row, All Projects and the already selected one included)
+always opens its **Conversation** view, and so does creating or importing a project; refreshes and other internal
+reselection keep the view you are on. Project actions end with a red **Delete project…** when a project is selected
+(main instance only; see "Delete a project from this computer"). On mobile the menu fills the visible viewport with a sticky **Projects** header and close
 button; its content scrolls independently. Compact checkboxes keep larger tap targets. Close or Escape returns focus
 to the menu button, and keyboard navigation stays inside the open menu.
 
@@ -925,9 +928,14 @@ project menu.
 
 ### Delete a project from this computer
 
-**Settings → Projects → Delete project…** (main instance only) permanently deletes the selected project's folder and
+**Delete project…** (main instance only), in **Settings → Projects** or at the end of the project menu's actions,
+permanently deletes the selected project's folder and
 removes the project from Bot Boss. There is no trash or backup, and nothing on GitHub is deleted, pushed or changed.
-The dialog shows the exact folder and needs the project name typed before **Delete forever** works. It lists what exists
+The dialog shows the exact folder and needs the project name typed before **Delete forever** works. The name field
+accepts typing at all times except while the deletion runs. While a refusal below applies, **Delete forever** stays
+disabled with the reason right above the field and a **Check again** button (one check per tap, the typed name stays);
+the same place says when the first check is still running. Only the details above scroll, so the reason, field and
+buttons stay on screen. It lists what exists
 only here (`GET /api/projects/<id>/delete-check`, `ai_manager/local_only.py`): commits of any branch, tag or detached
 HEAD that GitHub lacks (asked live with `git ls-remote`, else compared with the last fetched copy), stashes,
 uncommitted, untracked and ignored files, or no GitHub copy at all, plus task workspaces and waiting tasks. Each list

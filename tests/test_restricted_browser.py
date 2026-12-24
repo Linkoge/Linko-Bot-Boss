@@ -89,6 +89,7 @@ def test_restricted_ui_selects_the_one_project_and_hides_rejected_controls(tmp_p
             assert page.locator('[data-project="github-settings"], [data-project="github-create"], [data-project="github-rename"]').count() == 0
             assert page.locator('#project-menu [data-project=""]').count() == 0
             assert page.locator('#project-menu [data-project="ideas"]').count() == 0
+            assert page.locator('#project-menu [data-project="delete"]').count() == 0  # even with a project selected
             page.evaluate("()=>showView('ideas')")
             assert not page.locator('#view-ideas').is_visible()
             assert page.locator('#project-menu').is_hidden()

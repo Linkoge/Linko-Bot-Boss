@@ -198,7 +198,7 @@ function renderProjects(){
     if(['warning','diverged','busy'].includes(p?.github_sync?.state)){const sync=p.github_sync;
       b.append(element('span',sync.state==='diverged'?' · Out of sync with GitHub, needs attention':sync.state==='busy'?' · GitHub sync deferred':' · GitHub sync warning',sync.state==='busy'?'muted':'warning'));b.title+='\n'+sync.reason;}
     b.dataset.project=id||'';b.setAttribute('aria-pressed',String(state.project===id));
-    b.onclick=action(()=>selectProject(id));$('projects').append(b);
+    b.onclick=action(()=>openProject(id));$('projects').append(b);
   }
   if(focused!==undefined)$('projects').querySelector(`[data-project="${focused}"]`)?.focus({preventScroll:true});
   $('project-tabs').scrollLeft=scroll;
@@ -297,7 +297,7 @@ function renderProjectMenu(){
   const projects=group('Projects and stashed projects');
   const global=element('button','◈ All Projects · global context',!state.project?'selected':'');
   global.dataset.project='';global.setAttribute('aria-pressed',String(!state.project));
-  global.onclick=action(async()=>{closeProjectMenu(true);await selectProject(null);});
+  global.onclick=action(async()=>{closeProjectMenu(true);await openProject(null);});
   const addRow=(p,parent,stashed)=>{
     const row=element('div',undefined,'project-menu-row'),checkbox=element('input');checkbox.type='checkbox';checkbox.checked=!stashed;
     checkbox.dataset.visibility=p.id;checkbox.setAttribute('aria-label',`Show ${projectLabel(p)} in navigation`);
@@ -305,7 +305,7 @@ function renderProjectMenu(){
     const badge=visibilityBadge(p);
     if(stashed)row.append(element('span',projectLabel(p)));
     else{const button=element('button',projectLabel(p),state.project===p.id?'selected':'');button.dataset.project=p.id;button.setAttribute('aria-pressed',String(state.project===p.id));
-      button.onclick=action(async()=>{closeProjectMenu(true);await selectProject(p.id);});row.append(button);}
+      button.onclick=action(async()=>{closeProjectMenu(true);await openProject(p.id);});row.append(button);}
     if(badge)row.append(badge);
     // Status text wraps beneath the name row so a long message can never squeeze the project name.
     const status=element('div',undefined,'project-menu-status');
@@ -340,6 +340,7 @@ function renderProjectMenu(){
     const create=element('button','Create project');create.dataset.project='github-create';create.onclick=action(async()=>{closeProjectMenu();await createGithubProject();});actions.append(create);
     const imp=element('button','Import from GitHub');imp.dataset.project='github-import';imp.onclick=action(async()=>{closeProjectMenu();openImportSheet();});actions.append(imp);
     const local=element('button','Create offline project');local.dataset.project='offline-create';local.title='Local-only: git repository on main, never uploaded anywhere';local.onclick=action(async()=>{closeProjectMenu();createOfflineProject();});actions.append(local);
+    if(state.project){const remove=element('button','Delete project…','danger');remove.dataset.project='delete';remove.onclick=action(async()=>{closeProjectMenu(true);await openDeleteProject();});actions.append(remove);}
     const settings=element('button','Settings');settings.dataset.project='github-settings';settings.onclick=openGithubSettings;group('Settings').append(settings);
   }
   if(!state.restricted){const auto=state.portfolio.auto_mode||{};content.append(element('p',auto.full?`Autonomy: Full (${auto.used_24h||0}/${auto.daily_limit??'no limit'} auto tasks today)`:auto.enabled?`Auto mode: on (${auto.used_24h||0}/${auto.daily_limit||10} today)`:'Auto mode: off','muted project-menu-auto-mode'));const day=auto.usage_24h||{};content.append(element('p',`Tokens today: ${day.estimated?'~':''}${(day.tokens||0).toLocaleString('en-US')}`,'muted project-menu-usage'));}
@@ -373,6 +374,9 @@ $('chat-menu').onkeydown=event=>{
 };
 $('chat-menu').addEventListener('focusout',event=>{if(!$('chat-menu').contains(event.relatedTarget)&&event.relatedTarget!==$('chat-menu-button'))closeChatMenu();});
 document.addEventListener('pointerdown',event=>{if(!event.target.closest('#chat-menu')&&!event.target.closest('#chat-menu-button'))closeChatMenu();});
+// The owner's own tap on a project, or a project they just created or imported, always lands in its Conversation.
+// selectProject() alone keeps the current view, for refreshes and other internal reselection.
+function openProject(id){showView('chat');return selectProject(id);}
 async function selectProject(id){
   if(id&&state.portfolio?.projects.find(p=>p.id===id)?.visible===false)id=null;
   closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
@@ -879,7 +883,7 @@ $('history-more').onclick=action(()=>searchHistory(true));
 $('history-older').onclick=action(()=>openSavedHistory(state.savedHistory.conversation.id,true));
 $('history-full').onclick=action(()=>openSavedHistory(state.savedHistory.conversation.id));
 function showView(view){if(view==='ideas'&&state.restricted)return;if(view==='ideas')loadProjectIdeas().catch(error=>notice(error.message));if(state.view==='agents'&&view!=='agents')$('agent-list').replaceChildren();if(state.view==='chat'&&view!=='chat')cancelInitialChat();const returning=state.view!=='chat'&&view==='chat';closeChatMenu();if(view!=='chat')audioChanged();state.view=view;if(view==='agents'&&state.portfolio)renderAgents();if(view!=='memory')clearTimeout(state.memoryTimer);$('app').classList.toggle('chat-layout',view==='chat');if(view==='todo')loadTodos().catch(error=>notice(error.message));if(view==='memory')loadMemory().catch(error=>notice(error.message));if(view==='search')searchHistory().catch(error=>notice(error.message));document.querySelectorAll('.view').forEach(node=>node.hidden=node.id!==`view-${view}`);document.querySelectorAll('.tabs button').forEach(b=>(b.classList.toggle('active',b.dataset.view===view),b.setAttribute('aria-current',b.dataset.view===view?'page':'false')));if(returning){initialChatPosition=true;positionInitialChat(state.selection);}}
-function editor(title,fields,onSave,reloadContext=true){
+function editor(title,fields,onSave,reloadContext=true,open=null){
   const dialog=$('editor'),form=$('editor-form'),cancel=$('editor-cancel'),save=form.querySelector('.primary');
   if(dialog.open)return;
   $('editor-title').textContent=title;$('editor-fields').replaceChildren();$('editor-error').textContent='';
@@ -895,7 +899,7 @@ function editor(title,fields,onSave,reloadContext=true){
     try{
       const result=await onSave(values);if(result)actionResult(result);
       // A failed read after a successful write must not invite another submission of that write.
-      if(reloadContext){try{await refresh();await selectProject(state.project);}catch(error){notice('Saved, but project refresh failed: '+error.message);}}
+      if(reloadContext){try{await refresh();await(open?open(result):selectProject(state.project));}catch(error){notice('Saved, but project refresh failed: '+error.message);}}
       dialog.close();
     }catch(error){$('editor-error').textContent=error.message;}
     finally{saving=false;cancel.disabled=save.disabled=false;save.textContent='Save';}
@@ -994,7 +998,7 @@ if(!window.PointerEvent)$('app').addEventListener('mousedown',event=>{
 
 // Textarea Enter (including IME composition) keeps the browser's native multiline editing.
 $('stop-chat').onclick=action(()=>api(`/api/executions/${state.execution}/interrupt`,{method:'POST'}));
-$('all-projects').onclick=action(()=>selectProject(null));
+$('all-projects').onclick=action(()=>openProject(null));
 $('rename-project').onclick=()=>renameProject();
 $('project-settings').onclick=()=>{const p=state.portfolio.projects.find(p=>p.id===state.project);if(p)editProject(p);else notice('Select a project first.');};
 $('logout').onclick=action(async()=>{clearChatCache();await api('/api/logout',{method:'POST'});state.csrf=null;showAuth();});
@@ -1031,7 +1035,7 @@ async function createGithubProject(){
   if($('editor').open)return;
   const status=await api('/api/github');if($('editor').open)return;
   editor('Create project',[{name:'name',label:'Name (also the GitHub repository and folder name)',required:true},{name:'tier',label:'Destination',options:[['personal',status.personal.configured?'Personal · private':'Personal · configure in Settings → GitHub'],['company',status.company_org&&status.company.configured?`Company · ${status.company_org} · public`:'Company · configure in Settings → GitHub']],value:status.personal.configured?'personal':status.company.configured&&status.company_org?'company':'personal'},{name:'public_confirmed',type:'checkbox',value:'true',label:'I confirm this Company repository will be public.'}],async values=>{
-    const result=await api('/api/github/projects',{method:'POST',body:JSON.stringify({name:values.name,tier:values.tier,public_confirmed:values.public_confirmed==='true'})});state.project=result.project.id;return result;});
+    const result=await api('/api/github/projects',{method:'POST',body:JSON.stringify({name:values.name,tier:values.tier,public_confirmed:values.public_confirmed==='true'})});return result;},true,result=>openProject(result.project.id));
   const destination=$('editor-fields').querySelector('[name=tier]'),confirmation=$('editor-fields').querySelector('[name=public_confirmed]');
   destination.querySelector('[value=personal]').disabled=!status.personal.configured;
   destination.querySelector('[value=company]').disabled=!status.company_org||!status.company.configured;
@@ -1042,7 +1046,7 @@ async function createGithubProject(){
   $('editor-form').querySelector('[type=submit]').disabled=!status.personal.configured&&(!status.company.configured||!status.company_org);
   destination.onchange=()=>{const company=destination.value==='company';confirmation.closest('label').hidden=!company;confirmation.disabled=!company;confirmation.required=company;confirmation.checked=false;};destination.onchange();
 }
-function createOfflineProject(){if($('editor').open)return;editor('Create offline project',[{name:'name',label:'Name (folder name; local-only, never uploaded)',required:true}],async values=>{const result=await api('/api/projects/offline',{method:'POST',body:JSON.stringify({name:values.name})});state.project=result.project.id;return result;});}
+function createOfflineProject(){if($('editor').open)return;editor('Create offline project',[{name:'name',label:'Name (folder name; local-only, never uploaded)',required:true}],async values=>{const result=await api('/api/projects/offline',{method:'POST',body:JSON.stringify({name:values.name})});return result;},true,result=>openProject(result.project.id));}
 function renameGithubProject(){const p=state.portfolio.projects.find(p=>p.id===state.project);if(p)editor('Rename project',[{name:'name',label:'New name (renames the GitHub repository, local folder and registry name; updates the git remote; visibility unchanged; blocked while a task is running)',value:p.name,required:true}],values=>api(`/api/github/projects/${p.id}/rename`,{method:'POST',body:JSON.stringify({name:values.name})}));}
 function openGithubSettings(){closeProjectMenu();showView('settings');$('github-panel').scrollIntoView({block:'start'});$('github-token').focus({preventScroll:true});loadGithubStatus();}
 const githubTokenForms={personal:{form:'github-token-form',input:'github-token',status:'github-status'},company:{form:'github-company-token-form',input:'github-company-token',status:'github-company-status'}};
@@ -1287,7 +1291,7 @@ function renderImportList(){
 }
 async function runImport(url){
   if(importBusy)return;importBusy=true;$('import-url-button').disabled=true;renderImportList();importMessage('Importing…',false,true);
-  try{const r=await api('/api/github/import',{method:'POST',body:JSON.stringify({url})});await refresh(false);await selectProject(r.project.id);importMessage(r.message);}
+  try{const r=await api('/api/github/import',{method:'POST',body:JSON.stringify({url})});await refresh(false);await openProject(r.project.id);importMessage(r.message);}
   catch(error){importMessage(error.message||'Import failed',true);}
   finally{importBusy=false;$('import-url-button').disabled=false;renderImportList();}
 }

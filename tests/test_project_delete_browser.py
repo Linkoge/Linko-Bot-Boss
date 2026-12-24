@@ -96,6 +96,10 @@ def view(server, request):
     (folder / 'Wiki' / 'note.md').write_text('x')
     for number in range(12):
         (folder / f'draft-with-a-rather-long-file-name-{number:02}.txt').write_text('x')
+    phone = request.param[0] < 600
+    if phone:  # a real touch screen, signed in like the desktop
+        context = context.browser.new_context(storage_state=context.storage_state(), has_touch=True, is_mobile=True,
+                                              viewport={'width': 390, 'height': 780})
     page = context.new_page()
     page.set_viewport_size({'width': request.param[0], 'height': request.param[1]})
     page.set_default_timeout(10000)
@@ -110,6 +114,8 @@ def view(server, request):
     yield page, folder, root / 'origin.git'
     assert errors == []
     page.close()
+    if phone:
+        context.close()
 
 
 def open_dialog(page):
@@ -144,6 +150,7 @@ def test_dialog_warns_needs_the_name_and_deletes(view):
     expect(dialog).not_to_be_visible()
     expect(page.locator('#notice-text')).to_contain_text('was deleted from this computer. GitHub was not changed.')
     page.wait_for_function('()=>state.project===null')
+    assert page.evaluate('()=>state.view') == 'settings'  # an internal reselection keeps the view
     assert not folder.exists() and git(origin, 'for-each-ref') == before
     assert page.evaluate('name=>state.portfolio.projects.some(p=>p.name===name)', folder.name) is False
 
@@ -177,7 +184,7 @@ def test_refusal_failed_check_and_failed_deletion_are_shown(view):
         'blocked': 'A worker is running in this project. Wait until it finishes or cancel it first.'}))
     open_dialog(page)
     expect(page.locator('#delete-project-blocked')).to_contain_text('A worker is running')
-    expect(page.locator('#delete-project-name')).to_be_disabled()
+    expect(page.locator('#delete-project-name')).to_be_enabled()
     expect(page.locator('#delete-project-submit')).to_be_disabled()
     page.locator('#delete-project-cancel').click()
     page.unroute('**/delete-check')
@@ -193,3 +200,120 @@ def test_refusal_failed_check_and_failed_deletion_are_shown(view):
     expect(page.locator('#delete-project-submit')).to_be_enabled()  # it can be tried again
     page.locator('#delete-project-cancel').click()
     assert folder.is_dir()
+
+
+BUSY = 'A worker is running in this project. Wait until it finishes or cancel it first.'
+
+
+def check_body(folder, blocked=None):
+    items = [{'title': f'{number} things only here', 'count': 7, 'examples': ['one', 'two', 'three']} for number in range(6)]
+    return {'name': folder.name, 'path': str(folder), 'exists': True, 'items': items, 'problems': [], 'complete': True,
+            'blocked': blocked}
+
+
+def type_by_touch(page, text):
+    """Tap or click the field where it is, without scrolling to it first, then type on the keyboard."""
+    assert_on_screen(page, '#delete-project-name')
+    box = page.locator('#delete-project-name').bounding_box()
+    point = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+    phone = page.viewport_size['width'] < 600
+    (page.touchscreen.tap if phone else page.mouse.click)(*point)
+    assert page.evaluate('()=>document.activeElement.id') == 'delete-project-name'
+    page.keyboard.press('End')
+    page.keyboard.type(text)
+
+
+def assert_on_screen(page, selector):
+    assert page.evaluate('''selector=>{const node=document.querySelector(selector),r=node.getBoundingClientRect();
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return r.height>0&&r.top>=0&&r.bottom<=innerHeight&&node.contains(hit)}''', selector), selector
+
+
+def wait_for_requests(page, held, count):
+    deadline = time.monotonic() + 5
+    while len(held) < count and time.monotonic() < deadline:
+        page.wait_for_timeout(10)
+    assert len(held) == count
+
+
+@pytest.mark.parametrize('short', [False, True], ids=['full-height', 'keyboard-open'])
+def test_name_can_be_typed_while_checking_and_blocked_and_rechecked(view, short):
+    page, folder, _ = view
+    if short:  # what is left above a phone keyboard
+        page.set_viewport_size({'width': page.viewport_size['width'], 'height': 420})
+    held = []
+    page.route('**/delete-check', lambda route: held.append(route))
+    page.locator('#delete-project').click()
+    wait_for_requests(page, held, 1)
+    typed, submit = page.locator('#delete-project-name'), page.locator('#delete-project-submit')
+    checking, blocked, again = (page.locator('#delete-project-' + part) for part in ('checking', 'blocked', 'recheck'))
+    expect(checking).to_contain_text('Still checking')
+    type_by_touch(page, folder.name[:3])
+    expect(typed).to_have_value(folder.name[:3])
+    expect(submit).to_be_disabled()
+    expect(again).to_be_hidden()
+
+    held[0].fulfill(json=check_body(folder, BUSY))
+    expect(blocked).to_have_text(BUSY)
+    expect(checking).to_be_hidden()
+    # The long list scrolls on its own: the reason, field and buttons stay on screen.
+    for selector in ('#delete-project-blocked', '#delete-project-recheck', '#delete-project-name', '#delete-project-submit',
+                     '#delete-project-cancel'):
+        assert_on_screen(page, selector)
+    reason, field = blocked.bounding_box(), typed.bounding_box()
+    assert 0 <= field['y'] - (reason['y'] + reason['height']) < 80
+    type_by_touch(page, folder.name[3:])
+    expect(typed).to_have_value(folder.name)
+    expect(submit).to_be_disabled()
+    typed.press('Enter')
+    assert folder.is_dir() and len(held) == 1  # no polling
+
+    again.click()
+    wait_for_requests(page, held, 2)
+    expect(again).to_be_disabled()
+    expect(checking).to_be_visible()
+    expect(typed).to_be_enabled()
+    held[1].fulfill(json=check_body(folder, BUSY))
+    expect(again).to_be_enabled()
+    again.click()
+    wait_for_requests(page, held, 3)
+    held[2].fulfill(json=check_body(folder))
+    expect(blocked).to_be_hidden()
+    expect(again).to_be_hidden()
+    expect(typed).to_have_value(folder.name)
+    expect(submit).to_be_enabled()
+
+    # Only an actual deletion locks the field.
+    deleting = []
+    page.route('**/delete', lambda route: deleting.append(route))
+    submit.click()
+    wait_for_requests(page, deleting, 1)
+    expect(typed).to_be_disabled()
+    deleting[0].fulfill(status=409, json={'detail': 'Nothing was deleted.'})
+    expect(typed).to_be_enabled()
+    expect(page.locator('#delete-project-error')).to_have_text('Nothing was deleted.')
+    assert_on_screen(page, '#delete-project-error')
+
+
+def test_project_menu_button_opens_the_same_dialog(view):
+    page, folder, _ = view
+    page.locator('#project-menu-button').click()
+    group = page.locator('#project-menu').get_by_role('group', name='Project actions', exact=True)
+    button = group.locator('button').last
+    expect(button).to_have_text('Delete project…')
+    expect(button).to_have_class('danger')
+    assert group.locator('button').all_inner_texts()[-2] == 'Create offline project'
+    assert button.evaluate('node=>getComputedStyle(node).backgroundColor') == 'rgb(65, 43, 48)'
+    button.click()
+    expect(page.locator('#project-menu')).to_be_hidden()
+    expect(page.locator('#delete-project-dialog')).to_be_visible()
+    expect(page.locator('#delete-project-title')).to_have_text('Delete ' + folder.name)
+    page.wait_for_function('()=>deleteProject.target?.checked')
+    type_by_touch(page, folder.name)
+    expect(page.locator('#delete-project-submit')).to_be_enabled()
+    page.locator('#delete-project-cancel').click()
+    # All Projects has no folder to delete.
+    page.evaluate('async()=>{await selectProject(null)}')
+    page.locator('#project-menu-button').click()
+    expect(page.locator('#project-menu [data-project="offline-create"]')).to_have_count(1)
+    expect(page.locator('#project-menu [data-project="delete"]')).to_have_count(0)

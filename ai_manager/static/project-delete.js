@@ -1,10 +1,31 @@
 'use strict';
-// Delete project… (Settings → Projects): deletes the selected project's folder on this computer after the owner types its
+// Delete project… (Settings → Projects and the ▾ project menu): deletes the selected project's folder on this computer after the owner types its
 // name. The server repeats every check, the typed name included; GitHub is never touched (ai_manager/project_delete.py).
 const deleteProject={target:null,busy:false,opened:0};
 function deleteProjectReady(){
   const target=deleteProject.target;
   $('delete-project-submit').disabled=deleteProject.busy||!target?.checked||!!target.blocked||$('delete-project-name').value.trim()!==target.name;
+}
+// What stops Delete forever, shown right above the name field. The field itself is only disabled while a deletion runs.
+function renderDeleteState(){
+  const target=deleteProject.target,blocked=target?.blocked||'',recheck=$('delete-project-recheck');
+  $('delete-project-checking').hidden=!!target?.checked;
+  if($('delete-project-blocked').textContent!==blocked)$('delete-project-blocked').textContent=blocked;
+  $('delete-project-blocked').hidden=!blocked;
+  recheck.hidden=!blocked;recheck.disabled=deleteProject.busy||!target?.checked;recheck.textContent=target?.checked?'Check again':'Checking…';
+  deleteProjectReady();
+}
+async function checkDeleteProject(){
+  const target=deleteProject.target,dialog=$('delete-project-dialog'),opened=deleteProject.opened;
+  target.checked=false;$('delete-project-error').textContent='';renderDeleteState();
+  let check;
+  // Git and GitHub may need longer than the usual read limit.
+  try{check=await api(`/api/projects/${target.id}/delete-check`,{signal:AbortSignal.timeout(120000)});}
+  catch(error){check={items:[],problems:[error.message]};}
+  if(opened!==deleteProject.opened||!dialog.open)return;
+  Object.assign(target,{checked:true,blocked:check.blocked,name:check.name||target.name,path:check.path||target.path});
+  $('delete-project-path').textContent=target.path;$('delete-project-expected').textContent=target.name;
+  renderDeleteCheck(check);renderDeleteState();
 }
 function renderDeleteCheck(check){
   const box=$('delete-project-check'),problems=check.problems||[],items=check.items||[];
@@ -29,25 +50,19 @@ async function openDeleteProject(){
   const p=state.portfolio.projects.find(p=>p.id===state.project),dialog=$('delete-project-dialog');
   if(!p){notice('Select a project first.');return;}
   if(dialog.open)return;
-  const opened=++deleteProject.opened,target=deleteProject.target={id:p.id,name:displayName(p).trim(),path:p.path,checked:false,blocked:null};
+  ++deleteProject.opened;
+  const target=deleteProject.target={id:p.id,name:displayName(p).trim(),path:p.path,checked:false,blocked:null};
   $('delete-project-title').textContent=`Delete ${target.name}`;$('delete-project-path').textContent=target.path;
-  $('delete-project-expected').textContent=target.name;$('delete-project-name').value='';$('delete-project-error').textContent='';
-  $('delete-project-blocked').hidden=true;$('delete-project-check').classList.add('clear');
+  $('delete-project-expected').textContent=target.name;$('delete-project-name').value='';
+  $('delete-project-check').classList.add('clear');
   $('delete-project-check').replaceChildren(element('p','Checking what exists only on this computer…','muted'));
-  deleteProjectReady();dialog.showModal();
-  let check;
-  // Git and GitHub may need longer than the usual read limit.
-  try{check=await api(`/api/projects/${target.id}/delete-check`,{signal:AbortSignal.timeout(120000)});}
-  catch(error){check={items:[],problems:[error.message]};}
-  if(opened!==deleteProject.opened||!dialog.open)return;
-  Object.assign(target,{checked:true,blocked:check.blocked,name:check.name||target.name,path:check.path||target.path});
-  $('delete-project-path').textContent=target.path;$('delete-project-expected').textContent=target.name;
-  $('delete-project-blocked').textContent=check.blocked||'';$('delete-project-blocked').hidden=!check.blocked;
-  $('delete-project-name').disabled=!!check.blocked;
-  renderDeleteCheck(check);deleteProjectReady();
+  renderDeleteState();dialog.showModal();$('delete-project-details').scrollTop=0;
+  await checkDeleteProject();
 }
 $('delete-project').onclick=()=>openDeleteProject();
 $('delete-project-name').oninput=deleteProjectReady;
+// One check per tap; the typed name stays.
+$('delete-project-recheck').onclick=async()=>{if(deleteProject.target?.checked&&!deleteProject.busy)await checkDeleteProject();};
 $('delete-project-cancel').onclick=()=>{if(!deleteProject.busy)$('delete-project-dialog').close();};
 $('delete-project-dialog').oncancel=event=>{if(deleteProject.busy)event.preventDefault();};
 $('delete-project-dialog').onclose=()=>{deleteProject.target=null;$('delete-project-name').disabled=false;};
