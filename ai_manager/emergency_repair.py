@@ -33,6 +33,8 @@ SELECTION_PROTOCOL = 3
 # passed on Main (docs/INSTALL.md, "Root host agent runtimes").
 CODEX_ONLY_ROOT_PROTOCOL = 2
 UPDATE_LAUNCHER = 'The installed host repair launcher needs updating (docs/INSTALL.md, "Root host agent runtimes")'
+# The owner's administration keys (ai_manager/safe_env.py ADMIN_KEYS; this file runs alone): never in an agent's environment.
+ADMIN_KEYS = ('AI_MANAGER_GITHUB_ADMIN_', 'AI_MANAGER_TAILSCALE_', 'AI_MANAGER_CLOUDFLARE_')
 WORKER_PROVIDER = 'worker-provider.json'  # DATA/repair copy of the app's global worker provider, readable with the app down
 HEARTBEAT_SECONDS = 30
 UNKNOWN_RESET_SECONDS = 3600
@@ -777,7 +779,8 @@ class Repair:
                     cwd, options = privileged_runtime(row['provider'])
                 else:
                     cwd = self.config['repo'] if Path(self.config['repo']).is_dir() else self.data
-                    options = {'env': {**os.environ, **self.scratch(Path.home(), 'repair')}}
+                    kept = {k: v for k, v in os.environ.items() if not k.startswith(ADMIN_KEYS)}
+                    options = {'env': {**kept, **self.scratch(Path.home(), 'repair')}}
                 process = subprocess.Popen(command, cwd=cwd, stdin=stdin, stdout=stream,
                                            stderr=subprocess.STDOUT, start_new_session=True,
                                            pass_fds=(lock.fileno(),), **options)

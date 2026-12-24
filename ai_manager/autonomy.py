@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import autonomy_fs, sensitive
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, redact
+from .safe_env import without_admin_keys
 from .tool_content import ImageResult
 
 SETTING = "autonomy"  # local DB, never synced (instance_sync.KEYS does not list it)
@@ -115,9 +116,9 @@ def service_env():
     """The server's environment with HOME and USER of the account it runs as (so `~` is the owner's home)."""
     try:
         entry = pwd.getpwuid(os.getuid())
-        return {**os.environ, "HOME": entry.pw_dir, "USER": entry.pw_name, "LOGNAME": entry.pw_name}
+        return {**without_admin_keys(), "HOME": entry.pw_dir, "USER": entry.pw_name, "LOGNAME": entry.pw_name}
     except KeyError:
-        return dict(os.environ)
+        return without_admin_keys()
 
 
 class Shell:
@@ -237,7 +238,7 @@ GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TE
 
 def run_readonly(name, args, deny):
     argv, repo = readonly_argv(name, args, deny)
-    env = {**os.environ, **GIT_ENV, "SYSTEMD_PAGER": "", "PAGER": "cat", "LC_ALL": "C"}
+    env = {**without_admin_keys(), **GIT_ENV, "SYSTEMD_PAGER": "", "PAGER": "cat", "LC_ALL": "C"}
     env.pop("GIT_EXTERNAL_DIFF", None)
     if repo:  # a repository config that names a program would make git run it: refuse those repositories
         gitdir = subprocess.run(["git", "-C", repo, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True,

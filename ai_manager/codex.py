@@ -146,8 +146,9 @@ class AppServer:
         self.isolation, self.worker_tag = None, None
 
     def environment(self):
-        """A worker (native) process never inherits API tokens or keys (RULES.md rule 18, safe_env.scrub)."""
-        base = safe_env.scrub() if self.native else dict(os.environ)
+        """A worker (native) process never inherits API tokens or keys (RULES.md rule 18, safe_env.scrub); a manager process
+        never the administration keys. Claude's host (claude_host.py) starts with this too and passes it on."""
+        base = safe_env.scrub() if self.native else safe_env.without_admin_keys()
         return {**base, **scratch.env(getattr(self, "scratch", None))}
 
     def unavailable(self, message, info="launchFailed"):

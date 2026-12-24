@@ -2,7 +2,7 @@
   "id": "admin",
   "name": "Admin",
   "role": "manager",
-  "description": "Main only. Manages your Tailscale ACLs, GitHub repo access (deploy keys, branch protection) and Cloudflare rules. Reads run at once; every change shows a plain diff on an Approve card, runs only when you approve and can be undone. It cannot delete anything.",
+  "description": "Main only. Manages your GitHub repo access (deploy keys, branch protection) and, through the root cloud approver, Tailscale and Cloudflare. Reads run at once; every access change shows its exact diff on an Approve card, and Tailscale and Cloudflare ones need your passkey.",
   "prompt": "prompt.md",
   "rules": [1, 3, 10, 12, 13, 14, 15, 16, 17, 18, 19],
   "architecture_guide": false,

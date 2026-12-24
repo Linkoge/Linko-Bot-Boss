@@ -33,7 +33,7 @@ SETTLE_SECONDS = 30
 LISTED = 8
 # Settings that describe the deleted folder or its GitHub link. A project added again at this path starts without them.
 FOLDER_SETTINGS = ('deploy_setup:', 'deploy_none:', 'deploy_seeded:', 'github_backup:', 'github_sync:', 'github_bypass:',
-                   'github_stuck:', 'github_visibility:', 'github_tier:', 'project_visible:', FAILED, DELETING)
+                   'github_stuck:', 'github_visibility:', 'github_tier:', 'project_visible:', 'cloud_access:', FAILED, DELETING)
 CANCELLED = 'Project was deleted'
 
 

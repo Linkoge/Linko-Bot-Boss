@@ -29,7 +29,7 @@ sudo, checked with `visudo -cf`). The app cannot set either; both are needed for
 | Without the worker user | Workers run as the service user and the Tasks view warns "Workers run with your user's rights". |
 | Sudoers drop-ins | `/etc/sudoers.d/linko-worker` (service user may run only the launcher as the worker user, and the root repair launcher), `linko-autopilot` (VM only), each root:root `0440`, validated with `visudo -cf` before and after install. |
 | Host helper | Optional root service (`scripts/host_helper.py`). Unix socket `0600`, owned by the service user, peer uid checked. Fixed catalog: read-only checks (mounts, checkout perms, git status, units, disk, version) and four Approve-only actions (`remove_leaked_overlay`, `restore_git_owner`, `restart_service`, `apply_instance_adapter`). No shell, no free paths, no firewall, network, Tailscale or secret access. Installed copy is root-owned; repo changes do not reach it until the owner reinstalls. |
-| Cloud approver | Optional root service on Main (`scripts/cloud_approver.py`), the only user of the root-only Tailscale and Cloudflare keys for chat work. Unix socket `0600`, peer uid checked, but that proves nothing about the owner: access changes run only with a passkey signature (user verified) over the exact stored plan, once, within 10 minutes, and only if the live state is unchanged. Enrolling needs a person at a root terminal; the socket cannot add, replace or remove a passkey. Fixed menu, fixed hosts, `DELETE` only for listed operations; API tokens, members, billing, zones and OAuth clients are never touched. Unit: read-only system, no home folders, one capability, no core dumps. |
+| Cloud approver | Optional root service on Main (`scripts/cloud_approver.py`), the only user of the root-only Tailscale and Cloudflare keys for chat work. Unix socket `0600`, peer uid checked, but that proves nothing about the owner: access changes run only with a passkey signature (user verified) over the exact stored plan, once, within 10 minutes, and only if the live state is unchanged. The app shows the service's own card text and offers the chat action only to Admin and to projects the owner switched on (section 4). Enrolling needs a person at a root terminal; the socket cannot add, replace or remove a passkey. Fixed menu, fixed hosts, `DELETE` only for listed operations; API tokens, members, billing, zones and OAuth clients are never touched. Unit: read-only system, no home folders, one capability, no core dumps. |
 | Emergency repair | The owner's host agent. Starts only from an owner-typed chat message (worker results, notices and repository text are refused). Stops and asks before irreversible loss or weakening security (RULES.md rule 8). It is not a worker. |
 | Secret path blocklist | Machine access (read-only mode) denies `~/.ssh`, `~/.gnupg`, keyrings, browser profiles, env files, `secrets/`, databases, the app data directory and `/proc`, and any file with key-shaped content, checked as written and after resolving symlinks. Writes with key-shaped content are refused. Workers also get no `*_TOKEN` / `*_API_KEY` environment (`safe_env.py`). |
 | Always-ask list | `sensitive.py`: paying, sending as the owner, submitting personal data and changing passwords, accounts or keys become Approve / No cards even on Full autonomy; unclear commands ask too. |
@@ -42,44 +42,45 @@ sudo, checked with `visudo -cf`). The app cannot set either; both are needed for
 | Bot Boss binds | `127.0.0.1` only (`cli.py`, `proxy_headers=False`). Nothing listens on a public address. |
 | Access | Over the tailnet only: `tailscale serve` to the local port, **never `tailscale funnel`** (INSTALL.md has the check: `tailscale serve status` must not say "Funnel on"). Host header allowlist (400 otherwise), cross-site `Origin` on writes refused (403), no CORS, optional `AI_MANAGER_ALLOWED_CLIENTS` IP list, `HttpOnly` `SameSite=Strict` `Secure` session cookie, login throttling, CSP and other security headers on every response. |
 | Worker network allowlist | Claude, PyPI and npm. This is **root-level host configuration of the worker sandbox, outside this repository**; the repo does not install or verify it. The only OS-level worker rule Bot Boss installs is the user and ACL isolation in section 2. See gap G2. |
-| Admin client | Its own host allowlist in code (section 4). |
+| Admin client | Its own host allowlist in code (section 4). Tailscale and Cloudflare are reached only by the root cloud approver. |
 | Browser harness | Its own whitelist in code (section 5). |
 | Recommended firewall (host setup, not installed by Bot Boss) | `ufw default deny incoming`, `ufw allow in on tailscale0` for SSH and for the remote desktop (VNC) port, nothing allowed on the public interface. |
 | Recommended SSH | `PasswordAuthentication no`, `PermitRootLogin no`, key-only login, reachable via the Tailscale interface only. Main reaches VMs with its own key over the tailnet (`remote_machine.py`; direction Main to VM only). |
 
-## 4. Admin harness
+## 4. Admin harness, Tailscale and Cloudflare
 
-Main only. All of it is in `ai_manager/admin_api.py` and `risk.py`.
+Main only. Code: `admin_api.py` (GitHub, cards), `cloud_approvals.py` (Tailscale and Cloudflare through the root service), `risk.py`.
 
-- **Credentials** come only from Main's ignored env file, never from settings, and never reach a card, event, log or
-  the manager context (errors are scrubbed): `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID`,
-  `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET`, `AI_MANAGER_GITHUB_ADMIN_TOKEN`, `AI_MANAGER_CLOUDFLARE_API_TOKEN`. The
-  Tailscale pair is exchanged (`https://api.tailscale.com/api/v2/oauth/token`) for a short-lived bearer token held in
-  memory only, refreshed shortly before it expires, and masked like the credentials.
-- **Host allowlist**: https on port 443 to `api.tailscale.com`, `api.github.com`, `api.cloudflare.com` only; no userinfo,
-  no proxies, no redirects, **no DELETE method at all**. Anything else raises before a byte is sent.
-- **Fixed operations.** Reads run at once; every change is an **Approve card** with a diff computed from live state,
+- **No AI process has a key.** The Tailscale and Cloudflare keys are readable by root only; the app talks to the cloud approver's socket
+  and never receives them. The former variables `AI_MANAGER_TAILSCALE_OAUTH_*` and `AI_MANAGER_CLOUDFLARE_API_TOKEN` are ignored.
+  `AI_MANAGER_GITHUB_ADMIN_TOKEN` comes only from Main's ignored env file. At start the app takes all of them out of its own environment, and
+  every manager, worker, browser, shell and host-agent environment is stripped of them as well. None reaches a card, event, log or the manager
+  context (errors are scrubbed).
+- **Who may use Tailscale and Cloudflare**: the Admin harness, and a project whose owner turned on "Tailscale and Cloudflare" in Settings (off by
+  default; one saved value, checked at every call; only the signed-in web session can set it, no AI action). Never Browser, a restricted instance or
+  another machine role. Running, proposing and undoing need the owner's own message; answers of the services are marked untrusted.
+- **Approval**: the card shows the root service's text, diff, warnings and expiry. Approve needs the owner's passkey over the stored
+  plan; the app's database, its session or an `approve: true` cannot replace it. GitHub changes keep the plain Approve button.
+- **GitHub host allowlist**: https on port 443 to `api.github.com` only; no userinfo, no proxies, no redirects, **no DELETE method
+  at all**. Anything else raises before a byte is sent.
+- **Fixed operations.** Reads run at once; every GitHub change is an **Approve card** with a diff computed from live state,
   re-checked at Approve time. A proposal needs the owner's own message (not a worker result or pasted agent output).
 - **Risk cards** (`risk.py`, decided in code, no model call): a change that weakens security (including changing an
   existing A, AAAA, CNAME or MX record, or turning a record's Cloudflare proxy off) shows its drawback, a
-  warning if the request looks pasted or out of context, and Do it / Narrower / No.
-- **Undo**: each applied change keeps an undo entry; undoing is itself an Approve card. A key added or protection
-  created from nothing, or a DNS record added, cannot be undone without a delete, so the entry says where to remove it
-  by hand ("remove it in the Cloudflare dashboard if needed"). A DNS update's undo restores the previous record.
+  warning if the request looks pasted or out of context, and Do it / No (GitHub also Narrower).
+- **Undo**: undoing is itself a card. A deploy key added or protection created from nothing cannot be undone without a delete, so the
+  entry says where to remove it by hand. The root service says on each card whether and how its change can be undone.
 - **Handoff**: Admin may send a job to Browser, one way; it never reads Browser output or memory.
 
-Minimum token permissions, matching the operations in `admin_api.py`:
+Minimum permissions of the only credential in the app's env file:
 
 | Variable | Service | Minimum permission | Used for |
 | --- | --- | --- | --- |
-| `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID` + `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET` | Tailscale OAuth client (no 90-day expiry) | Scopes `policy_file` (Policy File: read and write) and `devices:core:read` (Devices Core: read); no tags | list devices, read and replace the ACL (ETag-checked) |
 | `AI_MANAGER_GITHUB_ADMIN_TOKEN` | GitHub fine-grained token, only the owner's repositories | Metadata: read; Administration: read and write | list repositories, list and add deploy keys, read and set branch protection |
-| `AI_MANAGER_CLOUDFLARE_API_TOKEN` | One Cloudflare custom API token (never the Global API Key) | Recommended: Zone — Zone, Zone Settings, DNS, Firewall/WAF, SSL and Certificates, Page Rules, Cache: Edit, all zones; Account — Cloudflare Tunnel and Access: Apps and Policies: Edit. The ops in code need only Zone WAF: Edit and DNS: Edit | list zones, read, add and update custom firewall rules, read, add and update DNS records |
 
-**Never grant a Cloudflare token** API Tokens, Account Members/Memberships, Billing or Account Settings: they let a stolen
-token take over the account. Admin performs only the operations in its code menu, however broad the token is.
-
-Use an expiry on the GitHub and Cloudflare tokens (the Tailscale bearer token expires by itself). No token needs delete rights, because the code never deletes.
+The Tailscale OAuth client and the Cloudflare custom API token (never the Global API Key) are entered with `cloud-keys` on Main. **Never grant the
+Cloudflare token** API Tokens, Account Members/Memberships, Billing or Account Settings: they let a stolen token take over the account.
+Use an expiry on the GitHub and Cloudflare tokens.
 
 ## 5. Browser harness
 
@@ -114,7 +115,7 @@ Summary of RULES.md 12-18, enforced in code:
 - Logged-in browsing only through the Browser harness (whitelist, own profile) or the owner's own browser; every other
   browser the app starts has a fresh profile (`browser_policy.py` refuses persistent contexts).
 - A task that browsed, read email or processed outside material is marked **untrusted** (`taint.py`): its result is
-  labelled, and the turn it starts cannot delegate, continue, use host helper, admin, autopilot goals or deploy.
+  labelled, and the turn it starts cannot delegate, continue, use host helper, admin, cloud, autopilot goals or deploy.
 - Instruction files in downloaded repositories (AGENTS.md, CLAUDE.md, skills) are data. New dependencies a branch adds
   are listed in the result notice (`dependencies.py`).
 - No secrets where browsing happens (`safe_env.py`).
@@ -158,11 +159,11 @@ Summary of RULES.md 12-18, enforced in code:
 | G1 | `linko-browser` OS user not installed by default (`scripts/setup_browser_user.sh` is run by the owner) | Without it the browser driver runs as the service user with a visible warning; the whitelist still applies. | `browser_agent.py` |
 | G2 | No OS-level worker egress limit in this repository | The Claude/PyPI/npm allowlist depends on the host's sandbox configuration, and workers run with network access otherwise. | README "Worker network" |
 | G3 | Owner's Chrome extension not connected | `browser_extension` only reports "not connected"; logged-in browsing relies on the whitelist and own profile. | README "Browser harness" |
-| G4 | Admin phase 2: root-level egress allowlist for the service user | A compromised app process could use the three Admin tokens against other hosts. | `admin_api.py` docstring |
+| G4 | Admin phase 2: root-level egress allowlist for the service user | A compromised app process could use the GitHub admin token against other hosts. | `admin_api.py` docstring |
 | G5 | "VMs download only" is a setup choice, not enforced | A VM given a write credential could push. | section 1 |
 | G6 | No firewall or SSH hardening is installed by Bot Boss | Section 3 recommendations are the owner's to apply and check. | section 3 |
-| G7 | Host helper, worker launcher and cloud approver copies are not refreshed automatically | After an update, the owner reinstalls them (the chat shows "outdated" for the host helper). | README "Root host helper" |
-| G8 | What the passkey approval cannot stop | Root and the emergency host agent can bypass it; on Main the app user's `docker` group amounts to root for a process with code execution; tampered app code could show a misleading text while asking for a signature (the signed plan stays as it is); changes that need no approval can be made by any process of the app user. Between the last read and a Cloudflare write a small race remains. | README "Root cloud approver" |
+| G7 | Host helper, worker launcher and cloud approver copies are not refreshed automatically | After an update, the owner reinstalls them (the chat shows "outdated" for the host helper and the cloud approver). | README "Root host helper", "Root cloud approver" |
+| G8 | What the passkey approval cannot stop | Root and the emergency host agent can bypass it; on Main the app user's `docker` group amounts to root for a process with code execution; tampered app code could show a misleading text while asking for a signature (the signed plan stays as it is); changes that need no approval can be made by any process of the app user, whatever a project's switch says. Between the last read and a Cloudflare write a small race remains. | README "Root cloud approver" |
 
 ## 8. Live state is not in the repository
 

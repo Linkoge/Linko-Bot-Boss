@@ -53,7 +53,7 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, browser_agent, browser_driver, flaky, host_helper, host_incidents, sensitive
+from . import admin_api, browser_agent, browser_driver, cloud_approvals, flaky, host_helper, host_incidents, sensitive
 from .wiki import INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
 from .todos import Todos
 
@@ -65,6 +65,11 @@ class LoginBody(BaseModel):
 
 class SetupBody(LoginBody):
     token: str = Field(min_length=20, max_length=100)
+
+
+class CloudSwitch(BaseModel):
+    model_config = {"extra": "forbid"}
+    enabled: bool = Field(strict=True)
 
 
 class ProjectBody(BaseModel):
@@ -302,6 +307,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     settings.prepare()
     db = Database(settings.db_path)
     restricted = settings.restricted
+    if ignored := admin_api.hold_credentials():
+        logging.getLogger(__name__).warning("admin.ignored_env %s: no longer used, remove them from the env file (the root cloud "
+                                            "approver holds these keys)", ", ".join(ignored))
+    admin_api.retire_old_key_path(db)
     registry = Registry(db, settings.project_roots, settings.fixed_project)
     tasks, auth = Tasks(db), Auth(db, settings)
     from .model_settings import active
@@ -488,7 +497,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=(), payment=(), usb=()"
+        response.headers["Permissions-Policy"] = (  # passkeys: ai_manager/cloud_approvals.py
+            "microphone=(self), camera=(), geolocation=(), payment=(), usb=(), "
+            "publickey-credentials-get=(self), publickey-credentials-create=(self)")
         if is_https(request, trusted_proxies):
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -738,7 +749,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.get('/api/admin', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def admin_status():
-        return {**admin_api.status(db), 'cards': admin_api.cards(db)}
+        return {**admin_api.status(db), 'cards': cloud_approvals.Approvals(db).cards() if admin_api.on_main() else []}
 
     @app.post('/api/admin/reads/{name}', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def admin_read(name: str, body: dict | None = None):
@@ -748,19 +759,59 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def admin_propose(body: dict):
         if body.get('op') in admin_api.UNDO_ONLY:
             raise HTTPException(400, 'That change is only proposed by undo')
-        return await asyncio.to_thread(admin_call, admin_api.Admin(db).propose, body.get('op', ''), body.get('args'),
+        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).propose, body.get('op', ''), body.get('args'),
                                        body.get('conversation_id'), 'owner')
 
     @app.post('/api/admin/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def admin_decide(card_id: str, body: dict):
         if body.get('narrower') is True:
             return await asyncio.to_thread(admin_call, admin_api.Admin(db).narrow, card_id)
-        return await asyncio.to_thread(admin_call, admin_api.Admin(db).decide, card_id, body.get('approve'))
+        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).decide, card_id, body.get('approve'),
+                                       body.get('assertion'))
+
+    @app.post('/api/admin/actions/{card_id}/again', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def admin_again(card_id: str):
+        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).again, card_id)
 
     @app.post('/api/admin/undo/{undo_id}', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def admin_undo(undo_id: str, body: dict):
-        return await asyncio.to_thread(admin_call, admin_api.Admin(db).undo, undo_id, body.get('conversation_id'),
+        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).undo, undo_id, body.get('conversation_id'),
                                        'owner')
+
+    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project and the passkeys.
+    # These routes are the only way to either; a page the Browser harness opened is not the owner.
+    def owner_cloud(request: Request):
+        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
+            raise HTTPException(403, 'Only the owner can change this')
+
+    def cloud_harness(project_id):
+        from .harness import manager_turn
+        try:
+            return manager_turn(db, project_id)[0].id
+        except ValueError:
+            return None
+
+    @app.get('/api/cloud', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def cloud_status(project_id: str | None = None):
+        admin_call(admin_api.require_main)
+        cloud_approvals.state(fresh=True)
+        return cloud_approvals.summary(db, project_id, cloud_harness(project_id))
+
+    @app.put('/api/projects/{project_id}/cloud', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
+    def cloud_switch(project_id: str, body: CloudSwitch):
+        if registry.get(project_id)['status'] == 'removed':
+            raise ValueError('This project was removed')
+        return {'enabled': admin_call(cloud_approvals.set_enabled, db, project_id, body.enabled)}
+
+    @app.post('/api/cloud/passkeys/options', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
+    def cloud_passkey_options():
+        admin_call(admin_api.require_main)
+        return admin_call(cloud_approvals.call, 'enrol_options')
+
+    @app.post('/api/cloud/passkeys', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
+    def cloud_passkey_offer(body: dict):
+        admin_call(admin_api.require_main)
+        return admin_call(lambda: cloud_approvals.call('enrol_register', credential=body))
 
     @app.get('/api/repair', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def repair_status():
@@ -1584,7 +1635,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "host_actions": [] if restricted else host_helper.HostHelper(db).list()[-20:],
             "machine_actions": [] if restricted else sensitive.MachineActions(db).list()[-20:],
             "host_helper": None if restricted else host_helper.status(),
-            "admin_actions": admin_api.cards(db, restricted),
+            "admin_actions": cloud_approvals.Approvals(db).cards() if admin_api.available(restricted) else [],
+            "cloud": cloud_approvals.summary(db, project_id, None if restricted else cloud_harness(project_id), restricted),
             "questions": db.all(
                 "SELECT q.*,e.project_id,e.task_id FROM questions q JOIN executions e ON e.id=q.execution_id WHERE q.status='pending'"
                 + (" AND e.project_id=?" if project_id else ""),

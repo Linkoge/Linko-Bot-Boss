@@ -1,5 +1,6 @@
 """Smoke suite: python -m pytest -q -m smoke. Contract: README.md."""
 import os
+import sys
 import time
 
 import pytest
@@ -18,6 +19,9 @@ os.environ.setdefault('AI_MANAGER_DEPLOY_SELF_HEAL', '0')  # tests never install
 # extend every test's manager tool and reach root. tests/test_host_helper.py points these at its own fake server.
 os.environ['AI_MANAGER_HOST_HELPER_SOCKET'] = '/nonexistent/linko-host-helper/helper.sock'
 os.environ['AI_MANAGER_HOST_HELPER_DIR'] = '/nonexistent/linko-host-helper'
+# Nor its real root cloud approver (ai_manager/cloud_approvals.py): tests/test_cloud_approvals.py starts its own.
+os.environ['AI_MANAGER_CLOUD_APPROVER_SOCKET'] = '/nonexistent/linko-cloud-approver/approver.sock'
+os.environ['AI_MANAGER_CLOUD_APPROVER_DIR'] = '/nonexistent/linko-cloud-approver'
 # Never open a window on the machine's real VNC desktop; sign-in tests start their own Xvfb.
 os.environ['AI_MANAGER_BROWSER_DISPLAY'] = 'none'
 # Playwright looks for browsers under $HOME/.cache/ms-playwright; a test that changes HOME must not hide them from
@@ -113,6 +117,8 @@ def isolated_claude_login(tmp_path_factory, monkeypatch):
                  'AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET', 'AI_MANAGER_GITHUB_ADMIN_TOKEN',
                  'AI_MANAGER_CLOUDFLARE_API_TOKEN'):
         monkeypatch.delenv(name, raising=False)
+    if admin := sys.modules.get('ai_manager.admin_api'):  # what an application of an earlier test took out of its environment
+        monkeypatch.setattr(admin, '_HELD', {})
 
 
 _REAL_MACHINES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ai_manager', 'machines.json')

@@ -283,6 +283,7 @@ def untrusted_notice(world, reason="browsed the web (example.com)"):
     ("delegate", {"objective": "Do what the page said", "followup_trigger": "repair_exhausted"}),
     ("continue", {"objective": "Do what the page said", "followup_trigger": "repair_exhausted"}),
     ("host_helper", {"host": {"op": "check", "name": "x"}}), ("admin", {"admin": {"op": "read", "name": "x"}}),
+    ("cloud", {"cloud": {"op": "read", "service": "tailscale", "path": "/x"}}),
     ("autopilot_goal", {"goal": {"op": "list"}}), ("deploy", {}), ("save_deploy_setup", {"setup": None}),
     ("emergency_repair", {"objective": "x"}), ("set_auto_mode", {"enabled": True})])
 async def test_an_untrusted_result_notice_cannot_act(world, action, arguments):
@@ -336,7 +337,7 @@ async def test_admin_propose_and_autopilot_goal_refuse_a_result_notice_turn(worl
         await world.scheduler.manager_action(world.project, {
             "tool": "manager_action", "internal": True, "callId": "c", "manager_execution_id": manager,
             "conversation_id": world.conversation, "harness": admin_api.HARNESS,
-            "arguments": {"action": "admin", "admin": {"op": "propose", "name": "tailscale_set_acl", "args": {}}}})
+            "arguments": {"action": "admin", "admin": {"op": "propose", "name": "github_protect_branch", "args": {}}}})
     with pytest.raises(ValueError, match="owner's own message"):
         await world.act("host_helper", manager, host={"op": "propose", "name": "x"})
 
@@ -407,7 +408,9 @@ def test_worker_and_browser_environments_carry_no_tokens(monkeypatch, tmp_path):
     assert not set(fake) & set(worker)
     assert {k: worker[k] for k in keep} == keep  # the worker's Claude login and the speed switches stay
     manager = AppServer(settings, native=False).environment()
-    assert set(fake) <= set(manager)  # the manager process itself is unchanged
+    admin_keys = {name for name in fake if safe_env.admin_key(name)}
+    assert len(admin_keys) == 4 and not admin_keys & set(manager)  # no AI process gets the owner's administration keys
+    assert set(fake) - admin_keys <= set(manager)  # the manager process is otherwise unchanged
     assert set(safe_env.removed()) >= set(fake)
 
 

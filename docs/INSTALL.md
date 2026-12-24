@@ -523,6 +523,18 @@ sudo linko-cloud-approver target-remove NAME
 sudo linko-cloud-approver uninstall                    # keeps the keys and the key tool; --purge also removes passkeys, undo states and the log
 ```
 
+Then, in Bot Boss (reload the page after the update):
+
+1. **Passkey**: while `enrol` waits in the terminal, open Settings → Tailscale and Cloudflare → **Add passkey**, on the phone or the computer that
+   should hold it. Compare the fingerprint shown there with the terminal, then type `yes`. A passkey on the phone can also approve on the
+   computer: choose the phone when the browser asks. In the installed phone app this works too, because it is the same address.
+2. **Switch**: open the project that looks after your machines, Settings → **Tailscale and Cloudflare** → on. It is off everywhere by default.
+   The Admin harness needs no switch.
+3. **Old keys**: remove `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID`, `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET` and `AI_MANAGER_CLOUDFLARE_API_TOKEN` from
+   Main's env file. The app ignores them; only `AI_MANAGER_GITHUB_ADMIN_TOKEN` is still read there.
+
+Verify: ask that project "Which devices are in my tailnet?". Settings and the chat name what is missing, with the next command.
+
 A changed address (another host name) needs `install --origin ...` again and new passkeys: they belong to the host name.
 
 ## 6. Optional extra instances

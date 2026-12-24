@@ -524,8 +524,8 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
 - **Cost estimate**: the result notice (`cost_estimate`) and task card show one line "Estimated cost ~$X
   (API-equivalent)" from the counted usage (`usage_cost.PRICES`: Opus 5.5 confirmed; Sonnet and Haiku rows are editable
   defaults; cache writes priced at the 1-hour rate the workers use). Models without a price add nothing.
-- **Admin** (`admin`, manager, **Main only**): manages the owner's Tailscale ACLs, GitHub repository access and
-  Cloudflare rules. Always runs on Opus. See "Admin harness" below.
+- **Admin** (`admin`, manager, **Main only**): manages the owner's GitHub repository access, and Tailscale and
+  Cloudflare through the root cloud approver. Always runs on Opus. See "Admin harness" below.
 - **Browser** (`browser`, manager, **Main only**): browses the owner's whitelisted sites with one box folder for files,
   asks before anything that pays, sends or changes something. Always runs on Opus. See "Browser harness" below.
 
@@ -1120,7 +1120,7 @@ forwards its public hostname to it. Single owner, username/password login; there
 - **Setup**: `POST /api/setup` answers 409 as soon as an owner exists, without using a throttle slot.
 - **Headers** on every response: CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options`,
   `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy: same-origin`,
-  `Permissions-Policy` (microphone for this origin only, for audio recording), `Cache-Control: no-store`, and
+  `Permissions-Policy` (microphone, and creating and using passkeys, for this origin only), `Cache-Control: no-store`, and
   `Strict-Transport-Security` over https.
 
 Permanent coverage: `tests/test_public_access.py` and `tests/test_sessions.py` (disposable data; cookie security,
@@ -1515,7 +1515,7 @@ RULES.md rules 12-18 hold even if a model is tricked, because the application en
   read email, an Office / Humanizer task with uploaded files, and a worker that searches or fetches the web, clones an
   outside repository or runs a mail client get a `task.untrusted` event. Their result notice says `trust: UNTRUSTED`
   and puts the worker's words under `untrusted_data`; the notice turn cannot delegate, continue, hold, cancel, use
-  host_helper, admin, autopilot_goal, deploy, deploy setup, emergency repair or auto mode. The owner decides.
+  host_helper, admin, cloud, autopilot_goal, deploy, deploy setup, emergency repair or auto mode. The owner decides.
 - **Never Haiku** for an untrusted task or the Office harness: delegate and every worker turn move it to the cheapest
   allowed non-Haiku model (`task.model_upgraded`, shown as `model_note`).
 - **Always ask** (`ai_manager/sensitive.py`): paying/buying/booking, sending email or messages as the owner, submitting
@@ -1782,7 +1782,8 @@ user of the keys for chat work. The app user, its database, its session and the 
 none of them can prove an approval; a fingerprint, face or PIN on the owner's own device can. Code:
 `scripts/cloud_approver.py` (service, socket, installer, root commands), `scripts/cloud_operations.py` (the fixed menu and
 the texts), `scripts/cloud_webauthn.py` (passkey checks), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
-root-owned copies. The app is not connected to it yet: until that part exists, and until the owner installs it, nothing changes.
+root-owned copies. The app's side is `ai_manager/cloud_approvals.py` ("In the chat" below). Until the owner installs the service,
+nothing is offered and nothing changes.
 
 **Keys** stay where `cloud-keys` puts them (`/root/linko-cloud-keys`, root only). The approver reads them there and never copies,
 prints, logs or passes them on. `scripts/linko_cloud.py` is the source of that key tool (`cloud-keys`, `linko-cloudflare`,
@@ -1847,6 +1848,30 @@ terminal. The service itself cannot write the list of passkeys (its unit has `/e
 `passkeys` lists them, `passkey-remove FINGERPRINT` takes effect at once. Without one, `propose` answers `no_passkey` with the command to run.
 Only ES256 passkeys work (phones, security keys, macOS, password managers; a Windows Hello that offers only RS256 does not).
 
+**In the chat.** Offered only on Main, never in a restricted instance or to the Browser harness, and only while the service is installed: to
+the Admin harness, and to a project whose owner turned on **Tailscale and Cloudflare** in its Settings tab. The switch is off by default, one saved
+value (`cloud_access:PROJECT`) that is shown, offered and checked again at every call; only the owner's web session can change it
+(`PUT /api/projects/ID/cloud`). Then `manager_action` gets the action `cloud` (without it the tool is byte for byte the default one):
+
+| `cloud.op` | What it does | Needs the owner's own message |
+| --- | --- | --- |
+| `read` | One GET, or a Tailscale policy validate / preview. The answer is marked untrusted and comes in pages of 20,000 characters (`next_offset`) | no |
+| `run` | An ordinary Cloudflare change from the "No approval" row above, at once | yes |
+| `propose`, `undo` | A card in this chat | yes |
+| `list` | Cards, service state and, on request, every operation with its arguments | no |
+
+A worker result, an automatic turn or an untrusted turn cannot run, propose or undo. Cards are the Admin harness's cards (settings rows
+`admin_action:ID`, the same routes and the same place in the chat), but such a card is only a pointer to the service's plan: the summary, diff, warnings, expiry and undo note are read from
+the service, so editing the app's database changes neither what is shown for a waiting card nor what runs. **Approve** (or **Do it** when the service names a drawback)
+asks for the passkey and forwards the signature; an app-side `approve: true` without one runs nothing. A cancelled prompt leaves the card waiting. **No** needs no passkey.
+An expired card, or one whose live state changed, offers **Prepare it again**: a new plan from the live state on a new card. **Undo** is a new card too.
+An unknown outcome says so and offers no retry. A joined VM's card shows the key's id, tag, VM, expiry and outcome, never the key. There is no "Narrower" here. Switching the project off stops
+the chat at once; cards already waiting can still be decided by the owner or expire within 10 minutes.
+
+The same Settings block lists the passkeys by name and fingerprint. **Add passkey** works only while `enrol` waits in the terminal and
+shows the fingerprint to compare there; nothing on the web removes one. The block and the chat name what is wrong (not installed, not running, outdated,
+no passkey) with the next command. Passkeys need the exact https address the service was installed with; the installed phone app uses the same address, so they work there too.
+
 Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, proposal, decision and result is one line without
 bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
 
@@ -1855,66 +1880,48 @@ to root for a process that can run code. The app serves the page: tampered app c
 signature, though the signed plan itself cannot be altered. Anything running as the app user can make the changes that need no approval, fill the 20
 waiting places, and read what the keys may read. The masking of reads knows usual secret fields, not every one a service may add.
 
-Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent and real signatures (`tests/fake_cloud.py`).
+Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent and real signatures (`tests/fake_cloud.py`);
+`tests/test_cloud_approvals.py` (the app against that service: switch, action, cards, keys, web routes) and `tests/test_cloud_approvals_browser.py`
+(Chromium with a virtual authenticator: enrolment, approve, cancel, expiry, prepare again, undo).
 
 
 ## Admin harness
 
-The `admin` manager harness (`harnesses/admin/`, code `ai_manager/admin_api.py`) looks after the owner's Tailscale
-tailnet, GitHub repository access and Cloudflare rules. Its rules are enforced in code, not only in its prompt:
+The `admin` manager harness (`harnesses/admin/`, code `ai_manager/admin_api.py`) looks after the owner's GitHub repository
+access, and their Tailscale tailnet and Cloudflare account through the [root cloud approver](#root-cloud-approver). Its rules
+are enforced in code, not only in its prompt:
 
 - **Main only.** It exists only where `AI_MANAGER_MACHINE_ROLE=main`: elsewhere the picker hides it, choosing it is
   refused, and every admin read, proposal, decision and endpoint (`/api/admin*`, 403) refuses. Instances never get it.
-- **One allowlisted client.** All traffic goes through `admin_api.Client`: https only to `api.tailscale.com`,
-  `api.github.com` and `api.cloudflare.com` on port 443, no userinfo, no environment proxies, no redirects, and no
-  `DELETE` method. Any other host raises before anything is sent.
-- **Credentials from the env file only** (`~/.config/linko-bot-manager.env` on Main; never a setting):
-  the exact credentials and permissions are below. They are never stored, logged, put in a card, event or the manager
-  context; error text is scrubbed of them. The manager sees only whether each one is set. Restart the service after
+- **Tailscale and Cloudflare** are the action `cloud` ("In the chat" above); Admin has it without a project switch. The app has no
+  key for them and no other way to reach them. The former variables `AI_MANAGER_TAILSCALE_OAUTH_*` and
+  `AI_MANAGER_CLOUDFLARE_API_TOKEN` are ignored and taken out of the app's environment at start; remove them from the env file. Cards
+  that still waited on that path are marked expired; finished ones stay readable, without Undo.
+- **One allowlisted client** for GitHub: `admin_api.Client`, https only to `api.github.com` on port 443, no userinfo, no
+  environment proxies, no redirects, and no `DELETE` method. Any other host raises before anything is sent.
+- **The GitHub token comes from the env file only** (`~/.config/linko-bot-manager.env` on Main; never a setting):
+  `AI_MANAGER_GITHUB_ADMIN_TOKEN`, a fine-grained token on the owner's repositories with **Administration: Read and write**
+  (deploy keys, branch protection) and **Metadata: Read**. The app takes it out of its own environment at start and keeps it in
+  memory, so no manager, worker, browser, shell or host-agent process inherits it. It is never stored, logged, put in a card, event or
+  the manager context; error text is scrubbed of it. The manager sees only whether it is set. Restart the service after
   editing the env file.
-  - **Tailscale**: an **OAuth client** (Settings → OAuth clients; it never expires, unlike an API key) in
-    `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID` and `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET`. Scopes, the minimum for the
-    ops: **Policy File: Read and Write** (`policy_file`: read and replace the ACL) and **Devices Core: Read**
-    (`devices:core:read`: list devices); nothing else, no tags. Admin exchanges the pair at
-    `https://api.tailscale.com/api/v2/oauth/token` (`client_credentials`) for a short-lived bearer token, keeps it in
-    memory only until shortly before it expires, then exchanges again (also once after a 401). The id, the secret and
-    the bearer token are masked in every output. The old `AI_MANAGER_TAILSCALE_API_KEY` is no longer read.
-  - **GitHub** (`AI_MANAGER_GITHUB_ADMIN_TOKEN`): a fine-grained token on the owner's repositories with
-    **Administration: Read and write** (deploy keys, branch protection) and **Metadata: Read**.
-  - **Cloudflare** (`AI_MANAGER_CLOUDFLARE_API_TOKEN`): one custom API token, never the Global API Key. Recommended:
-    *Zone* — Zone, Zone Settings, DNS, Firewall/WAF (Zone WAF), SSL and Certificates, Page Rules, Cache: **Edit**,
-    on all zones; *Account* — Cloudflare Tunnel and Access: Apps and Policies: **Edit**. **Never grant** API Tokens,
-    Account Members / Memberships, Billing or Account Settings: they let a stolen token take over the account. Admin
-    performs only the operations in its code menu below, whatever the token could do (today the firewall and DNS ones
-    need only Zone WAF and DNS: Edit).
-- **Fixed menu, no deletes.** Reads run at once: `tailscale_devices`, `tailscale_acl`, `github_repos`,
-  `github_deploy_keys`, `github_branch_protection`, `cloudflare_zones`, `cloudflare_rules` (custom firewall phase),
-  `cloudflare_dns_records` (zone_id, optional full `name` and `type` filter).
-  Changes: `tailscale_set_acl` (the whole policy; the previous one is saved and the write uses its ETag),
-  `github_add_deploy_key` (read-only or read-write must be explicit), `github_protect_branch` (forbids force-push and
-  branch deletion, keeps the rest), `cloudflare_add_rule` / `cloudflare_update_rule` (block, challenges or log),
-  `cloudflare_add_dns_record` / `cloudflare_update_dns_record` (types A, AAAA, CNAME, TXT, MX with `priority`, CAA;
-  fields `name` (full DNS name), `content`, `ttl` (1 = automatic, or 60-86400), `proxied` (A, AAAA, CNAME only; a
-  proxied record uses ttl 1); strict validation in code: an A needs an IPv4 and an AAAA an IPv6 address, CNAME and MX a
-  host name, CAA `0 issue "ca.example"`; an update cannot change the type). Nothing removes a repository, machine, key, zone or rule.
+- **Fixed menu, no deletes.** Reads run at once: `github_repos`, `github_deploy_keys`, `github_branch_protection`.
+  Changes: `github_add_deploy_key` (read-only or read-write must be explicit) and `github_protect_branch` (forbids force-push and
+  branch deletion, keeps the rest). Nothing removes a repository or key.
 - **Approve and undo.** A change is only a card in its chat (settings rows `admin_action:ID`) with a plain-language
   summary and a diff computed from the live state; it applies when the owner presses Approve, after re-reading the
   state (if it changed meanwhile, nothing is applied). A proposal from the manager needs the owner's own message; a
   worker result is refused. Each applied change records an undo entry (`admin_undo:ID`): Undo is a new Approve card
-  (an ACL goes back to the saved policy, a rule update back to its old settings, an added rule is turned off, a branch
-  protection back to the saved one, a DNS update back to the saved record). An added DNS record cannot be undone without
-  DELETE: its card and undo entry say "remove it in the Cloudflare dashboard if needed". An added deploy key, or protection on a branch that had none, needs a delete to
+  (a branch protection goes back to the saved one). An added deploy key, or protection on a branch that had none, needs a delete to
   undo, so its entry tells the owner where to remove it by hand. Every read, proposal, decision, result and undo is an
   `events` row (`admin.*`).
 - **Risk card** (`ai_manager/risk.py`, decided in code from the current and proposed state, no model call). A change
-  that weakens security says so on its card: one or two lines on the drawback and, where there is one, a narrower way,
-  with **Do it / Narrower / No**. Weaker means: an ACL that opens ports or SSH, widens sources, groups, address sets or
-  tag owners, auto-approves routes, allows Funnel or loosens device checks; a deploy key (read-write offers read-only);
-  an undo that re-allows force-pushes or drops branch rules; a firewall rule turned off, weakened or re-scoped; changing where an existing A, AAAA, CNAME or MX record points
-  (traffic or mail could go elsewhere; a ttl-only change is not flagged) and turning a record's Cloudflare proxy from on
-  to off (the server's IP is exposed; Narrower keeps the proxy on). For a
-  broad new ACL source, Narrower uses an admin host or tag the current policy already has, else `autogroup:admin`.
-  Narrower declines the card and shows the narrower change on its own card with its diff. The card adds a plain warning
+  that weakens security says so on its card, with **Do it / No** and, for GitHub, **Narrower** where there is a narrower way.
+  Weaker means: a deploy key (read-write offers read-only); an undo that re-allows force-pushes or drops branch rules; and, as judged by the root
+  service with its own copy of the same code, a Tailscale policy that opens ports or SSH, widens sources, groups, address sets or
+  tag owners, auto-approves routes, allows Funnel or loosens device checks; a firewall rule turned off, weakened or re-scoped; changing
+  where an existing A, AAAA, CNAME or MX record points (a ttl-only change is not flagged) and turning a record's Cloudflare proxy off
+  (the server's IP is exposed). Narrower declines the card and shows the narrower change on its own card with its diff. Every card adds a plain warning
   when the request was the first message of the chat, unrelated to the recent conversation, or looks pasted (long or
   formatted like AI or web output). Reads and tightening changes never get a risk card.
 - **Handoff to Browser, one way.** `admin` op `browser` (owner's own message only) puts a job into a new turn of a chat
@@ -1927,8 +1934,8 @@ tailnet, GitHub repository access and Cloudflare rules. Its rules are enforced i
   database, the data folder, cards, chats or memory.
 
 Phase 2, not implemented: a root-level egress allowlist outside the agent (nftables/iptables owner-match rules for the
-service user allowing only the three API hosts, the model provider and GitHub git traffic), installed once by the owner
-as root like the host helper, so that even a compromised app process cannot reach other hosts with these credentials.
+service user allowing only the GitHub API, the model provider and GitHub git traffic), installed once by the owner
+as root like the host helper, so that even a compromised app process cannot reach other hosts with this credential.
 Permanent coverage: `tests/test_admin.py`.
 
 ## Browser harness

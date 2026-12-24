@@ -23,6 +23,19 @@ DENY_WORDS = re.compile(r"(TOKEN|API_?KEY|SECRET|PASSWORD|PASSWD|PASSPHRASE|CRED
                         r"AUTH_KEY|AUTHKEY|_KEY$|^KEY_|COOKIE|SESSION_KEY|BEARER|WEBHOOK)", re.I)
 SPEED = ("AI_MANAGER_SQLITE_SYNCHRONOUS", "AI_MANAGER_TEST_WEAK_PASSWORD_HASH", "AI_MANAGER_SECURE_COOKIE")
 
+# The owner's administration keys: no manager, worker or browser process gets them. The Tailscale and Cloudflare ones are
+# of an earlier key path and ignored (only the root cloud approver has those keys). See admin_api.hold_credentials.
+ADMIN_KEYS = ("AI_MANAGER_GITHUB_ADMIN_", "AI_MANAGER_TAILSCALE_", "AI_MANAGER_CLOUDFLARE_")
+
+
+def admin_key(name):
+    return name.upper().startswith(ADMIN_KEYS)
+
+
+def without_admin_keys(environ=None):
+    """A copy of `environ` (default os.environ) without the administration keys; everything else stays."""
+    return {k: v for k, v in (os.environ if environ is None else environ).items() if not admin_key(k)}
+
 
 def denied(name):
     """True for a variable a worker or browser must never see."""

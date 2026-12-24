@@ -452,6 +452,20 @@ body:not(.office) .office-only{display:none!important}
 #host-actions .card-risk,#host-actions .card-alternative{flex:1 1 100%}
 #host-actions .card-risk{color:var(--danger,#c0392b);font-weight:600}
 #host-actions .risk-action{border-color:var(--danger,#c0392b)}
+#host-actions{--danger:#ff9d95}
+#host-actions .cloud-action strong{overflow-wrap:anywhere;font-weight:600}
+#host-actions .cloud-action small{flex:1 1 100%;overflow-wrap:anywhere}
+#host-actions .cloud-action :is(.host-action-status,.cloud-lines,.cloud-undo-text,.cloud-result,.admin-undo-manual){color:var(--muted)}
+#host-actions .cloud-action .admin-diff{padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere}
+#host-actions .cloud-action .admin-diff>div{padding-left:4ch;text-indent:-4ch}
+#host-actions .cloud-outdated code,#cloud-panel code{overflow-wrap:anywhere;white-space:pre-wrap}
+#cloud-panel .autopilot-switch{justify-content:flex-start;min-height:44px}
+#cloud-panel h3{margin:14px 0 4px;font-size:14px}
+#cloud-problem{color:#e4c58b}
+#cloud-passkeys{list-style:none;margin:8px 0;padding:0;display:grid;gap:8px}
+#cloud-passkeys li{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
+#cloud-passkey-note.warning{color:#e4c58b}
+#cloud-passkey-note code{display:block;margin:6px 0}#cloud-passkey-note .cloud-fingerprint{font-size:15px}
 
 /* Parallel send (Main only): ⇈ sits immediately left of Send, on its row. It follows #send in the column, is pulled up
    over Send's row (44px + the 4px gap) and shifted left, so the footer's height never changes. The footer must NOT become

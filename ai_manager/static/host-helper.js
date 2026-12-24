@@ -32,8 +32,9 @@ function appendRisk(card,risk){
   card.append(element('small',risk.drawback,'card-risk'));
   if(risk.alternative)card.append(element('small',risk.alternative,'card-alternative'));
 }
-// Admin harness cards (ai_manager/admin_api.py, Main only): a Tailscale, GitHub or Cloudflare change with its plain
-// summary and diff. It is applied only on Approve; a done change offers Undo, which is itself a new Approve card.
+// Access-change cards (Main only): a GitHub change (ai_manager/admin_api.py), or a Tailscale or Cloudflare change that the
+// root cloud approver wrote down (ai_manager/cloud_approvals.py), with its plain summary and diff. It is applied only on
+// Approve, for the root service only with the owner's passkey; a done change offers Undo, which is itself a new Approve card.
 const ADMIN_STATUS={pending:'Waiting for your approval',running:'Applying…',done:'Done',failed:'Failed (nothing changed)',refused:'Not applied',declined:'Declined'};
 function adminCards(){
   if(state.restricted)return [];
@@ -43,6 +44,7 @@ function adminCards(){
 function renderAdminActions(){
   const box=$('host-actions');if(!box)return;
   for(const c of adminCards()){
+    if(c.plan_id){box.append(cloudCard(c));continue;}
     const card=element('div',undefined,'panel host-action admin-action');card.dataset.status=c.status;card.dataset.id=c.id;
     card.append(element('strong',c.description),element('small',ADMIN_STATUS[c.status]||c.status,'host-action-status'));
     if(c.status==='pending')appendRisk(card,c.risk);
@@ -62,6 +64,58 @@ function renderAdminActions(){
   }
 }
 {const host=renderHostActions;renderHostActions=function(){host();renderAdminActions();};}
+// One Tailscale or Cloudflare card. Every text on it is the root service's own.
+const clock=epoch=>new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(epoch*1000));
+let passkeyCard='';
+function cloudCard(c){
+  const card=element('div',undefined,'panel host-action admin-action cloud-action'),expired=c.status==='expired'||c.status==='pending'&&c.expires_at*1000<=Date.now();
+  const status=expired?'expired':c.status,asking=passkeyCard===c.id&&status==='pending';card.dataset.status=status;card.dataset.id=c.id;
+  const changed=c.code==='changed';
+  const text=status==='pending'?(asking?'Confirm with your passkey…':c.unreachable?'Waiting. The approval service does not answer right now.':`Waiting for your approval until ${clock(c.expires_at)}`):
+    {running:'Applying…',done:c.undo_status==='undone'?'Done, and undone later':'Done',failed:'Failed',refused:changed?'Not applied: it changed since this card was shown':'Not applied (nothing changed)',
+      declined:'Declined (nothing changed)',expired:'Expired (nothing changed)',unknown:'Outcome unknown'}[status]||status;
+  card.append(element('strong',c.description),element('small',text,'host-action-status'));
+  if(status==='pending'){
+    if(c.drawbacks.length)card.classList.add('risk-action');
+    for(const line of c.request_warnings||[])card.append(element('small',line,'card-risk card-warning'));
+    for(const line of c.drawbacks)card.append(element('small',line,'card-risk'));
+  }
+  if(c.diff){
+    const lines=c.diff.replace(/\n$/,'').split('\n'),diff=element('pre',undefined,'admin-diff');diff.append(...lines.map(line=>element('div',line||' ')));  // long lines wrap, indented
+    diff.tabIndex=0;diff.setAttribute('role','region');diff.setAttribute('aria-label','Exact change');
+    if(lines.length>10||c.diff.length>500)card.append(element('small',`Exact change, ${lines.length} lines: scroll to see all of it`,'cloud-lines'));
+    card.append(diff);
+  }
+  if(status==='pending')card.append(element('small',c.undo_text,'cloud-undo-text'));
+  if(c.key)card.append(element('small',[`Key id ${c.key.id||'unknown'}`,c.key.tag,`VM ${c.key.target}`,`valid until ${c.key.expires}`,c.key.outcome==='joined'?'joined':'not joined',...('revoked' in c.key?[c.key.revoked?'revoked':'NOT revoked']:[])].join(' · '),'cloud-key'));
+  if(c.error)card.append(element('small',c.error,'host-action-error'));
+  if(status==='done'&&c.result_text&&c.result_text!=='Done.')card.append(element('small',c.result_text,'cloud-result'));
+  const button=(label,style,run,off=false)=>{const b=element('button',label,style);b.type='button';b.disabled=off;b.onclick=action(async()=>{try{await run();}finally{await refresh(false);}});card.append(b);};
+  const post=(path,body)=>api(`/api/admin/${path}`,{method:'POST',body:JSON.stringify(body)});
+  if(status==='pending'){
+    const obstacle=passkeyObstacle(state.portfolio.cloud?.origin);
+    if(obstacle)card.append(element('small',obstacle,'host-action-error'));
+    button(c.drawbacks.length?'Do it':'Approve',c.drawbacks.length?'':'primary',async()=>{
+      let assertion;passkeyCard=c.id;renderHostActions();
+      try{assertion=await signWithPasskey(c.public_key);}
+      catch(error){if(!passkeyDismissed(error))throw error;notice('Not approved: the passkey was not confirmed. The card still waits.');return;}
+      finally{passkeyCard='';renderHostActions();}
+      await post(`actions/${c.id}/decision`,{approve:true,assertion});
+    },!!passkeyCard||!!obstacle||!c.public_key);
+    button('No','',()=>post(`actions/${c.id}/decision`,{approve:false}),asking||!!c.unreachable);
+  }
+  // Never for an unknown outcome: it may have been made.
+  if((status==='expired'||status==='refused')&&!c.replaced_by)button('Prepare it again','',()=>post(`actions/${c.id}/again`,{}));
+  if(status==='done'&&c.undo_status==='available')button('Undo','',()=>post(`undo/${c.id}`,{conversation_id:c.conversation_id}));
+  if(status==='done'&&c.undoable==='no')card.append(element('small',c.undo_text,'admin-undo-manual'));
+  return card;
+}
+// Where the chat may use the service: what is wrong with it and the next step, as for the host helper.
+{const host=renderHostActions;renderHostActions=function(){
+  host();
+  const box=$('host-actions'),cloud=state.restricted?null:state.portfolio?.cloud;
+  if(box&&cloud?.here&&cloud.problem){const p=element('p',cloud.problem+' Next step, in a terminal on Main: ','host-helper-outdated cloud-outdated');p.append(element('code',cloud.next_step));box.prepend(p);}
+};}
 // Machine access on the always-ask list (ai_manager/sensitive.py): a shell command or file write that pays, sends as the
 // owner, submits personal data or changes accounts/keys waits here; it runs only on Approve, even on Full.
 function machineCards(){
@@ -85,3 +139,14 @@ function renderMachineActions(){
   }
 }
 {const host=renderHostActions;renderHostActions=function(){host();renderMachineActions();};}
+// The page asks for news every few seconds. Draw the cards again only when something on them changed, so that a long diff
+// keeps its place and a button its focus.
+{let drawn='';const draw=renderHostActions;renderHostActions=function(){
+  const box=$('host-actions'),now=Date.now()/1000;if(!box)return;
+  const cards=[...hostActionCards(),...adminCards(),...machineCards()].map(({public_key,...c})=>[c,!!public_key,!!c.plan_id&&c.status==='pending'&&c.expires_at<=now]);
+  const next=JSON.stringify([state.restricted,state.history?.conversation?.id,state.portfolio?.host_helper,state.portfolio?.cloud,passkeyCard,cards]);
+  if(next===drawn)return;
+  const places=new Map([...box.querySelectorAll('.admin-diff')].map(d=>[d.parentElement.dataset.id,[d.scrollTop,d.scrollLeft]]));
+  draw();drawn=next;
+  for(const d of box.querySelectorAll('.admin-diff')){const place=places.get(d.parentElement.dataset.id);if(place)[d.scrollTop,d.scrollLeft]=place;}
+};}

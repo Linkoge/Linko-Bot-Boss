@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_admin import KEY, ZONE, apis  # noqa: F401  (apis is a fixture: the fake Tailscale/GitHub/Cloudflare)
+from test_admin import BRANCH, KEY, OPEN_BRANCH, ZONE, apis  # noqa: F401  (apis is a fixture: the fake GitHub)
 from test_browser_harness import facts, with_opus
 from test_followups import World
 from test_harness import Threads
@@ -41,22 +41,27 @@ def say(db, number, content, role='user', conversation='c1'):
 
 
 # ---- the risk card ----------------------------------------------------------------------------------------------------
-def test_a_port_opening_acl_change_gets_a_risk_card_and_a_read_gets_none(db, apis):
-    apis.policy = json.loads(json.dumps(CLOSED))
+def test_a_weakening_change_gets_a_risk_card_with_a_narrower_way_and_a_read_gets_none(db, apis):
     admin = admin_api.Admin(db)
-    admin.read('tailscale_acl')
+    args = {'owner': 'acme', 'repo': 'site', 'title': 'ci', 'key': KEY}
+    admin.read('github_deploy_keys', {'owner': 'acme', 'repo': 'site'})
     assert admin.list() == []
-    card = admin.propose('tailscale_set_acl', {'policy': OPENED}, 'c1')
-    assert card['status'] == 'pending' and apis.policy == CLOSED and 'narrower' not in card
-    assert 'port 5432' in card['risk']['drawback'] and card['risk']['can_narrow']
-    assert 'only from adminx' in card['risk']['alternative']
+    card = admin.propose('github_add_deploy_key', {**args, 'read_only': False}, 'c1')
+    assert card['status'] == 'pending' and apis.keys == [] and 'narrower' not in card
+    assert 'PUSH' in card['risk']['drawback'] and card['risk']['can_narrow'] and 'read-only' in card['risk']['alternative']
     narrowed = admin.narrow(card['id'])
-    assert admin.list()[0]['status'] == 'declined' and apis.policy == CLOSED
-    assert narrowed['args']['policy']['acls'][-1]['src'] == ['adminx'] and not narrowed['risk']['can_narrow']
-    assert admin.decide(narrowed['id'], True)['status'] == 'done'
-    assert apis.policy['acls'][-1]['src'] == ['adminx']
+    assert admin.list()[0]['status'] == 'declined' and apis.keys == []
+    assert narrowed['args']['read_only'] is True and not narrowed['risk']['can_narrow']
+    assert admin.decide(narrowed['id'], True)['status'] == 'done' and apis.keys[0]['read_only'] is True
     with pytest.raises(admin_api.Refused, match='no narrower'):
         admin.narrow(narrowed['id'])
+
+
+def test_a_port_opening_policy_names_the_port_and_a_narrower_source():
+    found = risk.admin('tailscale_set_acl', {'policy': OPENED}, {'policy': CLOSED})
+    assert 'port 5432' in found['drawback'] and 'only from adminx' in found['alternative']
+    assert found['narrower']['policy']['acls'][-1]['src'] == ['adminx']
+    assert risk.admin('tailscale_set_acl', found['narrower'], {'policy': CLOSED})['narrower'] is None
 
 
 @pytest.mark.parametrize('new', [
@@ -87,12 +92,9 @@ def test_other_admin_changes_are_classified_from_the_concrete_action(db, apis):
                          'c1')['risk'] is None
     rule = {'zone_id': ZONE, 'description': 'old', 'expression': 'ip.src eq 1.2.3.4', 'action': 'block',
             'enabled': True}
-    assert admin.propose('cloudflare_add_rule', {**rule, 'description': 'new'}, 'c1')['risk'] is None
-    off = admin.propose('cloudflare_update_rule', {**rule, 'rule_id': 'c' * 32, 'enabled': False}, 'c1')
-    assert 'Weakens your firewall' in off['risk']['drawback'] and off['risk']['can_narrow']
-    key = admin.propose('github_add_deploy_key', {'owner': 'acme', 'repo': 'site', 'title': 'ci', 'key': KEY,
-                                                  'read_only': False}, 'c1')
-    assert 'PUSH' in key['risk']['drawback'] and admin.narrow(key['id'])['args']['read_only'] is True
+    assert risk.admin('cloudflare_add_rule', rule, {}) is None
+    off = risk.admin('cloudflare_update_rule', {**rule, 'enabled': False}, {'rule': rule})
+    assert 'Weakens your firewall' in off['drawback'] and off['narrower']['action'] == 'managed_challenge'
 
 
 def test_first_unrelated_and_pasted_requests_are_called_out(db, apis):
@@ -106,8 +108,8 @@ def test_first_unrelated_and_pasted_requests_are_called_out(db, apis):
     assert risk.request_warnings(db, 'e5') == [risk.UNRELATED]
     say(db, 6, '## Fix the server database\n\n1. Open the port\n2. Allow all sources\n3. Restart\n' + 'detail ' * 80)
     assert risk.request_warnings(db, 'e6') == [risk.PASTED]
-    apis.policy = json.loads(json.dumps(CLOSED))
-    request = {'admin': {'op': 'propose', 'name': 'tailscale_set_acl', 'args': {'policy': OPENED}}}
+    request = {'admin': {'op': 'propose', 'name': 'github_add_deploy_key', 'args': {
+        'owner': 'acme', 'repo': 'site', 'title': 'ci', 'key': KEY, 'read_only': False}}}
     card = asyncio.run(admin_api.manager_action(db, request, 'c1', False, 'e6'))
     assert card['risk']['warnings'] == [risk.PASTED]
 
@@ -254,7 +256,8 @@ def test_browser_cannot_write_admin_memory(db):
 
 
 def test_admin_memory_and_cards_are_in_no_sync_or_github_path(tmp_path, db, apis):
-    admin_api.Admin(db).propose('tailscale_set_acl', {'policy': {'acls': []}}, 'c1')
+    apis.protection = json.loads(json.dumps(OPEN_BRANCH))
+    admin_api.Admin(db).propose('github_protect_branch', BRANCH, 'c1')
     say(db, 1, 'ADMIN-ONLY-NOTE')
     db.run("INSERT INTO memory(project_id,name,content,updated_at) VALUES(NULL,'chat_memory','ADMIN-ONLY-NOTE',1)")
     other = Database(tmp_path / 'instance' / 'manager.sqlite3')
@@ -262,9 +265,9 @@ def test_admin_memory_and_cards_are_in_no_sync_or_github_path(tmp_path, db, apis
     dump = '\n'.join(other.connect().iterdump())
     assert 'ADMIN-ONLY-NOTE' not in dump and 'admin_action' not in dump
     # The checkout never tracks the data folder or a database, and GitHub backup pushes commits only.
-    tracked = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True,
+    tracked = subprocess.run(['git', '-c', 'safe.directory=*', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True,
                              timeout=60).stdout.splitlines()
     assert not [p for p in tracked if p.startswith('.data') or p.endswith(('.sqlite3', '.db'))]
-    assert subprocess.run(['git', 'check-ignore', '-q', '.data/manager.sqlite3'], cwd=ROOT, timeout=60).returncode == 0
+    assert subprocess.run(['git', '-c', 'safe.directory=*', 'check-ignore', '-q', '.data/manager.sqlite3'], cwd=ROOT, timeout=60).returncode == 0
     # Admin cannot start work that would write project lessons or memory into a repository.
     assert not {'delegate', 'continue'} & set(harness.builtin('admin').actions)

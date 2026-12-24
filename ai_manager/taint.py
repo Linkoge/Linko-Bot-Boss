@@ -9,7 +9,7 @@ with a `task.untrusted` event per reason (append-only; nothing in the applicatio
 
 What the mark does, all in code:
 - its result notice is labelled untrusted and the worker's own words are wrapped as data (Chat.result_notice);
-- the manager turn that notice starts cannot delegate, continue, use host_helper, admin, autopilot_goal, deploy or
+- the manager turn that notice starts cannot delegate, continue, use host_helper, admin, cloud, autopilot_goal, deploy or
   the other owner-only actions (refusal(), checked by orchestration.Scheduler.manager_action); the owner decides.
   The owner's own typed message clears nothing; it simply lets the owner ask for the next step;
 - it never runs on a Haiku model (safe_route; also for harnesses that read outside content, EXTERNAL_HARNESSES).
@@ -26,7 +26,7 @@ EXTERNAL_HARNESSES = frozenset({"office"})
 # Harnesses that process files the owner uploads (third-party documents): such a task is untrusted.
 UPLOAD_HARNESSES = frozenset({"office", "humanizer"})
 # A notice turn for an untrusted result may only read and record idea To-Dos; these always wait for the owner.
-BLOCKED = frozenset({"delegate", "continue", "host_helper", "admin", "autopilot_goal", "deploy", "save_deploy_setup",
+BLOCKED = frozenset({"delegate", "continue", "host_helper", "admin", "cloud", "autopilot_goal", "deploy", "save_deploy_setup",
                      "emergency_repair", "set_auto_mode", "pause_project", "resume_project", "hold", "release",
                      "cancel"})
 LOCAL_HOSTS = re.compile(r"^(localhost|127(\.\d+){3}|0\.0\.0\.0|::1|\[::1\]|[^.]+|.*\.(local|localhost|internal|lan|"

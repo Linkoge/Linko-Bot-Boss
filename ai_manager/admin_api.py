@@ -1,17 +1,19 @@
-"""Admin harness (phase 1): Tailscale ACLs, GitHub repo access and Cloudflare rules for the owner, from Main only.
+"""Admin harness: GitHub repository access for the owner, from Main only, and the one Approve-card system for access changes.
 
-Everything the Admin manager harness may do outside this machine goes through this module, and its rules live here in
+Everything the Admin manager harness may do at GitHub goes through this module. Tailscale and Cloudflare go through the root
+cloud approver instead, which alone holds their keys (cloud_approvals.py extends the cards below). The rules live here in
 code, not only in the harness prompt (README "Admin harness"):
 
 - Main only: nothing here runs unless ``AI_MANAGER_MACHINE_ROLE=main`` (``on_main``); the harness picker hides Admin
   elsewhere and ``harness.get`` refuses it.
 - One HTTP client with a hard host allowlist (``ALLOWED_HOSTS``): https only, no userinfo, no other port, no proxies,
   no redirects, and no DELETE method at all. Any other URL raises ``Refused`` before a byte is sent.
-- Credentials come only from the environment (the ignored env file): ``CREDENTIALS``. They are never stored, logged,
-  put in a card, an event or the manager context, and every text that leaves the client is scrubbed of them.
+- The GitHub token comes only from the environment (the ignored env file). At start the app takes it out of its own
+  environment (``hold_credentials``), so no child process inherits it. It is never stored, logged, put in a card, an
+  event or the manager context, and every text that leaves the client is scrubbed of it.
 - A fixed operation menu: ``READS`` run at once; ``CHANGES`` only become an Approve card in the chat with a
-  plain-language diff and run when the owner presses Approve. There is no delete operation for repositories,
-  machines, keys, zones or rules. Each applied change records an undo entry; undoing is itself a new Approve card.
+  plain-language diff and run when the owner presses Approve. There is no delete operation for repositories or keys.
+  Each applied change records an undo entry; undoing is itself a new Approve card.
 - A change that weakens security (risk.py, decided in code from the current and proposed state) says so on its card:
   the drawback, a warning when the request looks out of context or pasted, and Do it / Narrower / No.
 - One-way handoff to the Browser harness (op browser): Admin can send a job, never read what Browser does with it.
@@ -22,52 +24,30 @@ Phase 2 (root-level egress allowlist for the app user) is documented in the READ
 """
 import copy
 import difflib
-import hashlib
 import json
 import os
 import re
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import risk
+from . import risk, safe_env
 from .db import new_id
-from .dns_rules import (
-    DNS_FIELDS,
-    DNS_TYPES,
-    PROXIABLE,
-    Refused,
-    check_bool,
-    check_choice,
-    check_int,
-    check_ttl,
-    dns_body,
-    dns_line,
-    dns_name,
-    dns_record,
-    record_key,
-)
+from .dns_rules import Refused, check_bool
 from .push_diagnosis import redact
 
 ROLE_ENV = 'AI_MANAGER_MACHINE_ROLE'
 HARNESS = 'admin'
 ACTION = 'admin'
-ALLOWED_HOSTS = frozenset({'api.tailscale.com', 'api.github.com', 'api.cloudflare.com'})
+ALLOWED_HOSTS = frozenset({'api.github.com'})
 METHODS = frozenset({'GET', 'POST', 'PUT', 'PATCH'})  # no DELETE: nothing here can remove anything
-# Env variables per service. Tailscale uses an OAuth client (no 90-day expiry): its id and secret are exchanged for a
-# short-lived bearer token (``Client._tailscale_token``); GitHub and Cloudflare use one token each.
-CREDENTIALS = {'tailscale': ('AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID', 'AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET'),
-               'github': ('AI_MANAGER_GITHUB_ADMIN_TOKEN',), 'cloudflare': ('AI_MANAGER_CLOUDFLARE_API_TOKEN',)}
+CREDENTIALS = {'github': ('AI_MANAGER_GITHUB_ADMIN_TOKEN',)}
 ENV_NAMES = tuple(name for names in CREDENTIALS.values() for name in names)
-TOKEN_PATH = '/oauth/token'
-TOKEN_MARGIN = 60  # a cached bearer token is replaced this many seconds before it expires
-BASE = {'tailscale': 'https://api.tailscale.com/api/v2', 'github': 'https://api.github.com',
-        'cloudflare': 'https://api.cloudflare.com/client/v4'}
+BASE = {'github': 'https://api.github.com'}
 PREFIX, UNDO_PREFIX = 'admin_action:', 'admin_undo:'
 KEEP = 40
-TIMEOUT, RESPONSE_LIMIT, POLICY_LIMIT, DIFF_LINES = 30, 2_000_000, 200_000, 200
+TIMEOUT, RESPONSE_LIMIT, DIFF_LINES = 30, 2_000_000, 200
 MAIN_ONLY = 'The Admin harness works only on Main (AI_MANAGER_MACHINE_ROLE=main)'
 
 
@@ -88,17 +68,32 @@ def available(restricted=False):
     return not restricted and on_main()
 
 
-clock = time.monotonic  # tests move it to see a cached bearer token expire
-_BEARERS = {}  # sha256(client id + secret) -> (bearer token, expires at). In memory only: never logged or stored.
-_BEARER_LOCK = threading.Lock()
+_HELD = {}  # the credentials taken out of this process's environment: in memory only
+
+
+def hold_credentials():
+    """At start: take the Admin keys out of this process's environment, so that no child process ever inherits them.
+
+    The GitHub token stays usable here. The Tailscale and Cloudflare variables of the earlier key path are ignored: only
+    the root cloud approver has those keys. Returns the ignored names (never values) for the log."""
+    ignored = []
+    for name in [n for n in os.environ if safe_env.admin_key(n)]:
+        value = os.environ.pop(name)
+        if name in ENV_NAMES:
+            _HELD[name] = value
+        else:
+            ignored.append(name)
+    return sorted(ignored)
+
+
+def credentials():
+    return {name: value for name in ENV_NAMES if (value := os.environ.get(name) or _HELD.get(name))}
 
 
 def secrets(env=None):
-    """Every configured credential plus any live Tailscale bearer token (they are all masked in every output)."""
-    env = os.environ if env is None else env
-    with _BEARER_LOCK:
-        live = [token for token, _ in _BEARERS.values()]
-    return [env[name] for name in ENV_NAMES if env.get(name)] + live
+    """Every configured credential (they are all masked in every output)."""
+    env = credentials() if env is None else env
+    return [env[name] for name in ENV_NAMES if env.get(name)]
 
 
 def scrub(value, env=None):
@@ -153,7 +148,7 @@ transport = https_send  # the one way out; tests point it at a fake server (the 
 
 class Client:
     def __init__(self, env=None, send=None):
-        self.env = os.environ if env is None else env
+        self.env = credentials() if env is None else env
         self.send = send
 
     def configured(self):
@@ -168,45 +163,7 @@ class Client:
     def _call(self, method, url, headers, data):
         return (self.send or transport)(method, url, headers, data, TIMEOUT)
 
-    def _tailscale_token(self, fresh=False):
-        """The short-lived bearer token for the Tailscale OAuth client (client_credentials grant).
-
-        Cached in memory only, until TOKEN_MARGIN seconds before it expires, then exchanged again. The client id, the
-        secret and the token never reach a log, event, card or error text (``scrub``).
-        """
-        if (failure := self._missing('tailscale')):
-            raise failure
-        client_id, secret = (self.env[name] for name in CREDENTIALS['tailscale'])
-        key = hashlib.sha256(f'{client_id}\0{secret}'.encode()).hexdigest()
-        with _BEARER_LOCK:
-            cached = _BEARERS.get(key)
-            if fresh:
-                _BEARERS.pop(key, None)
-            elif cached and clock() < cached[1] - TOKEN_MARGIN:
-                return cached[0]
-        url = check_url(BASE['tailscale'] + TOKEN_PATH)
-        body = urllib.parse.urlencode({'grant_type': 'client_credentials', 'client_id': client_id,
-                                       'client_secret': secret}).encode()
-        headers = {'Accept': 'application/json', 'User-Agent': 'linko-admin',
-                   'Content-Type': 'application/x-www-form-urlencoded'}
-        status, _, raw = self._call('POST', url, headers, body)
-        try:
-            reply = json.loads(raw.decode('utf-8')) if raw else None
-        except (UnicodeDecodeError, ValueError):
-            reply = {'text': raw[:200].decode('utf-8', 'replace')}
-        token = reply.get('access_token') if isinstance(reply, dict) else None
-        if not 200 <= status < 300 or not isinstance(token, str) or not token:
-            detail = _message(reply) if not isinstance(reply, dict) or not token else 'no access token in the answer'
-            raise ApiError(scrub(f'tailscale refused the OAuth client ({status}): {detail}', self.env))
-        try:
-            lifetime = float(reply.get('expires_in') or 3600)
-        except (TypeError, ValueError):
-            lifetime = 3600.0
-        with _BEARER_LOCK:
-            _BEARERS[key] = (token, clock() + max(0.0, lifetime))
-        return token
-
-    def request(self, service, method, path, body=None, extra_headers=None, missing_ok=False):
+    def request(self, service, method, path, body=None, missing_ok=False):
         """JSON reply (or None for a 404 when missing_ok). Raises Refused before sending anything not allowed."""
         if service not in BASE:
             raise Refused(f'Unknown admin service {service!r}')
@@ -215,25 +172,15 @@ class Client:
         if not path.startswith('/') or '..' in path or '\\' in path:
             raise Refused('Admin refused a path outside the service API')
         url = check_url(BASE[service] + path)
-        for attempt in (0, 1):
-            if service == 'tailscale':
-                token = self._tailscale_token(fresh=attempt == 1)
-            elif (failure := self._missing(service)):
-                raise failure
-            else:
-                token = self.env[CREDENTIALS[service][0]]
-            headers = {'Authorization': f'Bearer {token}', 'Accept': 'application/json', 'User-Agent': 'linko-admin'}
-            if service == 'github':
-                headers |= {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
-            data = None
-            if body is not None:
-                data = json.dumps(body).encode()
-                headers['Content-Type'] = 'application/json'
-            headers |= extra_headers or {}
-            status, reply_headers, raw = self._call(method, url, headers, data)
-            if status == 401 and service == 'tailscale' and attempt == 0:
-                continue  # the cached bearer token may have been revoked: exchange once more, then give up
-            break
+        if failure := self._missing(service):
+            raise failure
+        headers = {'Authorization': f'Bearer {self.env[CREDENTIALS[service][0]]}', 'User-Agent': 'linko-admin',
+                   'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers['Content-Type'] = 'application/json'
+        status, _, raw = self._call(method, url, headers, data)
         try:
             value = json.loads(raw.decode('utf-8')) if raw else None
         except (UnicodeDecodeError, ValueError):
@@ -242,13 +189,7 @@ class Client:
             return None
         if not 200 <= status < 300:
             raise ApiError(scrub(f'{service} answered {status}: {_message(value)}', self.env))
-        if isinstance(value, dict) and service == 'cloudflare':
-            if value.get('success') is False:
-                raise ApiError(scrub(f'cloudflare refused: {_message(value)}', self.env))
-            value = value.get('result')
-        etag = {k.lower(): v for k, v in (reply_headers or {}).items()}.get('etag')
-        return {'body': value, 'etag': etag} if method == 'GET' and service == 'tailscale' and path.endswith('/acl') \
-            else value
+        return value
 
 
 def _message(value):
@@ -263,11 +204,8 @@ def _message(value):
 # ---- argument rules -------------------------------------------------------------------------------------------------
 NAME = re.compile(r'[A-Za-z0-9_.-]{1,100}')
 BRANCH = re.compile(r'[A-Za-z0-9_./-]{1,200}')
-CF_ID = re.compile(r'[0-9a-f]{32}')
 SSH_KEY = re.compile(r'(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)'
                      r'@openssh\.com) [A-Za-z0-9+/]{16,8000}={0,3}(?: [^\n\r]{0,200})?')
-RULE_ACTIONS = ('block', 'managed_challenge', 'js_challenge', 'challenge', 'log')
-FIREWALL_PHASE = 'http_request_firewall_custom'
 
 
 def _name(value, what):
@@ -295,36 +233,10 @@ ARG_RULES = {
     'repo': lambda v: _name(v, 'repo'),
     'branch': lambda v: _match(BRANCH, v, 'branch must be a plain branch name',
                                lambda b: '..' not in b and not b.startswith('/')),
-    'zone_id': lambda v: _match(CF_ID, v, 'zone_id must be a 32-character Cloudflare zone id'),
-    'rule_id': lambda v: _match(CF_ID, v, 'rule_id must be a 32-character Cloudflare rule id'),
     'title': lambda v: _text(v, 'title', 100),
     'key': lambda v: _match(SSH_KEY, v, 'key must be one SSH public key line (ssh-ed25519 AAAA… comment)'),
     'read_only': lambda v: check_bool(v, 'read_only'),
-    'enabled': lambda v: check_bool(v, 'enabled'),
-    'description': lambda v: _text(v, 'description', 500),
-    'expression': lambda v: _text(v, 'expression', 4096),
-    'action': lambda v: check_choice(v, RULE_ACTIONS, 'action'),
-    'policy': lambda v: _policy(v),
-    'record_id': lambda v: _match(CF_ID, v, 'record_id must be a 32-character Cloudflare DNS record id'),
-    'type': lambda v: check_choice(v, DNS_TYPES, 'type'),
-    'name': lambda v: dns_name(v),
-    'content': lambda v: _text(v, 'content', 2048),
-    'ttl': lambda v: check_ttl(v),
-    'proxied': lambda v: check_bool(v, 'proxied'),
-    'priority': lambda v: check_int(v, 'priority', 0, 65535),
 }
-
-# Arguments that may be left out (everything else in an op's list is required).
-OPTIONAL = {'cloudflare_dns_records': ('name', 'type'), 'cloudflare_add_dns_record': ('ttl', 'proxied', 'priority'),
-            'cloudflare_update_dns_record': ('name', 'content', 'ttl', 'proxied', 'priority')}
-
-
-def _policy(value):
-    if not isinstance(value, dict) or not value:
-        raise Refused('policy must be the whole Tailscale policy as a JSON object')
-    if len(json.dumps(value)) > POLICY_LIMIT:
-        raise Refused(f'policy is larger than {POLICY_LIMIT} bytes')
-    return copy.deepcopy(value)
 
 
 def validate(spec, args, what):
@@ -332,18 +244,11 @@ def validate(spec, args, what):
         args = {}
     if not isinstance(args, dict):
         raise Refused(f'{what}: args must be an object')
-    optional = OPTIONAL.get(what, ())
     if unknown := sorted(set(args) - set(spec)):
         raise Refused(f'{what} does not take {", ".join(unknown)}')
-    if missing := sorted(set(spec) - set(args) - set(optional)):
+    if missing := sorted(set(spec) - set(args)):
         raise Refused(f'{what} needs {", ".join(missing)}')
-    checked = {name: ARG_RULES[name](args[name]) for name in spec if name in args}
-    if what == 'cloudflare_add_dns_record':  # cross-field rules; every field ends up explicit on the card
-        record = dns_record(checked['type'], checked)
-        return {'zone_id': checked['zone_id'], **record}
-    if what == 'cloudflare_update_dns_record' and not set(checked) & set(DNS_FIELDS):
-        raise Refused('cloudflare_update_dns_record needs at least one of ' + ', '.join(DNS_FIELDS))
-    return checked
+    return {name: ARG_RULES[name](args[name]) for name in spec}
 
 
 def _q(value):
@@ -351,17 +256,6 @@ def _q(value):
 
 
 # ---- read operations ------------------------------------------------------------------------------------------------
-def _devices(client, _):
-    body = client.request('tailscale', 'GET', '/tailnet/-/devices') or {}
-    return [{k: d.get(k) for k in ('id', 'name', 'hostname', 'os', 'addresses', 'tags', 'lastSeen', 'authorized')}
-            for d in body.get('devices', [])]
-
-
-def _acl(client, _):
-    reply = client.request('tailscale', 'GET', '/tailnet/-/acl')
-    return {'policy': reply['body'], 'etag': reply['etag']}
-
-
 def _repos(client, _):
     repos = client.request('github', 'GET', '/user/repos?per_page=100&affiliation=owner&sort=full_name') or []
     return [{k: r.get(k) for k in ('full_name', 'private', 'default_branch', 'archived')} for r in repos]
@@ -382,51 +276,15 @@ def _protection(client, args):
     return None if current is None else protection_body(current)
 
 
-def _zones(client, _):
-    zones = client.request('cloudflare', 'GET', '/zones?per_page=50') or []
-    return [{k: z.get(k) for k in ('id', 'name', 'status')} for z in zones]
-
-
-def _ruleset(client, zone_id):
-    return client.request('cloudflare', 'GET', f'/zones/{zone_id}/rulesets/phases/{FIREWALL_PHASE}/entrypoint',
-                          missing_ok=True)
-
-
-def _rules(client, args):
-    ruleset = _ruleset(client, args['zone_id']) or {}
-    return {'ruleset_id': ruleset.get('id'), 'phase': FIREWALL_PHASE,
-            'rules': [_rule(r) for r in ruleset.get('rules') or []]}
-
-
-def _rule(rule):
-    return {k: rule.get(k) for k in ('id', 'description', 'expression', 'action', 'enabled')}
-
-
-def _dns(record):
-    return {k: record.get(k) for k in ('id', 'type', 'name', 'content', 'ttl', 'proxied', 'priority')}
-
-
-def _dns_records(client, args):
-    query = urllib.parse.urlencode([('per_page', '1000'), *((k, args[k]) for k in ('type', 'name') if k in args)])
-    records = client.request('cloudflare', 'GET', f'/zones/{args["zone_id"]}/dns_records?{query}') or []
-    return [_dns(r) for r in records]
-
-
 def _short_key(key):
     parts = (key or '').split()
     return f'{parts[0]} …{parts[1][-12:]}' if len(parts) > 1 else ''
 
 
 READS = {
-    'tailscale_devices': ((), _devices, 'List the tailnet devices'),
-    'tailscale_acl': ((), _acl, 'Read the Tailscale ACL policy'),
     'github_repos': ((), _repos, 'List your GitHub repositories'),
     'github_deploy_keys': (('owner', 'repo'), _keys, 'List a repository\'s deploy keys'),
     'github_branch_protection': (('owner', 'repo', 'branch'), _protection, 'Read a branch\'s protection'),
-    'cloudflare_zones': ((), _zones, 'List the Cloudflare zones'),
-    'cloudflare_rules': (('zone_id',), _rules, 'List a zone\'s custom firewall rules'),
-    'cloudflare_dns_records': (('zone_id', 'name', 'type'), _dns_records,
-                               'List a zone\'s DNS records (optional full name and type filter)'),
 }
 
 
@@ -468,28 +326,6 @@ def text_diff(before, after, label):
     if len(lines) > DIFF_LINES:
         lines = lines[:DIFF_LINES] + [f'… {len(lines) - DIFF_LINES} more diff lines']
     return '\n'.join(lines)
-
-
-def _acl_plan(client, args):
-    before = _acl(client, {})
-    old, new = before['policy'] or {}, args['policy']
-    if old == new:
-        raise Refused('The Tailscale ACL already is this policy; nothing to change')
-    changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
-    return before, {
-        'summary': f'Replace the Tailscale ACL policy (sections changed: {", ".join(changed)}). The current policy is '
-                   'saved so this can be undone.',
-        'diff': text_diff(old, new, 'tailscale acl')}
-
-
-def _acl_apply(client, args, before):
-    headers = {'If-Match': f'"{before["etag"].strip(chr(34))}"'} if before.get('etag') else {}
-    client.request('tailscale', 'POST', '/tailnet/-/acl', args['policy'], headers)
-    return {'applied': True}
-
-
-def _acl_undo(args, before, result):
-    return {'op': 'tailscale_set_acl', 'args': {'policy': before['policy']}}, ''
 
 
 def _key_plan(client, args):
@@ -552,167 +388,48 @@ def _restore_apply(client, args, before, saved):
     return {'applied': True}
 
 
-def _rule_body(args):
-    return {'description': args['description'], 'expression': args['expression'], 'action': args['action'],
-            'enabled': args['enabled']}
-
-
-def _add_rule_plan(client, args):
-    ruleset = _ruleset(client, args['zone_id'])
-    before = {'ruleset_id': (ruleset or {}).get('id'), 'rules': [_rule(r) for r in (ruleset or {}).get('rules') or []]}
-    state = 'on' if args['enabled'] else 'off'
-    return before, {'summary': f'Add a Cloudflare firewall rule "{args["description"]}" to zone {args["zone_id"]}: '
-                               f'{args["action"]} requests matching the expression ({state}).',
-                    'diff': '+ ' + json.dumps(_rule_body(args), sort_keys=True)}
-
-
-def _add_rule_apply(client, args, before):
-    if before['ruleset_id']:
-        reply = client.request('cloudflare', 'POST', f'/zones/{args["zone_id"]}/rulesets/{before["ruleset_id"]}/rules',
-                               _rule_body(args)) or {}
-    else:
-        reply = client.request('cloudflare', 'PUT', f'/zones/{args["zone_id"]}/rulesets/phases/{FIREWALL_PHASE}'
-                               '/entrypoint', {'rules': [_rule_body(args)]}) or {}
-    known = {r['id'] for r in before['rules']}
-    new = [r for r in reply.get('rules') or [] if r.get('id') not in known
-           and r.get('expression') == args['expression']]
-    return {'ruleset_id': reply.get('id'), 'rule_id': new[-1]['id'] if new else None}
-
-
-def _add_rule_undo(args, before, result):
-    if not result.get('rule_id'):
-        return None, 'Turn the new rule off yourself in the Cloudflare dashboard (its id was not returned).'
-    return {'op': 'cloudflare_update_rule', 'args': {**_rule_body(args), 'zone_id': args['zone_id'],
-                                                     'rule_id': result['rule_id'], 'enabled': False}}, ''
-
-
-def _update_rule_plan(client, args):
-    ruleset = _ruleset(client, args['zone_id']) or {}
-    rule = next((_rule(r) for r in ruleset.get('rules') or [] if r.get('id') == args['rule_id']), None)
-    if not rule:
-        raise Refused(f'Zone {args["zone_id"]} has no custom firewall rule {args["rule_id"]}')
-    old = {k: rule[k] for k in ('description', 'expression', 'action', 'enabled')}
-    if old == _rule_body(args):
-        raise Refused('That rule already has these settings; nothing to change')
-    before = {'ruleset_id': ruleset.get('id'), 'rule': old}
-    return before, {'summary': f'Change Cloudflare firewall rule "{old["description"]}" in zone {args["zone_id"]}'
-                               + (' (turn it off)' if old['enabled'] and not args['enabled'] else '') + '.',
-                    'diff': text_diff(old, _rule_body(args), 'cloudflare rule')}
-
-
-def _update_rule_apply(client, args, before):
-    client.request('cloudflare', 'PATCH', f'/zones/{args["zone_id"]}/rulesets/{before["ruleset_id"]}/rules/'
-                   f'{args["rule_id"]}', _rule_body(args))
-    return {'applied': True}
-
-
-def _update_rule_undo(args, before, result):
-    return {'op': 'cloudflare_update_rule', 'args': {**before['rule'], 'zone_id': args['zone_id'],
-                                                     'rule_id': args['rule_id']}}, ''
-
-
-def _same_name(client, zone_id, kind, name):
-    return [_dns(r) for r in client.request('cloudflare', 'GET', f'/zones/{zone_id}/dns_records?' + urllib.parse.urlencode(
-        {'per_page': '1000', 'type': kind, 'name': name})) or []]
-
-
-def _add_dns_plan(client, args):
-    record = {k: v for k, v in args.items() if k != 'zone_id'}
-    before = {'same_name': _same_name(client, args['zone_id'], record['type'], record['name'])}
-    if any(record_key(r) == record_key(record) for r in before['same_name']):
-        raise Refused('That DNS record already exists; nothing to change')
-    return before, {'summary': f'Add DNS record {dns_line(record)} to zone {args["zone_id"]}. Admin cannot undo '
-                               f'an added record: remove it in the Cloudflare dashboard if needed.',
-                    'diff': '+ ' + json.dumps(dns_body(record), sort_keys=True)}
-
-
-def _add_dns_apply(client, args, before):
-    record = {k: v for k, v in args.items() if k != 'zone_id'}
-    reply = client.request('cloudflare', 'POST', f'/zones/{args["zone_id"]}/dns_records', dns_body(record)) or {}
-    return {'id': reply.get('id')}
-
-
-def _add_dns_undo(args, before, result):
-    return None, (f'Admin has no delete operations: remove it in the Cloudflare dashboard if needed (DNS → Records, '
-                  f'{args["type"]} {args["name"]}, id {result.get("id")}).')
-
-
-def _current_dns(client, args):
-    found = client.request('cloudflare', 'GET', f'/zones/{args["zone_id"]}/dns_records/{args["record_id"]}',
-                           missing_ok=True)
-    if not found:
-        raise Refused(f'Zone {args["zone_id"]} has no DNS record {args["record_id"]}')
-    return _dns(found)
-
-
-def _update_dns_plan(client, args):
-    old = _current_dns(client, args)
-    if old['type'] not in DNS_TYPES:
-        raise Refused(f'Admin does not change {old["type"]} records')
-    kind = old['type']
-    old_record = dns_record(kind, {k: old[k] for k in DNS_FIELDS if old.get(k) is not None
-                                   and (k != 'proxied' or kind in PROXIABLE) and (k != 'priority' or kind == 'MX')})
-    given = {k: args[k] for k in DNS_FIELDS if k in args}
-    if given.get('proxied') and 'ttl' not in given:
-        given['ttl'] = 1  # Cloudflare ignores the ttl of a proxied record
-    new = dns_record(kind, {**old_record, **given})
-    if new == old_record:
-        raise Refused('That DNS record already has these settings; nothing to change')
-    before = {'record': old_record, 'new': new, 'record_id': args['record_id']}
-    return before, {'summary': f'Change DNS record {dns_line(old_record)} to {dns_line(new)} in zone '
-                               f'{args["zone_id"]}. The previous record is saved so this can be undone.',
-                    'diff': text_diff(old_record, new, 'dns record')}
-
-
-def _update_dns_apply(client, args, before):
-    client.request('cloudflare', 'PATCH', f'/zones/{args["zone_id"]}/dns_records/{args["record_id"]}',
-                   dns_body(before['new']))
-    return {'applied': True}
-
-
-def _update_dns_undo(args, before, result):
-    old = before['record']
-    return {'op': 'cloudflare_update_dns_record',
-            'args': {'zone_id': args['zone_id'], 'record_id': args['record_id'],
-                     **{k: old[k] for k in DNS_FIELDS if old.get(k) is not None}}}, ''
-
-
 CHANGES = {
-    'tailscale_set_acl': (('policy',), _acl_plan, _acl_apply, _acl_undo),
     'github_add_deploy_key': (('owner', 'repo', 'title', 'key', 'read_only'), _key_plan, _key_apply, _key_undo),
     'github_protect_branch': (('owner', 'repo', 'branch'), _protect_plan, _protect_apply, _protect_undo),
-    'cloudflare_add_rule': (('zone_id', 'description', 'expression', 'action', 'enabled'), _add_rule_plan,
-                            _add_rule_apply, _add_rule_undo),
-    'cloudflare_update_rule': (('zone_id', 'rule_id', 'description', 'expression', 'action', 'enabled'),
-                               _update_rule_plan, _update_rule_apply, _update_rule_undo),
-    'cloudflare_add_dns_record': (('zone_id', 'type', 'name', 'content', 'ttl', 'proxied', 'priority'),
-                                  _add_dns_plan, _add_dns_apply, _add_dns_undo),
-    'cloudflare_update_dns_record': (('zone_id', 'record_id', 'name', 'content', 'ttl', 'proxied', 'priority'),
-                                     _update_dns_plan, _update_dns_apply, _update_dns_undo),
 }
 # Only ever proposed from a recorded undo entry (its saved settings come from the app, never from the model).
 UNDO_ONLY = {'github_restore_branch_protection': ('owner', 'repo', 'branch')}
+OLD_KEY_PATH = ('This card was made with the earlier key path, which no longer exists, so it can no longer be applied. Ask in the '
+                'chat to prepare it again: Tailscale and Cloudflare changes now come from the root cloud approver.')
+OLD_UNDO = ('Undo is no longer available for this change: it was made with the earlier key path. Ask in the chat to set the '
+            'earlier state again.')
 
 
 def describe_ops():
-    return {'reads': {name: {'args': list(spec), 'does': text, **({'optional': list(OPTIONAL[name])}
-                                                                  if name in OPTIONAL else {})}
-                      for name, (spec, _, text) in READS.items()},
-            'changes': {name: {'args': list(spec[0]), **({'optional': list(OPTIONAL[name])} if name in OPTIONAL else {})}
-                        for name, spec in CHANGES.items()},
-            'rule_actions': list(RULE_ACTIONS)}
-
-
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
-
-
-def _event_args(args):
-    """Event payloads stay small: a whole ACL policy is recorded by digest."""
-    return {k: ({'sha256_16': _digest(v)} if k == 'policy' else v) for k, v in args.items()}
+    return {'reads': {name: {'args': list(spec), 'does': text} for name, (spec, _, text) in READS.items()},
+            'changes': {name: {'args': list(spec[0])} for name, spec in CHANGES.items()}}
 
 
 # ---- the Approve flow -----------------------------------------------------------------------------------------------
+def retire_old_key_path(db):
+    """At start: cards and undo entries of the removed key path become final. They stay readable; nothing of them can run."""
+    ops = ('tailscale_', 'cloudflare_')
+    with db.transaction() as conn:
+        for prefix in (PREFIX, UNDO_PREFIX):
+            rows = conn.execute("SELECT key,value FROM settings WHERE key LIKE ? ESCAPE '\\'",
+                                (prefix.replace('_', '\\_') + '%',)).fetchall()
+            for row in rows:
+                card = json.loads(row['value'])
+                if card.get('plan_id') or not card['op'].startswith(ops):
+                    continue
+                if prefix == PREFIX and card['status'] in ('pending', 'running'):
+                    was = card['status']
+                    card.update(status='expired' if was == 'pending' else 'unknown', finished_at=time.time(),
+                                error=OLD_KEY_PATH if was == 'pending' else
+                                'It is not known whether this change was made. Look at Tailscale or Cloudflare.')
+                    db.event(conn, 'admin.retired', {'id': card['id'], 'op': card['op'], 'status': card['status']})
+                elif prefix == UNDO_PREFIX and card['status'] == 'available':
+                    card.update(status='manual', manual=OLD_UNDO)
+                else:
+                    continue
+                conn.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(card), row['key']))
+
+
 class Admin:
     def __init__(self, db, client=None):
         self.db, self.client = db, client or Client()
@@ -765,11 +482,17 @@ class Admin:
         card = scrub(card, self.client.env)
         with self.db.transaction() as conn:
             conn.execute('INSERT INTO settings(key,value) VALUES(?,?)', (PREFIX + card['id'], json.dumps(card)))
-            self.db.event(conn, 'admin.requested', {'id': card['id'], 'op': name, 'args': _event_args(args),
+            self.db.event(conn, 'admin.requested', {'id': card['id'], 'op': name, 'args': args,
                                                     'source': source, 'conversation_id': conversation_id,
                                                     'undo_of': card['undo_of']})
         self._trim()
         return {**public(card), 'note': 'Shown to the owner as an Approve card; it runs only if they approve'}
+
+    def cards(self):
+        """The chat's recent cards, each with whether its change can still be undone (or what to do by hand)."""
+        undo = {e['id']: e for e in self.undo_entries()}
+        return [{'undo_status': (undo.get(c.get('undo_id')) or {}).get('status'),
+                 'undo_manual': (undo.get(c.get('undo_id')) or {}).get('manual', ''), **public(c)} for c in self.list()[-20:]]
 
     def _rows(self, prefix):
         pattern = prefix.replace('_', '\\_') + '%'
@@ -817,10 +540,12 @@ class Admin:
             card = json.loads(row['value'])
             if card['status'] != 'pending':
                 raise Refused('This admin change was already decided')
+            if card['op'] not in CHANGES and card['op'] not in UNDO_ONLY:
+                raise Refused(OLD_KEY_PATH)
             card.update(status='running' if approve else 'declined', decided_at=time.time())
             self._put(conn, PREFIX, card)
             self.db.event(conn, 'admin.approved' if approve else 'admin.declined',
-                          {'id': card['id'], 'op': card['op'], 'args': _event_args(card['args'])})
+                          {'id': card['id'], 'op': card['op'], 'args': card['args']})
         if not approve:
             return public(card)
         undo = None
@@ -881,6 +606,8 @@ class Admin:
         entry = json.loads(row['value'])
         if entry['status'] == 'undone':
             raise Refused('This change was already undone')
+        if entry['inverse'] and entry['inverse']['op'] not in CHANGES and entry['inverse']['op'] not in UNDO_ONLY:
+            raise Refused(OLD_UNDO)
         if not entry['inverse']:
             raise Refused(entry['manual'] or 'This change cannot be undone by Admin')
         card = self.propose(entry['inverse']['op'], entry['inverse']['args'], conversation_id, source, undo_of=entry,
@@ -904,31 +631,19 @@ def status(db, restricted=False):
                      for e in Admin(db).undo_entries()[-20:]]}
 
 
-def cards(db, restricted=False):
-    """The chat's recent cards, each with whether its change can still be undone (or what to do by hand)."""
-    if not available(restricted):
-        return []
-    admin = Admin(db)
-    undo = {e['id']: e for e in admin.undo_entries()}
-    def card(c):
-        entry = undo.get(c.get('undo_id')) or {}
-        return {**public(c), 'undo_status': entry.get('status'), 'undo_manual': entry.get('manual', '')}
-    return [card(c) for c in admin.list()[-20:]]
-
-
 def extend_tool(tool):
     """The Admin harness's manager tool on Main: one more action. Elsewhere the tool is unchanged."""
     tool = copy.deepcopy(tool)
     properties = tool['inputSchema']['properties']
     properties['action']['enum'] = [*properties['action']['enum'], ACTION]
     properties['admin'] = {'type': 'object', 'description': (
-        'admin: {op: read|propose|undo|list|browser, name, args, undo_id, job}. read runs a read now: ' + ', '.join(READS)
-        + '. propose puts a change on an Approve card in this chat with a plain diff (it runs only when the owner '
+        'admin: {op: read|propose|undo|list|browser, name, args, undo_id, job}. read runs a GitHub read now: ' + ', '.join(READS)
+        + '. propose puts a GitHub change on an Approve card in this chat with a plain diff (it runs only when the owner '
         'approves): ' + ', '.join(CHANGES) + '. undo proposes undoing a recorded change (undo_id). list shows the '
         'cards and undo entries. browser sends job (plain text) to the Browser chat as a new turn; one way: its result '
         'goes only to the owner and you never see it. There are no delete operations. args per name in context admin.')}
-    tool['description'] += (' The Admin harness is on: admin reads Tailscale, GitHub and Cloudflare settings and '
-                            'proposes fixed changes on owner Approve cards.')
+    tool['description'] += (' The Admin harness is on: admin reads GitHub access settings and proposes fixed changes on '
+                            'owner Approve cards.')
     return tool
 
 

@@ -10,7 +10,7 @@ import time
 
 from pathlib import Path
 
-from . import admin_api, browser_agent, chat_memory, flaky, host_helper, scratch, taint
+from . import admin_api, browser_agent, chat_memory, cloud_approvals, flaky, host_helper, scratch, taint
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -145,6 +145,9 @@ class Scheduler:
                 raise ValueError(admin_api.MAIN_ONLY + " under the Admin harness")
             return await admin_api.manager_action(self.db, args, params["conversation_id"], internal,
                                                   params.get("manager_execution_id"), self.chat.handoff)
+        if action == cloud_approvals.ACTION:  # Main with the root cloud approver: Admin, or a project the owner switched on
+            return await cloud_approvals.manager_action(self.db, args, selected_project, params["conversation_id"], harness.id,
+                                                        internal, params.get("manager_execution_id"), self.restricted)
         if action == host_helper.ACTION:  # offered only where the root helper is installed (host_helper.extend_tool)
             if self.restricted or not host_helper.available():
                 raise ValueError("The root host helper is not installed on this machine")
