@@ -45,7 +45,7 @@ def browser_app(tmp_path_factory):
         port = sock.getsockname()[1]
     env = {**os.environ, 'AI_MANAGER_DATA': str(root / 'data'), 'AI_MANAGER_PORT': str(port),
            'AI_MANAGER_PROJECT_ROOTS': str(root / 'projects'), 'AI_MANAGER_SECURE_COOKIE': '0',
-           'AI_MANAGER_RESTRICTED': '0', 'AI_MANAGER_PROJECT': '', 'PYTHONPATH': str(ROOT),
+           'AI_MANAGER_RESTRICTED': '0', 'AI_MANAGER_PROJECT': '', 'PYTHONPATH': str(ROOT), 'AI_MANAGER_MACHINE_ROLE': '',
            'AI_MANAGER_GITHUB_TOKEN_FILE': str(root / 'config' / 'github-token')}
     process = subprocess.Popen([sys.executable, '-c', PROGRAM], env=env, cwd=ROOT)
     url = f'http://127.0.0.1:{port}'

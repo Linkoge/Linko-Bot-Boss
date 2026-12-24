@@ -127,8 +127,12 @@ def _machines_bytes():
 
 
 @pytest.fixture(autouse=True, scope='session')
-def real_machines_file_untouched():
+def real_machines_file_untouched(tmp_path_factory):
     """No test may rewrite the real shared machine list: point AI_MANAGER_MACHINES_FILE at a temp file (tests/test_machines_shared.py `shared`)."""
     before = _machines_bytes()
-    yield
+    # Session-wide as well: module-scoped server fixtures start before the per-test override above, and a server that
+    # inherits Main's role writes itself into the list on GET /api/machines.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path_factory.mktemp('session-machines') / 'machines.json'))
+        yield
     assert _machines_bytes() == before, 'a test changed ai_manager/machines.json; use a temp AI_MANAGER_MACHINES_FILE'
