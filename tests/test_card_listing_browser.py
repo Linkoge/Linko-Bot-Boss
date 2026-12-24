@@ -164,7 +164,12 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     assert cards(page) == expected  # more than any page size, in start order, nothing finished
     badge = page.locator('#task-count')
     expect(badge).to_have_text('19')
-    expect(badge).to_have_class('count running')
+    # The count is the plain gray label, running or not: no colour, dot or bold.
+    look = '''node=>{const s=getComputedStyle(node),p=getComputedStyle(node.parentElement);
+      return [s.backgroundColor,s.color===p.color,s.fontWeight===p.fontWeight,getComputedStyle(node,'::before').content]}'''
+    plain = ['rgb(40, 51, 67)', True, True, 'none']
+    expect(badge).to_have_class('count')
+    assert badge.evaluate(look) == plain
     assert badge.get_attribute('title') == '1 running, 18 waiting · one'
     chip = lambda task: page.locator(f'[data-task-id="{task}"] .task-chip')  # noqa: E731
     expect(chip('one-active-0')).to_have_text('Next')
@@ -193,6 +198,7 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     assert cards(page) == [other]
     expect(page.locator(f'[data-task-id="{other}"] .task-reason')).to_contain_text('The project is paused')
     expect(badge).to_have_class('count')  # nothing runs here
+    assert badge.evaluate(look) == plain
     page.evaluate('()=>selectProject(null)')
     page.wait_for_function('()=>state.portfolio.tasks.length===19')
     assert set(cards(page)) == {*expected, other} - {'one-active-1'}

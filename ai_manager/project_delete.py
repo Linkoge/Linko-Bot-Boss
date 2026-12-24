@@ -1,11 +1,14 @@
-"""Permanently delete one project's folder from this computer and remove the project from Bot Boss, on the owner's typed
-confirmation only. Contract: README.md ("Delete a project from this computer"). GitHub is never contacted to change
-anything, and there is no trash or backup.
+"""Permanently delete one project's folder from this computer and remove the project from Bot Boss, on the owner's
+confirmation in the dialog only. Contract: README.md ("Delete a project from this computer"). GitHub is never contacted to
+change anything, and there is no trash or backup.
+
+Registered projects inside the folder go with it: the selected project and those are the members of one deletion, and
+every step below covers all of them. A project that contains the folder is not a member; it only has to be idle.
 
 Order: refuse -> mark (status 'removed' plus the DELETING marker, in one transaction with the "nothing is running" check,
-under the exclusive checkout fence) -> wait for background Git work of this project -> delete its task workspaces and its
-folder -> forget settings that describe the old folder. The marker means every other part of the application already treats
-the project as gone, so nothing can start in the folder. A failure or a restart brings the project back, paused.
+under the exclusive checkout fence) -> wait for background Git work -> delete the task workspaces and the folder -> forget
+settings that describe the old folders. The marker means every other part of the application already treats the projects as
+gone, so nothing can start in the folder. A failure or a restart brings every member back, paused.
 """
 import errno
 import json
@@ -15,6 +18,7 @@ import shutil
 import stat
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import fence, local_only
@@ -35,6 +39,11 @@ CANCELLED = 'Project was deleted'
 
 def overlaps(one, other):
     return one == other or one in other.parents or other in one.parents
+
+
+def within(path, root):
+    """Whether a project's path is a folder or inside it, as written or once symbolic links are followed."""
+    return any(place.is_relative_to(root) for place in (Path(path), Path(path).resolve()))
 
 
 def mount_points():
@@ -119,8 +128,17 @@ class ProjectDeletion:
 
     @staticmethod
     def label(project):
-        """The name the owner sees and types."""
+        """The name the owner sees."""
         return (project['display_name'] or project['name']).strip()
+
+    def family(self, project, conn=None):
+        """(registered projects inside this project's folder, registered projects whose folder contains it)."""
+        sql, root = "SELECT * FROM projects WHERE status!='removed' AND id!=? ORDER BY path", Path(project['path'])
+        others = conn.execute(sql, (project['id'],)).fetchall() if conn else self.db.all(sql, (project['id'],))
+        inside = [other for other in others if within(other['path'], root)]
+        taken = {other['id'] for other in inside}
+        return inside, [other for other in others if other['id'] not in taken and any(
+            within(root, place) for place in (Path(other['path']), Path(other['path']).resolve()))]
 
     # -- refusals ----------------------------------------------------------------------------------------------------
     def protected(self, project):
@@ -145,9 +163,6 @@ class ProjectDeletion:
             return 'The folder is outside the projects folder, so it is not deleted.'
         if any(home.is_relative_to(path) for home in homes()):
             return 'The folder is, or contains, a home folder, so it is not deleted.'
-        for other in self.registry.list():
-            if other['id'] != project['id'] and overlaps(path, Path(other['path']).resolve()):
-                return f'The folder overlaps another project ({self.label(other)}), so it is not deleted.'
         if os.path.lexists(path) and not path.is_dir():
             return 'The project path is not a folder, so it is not deleted.'
         mounts = mount_points()
@@ -155,17 +170,29 @@ class ProjectDeletion:
             return 'Another disk or folder is mounted inside the project folder. Unmount it first.'
         return None
 
-    def busy(self, project_id, conn=None):
-        """Why the project's running work blocks a deletion, or None. Only stored state: see settle() for the rest."""
+    def protected_member(self, members):
+        for number, project in enumerate(members):
+            if refusal := self.protected(project):
+                return f'{self.label(project)}, a project inside this folder: {refusal}' if number else refusal
+        return None
+
+    def busy(self, members, outer=(), conn=None):
+        """Why running work blocks a deletion, or None. Only stored state: see settle() for the rest. Work in a project
+        that contains the folder counts too: its worker or manager may be using the folder."""
         def one(sql, *params):
             return conn.execute(sql, params).fetchone() if conn else self.db.one(sql, params)
 
-        if one("SELECT 1 FROM tasks WHERE project_id=? AND state='running'", project_id):
-            return 'A worker is running in this project. Wait until it finishes or cancel it first.'
-        if (one('SELECT 1 FROM executions WHERE project_id=? AND finished_at IS NULL', project_id)
-                or one("SELECT 1 FROM settings WHERE key LIKE ? AND json_extract(value,'$.project_id')=?",
-                       HELD + '%', project_id)):
-            return "The manager is still working in this project's chat. Wait until it finishes or stop it first."
+        places = [(project, f'{self.label(project)}, a project inside this folder') for project in members]
+        places[0] = members[0], None
+        places += [(project, f'{self.label(project)}, the project that contains this folder') for project in outer]
+        for project, where in places:
+            if one("SELECT 1 FROM tasks WHERE project_id=? AND state='running'", project['id']):
+                return f"A worker is running in {where or 'this project'}. Wait until it finishes or cancel it first."
+            if (one('SELECT 1 FROM executions WHERE project_id=? AND finished_at IS NULL', project['id'])
+                    or one("SELECT 1 FROM settings WHERE key LIKE ? AND json_extract(value,'$.project_id')=?",
+                           HELD + '%', project['id'])):
+                chat = f'the chat of {where}' if where else "this project's chat"
+                return f'The manager is still working in {chat}. Wait until it finishes or stop it first.'
         if self.pipeline.pending():
             return 'A deploy is pending or running. Try again when it has finished.'
         return None
@@ -181,10 +208,10 @@ class ProjectDeletion:
         return bool((sync and not sync.done()) or project_id in backups.manual
                     or (backups.job and not backups.job.done() and backups.job_project == project_id))
 
-    def settle(self, project_id):
+    def settle(self, project_ids):
         """Every job checks the project's status after it is registered, so nothing new starts once it is marked."""
         deadline = time.monotonic() + SETTLE_SECONDS
-        while self.in_use(project_id):
+        while any(self.in_use(project_id) for project_id in project_ids):
             if time.monotonic() >= deadline:
                 raise ValueError('A GitHub update or a finishing task is still using the folder. Nothing was deleted; '
                                  'try again in a minute.')
@@ -193,11 +220,26 @@ class ProjectDeletion:
     # -- what the dialog shows ---------------------------------------------------------------------------------------
     def check(self, project_id):
         project = self.available(project_id)
-        path, blocked = Path(project['path']), self.protected(project) or self.busy(project_id)
-        found = {'items': [], 'problems': []}
-        exists = os.path.lexists(path)
-        if exists and path.is_dir() and not path.is_symlink():
-            found = local_only.inspect(project, self.pipeline.backups.credentials, self.workspaces)
+        inside, outer = self.family(project)
+        members = [project, *(self.registry.get(other['id']) for other in inside)]
+        with ThreadPoolExecutor(8) as pool:  # each may wait for GitHub
+            found = list(pool.map(lambda member: self.inspect(member, project['path']), members))
+        items, problems = found[0]
+        for member, (more, unchecked) in zip(members[1:], found[1:], strict=True):
+            items += [{**entry, 'project': self.label(member)} for entry in more]
+            problems += [f'{self.label(member)}: {problem}' for problem in unchecked]
+        return {'project_id': project_id, 'name': self.label(project), 'path': project['path'],
+                'exists': os.path.lexists(project['path']),
+                'inside': [{'id': other['id'], 'name': self.label(other), 'path': other['path']} for other in inside],
+                'blocked': self.protected_member(members) or self.busy(members, outer),
+                'items': items, 'problems': problems, 'complete': not problems,
+                'previous_failure': (self.db.setting(FAILED + project_id) or {}).get('message')}
+
+    def inspect(self, project, deleted):
+        """(items, problems) of one member; `deleted` is the folder that goes away as a whole."""
+        project_id, path, found = project['id'], Path(project['path']), {'items': [], 'problems': []}
+        if path.is_dir() and not path.is_symlink():
+            found = local_only.inspect(project, self.pipeline.backups.credentials, self.workspaces, Path(deleted))
         items = found['items']
         if count := len(self.task_folders(project_id)):
             items.append(local_only.item('workspaces', plural(count, 'task workspace')
@@ -209,9 +251,7 @@ class ProjectDeletion:
         if self.db.setting('deploy_setup:' + project_id):
             items.append(local_only.item('deploy', 'This project has a deploy setup. An app that runs from this folder '
                                                    'will stop working', 1))
-        return {'project_id': project_id, 'name': self.label(project), 'path': str(path), 'exists': exists,
-                'blocked': blocked, 'items': items, 'problems': found['problems'], 'complete': not found['problems'],
-                'previous_failure': (self.db.setting(FAILED + project_id) or {}).get('message')}
+        return items, found['problems']
 
     def available(self, project_id):
         if self.settings.restricted:
@@ -229,59 +269,71 @@ class ProjectDeletion:
                 if os.path.lexists(folder := self.workspaces / row['id'])]
 
     # -- the deletion ------------------------------------------------------------------------------------------------
-    def delete(self, project_id, name, path):
-        """`name` is what the owner typed and `path` the folder the dialog showed; both must still match."""
+    def delete(self, project_id, path, inside):
+        """`path` is the folder and `inside` the ids of the projects inside it that the dialog showed; both must still
+        match."""
         project = self.available(project_id)
-        if name.strip() != self.label(project):
-            raise ValueError('The typed name does not match the project name. Nothing was deleted')
         if path != project['path']:
             raise ValueError('The project folder changed. Reopen the dialog; nothing was deleted')
         try:
             with fence.hold(self.db.path.parent, exclusive=True, wait=5) as lock:
-                if refusal := self.protected(project):
+                found, outer = self.family(project)
+                members = [project, *found]
+                if refusal := self.protected_member(members):
                     raise ValueError(refusal)
-                previous = self.begin(project)
+                previous = self.begin(members, inside)
                 try:
                     # Shared from here on: other projects keep working, while no merge, rename or deploy can start.
-                    fence.share(lock)
-                    self.settle(project_id)
+                    # A project around this folder is not marked, so there the fence itself keeps new work out.
+                    if not outer:
+                        fence.share(lock)
+                    self.settle([other['id'] for other in (*members, *outer)])
                 except Exception:
-                    self.restore(project_id, previous)
+                    self.restore(previous)
                     raise
-                return self.remove(project, previous)
+                return self.remove(members, previous)
         except fence.Busy:
             raise ValueError('A merge or deploy is using the project folders. Nothing was deleted; try again shortly.'
                              ) from None
 
-    def begin(self, project):
-        now = time.time()
+    def begin(self, members, inside=()):
+        """Mark every member at once, if they are still exactly what the owner confirmed. Returns {id: old status}."""
+        now, previous = time.time(), {}
         with self.db.transaction() as conn:
-            current = conn.execute('SELECT status,path FROM projects WHERE id=?', (project['id'],)).fetchone()
-            if current['status'] == 'removed' or current['path'] != project['path']:
-                raise ValueError('The project changed. Reopen the dialog; nothing was deleted')
-            if waiting := self.busy(project['id'], conn):
+            for project in members:
+                current = conn.execute('SELECT status,path FROM projects WHERE id=?', (project['id'],)).fetchone()
+                if current['status'] == 'removed' or current['path'] != project['path']:
+                    raise ValueError('The project changed. Reopen the dialog; nothing was deleted')
+                previous[project['id']] = current['status']
+            found, outer = self.family(members[0], conn)
+            if not {other['id'] for other in found} == set(inside) == set(previous) - {members[0]['id']}:
+                raise ValueError('The projects inside this folder changed. Reopen the dialog; nothing was deleted')
+            if waiting := self.busy(members, outer, conn):
                 raise ValueError(waiting)
-            conn.execute('INSERT INTO settings(key,value) VALUES(?,?)',
-                         (DELETING + project['id'], json.dumps({'status': current['status'], 'at': now})))
-            self.set_status(conn, project['id'], 'removed')
-            self.db.event(conn, 'project.delete_started', {'path': project['path']}, project['id'])
-        return current['status']
+            for project in members:
+                conn.execute('INSERT INTO settings(key,value) VALUES(?,?)',
+                             (DELETING + project['id'], json.dumps({'status': previous[project['id']], 'at': now})))
+                self.set_status(conn, project['id'], 'removed')
+                self.db.event(conn, 'project.delete_started', {'path': project['path']}, project['id'])
+        return previous
 
     @staticmethod
     def set_status(conn, project_id, status):
         conn.execute('UPDATE projects SET status=?,revision=revision+1,updated_at=? WHERE id=?',
                      (status, time.time(), project_id))
 
-    def restore(self, project_id, status, failure=None):
-        """The project is visible again. After a partial deletion it is paused: nothing may run in what is left."""
+    def restore(self, previous, failure=None):
+        """Every member is visible again. After a partial deletion they are paused: nothing may run in what is left."""
         with self.db.transaction() as conn:
-            conn.execute('DELETE FROM settings WHERE key=?', (DELETING + project_id,))
-            self.set_status(conn, project_id, status)
-            if failure:
-                conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
-                             (FAILED + project_id, json.dumps({'at': time.time(), 'message': failure})))
-                conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', ('project_visible:' + project_id, 'true'))
-            self.db.event(conn, 'project.delete_failed', {'reason': failure or 'nothing was deleted'}, project_id)
+            for project_id, status in previous.items():
+                conn.execute('DELETE FROM settings WHERE key=?', (DELETING + project_id,))
+                if failure:
+                    status = 'archived' if status == 'archived' else 'paused'
+                    for key, value in ((FAILED, {'at': time.time(), 'message': failure}), ('project_visible:', True)):
+                        conn.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
+                                     (key + project_id, json.dumps(value)))
+                self.set_status(conn, project_id, status)
+                self.db.event(conn, 'project.delete_failed', {'reason': failure or 'nothing was deleted'}, project_id)
 
     def cancel_waiting(self, conn, project_id):
         """Queued and held tasks end here, and no old task keeps pointing at a workspace that is gone."""
@@ -293,54 +345,62 @@ class ProjectDeletion:
                 conn.execute("UPDATE tasks SET workspace=NULL,workspace_branch=NULL,workspace_base=NULL,native_thread=NULL,"
                              "stage='work' WHERE id=?", (task['id'],))
 
-    def remove(self, project, previous):
-        project_id, left = project['id'], []
-        after = 'archived' if previous == 'archived' else 'paused'
+    def remove(self, members, previous):
+        root, left, many = members[0]['path'], [], len(members) > 1
+        paused = f'All {len(members)} projects are paused' if many else 'The project is paused'
         try:
             with self.db.transaction() as conn:
-                self.cancel_waiting(conn, project_id)
-            for folder in self.task_folders(project_id):
+                for project in members:
+                    self.cancel_waiting(conn, project['id'])
+            for folder in (folder for project in members for folder in self.task_folders(project['id'])):
                 if folder.is_symlink():
                     folder.unlink()
                 else:
                     left += remove_tree(folder)
-            left += remove_tree(Path(project['path']))
+            left += remove_tree(Path(root))
             if not left:
-                self.finish(project)
+                self.finish(members)
         except Exception as error:
             message = (f'The deletion stopped before it finished ({type(error).__name__}). Part of the folder may be gone. '
-                       'The project is paused; you can try again.')
-            self.restore(project_id, after, message)
+                       f'{paused}; you can try again.')
+            self.restore(previous, message)
             raise ValueError(message) from error
         if left:
             with self.db.transaction() as conn:
-                self.cancel_waiting(conn, project_id)
-            base = os.path.dirname(project['path']) + '/'
+                for project in members:
+                    self.cancel_waiting(conn, project['id'])
+            base = os.path.dirname(root) + '/'
             shown = '; '.join(f'{local_only.shorten(name.removeprefix(base), 240)} ({why})' for name, why in left[:LISTED])
             more = f'; and {len(left) - LISTED:,} more' if len(left) > LISTED else ''
+            stays = f'All {len(members)} projects stay' if many else 'The project stays'
             message = (f'The project was only partly deleted. {plural(len(left), "item")} could not be deleted: {shown}{more}. '
-                       'The project stays in Bot Boss, paused. Remove these by hand or fix their permissions, then try again.')
-            self.restore(project_id, after, message)
+                       f'{stays} in Bot Boss, paused. Remove these by hand or fix their permissions, then try again.')
+            self.restore(previous, message)
             raise ValueError(message)
-        return {'result': 'deleted', 'project_id': project_id, 'path': project['path'],
-                'message': f'{self.label(project)} was deleted from this computer. GitHub was not changed.'}
+        names = self.label(members[0]) + (f' and {plural(len(members) - 1, "project")} inside it were' if many else ' was')
+        return {'result': 'deleted', 'project_id': members[0]['id'], 'path': root,
+                'deleted': [project['id'] for project in members],
+                'message': f'{names} deleted from this computer. GitHub was not changed.'}
 
-    def finish(self, project):
-        project_id, now = project['id'], time.time()
+    def finish(self, members):
+        now = time.time()
         with self.db.transaction() as conn:
-            self.cancel_waiting(conn, project_id)
-            conn.execute("UPDATE executions SET delivery='discarded' WHERE project_id=? AND delivery='pending'", (project_id,))
-            conn.execute("UPDATE autopilot_goals SET status='stopped',next_wake=NULL,pause_reason=?,updated_at=? "
-                         "WHERE project_id=? AND status NOT IN ('stopped','done')", (CANCELLED, now, project_id))
-            # An unfinished note publication names inodes of the deleted folder and could never be settled.
-            conn.execute('DELETE FROM wiki_file_pending WHERE project_id=?', (project_id,))
-            conn.executemany('DELETE FROM settings WHERE key=?', [(key + project_id,) for key in FOLDER_SETTINGS])
-            self.db.event(conn, 'project.deleted', {'path': project['path'], 'name': self.label(project)}, project_id)
+            for project in members:
+                project_id = project['id']
+                self.cancel_waiting(conn, project_id)
+                conn.execute("UPDATE executions SET delivery='discarded' WHERE project_id=? AND delivery='pending'",
+                             (project_id,))
+                conn.execute("UPDATE autopilot_goals SET status='stopped',next_wake=NULL,pause_reason=?,updated_at=? "
+                             "WHERE project_id=? AND status NOT IN ('stopped','done')", (CANCELLED, now, project_id))
+                # An unfinished note publication names inodes of the deleted folder and could never be settled.
+                conn.execute('DELETE FROM wiki_file_pending WHERE project_id=?', (project_id,))
+                conn.executemany('DELETE FROM settings WHERE key=?', [(key + project_id,) for key in FOLDER_SETTINGS])
+                self.db.event(conn, 'project.deleted', {'path': project['path'], 'name': self.label(project)}, project_id)
 
     def recover(self):
-        """At startup: a deletion interrupted by a stop or restart shows its project again, paused, for another try."""
-        for row in self.db.all('SELECT key,value FROM settings WHERE key LIKE ?', (DELETING + '%',)):
-            status = json.loads(row['value']).get('status')
-            self.restore(row['key'].removeprefix(DELETING), 'archived' if status == 'archived' else 'paused',
+        """At startup: a deletion interrupted by a stop or restart shows its projects again, paused, for another try."""
+        rows = self.db.all('SELECT key,value FROM settings WHERE key LIKE ?', (DELETING + '%',))
+        if rows:
+            self.restore({row['key'].removeprefix(DELETING): json.loads(row['value']).get('status') for row in rows},
                          'The deletion was interrupted by a restart. Part of the folder may be gone. The project is '
                          'paused; you can try again.')

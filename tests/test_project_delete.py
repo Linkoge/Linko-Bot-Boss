@@ -44,9 +44,9 @@ def publish(lab):
     git(lab.app, 'push', '-q', 'origin', 'main')
 
 
-def delete(lab, name='app', project=None):
+def delete(lab, project=None, inside=()):
     project = project or lab.registry.get(lab.pid)
-    return lab.deletion.delete(project['id'], name, project['path'])
+    return lab.deletion.delete(project['id'], project['path'], [other['id'] for other in inside])
 
 
 def refs(bare):
@@ -110,22 +110,10 @@ async def test_task_workspaces_of_this_project_go_and_others_stay(lab):
     assert lab.db.one("SELECT count(*) AS n FROM executions WHERE project_id=? AND delivery='pending'", (lab.pid,))['n'] == 0
 
 
-@pytest.mark.parametrize('name', ['', 'App', 'app2', 'other'])
-def test_a_wrong_name_or_a_changed_folder_deletes_nothing(lab, name):
-    with pytest.raises(ValueError, match='does not match'):
-        delete(lab, name)
+def test_a_changed_folder_deletes_nothing(lab):
     with pytest.raises(ValueError, match='folder changed'):
-        lab.deletion.delete(lab.pid, 'app', str(lab.app.parent))
+        lab.deletion.delete(lab.pid, str(lab.app.parent), [])
     assert (lab.app / 'shared.txt').exists() and lab.registry.get(lab.pid)['status'] == 'active'
-
-
-def test_the_display_name_is_the_name_to_type(lab):
-    lab.registry.update(lab.pid, lab.registry.get(lab.pid)['revision'], {'display_name': 'My App'})
-    assert lab.deletion.check(lab.pid)['name'] == 'My App'
-    with pytest.raises(ValueError, match='does not match'):
-        delete(lab, 'app')
-    delete(lab, ' My App ')
-    assert not lab.app.exists()
 
 
 # ---- refusals --------------------------------------------------------------------------------------------------
@@ -216,13 +204,164 @@ def test_protected_folders_are_refused(lab, monkeypatch, tmp_path):
     assert "Bot Boss's own folder" in refusal()
 
 
-def test_overlapping_projects_are_refused_both_ways(lab):
-    (lab.app / 'nested').mkdir()
-    nested = lab.registry.add(lab.app / 'nested')
-    for project, name in ((lab.registry.get(lab.pid), 'app'), (nested, 'nested')):
-        with pytest.raises(ValueError, match='overlaps another project'):
-            delete(lab, name, project)
-    assert (lab.app / 'nested').is_dir()
+# ---- projects inside each other --------------------------------------------------------------------------------
+@pytest.fixture
+def nest(lab):
+    """app contains tools (its own repository) and tools/deep (a plain folder); app-two only shares the prefix."""
+    lab.tools = lab.registry.add(repository(lab.app / 'tools'))
+    (lab.app / 'tools' / 'deep').mkdir()
+    (lab.app / 'tools' / 'deep' / 'note.txt').write_text('x')
+    lab.deep = lab.registry.add(lab.app / 'tools' / 'deep')
+    lab.two = lab.registry.add(repository(lab.app.parent / 'app-two'))
+    return lab
+
+
+def statuses(lab):
+    return [lab.registry.get(p)['status'] for p in (lab.pid, lab.tools['id'], lab.deep['id'], lab.two['id'])]
+
+
+def markers(lab):
+    return lab.db.all('SELECT key FROM settings WHERE key LIKE ?', (DELETING + '%',))
+
+
+@pytest.mark.smoke
+def test_an_inner_project_goes_and_the_outer_one_stays(nest):
+    before, task = nest.registry.get(nest.pid), nest.tasks.add(nest.pid, 'keeps waiting')
+    assert nest.deletion.check(nest.deep['id'])['inside'] == []
+    result = delete(nest, nest.deep)
+    assert result['deleted'] == [nest.deep['id']] and not (nest.app / 'tools' / 'deep').exists()
+    assert (nest.app / 'tools' / 'a.txt').exists() and (nest.app / 'shared.txt').exists()
+    assert statuses(nest) == ['active', 'active', 'removed', 'active']
+    assert nest.registry.get(nest.pid)['revision'] == before['revision']
+    assert nest.tasks.claim()['id'] == task['id']
+
+
+@pytest.mark.smoke
+def test_an_outer_project_takes_the_projects_inside_it_along(nest):
+    git(nest.app / 'tools', 'commit', '--allow-empty', '-qm', 'second')
+    (nest.app / 'tools' / 'draft.txt').write_text('x')
+    waiting = nest.tasks.add(nest.tools['id'], 'inner work')
+    workspace = nest.deletion.workspaces / waiting['id']
+    workspace.mkdir(parents=True)
+    check = nest.deletion.check(nest.pid)
+    assert check['inside'] == [{'id': p['id'], 'name': p['name'], 'path': p['path']} for p in (nest.tools, nest.deep)]
+    assert check['blocked'] is None
+    inner = {entry['kind']: entry for entry in check['items'] if entry.get('project') == 'tools'}
+    assert inner['commits']['title'] == '2 commits not on GitHub' and 'draft.txt' in inner['untracked']['examples']
+    assert inner['queued']['examples'] == ['inner work'] and inner['workspaces']['count'] == 1
+    assert [e['examples'] for e in check['items'] if e.get('project') == 'deep' and e['kind'] == 'files'] == [['note.txt']]
+    result = delete(nest, inside=(nest.deep, nest.tools))
+    assert 'app and 2 projects inside it were deleted' in result['message']
+    assert set(result['deleted']) == {nest.pid, nest.tools['id'], nest.deep['id']}
+    assert statuses(nest) == ['removed'] * 3 + ['active'] and not markers(nest)
+    assert not nest.app.exists() and not workspace.exists() and (nest.app.parent / 'app-two' / 'a.txt').exists()
+    assert nest.tasks.get(waiting['id'])['blocker'] == 'Project was deleted'
+
+
+def test_the_set_of_inner_projects_must_be_the_one_shown(nest, monkeypatch):
+    for shown in ((), (nest.tools,), (nest.tools, nest.deep, nest.two)):
+        with pytest.raises(ValueError, match='projects inside this folder changed. Reopen'):
+            delete(nest, inside=shown)
+    # One more appears after the first look, before everything is marked.
+    late, real = repository(nest.app / 'late'), nest.deletion.protected_member
+    monkeypatch.setattr(nest.deletion, 'protected_member', lambda members: (real(members), nest.registry.add(late))[0])
+    with pytest.raises(ValueError, match='projects inside this folder changed'):
+        delete(nest, inside=(nest.tools, nest.deep))
+    assert statuses(nest) == ['active'] * 4 and not markers(nest) and (nest.app / 'shared.txt').exists()
+
+
+@pytest.mark.parametrize('start,message', [(running_task, 'worker is running'), (manager_turn, 'still working in the chat of'),
+                                           (held_message, 'still working in the chat of')])
+def test_work_in_an_inner_or_outer_project_refuses_and_is_named(nest, start, message):
+    start(SimpleNamespace(db=nest.db, tasks=nest.tasks, pid=nest.tools['id']))
+    for project, inside, where in ((None, (nest.tools, nest.deep), 'tools, a project inside this folder'),
+                                   (nest.deep, (), 'tools, the project that contains this folder')):
+        blocked = nest.deletion.check((project or nest.registry.get(nest.pid))['id'])['blocked']
+        assert message in blocked and where in blocked
+        with pytest.raises(ValueError, match=where):
+            delete(nest, project, inside)
+    assert statuses(nest) == ['active'] * 4 and not markers(nest) and (nest.app / 'tools' / 'deep').is_dir()
+    delete(nest, nest.two)  # a project beside it is not held up
+
+
+def test_a_git_job_of_any_member_or_outer_project_is_waited_for(nest):
+    nest.registry.update(nest.deep['id'], 0, {'status': 'archived'})
+    nest.pipeline.sync.jobs[nest.tools['id']] = SimpleNamespace(done=lambda: False)
+    for project, inside in ((None, (nest.tools, nest.deep)), (nest.deep, ())):
+        with pytest.raises(ValueError, match='still using the folder'):
+            delete(nest, project, inside)
+        assert statuses(nest) == ['active', 'active', 'archived', 'active'] and not markers(nest)
+
+
+def test_every_member_is_checked_for_protection(nest, tmp_path):
+    outside = tmp_path / 'outside'
+    (nest.app / 'tools' / 'deep').rename(outside)
+    (nest.app / 'tools' / 'deep').symlink_to(outside)
+    assert 'deep, a project inside this folder: The project folder is reached through' in nest.deletion.check(nest.pid)['blocked']
+    with pytest.raises(ValueError, match='deep, a project inside .* symbolic link'):
+        delete(nest, inside=(nest.tools, nest.deep))
+    assert (outside / 'note.txt').exists() and statuses(nest) == ['active'] * 4
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root ignores file permissions')
+def test_a_partial_failure_brings_every_member_back_paused(nest, monkeypatch):
+    monkeypatch.setattr(project_delete, 'unlock', lambda root: None)
+    nest.registry.update(nest.deep['id'], 0, {'status': 'archived'})
+    (nest.app / 'tools').chmod(0o500)
+    members = nest.tools, nest.deep
+    with pytest.raises(ValueError, match='only partly deleted.*All 3 projects stay in Bot Boss, paused'):
+        delete(nest, inside=members)
+    assert statuses(nest) == ['paused', 'paused', 'archived', 'active'] and not markers(nest)
+    assert 'only partly' in nest.deletion.check(nest.tools['id'])['previous_failure']
+    (nest.app / 'tools').chmod(0o700)
+    delete(nest, inside=members)
+    assert statuses(nest) == ['removed'] * 3 + ['active'] and not nest.app.exists()
+
+
+def test_a_restart_and_an_unexpected_error_bring_every_member_back(nest, monkeypatch):
+    members = [nest.registry.get(p) for p in (nest.pid, nest.tools['id'], nest.deep['id'])]
+    nest.deletion.begin(members, [nest.tools['id'], nest.deep['id']])  # the service stops here
+    assert statuses(nest) == ['removed'] * 3 + ['active'] and len(markers(nest)) == 3
+    nest.deletion.recover()
+    assert statuses(nest) == ['paused'] * 3 + ['active'] and not markers(nest)
+    for project in members:
+        assert 'interrupted by a restart' in nest.deletion.check(project['id'])['previous_failure']
+    real = nest.deletion.cancel_waiting
+
+    def broken(conn, project_id):
+        if project_id == nest.deep['id'] and not nest.app.exists():
+            raise RuntimeError('boom')
+        real(conn, project_id)
+
+    monkeypatch.setattr(nest.deletion, 'cancel_waiting', broken)  # the last member fails while finishing
+    with pytest.raises(ValueError, match='All 3 projects are paused'):
+        delete(nest, inside=(nest.tools, nest.deep))
+    assert statuses(nest) == ['paused'] * 3 + ['active'] and not markers(nest)
+
+
+def test_nothing_starts_or_is_added_around_a_deletion(nest, monkeypatch):
+    """Tried from inside the deletion: work of the outer project, and a project registered inside the folder."""
+    task, real, seen = nest.tasks.add(nest.pid, 'outer work'), project_delete.remove_tree, []
+    new = repository(nest.app / 'tools' / 'deep' / 'new')
+
+    def during(path):
+        seen.append(nest.tasks.claim())
+        with pytest.raises(ValueError, match='being deleted'):
+            nest.registry.add(new)
+        assert new not in [Path(p['path']) for p in nest.registry.discover()]
+        return real(path)
+
+    monkeypatch.setattr(project_delete, 'remove_tree', during)
+    delete(nest, nest.deep)
+    assert seen == [None] and nest.tasks.claim()['id'] == task['id']
+
+
+def test_an_inner_working_folder_of_the_outer_repository_loses_its_history(lab):
+    git(lab.app, 'worktree', 'add', '-q', '-b', 'side', str(lab.app / 'side'))
+    side = lab.registry.add(lab.app / 'side')
+    assert {'history'} <= set(items(lab.deletion.check(side['id'])))
+    kinds = {entry['kind'] for entry in lab.deletion.check(lab.pid)['items'] if entry.get('project') == 'side'}
+    assert 'commits' in kinds and not kinds & {'history', 'worktrees'}
 
 
 def test_mount_points_and_homes_are_read_from_the_system():
@@ -339,7 +478,7 @@ def test_an_unexpected_error_and_a_restart_bring_the_project_back_paused(lab, mo
     with pytest.raises(ValueError, match='stopped before it finished'):
         delete(lab)
     assert lab.registry.get(lab.pid)['status'] == 'paused' and not lab.registry.deleting(lab.pid)
-    lab.deletion.begin(lab.registry.get(lab.pid))  # the service stops here
+    lab.deletion.begin([lab.registry.get(lab.pid)])  # the service stops here
     assert lab.registry.list() == []
     lab.deletion.recover()
     assert lab.registry.get(lab.pid)['status'] == 'paused'
@@ -409,7 +548,7 @@ def test_wiki_works_again_after_the_folder_was_recreated(client):
         return browser.get('/api/history', params={'project_id': project['id']}).json()['messages'][-1]['content']
 
     assert 'saved' in wiki('/wiki create note.md\n# Old')
-    assert browser.post(f"/api/projects/{project['id']}/delete", json={'name': 'one', 'path': str(folder)}).status_code == 200
+    assert browser.post(f"/api/projects/{project['id']}/delete", json={'path': str(folder), 'inside': []}).status_code == 200
     assert browser.post('/api/chat', json={'project_id': project['id'], 'content': '/wiki search Old'}).status_code == 409
     assert not folder.exists()
     folder.mkdir()
@@ -436,13 +575,13 @@ def test_the_same_repository_can_be_imported_again(client, monkeypatch):
     first = browser.post('/api/github/import', json={'url': 'https://github.com/octo/gamma'}).json()
     pid, folder = first['project']['id'], Path(first['path'])
     monkeypatch.setattr(app.state.project_deletion.pipeline.backups, 'credentials', None)
-    assert browser.post(f'/api/projects/{pid}/delete', json={'name': 'gamma', 'path': str(folder)}).status_code == 200
+    assert browser.post(f'/api/projects/{pid}/delete', json={'path': str(folder), 'inside': []}).status_code == 200
     assert not folder.exists()
     second = browser.post('/api/github/import', json={'url': 'https://github.com/octo/gamma'}).json()
     assert second['cloned'] and second['project']['id'] == pid and second['project']['status'] == 'active'
     assert second['project']['github_tier'] == 'personal'
     # An offline project can take over the path of a deleted one as well.
-    assert browser.post(f'/api/projects/{pid}/delete', json={'name': 'gamma', 'path': str(folder)}).status_code == 200
+    assert browser.post(f'/api/projects/{pid}/delete', json={'path': str(folder), 'inside': []}).status_code == 200
     offline = browser.post('/api/projects/offline', json={'name': 'gamma'}).json()
     assert offline['project']['status'] == 'active' and offline['project']['github_tier'] == 'offline'
 
@@ -548,18 +687,18 @@ def test_plain_folder_broken_repository_and_linked_working_folders(lab, tmp_path
 
 # ---- the endpoint ----------------------------------------------------------------------------------------------
 @pytest.mark.smoke
-def test_the_endpoint_needs_the_owner_csrf_and_the_typed_name(client):
+def test_the_endpoint_needs_the_owner_csrf_and_what_the_dialog_showed(client):
     browser, app, settings = client
     folder = settings.project_roots[0] / 'one'
     pid = app.state.registry.add(folder)['id']
-    url, body = f'/api/projects/{pid}/delete', {'name': 'one', 'path': str(folder)}
+    url, body = f'/api/projects/{pid}/delete', {'path': str(folder), 'inside': []}
     assert browser.post(url, json=body).status_code == 401 and browser.get(url + '-check').status_code == 401
     sign_in(browser, app, settings)
     assert browser.post(url, json=body, headers={'X-CSRF-Token': 'bad'}).status_code == 403
     assert browser.post(url, json=body, headers={'X-Linko-Browser-Harness': '1'}).status_code == 403
-    assert browser.post(url, json={'name': 'one'}).status_code == 422
-    wrong = browser.post(url, json={**body, 'name': 'two'})
-    assert wrong.status_code == 409 and 'does not match' in wrong.json()['detail'] and folder.exists()
+    assert browser.post(url, json={'path': str(folder)}).status_code == 422
+    wrong = browser.post(url, json={**body, 'inside': ['unknown']})
+    assert wrong.status_code == 409 and 'Reopen the dialog' in wrong.json()['detail'] and folder.exists()
     check = browser.get(url + '-check').json()
     assert check['name'] == 'one' and check['path'] == str(folder)
     assert browser.post(url, json=body).json()['result'] == 'deleted' and not folder.exists()
@@ -571,9 +710,9 @@ def test_restricted_instances_have_no_deletion(work):
     project = browser.get('/api/portfolio').json()['projects'][0]
     url = f"/api/projects/{project['id']}/delete"
     assert browser.get(url + '-check').status_code == 403
-    assert browser.post(url, json={'name': project['name'], 'path': project['path']}).status_code == 403
+    assert browser.post(url, json={'path': project['path'], 'inside': []}).status_code == 403
     with pytest.raises(ValueError, match='restricted instance'):
-        app.state.project_deletion.delete(project['id'], project['name'], project['path'])
+        app.state.project_deletion.delete(project['id'], project['path'], [])
     assert Path(project['path']).is_dir()
 
 
@@ -585,7 +724,7 @@ def test_a_restart_recovers_before_discovery(client):
     from ai_manager.web import create_app
     pid = app.state.registry.add(settings.project_roots[0] / 'one')['id']
     browser.__exit__(None, None, None)
-    app.state.project_deletion.begin(app.state.registry.get(pid))
+    app.state.project_deletion.begin([app.state.registry.get(pid)])
     assert app.state.db.setting(DELETING + pid)['at'] <= time.time()
     restarted = create_app(settings, FakeServer(settings))
     with TestClient(restarted, base_url='http://localhost'):

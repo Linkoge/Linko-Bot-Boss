@@ -136,8 +136,10 @@ def changed_files(root):
     return [item(kind, plural(len(paths), *titles[kind]), len(paths), paths) for kind, paths in groups.items() if paths]
 
 
-def inspect(project, credentials=None, own_worktrees=None):
+def inspect(project, credentials=None, own_worktrees=None, deleted=None):
+    """`deleted` is the folder that goes away as a whole when it is larger than this project's own folder."""
     root, items, problems = Path(project['path']), [], []
+    deleted = Path(deleted or root)
 
     def part(function, *args):
         try:
@@ -157,7 +159,7 @@ def inspect(project, credentials=None, own_worktrees=None):
         return {'items': items, 'problems': problems}
 
     common = part(lambda: git(root, 'Git', 'rev-parse', '--path-format=absolute', '--git-common-dir'))
-    outside = bool(common) and not Path(common).resolve().is_relative_to(root.resolve())
+    outside = bool(common) and not Path(common).resolve().is_relative_to(deleted.resolve())
     origin = part(lambda: git(root, 'Git', 'remote', 'get-url', 'origin', check=False))
     if outside:
         items.append(item('history', 'The Git history is stored outside this folder and is not deleted', 1, [common]))
@@ -177,7 +179,7 @@ def inspect(project, credentials=None, own_worktrees=None):
             items.append(item('stashes', plural(len(lines), 'stash', 'stashes'), len(lines), lines))
         if listing := part(lambda: git(root, 'Other working folders', 'worktree', 'list', '--porcelain')):
             others = [path for line in listing.splitlines() if line.startswith('worktree ')
-                      and not (path := Path(line[9:])).is_relative_to(root)
+                      and not (path := Path(line[9:])).is_relative_to(deleted)
                       and not (own_worktrees and path.is_relative_to(own_worktrees))]
             if others:
                 items.append(item('worktrees', plural(len(others), 'other working folder uses', 'other working folders use')

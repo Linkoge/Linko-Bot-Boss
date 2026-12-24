@@ -255,7 +255,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 .task-chip{font-size:12px;font-weight:650;border:1px solid var(--border);border-radius:999px;padding:1px 10px;white-space:nowrap}
 .task-card[data-section=running]{border:2px solid var(--accent-border);border-left-width:6px;background:var(--accent-bg)}
 .task-card[data-section=running] .task-chip{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--accent-text)}
-.task-card[data-section=running] .task-chip::before,.count.running::before{content:"";display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;background:currentColor;vertical-align:1px}
+.task-card[data-section=running] .task-chip::before{content:"";display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;background:currentColor;vertical-align:1px}
 .task-card[data-section=running] :is(small,.muted,.record-time){color:#c0cbda}
 .task-card[data-section=failed]{border-color:#f2a7a7}
 .task-usage:empty{display:none}.task-phase{font-weight:600}.task-time .record-time{display:inline}
@@ -263,7 +263,6 @@ input,textarea,select{accent-color:var(--accent-solid)}
 .task-elapsed{font-size:12px}
 @media(max-width:600px){.task-card .task-controls .record-time{flex-basis:100%}}
 #task-list .agent-output{margin:0;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px}
-.count.running{background:var(--accent-solid);color:var(--accent-text);font-weight:700}
 #editor-form,#editor-fields,#editor-fields label{min-width:0;max-width:100%;overflow-wrap:anywhere}
 #editor-fields textarea{min-width:0;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
 /* Families carry a quiet red sheen; reasoning choices keep their plain surface. */
@@ -526,14 +525,15 @@ body:not(.office) .office-only{display:none!important}
 #delete-project-dialog [hidden]{display:none}
 #delete-project-path{padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-family:ui-monospace,monospace;font-size:13px}
 #delete-project-check{padding:2px 12px;border:1px solid #6f5a33;border-radius:6px;font-size:14px}
+#delete-project-inside{margin:8px 0;padding:2px 12px;border:1px solid #6f5a33;border-radius:6px;font-size:14px;overflow-wrap:anywhere}
+#delete-project-inside ul{margin:2px 0 8px;padding-left:18px}
+#delete-project-inside small{display:block}
 #delete-project-check.clear{border-color:var(--border)}
 #delete-project-check ul{margin:2px 0 8px;padding-left:18px}
 #delete-project-check li{overflow-wrap:anywhere}
+#delete-project-check .delete-project-group{font-weight:650}
 #delete-project-check .delete-project-examples{color:var(--muted);font-size:13px}
 #delete-project-dialog .warning{color:#e4c58b}
-#delete-project-label{display:block;margin:12px 0 4px;font-size:14px;overflow-wrap:anywhere}
-#delete-project-expected{white-space:pre-wrap}
-#delete-project-name{width:100%;min-width:0;font-size:16px}
 #delete-project-error{color:#f2a7a7}
 #delete-project-error:empty{display:none}
 #delete-project-dialog .dialog-actions{margin-top:12px}

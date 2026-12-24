@@ -17,7 +17,7 @@ The Tasks tab lists only running and waiting tasks plus failures the chat never 
 Wiki gives each project a local `Wiki/` directory, bounded native manager references, immediate edits in owner-typed turns (Admin included) and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
 Wiki notes always open; `wiki_secrets.py` masks confident secrets for the model and refuses new ones on save.
 Wiki refusals name the step and cause (`wiki_errors.py`), and a folder that cannot be written reaches the manager context as `write_problem`.
-The owner can delete a project's local folder (`project_delete.py`, warnings from `local_only.py`); GitHub is untouched, and an explicit add or import revives the `removed` project.
+The owner can delete a project's local folder with the registered projects inside it (`project_delete.py`, warnings from `local_only.py`); GitHub is untouched, and an explicit add or import revives the `removed` project.
 UI is plain JS/CSS under `ai_manager/static/`; pages opened before a deploy detect the newer `X-Asset-Build` and offer Reload; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 

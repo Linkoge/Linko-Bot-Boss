@@ -100,8 +100,8 @@ class GitHubRename(BaseModel):
 
 class ProjectDelete(BaseModel):
     model_config = {"extra": "forbid"}
-    name: str = Field(max_length=200)  # what the owner typed
     path: str = Field(max_length=4096)  # the folder the dialog showed
+    inside: list[str] = Field(max_length=10000)  # ids of the projects inside it that the dialog named
 
 
 class ProjectVisibility(BaseModel):
@@ -1672,7 +1672,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def project_delete(project_id: str, body: ProjectDelete, request: Request):
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
             raise HTTPException(403, "Only the owner can delete a project")
-        return deletion.delete(project_id, body.name, body.path)
+        return deletion.delete(project_id, body.path, body.inside)
 
     @app.put("/api/projects/{project_id}/visibility", dependencies=[Depends(require_owner)])
     def project_visibility(project_id: str, body: ProjectVisibility):

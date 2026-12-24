@@ -516,7 +516,7 @@ function renderTasks(){
   const tasks=state.portfolio.tasks.filter(t=>!state.project||t.project_id===state.project);
   const running=tasks.filter(t=>t.status==='running').length,scheduled=tasks.filter(t=>t.waiting==='scheduled').length,waiting=tasks.filter(t=>['queued','held'].includes(t.status)).length-scheduled;
   const badge=$('task-count'),count=running+waiting,label=`${running} running, ${waiting} waiting${scheduled?`, ${scheduled} scheduled`:''} · ${projectName(state.project)}`;
-  badge.textContent=count;badge.hidden=count===0;badge.title=label;badge.classList.toggle('running',running>0);
+  badge.textContent=count;badge.hidden=count===0;badge.title=label;
   document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(count||scheduled?' · '+label:''));
   const list=$('task-list'),top=window.scrollY,focused=document.activeElement;
   const selection=window.getSelection(),selected=selection?.rangeCount&&list.contains(selection.anchorNode)&&list.contains(selection.focusNode)?{anchor:selection.anchorNode,start:selection.anchorOffset,focus:selection.focusNode,end:selection.focusOffset}:null;

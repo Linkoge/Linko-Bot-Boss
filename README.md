@@ -954,26 +954,36 @@ project menu.
 **Delete project…** (main instance only), in **Settings → Projects** or at the end of the project menu's actions,
 permanently deletes the selected project's folder and
 removes the project from Bot Boss. There is no trash or backup, and nothing on GitHub is deleted, pushed or changed.
-The dialog shows the exact folder and needs the project name typed before **Delete forever** works. The name field
-accepts typing at all times except while the deletion runs. While a refusal below applies, **Delete forever** stays
-disabled with the reason right above the field and a **Check again** button (one check per tap, the typed name stays);
-the same place says when the first check is still running. Only the details above scroll, so the reason, field and
-buttons stay on screen. It lists what exists
+The dialog shows the exact folder, and its **Delete forever** button is the one confirmation: nothing has to be typed,
+and Cancel has the focus at first. The button works once the check has finished and no refusal below applies; local-only
+work and an incomplete check only warn. While a refusal applies it stays disabled, with the reason right above the
+buttons and a **Check again** button (one check per tap, also offered when the check itself failed); the same place says
+when a check is still running. Only the details above scroll, so the reason and buttons stay on screen.
+
+Projects can lie inside each other. Deleting an inner project deletes only its own folder; the project around it stays
+registered and is otherwise untouched. Deleting an outer project also deletes every registered project inside its folder:
+the dialog names each one, the lists below cover them too, and the request carries their ids. If that set has changed
+since, the server refuses and asks to reopen the dialog. The whole set is one deletion: it starts, finishes, or comes
+back paused together, and every refusal below applies to each member.
+
+The dialog lists what exists
 only here (`GET /api/projects/<id>/delete-check`, `ai_manager/local_only.py`): commits of any branch, tag or detached
 HEAD that GitHub lacks (asked live with `git ls-remote`, else compared with the last fetched copy), stashes,
 uncommitted, untracked and ignored files, or no GitHub copy at all, plus task workspaces and waiting tasks. Each list
 shows at most 5 entries and a count. Any part that could not be checked is named; the dialog never calls it safe.
 
-`POST /api/projects/<id>/delete` (`name`, `path`; owner session and CSRF; `ai_manager/project_delete.py`) verifies the
-typed name and the shown folder again. No manager or worker tool can call it. It refuses with a plain reason while
+`POST /api/projects/<id>/delete` (`path`, `inside`; owner session and CSRF; `ai_manager/project_delete.py`) verifies the
+shown folder and the projects inside it again. No manager or worker tool can call it. It refuses with a plain reason while
 - a worker, a manager turn, a held message, a merge or any deploy is pending or running, or a GitHub update of the
-  project does not finish within 30 seconds;
+  project does not finish within 30 seconds; work in a project that contains the folder blocks too, and the reason names it;
 - the path is reached through a symbolic link, is outside the projects folder, is or contains that folder or a home
-  folder, overlaps Bot Boss's checkout, installation or data or another project, or has something mounted inside.
+  folder, overlaps Bot Boss's checkout, installation, data or settings, or has something mounted inside.
 
 The check and the change to status `removed` are one transaction under the checkout fence, with a
 `project_deleting:<id>` marker, so no task, chat, sync, push, merge or deploy can start in the folder afterwards; other
-projects keep working. Waiting and held tasks are cancelled, the project's own `assignment-workspaces/` folders go
+projects keep working. Only a project around the folder cannot start work until the deletion ends, so then the fence stays
+exclusive: workers of every project start a little later, and new chat messages wait. No project can be added inside a
+folder that is being deleted. Waiting and held tasks are cancelled, the projects' own `assignment-workspaces/` folders go
 first, then the project folder. Symbolic links are removed, never followed. If something cannot be deleted (for example
 files of the worker user), the rest is still deleted, the message names what remains, and the project stays visible and
 **paused** for another try; there is no sudo or host-helper step. A restart during a deletion ends the same way.
@@ -2288,7 +2298,7 @@ project or for every project in All Projects. It has no page limit, so an unfini
   **Reschedule**, **Start now** and Cancel.
 - The card shows the title; **Description** loads the full brief and acceptance criteria when opened. **History** opens
   the stored record with its executions, events and full output.
-- The tab badge counts running plus waiting tasks (scheduled ones only in its tooltip) and is highlighted while something runs.
+- The tab badge counts running plus waiting tasks (scheduled ones only in its tooltip) and looks the same whether or not something runs.
 - **Finished tasks are not listed**; the chat reports them, failures included. A failed task whose failure did not reach the
   chat stays for 14 days under "Failed, not reported in the chat" with **Continue**. That covers a queued task failed without
   a run (its project was removed or deleted), a lost run record, a result whose chat was deleted, and a manager reply that

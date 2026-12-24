@@ -59,6 +59,10 @@ def safe_remote(value: str) -> str:
     return value
 
 
+class BeingDeleted(ValueError):
+    """The path is, or is inside, a folder that is being deleted right now."""
+
+
 class Registry:
     def __init__(self, db: Database, roots: tuple[Path, ...], fixed: Path | None = None):
         self.db = db
@@ -76,6 +80,12 @@ class Registry:
     def deleting(self, project_id):
         return self.db.setting(DELETING + project_id) is not None
 
+    @staticmethod
+    def refuse_deleting(conn, path):
+        for row in conn.execute("SELECT p.path FROM projects p JOIN settings s ON s.key=?||p.id", (DELETING,)):
+            if Path(path).is_relative_to(row["path"]):
+                raise BeingDeleted("The project at this path is being deleted; try again when that has finished")
+
     def add(self, path: str | Path, name: str | None = None, *, github_tier: str | None = None, revive=True) -> dict:
         """Register a folder. An explicit add or import of a removed project's path brings that project back with its
         chats and history; discover() passes revive=False, so a project the owner removed stays removed."""
@@ -92,6 +102,7 @@ class Registry:
             return self.get(existing["id"])
         project_id, now = new_id(), time.time()
         with self.db.transaction() as conn:
+            self.refuse_deleting(conn, path)
             conn.execute(
                 "INSERT INTO projects(id,name,path,repository,agent_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
                 (
@@ -115,8 +126,7 @@ class Registry:
     def revive(self, project_id, path, name=None, github_tier=None):
         repository = safe_remote(git(path, "remote", "get-url", "origin"))
         with self.db.transaction() as conn:
-            if conn.execute("SELECT 1 FROM settings WHERE key=?", (DELETING + project_id,)).fetchone():
-                raise ValueError("The project at this path is being deleted; try again when that has finished")
+            self.refuse_deleting(conn, path)
             conn.execute("UPDATE projects SET status='active',repository=?,display_name=COALESCE(?,display_name),"
                          "revision=revision+1,updated_at=? WHERE id=? AND status='removed'",
                          (repository, name, time.time(), project_id))
@@ -140,7 +150,10 @@ class Registry:
             if depth > 3 or not path.is_dir() or path.is_symlink():
                 return
             if (path / ".git").exists():
-                found.append(self.add(path, revive=False))
+                try:
+                    found.append(self.add(path, revive=False))
+                except BeingDeleted:
+                    pass
                 return
             for child in sorted(path.iterdir()):
                 if not child.name.startswith(".") and child.name not in skip:
@@ -213,9 +226,10 @@ class Registry:
             if conn.execute("SELECT 1 FROM settings WHERE key=?", (DELETING + project_id,)).fetchone():
                 raise ValueError("This project is being deleted")
             row = conn.execute("SELECT status,path FROM projects WHERE id=?", (project_id,)).fetchone()
-            if row and row["status"] == "removed" and changes.get("status", "removed") != "removed" \
-                    and not Path(row["path"]).is_dir():
-                raise ValueError("The project's folder no longer exists; import or add the project again")
+            if row and row["status"] == "removed" and changes.get("status", "removed") != "removed":
+                self.refuse_deleting(conn, row["path"])
+                if not Path(row["path"]).is_dir():
+                    raise ValueError("The project's folder no longer exists; import or add the project again")
             assignments = ",".join(f"{key}=?" for key in changes)
             cursor = conn.execute(
                 f"UPDATE projects SET {assignments},revision=revision+1,updated_at=? WHERE id=? AND revision=?",

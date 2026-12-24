@@ -124,11 +124,14 @@ def open_dialog(page):
     page.wait_for_function('()=>deleteProject.target?.checked')
 
 
-def test_dialog_warns_needs_the_name_and_deletes(view):
+def test_dialog_warns_and_deletes_without_typing(view):
     page, folder, origin = view
     before = git(origin, 'for-each-ref')
     open_dialog(page)
-    dialog, submit, typed = (page.locator('#delete-project-' + part) for part in ('dialog', 'submit', 'name'))
+    dialog, submit = (page.locator('#delete-project-' + part) for part in ('dialog', 'submit'))
+    expect(dialog.locator('input')).to_have_count(0)
+    expect(page.locator('#delete-project-cancel')).to_be_focused()  # a stray Enter only closes the dialog
+    expect(page.locator('#delete-project-inside')).to_be_hidden()
     expect(page.locator('#delete-project-path')).to_have_text(str(folder))
     expect(dialog).to_contain_text('GitHub is not changed')
     check = page.locator('#delete-project-check')
@@ -139,12 +142,6 @@ def test_dialog_warns_needs_the_name_and_deletes(view):
     assert box['x'] >= 0 and box['x'] + box['width'] <= size['width'] and box['y'] >= 0
     assert box['y'] + box['height'] <= size['height']
     assert page.evaluate("()=>{const d=$('delete-project-dialog');return d.scrollWidth<=d.clientWidth}")
-    expect(submit).to_be_disabled()
-    typed.fill(folder.name[:-1])
-    expect(submit).to_be_disabled()
-    typed.press('Enter')
-    assert folder.is_dir()
-    typed.fill(folder.name)
     expect(submit).to_be_enabled()
     submit.click()
     expect(dialog).not_to_be_visible()
@@ -161,15 +158,11 @@ def test_cancel_escape_and_no_selection_do_nothing(view):
     page.on('request', lambda request: writes.append(request.url) if request.method != 'GET' else None)
     for dismiss in ('click', 'escape'):
         open_dialog(page)
-        page.locator('#delete-project-name').fill(folder.name)
         if dismiss == 'click':
             page.locator('#delete-project-cancel').click()
         else:
             page.keyboard.press('Escape')
         expect(page.locator('#delete-project-dialog')).not_to_be_visible()
-    open_dialog(page)  # nothing typed earlier is kept
-    expect(page.locator('#delete-project-name')).to_have_value('')
-    page.locator('#delete-project-cancel').click()
     page.evaluate("async()=>{await selectProject(null);showView('settings')}")
     page.locator('#delete-project').click()
     expect(page.locator('#notice-text')).to_have_text('Select a project first.')
@@ -184,7 +177,6 @@ def test_refusal_failed_check_and_failed_deletion_are_shown(view):
         'blocked': 'A worker is running in this project. Wait until it finishes or cancel it first.'}))
     open_dialog(page)
     expect(page.locator('#delete-project-blocked')).to_contain_text('A worker is running')
-    expect(page.locator('#delete-project-name')).to_be_enabled()
     expect(page.locator('#delete-project-submit')).to_be_disabled()
     page.locator('#delete-project-cancel').click()
     page.unroute('**/delete-check')
@@ -194,7 +186,7 @@ def test_refusal_failed_check_and_failed_deletion_are_shown(view):
     expect(page.locator('#delete-project-check')).to_contain_text('could not be completed')
     expect(page.locator('#delete-project-check')).to_contain_text('Check broke')
     page.route('**/delete', lambda route: route.fulfill(status=409, json={'detail': 'The project was only partly deleted.'}))
-    page.locator('#delete-project-name').fill(folder.name)
+    expect(page.locator('#delete-project-recheck')).to_be_visible()
     page.locator('#delete-project-submit').click()
     expect(page.locator('#delete-project-error')).to_have_text('The project was only partly deleted.')
     expect(page.locator('#delete-project-submit')).to_be_enabled()  # it can be tried again
@@ -211,18 +203,6 @@ def check_body(folder, blocked=None):
             'blocked': blocked}
 
 
-def type_by_touch(page, text):
-    """Tap or click the field where it is, without scrolling to it first, then type on the keyboard."""
-    assert_on_screen(page, '#delete-project-name')
-    box = page.locator('#delete-project-name').bounding_box()
-    point = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
-    phone = page.viewport_size['width'] < 600
-    (page.touchscreen.tap if phone else page.mouse.click)(*point)
-    assert page.evaluate('()=>document.activeElement.id') == 'delete-project-name'
-    page.keyboard.press('End')
-    page.keyboard.type(text)
-
-
 def assert_on_screen(page, selector):
     assert page.evaluate('''selector=>{const node=document.querySelector(selector),r=node.getBoundingClientRect();
       const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
@@ -236,63 +216,79 @@ def wait_for_requests(page, held, count):
     assert len(held) == count
 
 
-@pytest.mark.parametrize('short', [False, True], ids=['full-height', 'keyboard-open'])
-def test_name_can_be_typed_while_checking_and_blocked_and_rechecked(view, short):
+@pytest.mark.parametrize('short', [False, True], ids=['full-height', 'short'])
+def test_checking_blocked_and_rechecked(view, short):
     page, folder, _ = view
-    if short:  # what is left above a phone keyboard
+    if short:
         page.set_viewport_size({'width': page.viewport_size['width'], 'height': 420})
     held = []
     page.route('**/delete-check', lambda route: held.append(route))
     page.locator('#delete-project').click()
     wait_for_requests(page, held, 1)
-    typed, submit = page.locator('#delete-project-name'), page.locator('#delete-project-submit')
+    submit = page.locator('#delete-project-submit')
     checking, blocked, again = (page.locator('#delete-project-' + part) for part in ('checking', 'blocked', 'recheck'))
     expect(checking).to_contain_text('Still checking')
-    type_by_touch(page, folder.name[:3])
-    expect(typed).to_have_value(folder.name[:3])
     expect(submit).to_be_disabled()
     expect(again).to_be_hidden()
 
     held[0].fulfill(json=check_body(folder, BUSY))
     expect(blocked).to_have_text(BUSY)
     expect(checking).to_be_hidden()
-    # The long list scrolls on its own: the reason, field and buttons stay on screen.
-    for selector in ('#delete-project-blocked', '#delete-project-recheck', '#delete-project-name', '#delete-project-submit',
-                     '#delete-project-cancel'):
-        assert_on_screen(page, selector)
-    reason, field = blocked.bounding_box(), typed.bounding_box()
-    assert 0 <= field['y'] - (reason['y'] + reason['height']) < 80
-    type_by_touch(page, folder.name[3:])
-    expect(typed).to_have_value(folder.name)
+    # The long list scrolls on its own: the reason and buttons stay on screen.
+    for part in ('blocked', 'recheck', 'submit', 'cancel'):
+        assert_on_screen(page, '#delete-project-' + part)
     expect(submit).to_be_disabled()
-    typed.press('Enter')
     assert folder.is_dir() and len(held) == 1  # no polling
 
     again.click()
     wait_for_requests(page, held, 2)
     expect(again).to_be_disabled()
     expect(checking).to_be_visible()
-    expect(typed).to_be_enabled()
     held[1].fulfill(json=check_body(folder, BUSY))
     expect(again).to_be_enabled()
     again.click()
     wait_for_requests(page, held, 3)
-    held[2].fulfill(json=check_body(folder))
+    held[2].fulfill(json={**check_body(folder), 'problems': ['GitHub could not be reached'], 'complete': False})
     expect(blocked).to_be_hidden()
     expect(again).to_be_hidden()
-    expect(typed).to_have_value(folder.name)
-    expect(submit).to_be_enabled()
+    expect(submit).to_be_enabled()  # local-only work and an incomplete check only warn
 
-    # Only an actual deletion locks the field.
     deleting = []
     page.route('**/delete', lambda route: deleting.append(route))
     submit.click()
     wait_for_requests(page, deleting, 1)
-    expect(typed).to_be_disabled()
+    expect(submit).to_be_disabled()
+    expect(page.locator('#delete-project-cancel')).to_be_disabled()
     deleting[0].fulfill(status=409, json={'detail': 'Nothing was deleted.'})
-    expect(typed).to_be_enabled()
+    expect(submit).to_be_enabled()
     expect(page.locator('#delete-project-error')).to_have_text('Nothing was deleted.')
     assert_on_screen(page, '#delete-project-error')
+
+
+def test_projects_inside_the_folder_are_named_and_deleted_too(view):
+    page, folder, _ = view
+    outer = page.evaluate('()=>state.project')
+    inner = []
+    for name in ('tools', 'website'):
+        (folder / name).mkdir()
+        (folder / name / 'notes.txt').write_text('x')
+        inner.append(page.evaluate("path=>api('/api/projects',{method:'POST',body:JSON.stringify({path})}).then(p=>p.id)",
+                                   str(folder / name)))
+    page.evaluate('()=>refresh(false)')
+    open_dialog(page)
+    named = page.locator('#delete-project-inside')
+    expect(named).to_contain_text('Also deletes these projects inside this folder:')
+    expect(named.locator('li')).to_have_count(2)
+    expect(named.locator('li').first).to_contain_text(str(folder / 'tools'))
+    assert_on_screen(page, '#delete-project-inside')
+    expect(page.locator('#delete-project-check')).to_contain_text('In website:')
+    assert page.evaluate("()=>{const d=$('delete-project-dialog');return d.scrollWidth<=d.clientWidth}")
+    page.locator('#delete-project-submit').click()
+    expect(page.locator('#notice-text')).to_contain_text('and 2 projects inside it were deleted')
+    page.wait_for_function('()=>state.project===null')
+    assert not folder.exists()
+    page.evaluate('()=>refresh(false)')
+    assert not page.evaluate('ids=>state.portfolio.projects.some(p=>ids.includes(p.id))', [outer, *inner])
 
 
 def test_project_menu_button_opens_the_same_dialog(view):
@@ -309,7 +305,6 @@ def test_project_menu_button_opens_the_same_dialog(view):
     expect(page.locator('#delete-project-dialog')).to_be_visible()
     expect(page.locator('#delete-project-title')).to_have_text('Delete ' + folder.name)
     page.wait_for_function('()=>deleteProject.target?.checked')
-    type_by_touch(page, folder.name)
     expect(page.locator('#delete-project-submit')).to_be_enabled()
     page.locator('#delete-project-cancel').click()
     # All Projects has no folder to delete.
