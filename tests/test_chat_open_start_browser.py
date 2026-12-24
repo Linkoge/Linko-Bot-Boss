@@ -5,6 +5,7 @@ import time
 import uuid
 
 import pytest
+from playwright.sync_api import expect
 from test_model_picker_browser import browser_context, page, server  # noqa: F401
 
 from ai_manager.db import Database
@@ -142,7 +143,7 @@ def test_start_failure_duplicate_clicks_and_lost_response_keep_one_task(page, br
     assert json.loads(db.one("SELECT payload FROM events WHERE kind='task.model_selected' AND task_id=?", (task_id,))['payload'])['model']
 
 
-def test_ideas_render_in_their_own_group_without_start_and_ready_can_start(page, browser_context):
+def test_ideas_have_their_own_tab_without_start_and_can_be_moved(page, browser_context):
     _, _, root = browser_context
     project_path = root / 'projects' / uuid.uuid4().hex
     project_path.mkdir()
@@ -153,25 +154,83 @@ def test_ideas_render_in_their_own_group_without_start_and_ready_can_start(page,
     ready = page.evaluate(save, {'project_id': project, 'title': 'Complete brief', 'details': 'Full', 'kind': 'ready'})
     page.evaluate('()=>refresh()')
     page.evaluate('project=>selectProject(project)', project)
-    page.locator('[data-view=todo]').click()
-    page.wait_for_function("()=>document.querySelectorAll('#todo-list article').length===2")
-    ready_group = page.locator('#todo-list [data-todo-kind=ready]')
-    idea_group = page.locator('#todo-list [data-todo-kind=idea]')
-    assert ready_group.locator('[data-todo-start="' + ready['id'] + '"]').count() == 1
-    assert idea_group.inner_text().count('Rough thought') == 1 and 'Idea' in idea_group.inner_text()
-    assert page.locator('[data-todo-start="' + idea['id'] + '"]').count() == 0
-    assert idea_group.locator('button', has_text='Start').count() == 0
-    assert page.locator('#todo-list article button', has_text='Edit').count() == 2
-    # The owner can promote an idea to Ready from the editor; Start then appears.
-    idea_group.locator('button', has_text='Edit').click()
+    page.locator('.tabs [data-view=todo]').click()
+    todos, ideas = page.locator('#todo-list article'), page.locator('#todo-ideas-list article')
+    expect(todos).to_have_count(1)
+    expect(todos).to_contain_text('Complete brief')
+    assert todos.locator('button').all_inner_texts() == ['Start', 'Edit', 'Move to Ideas']
+    page.locator('.tabs [data-view=todo-ideas]').click()
+    expect(page.locator('#view-todo')).to_be_hidden()
+    expect(ideas).to_have_count(1)
+    expect(ideas).to_contain_text('Rough thought')
+    assert ideas.locator('button').all_inner_texts() == ['Edit', 'Move to To-Do']  # no Start
+    # One tap moves the idea, keeping its text; the reverse works too.
+    ideas.get_by_role('button', name='Move to To-Do').click()
+    expect(ideas).to_have_count(0)
+    expect(page.locator('#todo-ideas-list .empty')).to_be_visible()
+    assert db.one('SELECT title,details,kind FROM todos WHERE id=?', (idea['id'],)) == {
+        'title': 'Rough thought', 'details': 'Needs chat', 'kind': 'ready'}
+    page.locator('.tabs [data-view=todo]').click()
+    expect(todos).to_have_count(2)
+    page.locator(f'[data-todo-move="{idea["id"]}"]').click()
+    expect(todos).to_have_count(1)
+    assert db.one('SELECT kind FROM todos WHERE id=?', (idea['id'],))['kind'] == 'idea'
+    # The Edit dialog can still change the kind; Start then appears.
+    page.locator('.tabs [data-view=todo-ideas]').click()
+    ideas.get_by_role('button', name='Edit').click()
     page.locator('#editor-fields select[name=kind]').select_option('ready')
     page.locator('#editor-form .primary').click()
-    page.wait_for_function("id=>document.querySelector('[data-todo-start=\"'+id+'\"]')", arg=idea['id'])
-    assert page.locator('#todo-list [data-todo-kind=idea]').count() == 0
+    expect(ideas).to_have_count(0)
+    page.locator('.tabs [data-view=todo]').click()
+    expect(page.locator('[data-todo-start="' + idea['id'] + '"]')).to_be_visible()
     page.locator('[data-todo-start="' + ready['id'] + '"]').click()
     page.wait_for_function("()=>!todoStarts.size&&$('notice-text').textContent.includes('To-Do started')")
     assert db.one('SELECT archived_at,task_id FROM todos WHERE id=?', (ready['id'],))['task_id']
     assert db.one('SELECT kind,archived_at FROM todos WHERE id=?', (idea['id'],)) == {'kind': 'ready', 'archived_at': None}
+
+
+def test_selection_add_delete_and_archive_stay_in_their_own_tab(page, browser_context):
+    _, _, root = browser_context
+    project_path = root / 'projects' / uuid.uuid4().hex
+    project_path.mkdir()
+    db = Database(root / 'data/manager.sqlite3')
+    project = Registry(db, (root / 'projects',)).add(project_path)['id']
+    page.evaluate('()=>refresh()')
+    page.evaluate('project=>selectProject(project)', project)
+    page.wait_for_function('p=>state.project===p&&!!state.history', arg=project)
+    for view, title, kind in (('todo', 'Agreed work', 'ready'), ('todo-ideas', 'Loose thought', 'idea')):
+        page.locator(f'.tabs [data-view={view}]').click()
+        page.locator(f'#{view}-add').click()
+        page.locator('#editor input[name=title]').fill(title)
+        page.locator('#editor-form .primary').click()
+        expect(page.locator(f'#{view}-list article')).to_have_count(1)
+        assert db.one('SELECT kind FROM todos WHERE project_id=? AND title=?', (project, title))['kind'] == kind
+        expect(page.locator(f'#{view}-delete')).to_be_disabled()
+        page.locator(f'#{view}-list input').check()
+        expect(page.locator(f'#{view}-delete')).to_be_enabled()
+    # Both are ticked; deleting ideas leaves the To-Do and its tick alone.
+    asked = []
+    page.once('dialog', lambda dialog: (asked.append(dialog.message), dialog.accept()))
+    page.locator('#todo-ideas-delete').click()
+    expect(page.locator('#todo-ideas-list article')).to_have_count(0)
+    assert asked == ['Delete 1 selected idea?']
+    page.locator('.tabs [data-view=todo]').click()
+    expect(page.locator('#todo-list article')).to_have_count(1)
+    expect(page.locator('#todo-list input')).to_be_checked()
+    expect(page.locator('#todo-extra details')).to_have_count(0)  # the archived idea is not offered here
+    page.once('dialog', lambda dialog: dialog.accept())
+    page.locator('#todo-delete').click()
+    expect(page.locator('#todo-extra summary')).to_have_text('Archive (1)')
+    page.locator('.tabs [data-view=todo-ideas]').click()
+    page.locator('#todo-ideas-extra summary').click()
+    expect(page.locator('#todo-ideas-extra .todo-archived')).to_contain_text('Loose thought')
+    page.locator('#todo-ideas-extra [data-todo-restore]').click()
+    expect(page.locator('#todo-ideas-list article')).to_contain_text('Loose thought')
+    # The global notebook is a different view with its own data.
+    page.evaluate("()=>showView('ideas')")
+    expect(page.locator('#view-ideas')).to_be_visible()
+    expect(page.locator('#view-todo-ideas')).to_be_hidden()
+    expect(page.locator('#project-idea-list')).not_to_contain_text('Loose thought')
 
 
 def test_started_todo_moves_to_in_progress_then_archive_and_restore(page, browser_context):

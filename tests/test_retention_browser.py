@@ -22,7 +22,7 @@ def test_load_older_chat_worker_events_and_complete_output(page, browser_context
     project_path.mkdir()
     project = Registry(db, (root / 'projects',)).add(project_path)['id']
     with db.transaction() as conn:
-        conn.execute("INSERT INTO tasks(id,project_id,description,state,created_at,updated_at) VALUES('browser-task',?,'Read old worker reports','done',0,0)", (project,))
+        conn.execute("INSERT INTO tasks(id,project_id,description,state,held,created_at,updated_at) VALUES('browser-task',?,'Read old worker reports','queued',1,0,0)", (project,))
     worker(db, project, 'browser-task', eid='archived-worker')
     for i in range(22):
         worker(db, project, 'browser-task', eid=f'fixture-worker-{i}')
@@ -73,7 +73,4 @@ def test_load_older_chat_worker_events_and_complete_output(page, browser_context
     assert part['output'].startswith('final report /reports/result.md')
     assert part['next_output_offset'] == 12000
     page.locator('#reader-close').click()
-    page.locator('[data-view=agents]').click()
-    page.locator('#execution-history').click()
-    page.locator('#history-reader').wait_for(state='visible')
-    assert json.loads(page.locator('#reader-content pre').first.text_content())['executions'][0]['id'] == 'fixture-worker-21'
+    assert task['executions'][0]['id'] == 'fixture-worker-21'

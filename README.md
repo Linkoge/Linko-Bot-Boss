@@ -1274,7 +1274,7 @@ run in their usual branch/worktree flow on that one project (a Git repository). 
   rejections are the real protection). Word editing and browsing tools stay
   allowed. Rejections use `Not available on a restricted instance` (HTTP 403, or a rejected manager action).
 - **Office mode.** Every instance except Main is a restricted instance, and `/api/auth-status` reports `office` for it.
-  The UI is then one clean chat screen. It hides the project row, the Conversation/Tasks/Agents/To-Do tab row, the
+  The UI is then one clean chat screen. It hides the project row, the Conversation/To-Do/Ideas/Tasks tab row, the
   harness ☼ button and panel, the usage-limits display, and the Compact and Archive chat-menu items (`body.office` CSS
   only, no server-side refusal). Chat, voice, attachments, login and automatic background compaction keep working. Its
   harness, autonomy and worker harness are set from Main's harness Environment picker (Switchable harnesses), its
@@ -1936,7 +1936,7 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   `tests/test_model_picker_browser.py` and `tests/test_project_worker_models.py` checks cards at mobile/desktop sizes,
   tier selection, scope, reload, migration, catalog additions, validation and real thread/turn arguments.
   Earlier picker visual evidence remains in `docs/evidence/model-picker/`.
-- Project list with display names, visibility/stash, pause, discovery at startup (there is no Discover or Add project button; use Import from GitHub); To-Do list (never executes by itself; Start hands the
+- Project list with display names, visibility/stash, pause, discovery at startup (there is no Discover or Add project button; use Import from GitHub); To-Do and Ideas lists (never execute by themselves; Start hands the
   To-Do directly to one queued task); project memory page with the stored, owner-reviewed briefs (kept in the database, no longer sent to the manager or
   workers: the manager gets the selected project's `## About this project` lines instead; limits live only in
   `ai_manager/project_memory.py`: brief target 3000 / maximum 3200 UTF-8 bytes. The Memory view flags briefs above
@@ -2039,7 +2039,7 @@ source project’s Automatic worker selection from its current catalog,
 retains the original conversation and complete source, and marks the entry in progress
 (`todos.task_id`, schema 19; hidden from the list) in the same transaction that accepts the task.
 The scheduler tick (`Todos.reconcile`) then follows the task: done archives the entry
-(`archived_at`, never deleted; the collapsed **Archive** in the To-Do panel has a Restore button,
+(`archived_at`, never deleted; the collapsed **Archive** in the To-Do and Ideas tabs has a Restore button,
 `POST /api/todos/{id}/restore`), failed or cancelled returns it to the list with a short
 `note` ("Last try failed: …"). Flaky-test To-Dos (`ai_manager/flaky.py`) are archived when
 the journal records the test fixed; 3+ tests sharing an error signature make one grouped To-Do;
@@ -2061,9 +2061,11 @@ unrefined capture that may be short; it is only discussed in chat, shows no Star
 and can never be dispatched (`POST /api/todos/{id}/start`, chat `todos` and
 `delegate`/`continue` with `todos:[id]` all reject it with a message asking to refine it
 first). When chat has refined an idea the manager rewrites it into a full brief with
-`save_todo` (`kind: "ready"`), or the owner switches the Kind in the Edit dialog; a Ready
-To-Do shows Start as before. The UI keeps one list with two groups, Ready first, then
-Ideas, each entry carrying a kind badge. `list_todos` accepts an optional `kind` filter,
+`save_todo` (`kind: "ready"`), or the owner uses **Move to To-Do** (or Kind in the Edit dialog).
+The UI has one tab per kind: **To-Do** (ready, with Start and **Move to Ideas**) and **Ideas** (no
+Start). Each has its own add button, selection, delete and Archive (the latest 100 of that kind), so
+deleting in one never touches the other. The Ideas tab is view `todo-ideas`; view `ideas` is the
+separate global Project ideas notebook. `list_todos` accepts an optional `kind` filter,
 `save_todo` and `POST`/`PATCH /api/todos` accept `kind` (new entries default to `ready`,
 updates keep the current kind). The schema 17 migration turned every old `Draft:`-titled
 entry into an Idea and removed the prefix; there is no other "Draft:" convention and no
@@ -2252,24 +2254,28 @@ times and verifies node reuse, immediate delta sync, reload previews, deletion/r
 late-response isolation.
 
 Task and worker history opens with the last **20 events** and up to **20 execution references** per page.
-The Tasks and Agents menus each show **all unfinished work plus the latest 10 terminal cards** in the
-selected repository, or across every repository and global manager executions in All Projects. Held,
-queued, running and retry-delayed work stays visible regardless of age or count. Terminal tasks are
-ordered by their last update; finished executions by finish time, with insertion order breaking ties.
-**Load older tasks** / **Load older agents** add 10 older terminal cards using database cursors.
-Refresh preserves the explicitly opened range and includes new finishes without duplicates; switching
-scope or reloading resets both lists to the default. This SQL listing limit is independent of message/event
-retention and introduces no archive state or deletion. Task headlines derive from the objective's first line.
-The manager's `list_tasks` uses the same listing path with five terminal summaries by default, SQL
-`query`/`status` filters and `next_offset` for older terminal pages; unfinished matches appear on the first
-page. Compact summaries omit full criteria, gate logs and workspace/merge payloads. `read_task` and
-`read_result` retain full retrieval. **Browse older executions**, task **History**, and worker
-**History and full output** retrieve older records and full output on demand. Routine portfolio refreshes
-include only a short result tail (at most 1,200 characters), execution metadata and task summaries;
-they do not load historical prompts or inflate compressed results. Task records, full final reports,
-deployment receipts, report paths, attachments and delivery/execution references remain permanent.
-The listing root cause and permanent validation are recorded in
-[the bounded listing result](docs/evidence/task-agent-listing.md).
+**Tasks tab** (`ai_manager/task_board.py`, portfolio `tasks`): what runs now and what is lined up, for the selected
+project or for every project in All Projects. It has no page limit, so an unfinished task is never missing.
+- **Running now**: highlighted cards with a "Running" label, start and elapsed time, the phase (working, checks, repair
+  round n of 5, merge), Cancel, and **What the agent is doing** with the worker's latest output (a tail of at most 1,200
+  characters). Open expanders, scroll, selection and focus survive the polling refresh: cards are updated in place.
+- **Up next**: queued tasks in the queue's own start order (a parallel task goes ahead of its busy project's line), then
+  tasks waiting for a retry, in a paused project, or held, each with the reason. Hold, Release and Cancel as before.
+- The card shows the title; **Description** loads the full brief and acceptance criteria when opened. **History** opens
+  the stored record with its executions, events and full output.
+- The tab badge counts running plus waiting tasks and is highlighted while something runs.
+- **Finished tasks are not listed**; the chat reports them, failures included. A failed task whose failure did not reach the
+  chat stays for 14 days under "Failed, not reported in the chat" with **Continue**. That covers a queued task failed without
+  a run (its project was removed or deleted), a lost run record, a result whose chat was deleted, and a manager reply that
+  failed. The owner's own Cancel is not reported and not listed.
+
+Nothing is deleted: task records, executions, usage, full reports, deployment receipts, report paths, attachments and
+delivery references remain permanent. The manager's `list_tasks` returns every unfinished match first, then finished
+tasks five at a time (SQL `query`/`status` filters, `next_offset`), without criteria, gate logs or workspace/merge
+payloads; `read_task`, `read_history` and `read_result` retrieve the full records. Portfolio refreshes never load
+historical prompts or inflate compressed results. Coverage: `tests/test_task_board.py`, `tests/test_card_listing.py`,
+`tests/test_card_listing_browser.py` (desktop and phone) and `scripts/browser_tasks.py`. The earlier paged listing is
+recorded in [the bounded listing result](docs/evidence/task-agent-listing.md).
 
 A single maintenance loop starts with the existing scheduler, runs outside the task
 queues, and retries once per minute. Each atomic transaction handles at most 250 messages, 250 events

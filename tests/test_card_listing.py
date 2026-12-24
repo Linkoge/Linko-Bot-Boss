@@ -1,13 +1,12 @@
-"""Permanent bounded task/agent listing contracts; fixtures never touch live data."""
-import json
+"""Permanent task listing contracts: the manager's bounded pages and the Tasks tab; fixtures never touch live data."""
 
 import pytest
 from test_execution_ui import records  # noqa: F401
 from test_web import client, sign_in  # noqa: F401
 
-from ai_manager.execution_ui import execution_summary
 from ai_manager.history import maintain
 from ai_manager.orchestration import Scheduler
+from ai_manager.task_board import board
 
 
 def seed(db, project, prefix, count=26):
@@ -40,65 +39,31 @@ def terminal_tasks(page):
     return [row['id'] for row in page['tasks'] if row['status'] in ('done', 'failed')]
 
 
-def terminal_agents(page):
-    return [row['id'] for row in page['executions'] if row['finished_at'] is not None]
-
-
-def test_sql_window_all_active_tied_keys_older_refresh_and_reopened_boundary(records):  # noqa: F811
+def test_sql_window_all_active_tied_keys_offset_pages_and_board(records):  # noqa: F811
     db, tasks, (one, two) = records
     seed(db, one, 'one')
     # Finish the first fixture's running task to allow a second project's old work.
     db.run("UPDATE tasks SET state='queued' WHERE state='running'")
     seed(db, two, 'two')
-    with db.transaction() as conn:
-        conn.execute("INSERT INTO executions(id,agent_id,status,started_at) VALUES('global-wait','manager','queued',0)")
-        conn.execute("INSERT INTO executions(id,agent_id,status,started_at,finished_at) VALUES('global-finish','manager','completed',0,999)")
     for project, expected_active in ((one, 4), (two, 4), (None, 8)):
         page = tasks.page(project)
-        agents = execution_summary(db, project)
         assert len(page['tasks']) == expected_active + 10
-        assert len(agents['executions']) == expected_active + 10 + int(project is None)
-        assert len(terminal_tasks(page)) == len(terminal_agents(agents)) == 10
-        if project is None:
-            assert {'global-wait', 'global-finish'} <= {r['id'] for r in agents['executions']}
+        assert len(terminal_tasks(page)) == 10
         if project:
-            assert all(row['project_id'] == project for row in page['tasks'] + agents['executions'])
-        second = tasks.page(project, through=page['cursor'], older=True)
-        second_agents = execution_summary(db, project, through=agents['execution_cursor'], older=True)
-        assert len(terminal_tasks(second)) == len(terminal_agents(second_agents)) == 20
-        assert terminal_tasks(second)[:10] == terminal_tasks(page)
-        assert terminal_agents(second_agents)[:10] == terminal_agents(agents)
-        assert tasks.page(project, through=second['cursor']) == second
-        assert execution_summary(db, project, through=second_agents['execution_cursor']) == second_agents
-        last = tasks.page(project, through=second['cursor'], older=True)
-        last_agents = execution_summary(db, project, through=second_agents['execution_cursor'], older=True)
-        assert len(set(terminal_tasks(last))) == min(30, 26 if project else 52)
-        assert len(set(terminal_agents(last_agents))) == min(30, 26 if project else 52)
-        assert last['has_more'] == (project is None)
-        assert last_agents['has_older_executions'] == (project is None)
-    agent_page = execution_summary(db, one)
-    expanded_agents = execution_summary(db, one, through=agent_page['execution_cursor'], older=True)
-    db.run("UPDATE executions SET status='completed',finished_at=1000 WHERE id='one-waiting-0'")
-    refreshed_agents = execution_summary(db, one, through=expanded_agents['execution_cursor'])
-    assert set(terminal_agents(refreshed_agents)) == set(terminal_agents(expanded_agents)) | {'one-waiting-0'}
-    assert len(terminal_agents(execution_summary(db, one))) == 10
-    # New finishes are included on refresh without displacing explicitly loaded history.
-    page = tasks.page(one)
-    expanded = tasks.page(one, through=page['cursor'], older=True)
-    boundary = terminal_tasks(expanded)[-1]
-    db.run("UPDATE tasks SET state='queued',updated_at=999 WHERE id=?", (boundary,))
+            assert all(row['project_id'] == project for row in page['tasks'])
+        found, offset = terminal_tasks(page), page['next_offset']
+        while offset is not None:
+            page = tasks.page(project, offset=offset)
+            assert len(page['tasks']) == len(terminal_tasks(page))  # unfinished work is on the first page only
+            found, offset = found + terminal_tasks(page), page['next_offset']
+        assert len(found) == len(set(found)) == (26 if project else 52)
+        # The Tasks tab has no page: every unfinished task, no finished one.
+        cards = board(db, project)
+        assert len(cards) == expected_active and not terminal_tasks({'tasks': cards})
+    # A task finished just now leads the first page and leaves the tab.
     db.run("UPDATE tasks SET state='done',updated_at=1000 WHERE id='one-active-0'")
-    refreshed = tasks.page(one, through=expanded['cursor'])
-    assert set(terminal_tasks(refreshed)) == (set(terminal_tasks(expanded)) - {boundary}) | {'one-active-0'}
-    more = tasks.page(one, through=refreshed['cursor'], older=True)
-    assert len(terminal_tasks(more)) == 26
-    assert not more['has_more']
-    assert len(terminal_tasks(tasks.page(one))) == 10  # Reload/default is bounded again.
-    with pytest.raises(ValueError, match='cursor'):
-        tasks.page(two, through=expanded['cursor'])
-    for bad in ('no-json', '[]', '{}', '["tasks",null,"NaN",1]'):
-        with pytest.raises(ValueError, match='cursor'):
-            tasks.page(through=bad)
+    assert terminal_tasks(tasks.page(one))[0] == 'one-active-0'
+    assert 'one-active-0' not in {r['id'] for r in board(db, one)}
 
 
 @pytest.mark.asyncio
@@ -153,7 +118,7 @@ async def test_manager_default_five_compact_sql_filters_offset_and_full_read(rec
     assert db.one("SELECT thread_id FROM executions WHERE id='one-agent-0'")['thread_id'] == 'thread-0'
 
 
-def test_portfolio_api_scopes_and_explicit_sql_paging(client):  # noqa: F811
+def test_portfolio_lists_exactly_the_unfinished_tasks_of_the_scope(client):  # noqa: F811
     browser, app, settings = client
     sign_in(browser, app, settings)
     one = app.state.registry.add(settings.project_roots[0] / 'one')['id']
@@ -163,15 +128,8 @@ def test_portfolio_api_scopes_and_explicit_sql_paging(client):  # noqa: F811
     app.state.db.run("UPDATE tasks SET state='queued',held=1 WHERE state IN ('queued','running')")
     seed(app.state.db, two, 'two')
     app.state.db.run("UPDATE tasks SET state='queued',held=1 WHERE state='running'")
-    for scope in (one, two, None):
-        params = {'project_id': scope} if scope else {}
-        initial = browser.get('/api/portfolio', params=params).json()
-        assert len(terminal_tasks(initial)) == len(terminal_agents(initial)) == 10
-        expanded = browser.get('/api/portfolio', params=params | {'older': 'tasks',
-                               'task_through': initial['task_cursor']}).json()
-        assert len(terminal_tasks(expanded)) == 20 and len(terminal_agents(expanded)) == 10
-        refreshed = browser.get('/api/portfolio', params=params | {'task_through': expanded['task_cursor']}).json()
-        assert terminal_tasks(refreshed) == terminal_tasks(expanded)
-        assert len(terminal_tasks(browser.get('/api/portfolio', params=params).json())) == 10
-    assert browser.get('/api/portfolio', params={'project_id': two, 'task_through':
-                       json.dumps(['tasks', one, 100, 1])}).status_code == 409
+    for scope, prefixes in ((one, ['one']), (two, ['two']), (None, ['one', 'two'])):
+        listed = browser.get('/api/portfolio', params={'project_id': scope} if scope else {}).json()['tasks']
+        assert {t['id'] for t in listed} == {f'{p}-active-{i}' for p in prefixes for i in range(4)}
+        assert not {'description_full', 'acceptance', 'merge', 'workspace'} & set(listed[0])
+    assert app.state.db.one("SELECT count(*) AS n FROM tasks WHERE state='done'")['n'] == 52

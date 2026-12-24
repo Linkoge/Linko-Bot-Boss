@@ -37,7 +37,7 @@ for(const type of ['wheel','touchstart','pointerdown','keydown']){
 }
 const draftRecovery=JSON.parse(sessionStorage.getItem('linko-drafts-v1')||'[]');
 const appliedTranscripts=new Set(draftRecovery.transcripts||[]);
-const state = {csrf:null, project:null, portfolio:null, detail:null, source:null, execution:null, view:'chat', taskPaging:false, executionPaging:false, setup:false, selection:0, drafts:new Map(draftRecovery.drafts||draftRecovery), pending:new Set()};
+const state = {csrf:null, project:null, portfolio:null, detail:null, source:null, execution:null, view:'chat', setup:false, selection:0, drafts:new Map(draftRecovery.drafts||draftRecovery), pending:new Set()};
 // Detached message nodes preserve parsed Markdown, selection controls and attachments.
 // Session storage is a bounded reload preview; every restoration immediately syncs.
 const chatCacheKey='linko-chat-cache-v1',chatCache=new Map();
@@ -126,31 +126,20 @@ async function api(path, options={}){
 }
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
-function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('agent-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('model-dialog')?.open)$('model-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
+function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('model-dialog')?.open)$('model-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
 async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const initial=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)].sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
-let refreshVersion=0,listingLoad=null;
-async function refresh(loadChat=true,older=null){
-  const selection=state.selection,project=state.project;
-  if(listingLoad?.selection===selection)return false;
-  const version=++refreshVersion,params=new URLSearchParams();
-  if(project)params.set('project_id',project);
-  if((state.taskPaging||older==='tasks')&&state.portfolio?.task_cursor)params.set('task_through',state.portfolio.task_cursor);
-  if((state.executionPaging||older==='executions')&&state.portfolio?.execution_cursor)params.set('execution_through',state.portfolio.execution_cursor);
-  const loading=older?{selection}:null;
-  if(older){params.set('older',older);listingLoad=loading;}
-  let portfolio;
-  try{portfolio=await api('/api/portfolio?'+params);}
-  finally{if(loading&&listingLoad===loading)listingLoad=null;}
+let refreshVersion=0;
+async function refresh(loadChat=true){
+  const selection=state.selection,project=state.project,version=++refreshVersion;
+  const portfolio=await api('/api/portfolio'+(project?'?project_id='+encodeURIComponent(project):''));
   if(version!==refreshVersion||selection!==state.selection||project!==state.project||$('app').hidden)return false;
-  if(older==='tasks')state.taskPaging=true;
-  if(older==='executions')state.executionPaging=true;
-  preserveChatPosition(()=>{state.portfolio=portfolio;renderProjects();renderTasks();renderAgents();renderQuestions();renderProgress();});
+  preserveChatPosition(()=>{state.portfolio=portfolio;renderProjects();renderTasks();renderQuestions();renderProgress();});
   // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
   const current=portfolio.projects.find(p=>p.id===state.project);
   if(state.project&&(!current||current.visible===false)){await selectProject(null);return false;}
   if(portfolio.queue_error)notice(portfolio.queue_error);
-  if(state.view==='todo')await loadTodos(selection);
+  if(todoViews[state.view])await loadTodos(selection);
   if(loadChat&&!state.source&&!state.pending.has(project))await loadHistory(selection);
   return selection===state.selection&&project===state.project&&version===refreshVersion;
 }
@@ -381,19 +370,19 @@ async function selectProject(id){
   if(id&&state.portfolio?.projects.find(p=>p.id===id)?.visible===false)id=null;
   closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
   if(id!==state.project)audioChanged();
-  $('agent-list').replaceChildren();
+  $('task-list').replaceChildren();
   if(state.draftContextReady){state.drafts.set(state.project,$('message-input').value);saveDrafts();}
   cacheCurrentChat();
   const selection=++state.selection;
   cancelInitialChat();initialChatPosition=true;
-  state.todoSelection=new Set();state.todos=[];renderTodos(true);
-  state.taskPaging=false;state.executionPaging=false;state.olderLoading=false;
+  clearTodoSelection();state.todos=[];renderTodos(true);
+  state.olderLoading=false;
   state.project=id;if(typeof setUsageProvider==='function')setUsageProvider(null,true);state.detail=null;state.memoryPage=null;clearTimeout(state.memoryTimer);renderMemory();state.source?.close();state.source=null;
   state.execution=null;state.history=null;$('messages').replaceChildren();state.olderLoaded=false;state.olderHasMore=false;updateChatActions();
   $('message-input').value=state.drafts.get(id)||submissions.get(id)?.content||'';state.draftContextReady=true;
   $('stop-chat').hidden=true;$('send').disabled=state.pending.has(id);renderAttachments();renderAudio();
-  state.portfolio={...state.portfolio,tasks:[],executions:[],questions:[],progress:null,host_repair:[],active_agents:0,task_cursor:null,execution_cursor:null,has_older_tasks:false,has_older_executions:false};
-  renderProjects();renderTasks();renderAgents();renderQuestions();renderProgress();
+  state.portfolio={...state.portfolio,tasks:[],questions:[],progress:null,host_repair:[]};
+  renderProjects();renderTasks();renderQuestions();renderProgress();
   restoreCachedChat(selection);
   // Chat sync starts immediately; portfolio and secondary tabs cannot delay it.
   const sync=loadHistory(selection),listing=refresh(false);
@@ -461,61 +450,93 @@ function appendTaskControls(controls,t){
   else if(t.status==='held')controls.append(taskControlButton(t,'Release','release'),taskControlButton(t,'Cancel','cancel'));
   else if(t.status==='failed')controls.append(taskControlButton(t,'Continue','continue'));
 }
-function taskStateLabel(status){return ({held:'Held · skipped until released',done:'Done',failed:'Failed'})[status]||status;}
+const taskSections={running:'Running now',next:'Up next',failed:'Failed, not reported in the chat'};
+const taskSection=t=>t.status==='running'?'running':t.status==='failed'?'failed':'next';
+function taskChip(t){return t.status==='running'?'Running':t.status==='failed'?'Failed':({held:'Held',retry:'Waiting',project:'Paused'})[t.waiting]||(t.next?'Next':'Queued');}
+function taskReason(t){
+  if(t.waiting==='held')return 'Skipped until you release it.'+(t.blocker?' '+t.blocker:'');
+  if(t.waiting==='project')return `The project is ${t.project_status}, so this does not start.`+(t.blocker?' '+t.blocker:'');
+  if(t.waiting==='retry')return `${t.blocker||'Waiting to try again'} · Next attempt ${localTime(t.retry_at)}`;
+  return t.blocker;
+}
+function elapsed(since){const minutes=Math.max(0,Math.floor(Date.now()/1000-since)/60|0),hours=Math.floor(minutes/60);return hours?`${hours} h ${minutes%60} min`:minutes?`${minutes} min`:'under a minute';}
+function setAgentOutput(output,text){
+  if(chatHasSelection(output))output._pendingAgentOutput=text;
+  else if(output.textContent!==text){const scroll=output.scrollTop,left=output.scrollLeft;output.textContent=text;output.scrollTop=scroll;output.scrollLeft=left;delete output._pendingAgentOutput;}
+}
+// The card carries only the start of a long brief; the full text loads when it is opened.
+async function loadTaskBrief(details){
+  const revision=details.dataset.revision;if(!details.open||details.dataset.loaded===revision)return;
+  details.dataset.loaded=revision;
+  try{
+    const {task}=await api(`/api/tasks/${details.closest('[data-task-id]').dataset.taskId}/execution-records`);
+    if(details.dataset.loaded===revision)details.querySelector('p').textContent=task.description+(task.acceptance?'\n\nDone when:\n'+task.acceptance:'');
+  }catch(error){delete details.dataset.loaded;throw error;}
+}
+function createTaskCard(t){
+  const row=element('article',undefined,'panel task-card'),brief=element('details',undefined,'task-brief'),agent=element('details',undefined,'task-agent');
+  row.dataset.taskId=t.id;
+  brief.append(element('summary','Description'),element('p',t.description,'todo-details'));brief.ontoggle=action(()=>loadTaskBrief(brief));
+  agent.append(element('summary','What the agent is doing'),element('pre',undefined,'agent-output'));
+  row.append(element('div',undefined,'task-head'),element('p',undefined,'muted task-usage'),brief,agent,element('div',undefined,'task-controls'));
+  return row;
+}
+function updateTaskCard(row,t){
+  const running=t.status==='running',run=t.execution,started=run&&(run.work_started_at??run.started_at);
+  row.dataset.section=taskSection(t);
+  // Buttons, focus and selected text stay put unless something shown here changed. Live values (time, tokens, output) update below.
+  const signature=JSON.stringify({...t,execution:started,result_summary:null,usage_line:null,cost_line:null,project:projectName(t.project_id)});
+  if(row.dataset.signature!==signature){
+    row.dataset.signature=signature;
+    const head=row.querySelector('.task-head'),controls=row.querySelector('.task-controls'),title=element('h3',t.title),line=element('div',undefined,'task-state');
+    if(t.parallel){const badge=element('span','parallel','parallel-badge');badge.title='May run in parallel with the project\'s other tasks';title.append(' ',badge);}
+    line.append(element('span',taskChip(t),'task-chip'));
+    if(running)line.append(element('span',t.phase_label,'task-phase'));
+    line.append(element('small',projectName(t.project_id)));
+    head.replaceChildren(line,title);
+    if(running&&started){const time=element('p',undefined,'task-time');time.append(timestamp('Started',started),element('span',undefined,'task-elapsed'));head.append(time);}
+    const reason=taskReason(t);if(reason)head.append(element('p',reason,'task-reason'));
+    if(t.harness)head.append(element('small',`Harness: ${t.harness}`,'task-harness'));
+    if(t.rounds&&!/repair round/i.test(t.phase_label||''))head.append(element('small',`Repair rounds ${t.rounds} of ${t.repair_limit}`));
+    const history=element('button','History');history.onclick=action(()=>readHistory('task',t.id));
+    controls.replaceChildren(timestamp('Created',t.created_at));appendTaskControls(controls,t);controls.append(history);
+  }
+  row.querySelector('.task-usage').textContent=t.usage_line?'Tokens: '+t.usage_line+(t.cost_line?' · '+t.cost_line:''):'';
+  const clock=row.querySelector('.task-elapsed');if(clock)clock.textContent=' · '+elapsed(started);
+  const brief=row.querySelector('.task-brief');brief.dataset.revision=t.revision;loadTaskBrief(brief).catch(()=>{});
+  row.querySelector('.task-agent').hidden=!running;
+  if(running)setAgentOutput(row.querySelector('pre'),[run?.output,run?.error].filter(Boolean).join('\n')||'No output yet.');
+}
 function renderTasks(){
   const tasks=state.portfolio.tasks.filter(t=>!state.project||t.project_id===state.project);
-  const count=tasks.filter(t=>['queued','running','held'].includes(t.status)).length;
-  $('task-count').textContent=count;$('task-count').hidden=count===0;$('task-list').replaceChildren();
-  for(const t of tasks){
-    const row=element('article',undefined,'panel');row.dataset.taskId=t.id;
-    const title=element('h3',t.title);if(t.parallel){const badge=element('span','parallel','parallel-badge');badge.title='May run in parallel with the project\'s other tasks';title.append(' ',badge);}
-    row.append(title,element('small',`${t.no_report?'Finished without a report':taskStateLabel(t.status)} · ${projectName(t.project_id)}`),element('p',t.description),element('p',t.blocker));
-    if(t.harness)row.append(element('small',`Harness: ${t.harness}`,'task-harness'));
-    if(t.rounds)row.append(element('small',`Repair rounds ${t.rounds} of ${t.repair_limit}`));
-    const controls=element('div',undefined,'task-controls');controls.append(timestamp('Created',t.created_at));appendTaskControls(controls,t);
-    if(t.result_summary)row.append(element('p',t.result_summary,'result-summary'));if(t.usage_line)row.append(element('p','Tokens: '+t.usage_line+(t.cost_line?' · '+t.cost_line:''),'muted task-usage'));
-    const records=element('button','History');records.onclick=action(()=>readHistory('task',t.id));
-    controls.append(records);row.append(controls);$('task-list').append(row);
-  }
-  $('tasks-older').hidden=!state.portfolio.has_older_tasks;
-  updateComposer();
-}
-$('tasks-older').onclick=action(()=>refresh(false,'tasks'));
-$('agents-older').onclick=action(()=>refresh(false,'executions'));
-function renderAgents(){
-  const count=state.portfolio.active_agents||0,badge=$('agent-count'),scope=projectName(state.project);badge.textContent=count;badge.hidden=count===0;badge.title=`${count} working · ${scope}`;
-  document.querySelector('[data-view=agents]').setAttribute('aria-label',`Agents · ${scope}${count?' · '+count+' working':''}`);
-  const list=$('agent-list'),top=window.scrollY,focused=document.activeElement;
+  const running=tasks.filter(t=>t.status==='running').length,waiting=tasks.filter(t=>['queued','held'].includes(t.status)).length;
+  const badge=$('task-count'),count=running+waiting,label=`${running} running, ${waiting} waiting · ${projectName(state.project)}`;
+  badge.textContent=count;badge.hidden=count===0;badge.title=label;badge.classList.toggle('running',running>0);
+  document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(count?' · '+label:''));
+  const list=$('task-list'),top=window.scrollY,focused=document.activeElement;
   const selection=window.getSelection(),selected=selection?.rangeCount&&list.contains(selection.anchorNode)&&list.contains(selection.focusNode)?{anchor:selection.anchorNode,start:selection.anchorOffset,focus:selection.focusNode,end:selection.focusOffset}:null;
   const reading=[...list.querySelectorAll('details[open] pre')].find(node=>{const box=node.getBoundingClientRect();return box.bottom>0&&box.top<innerHeight;});
   const readingY=reading?.getBoundingClientRect().top;
-  const existing=new Map([...list.children].map(row=>[row.dataset.executionId,row]));
-  const visible=state.portfolio.executions.filter(e=>!state.project||e.project_id===state.project);
-  const ids=new Set(visible.map(e=>e.id));
-  for(const [id,row] of existing)if(!ids.has(id))row.remove();
-  $('agents-older').hidden=!state.portfolio.has_older_executions;
-  for(const [index,e] of visible.entries()){
-    let row=existing.get(e.id);
-    if(!row){row=element('article',undefined,'panel');row.dataset.executionId=e.id;row.append(element('div',undefined,'agent-metadata'));const details=element('details');details.append(element('summary','Output and execution references'),element('pre',undefined,'agent-output'));row.append(details,element('div',undefined,'agent-controls'));const next=visible.slice(index+1).map(item=>existing.get(item.id)).find(Boolean);list.insertBefore(row,next||null);}
-    const metadata=row.querySelector('.agent-metadata'),controls=row.querySelector('.agent-controls');metadata.replaceChildren(element('h3',`${e.agent_id} · ${taskStateLabel(e.status)} · ${projectName(e.project_id)}`));controls.replaceChildren();
-    metadata.append(e.work_started_at!=null?timestamp('Work started',e.work_started_at):element('small',['queued','starting'].includes(e.status)?'Work has not started':'Work start not recorded'));metadata.append(timestamp('Queued',e.started_at));
-    const output=row.querySelector('pre'),text=[e.output,e.error,e.thread_id,e.turn_id].filter(Boolean).join('\n');
-    if(chatHasSelection(output))output._pendingAgentOutput=text;
-    else if(output.textContent!==text){const scroll=output.scrollTop,left=output.scrollLeft;output.textContent=text;output.scrollTop=scroll;output.scrollLeft=left;delete output._pendingAgentOutput;}
-    const history=element('button','History and full output');history.onclick=action(()=>readHistory('worker',e.id));controls.append(history);
-    const task=state.portfolio.tasks.find(t=>t.id===e.task_id&&t.lease_owner===e.id);
-    if(!e.finished_at&&task){const controls=element('div',undefined,'task-controls');appendTaskControls(controls,task);row.querySelector('.agent-controls').append(controls);}
-    else if(!e.finished_at&&!e.task_id){const selection=state.selection,b=element('button','Stop reply');b.onclick=action(async()=>{if(selection!==state.selection)return;await api(`/api/executions/${e.id}/interrupt`,{method:'POST'});if(selection===state.selection)await refresh();});controls.append(b);}
-  }
-  // Keep the established active-first server order as statuses change. Native
-  // moveBefore preserves interaction state; fallback restores output selection/focus.
-  const rendered=new Map([...list.children].map(row=>[row.dataset.executionId,row]));
+  // One keyed row per heading and card: a row that is still shown is updated in place, never rebuilt.
+  const wanted=[];let section='';
+  for(const t of tasks){if(taskSection(t)!==section){section=taskSection(t);wanted.push({key:'section-'+section,section});}wanted.push({key:t.id,task:t});}
+  if(!tasks.length)wanted.push({key:'empty'});
+  const existing=new Map([...list.children].map(row=>[row.dataset.key,row])),keys=new Set(wanted.map(item=>item.key));
+  for(const [key,row] of existing)if(!keys.has(key))row.remove();
+  const rows=wanted.map(({key,task,section})=>{
+    let row=existing.get(key);
+    if(!row){row=task?createTaskCard(task):section?element('h3',taskSections[section],'task-section'):element('p','Nothing running or scheduled.','empty');row.dataset.key=key;}
+    if(task)updateTaskCard(row,task);
+    return row;
+  });
+  // Native moveBefore preserves interaction state; the fallback restores output scroll, selection and focus.
   const outputPositions=[...list.querySelectorAll('pre')].map(node=>({node,top:node.scrollTop,left:node.scrollLeft}));
-  for(const [index,e] of visible.entries()){const row=rendered.get(e.id),before=list.children[index];if(row!==before){if(typeof list.moveBefore==='function')list.moveBefore(row,before||null);else list.insertBefore(row,before||null);}}
+  for(const [index,row] of rows.entries()){const before=list.children[index];if(row!==before){if(row.parentNode===list&&typeof list.moveBefore==='function')list.moveBefore(row,before||null);else list.insertBefore(row,before||null);}}
   for(const position of outputPositions){position.node.scrollTop=position.top;position.node.scrollLeft=position.left;}
   if(selected?.anchor.isConnected&&selected.focus.isConnected)selection.setBaseAndExtent(selected.anchor,selected.start,selected.focus,selected.end);
   if(focused!==document.activeElement&&list.contains(focused))focused.focus({preventScroll:true});
-  if(state.view==='agents')window.scrollTo({top:reading?.isConnected?window.scrollY+reading.getBoundingClientRect().top-readingY:top,behavior:'instant'});
+  if(state.view==='tasks')window.scrollTo({top:reading?.isConnected?window.scrollY+reading.getBoundingClientRect().top-readingY:top,behavior:'instant'});
+  updateComposer();
 }
 document.addEventListener('selectionchange',()=>{for(const output of document.querySelectorAll('.agent-output')){if(output._pendingAgentOutput!==undefined&&!chatHasSelection(output)){const top=output.scrollTop,left=output.scrollLeft;output.textContent=output._pendingAgentOutput;delete output._pendingAgentOutput;output.scrollTop=top;output.scrollLeft=left;}}});
 
@@ -857,9 +878,9 @@ $('messages').addEventListener('wheel',e=>{if(e.deltaY<0&&$('messages').scrollTo
 let readerRequest=0;
 async function readHistory(kind,id){
   const request=++readerRequest,selection=state.selection,query=historyQuery();
-  const path=kind==='task'?`/api/tasks/${id}/execution-records`:kind==='worker'?`/api/executions/${id}/history`:'/api/execution-history';
+  const path=kind==='task'?`/api/tasks/${id}/execution-records`:`/api/executions/${id}/history`;
   const data=await api(path+'?'+query);if(selection!==state.selection||request!==readerRequest)return;
-  $('reader-title').textContent=kind==='task'?'Task history':kind==='worker'?'Worker history':'Execution history';
+  $('reader-title').textContent=kind==='task'?'Task history':'Worker history';
   $('reader-content').replaceChildren();$('reader-controls').replaceChildren();
   const append=page=>{
     const content=element('pre',JSON.stringify(page,null,2));$('reader-content').append(content);
@@ -878,11 +899,10 @@ async function readHistory(kind,id){
 }
 $('reader-close').onclick=()=>$('history-reader').close();
 $('history-reader').addEventListener('close',()=>readerRequest++);
-$('execution-history').onclick=action(()=>readHistory('executions'));
 $('history-more').onclick=action(()=>searchHistory(true));
 $('history-older').onclick=action(()=>openSavedHistory(state.savedHistory.conversation.id,true));
 $('history-full').onclick=action(()=>openSavedHistory(state.savedHistory.conversation.id));
-function showView(view){if(view==='ideas'&&state.restricted)return;if(view==='ideas')loadProjectIdeas().catch(error=>notice(error.message));if(state.view==='agents'&&view!=='agents')$('agent-list').replaceChildren();if(state.view==='chat'&&view!=='chat')cancelInitialChat();const returning=state.view!=='chat'&&view==='chat';closeChatMenu();if(view!=='chat')audioChanged();state.view=view;if(view==='agents'&&state.portfolio)renderAgents();if(view!=='memory')clearTimeout(state.memoryTimer);$('app').classList.toggle('chat-layout',view==='chat');if(view==='todo')loadTodos().catch(error=>notice(error.message));if(view==='memory')loadMemory().catch(error=>notice(error.message));if(view==='search')searchHistory().catch(error=>notice(error.message));document.querySelectorAll('.view').forEach(node=>node.hidden=node.id!==`view-${view}`);document.querySelectorAll('.tabs button').forEach(b=>(b.classList.toggle('active',b.dataset.view===view),b.setAttribute('aria-current',b.dataset.view===view?'page':'false')));if(returning){initialChatPosition=true;positionInitialChat(state.selection);}}
+function showView(view){if(view==='ideas'&&state.restricted)return;if(view==='ideas')loadProjectIdeas().catch(error=>notice(error.message));if(state.view==='chat'&&view!=='chat')cancelInitialChat();const returning=state.view!=='chat'&&view==='chat';closeChatMenu();if(view!=='chat')audioChanged();state.view=view;if(view!=='memory')clearTimeout(state.memoryTimer);$('app').classList.toggle('chat-layout',view==='chat');if(todoViews[view])loadTodos().catch(error=>notice(error.message));if(view==='memory')loadMemory().catch(error=>notice(error.message));if(view==='search')searchHistory().catch(error=>notice(error.message));document.querySelectorAll('.view').forEach(node=>node.hidden=node.id!==`view-${view}`);document.querySelectorAll('.tabs button').forEach(b=>(b.classList.toggle('active',b.dataset.view===view),b.setAttribute('aria-current',b.dataset.view===view?'page':'false')));if(returning){initialChatPosition=true;positionInitialChat(state.selection);}}
 function editor(title,fields,onSave,reloadContext=true,open=null){
   const dialog=$('editor'),form=$('editor-form'),cancel=$('editor-cancel'),save=form.querySelector('.primary');
   if(dialog.open)return;
@@ -1132,8 +1152,12 @@ window.visualViewport?.addEventListener('resize',updateViewport);
 window.visualViewport?.addEventListener('scroll',updateViewport);
 updateViewport();
 
+// One list per kind: agreed To-Dos and ideas. View 'ideas' is the separate global Project ideas notebook.
 // Refresh keeps text selection, focus and unsaved edits intact; context switches clear selection.
-state.todoSelection=new Set();state.todos=[];
+const todoViews={todo:{kind:'ready',name:'To-Do',empty:'No To-Dos in this context.'},'todo-ideas':{kind:'idea',name:'idea',empty:'No ideas in this context.'}};
+function clearTodoSelection(){state.todoSelection={ready:new Set(),idea:new Set()};}
+const todosOf=kind=>state.todos.filter(t=>(t.kind==='idea'?'idea':'ready')===kind);
+clearTodoSelection();state.todos=[];
 async function loadProjectIdeas(){
   if(state.restricted)return;
   const request=state.ideaRequest=(state.ideaRequest||0)+1;
@@ -1174,46 +1198,45 @@ async function loadTodos(selection=state.selection){
   const data=await api('/api/todos'+(project?'?project_id='+encodeURIComponent(project):''));
   if(selection!==state.selection||project!==state.project||request!==state.todoRequest)return;
   state.todos=data.entries;state.todoExtra={progress:data.in_progress||[],archived:data.archived||[]};
-  for(const id of state.todoSelection){if(!state.todos.some(t=>t.id===id))state.todoSelection.delete(id);}
+  for(const [kind,selected] of Object.entries(state.todoSelection))for(const id of selected)if(!todosOf(kind).some(t=>t.id===id))selected.delete(id);
   renderTodos();
 }
 function renderTodos(force=false){
   if(!state.todos)return;
-  $('todo-delete').disabled=!state.todoSelection.size;
-  const list=$('todo-list'),signature=JSON.stringify(state.todos);
+  for(const view of Object.keys(todoViews)){renderTodoList(view,force);renderTodoExtra(view);}
+}
+function renderTodoList(view,force){
+  const {kind,empty}=todoViews[view],entries=todosOf(kind),chosen=state.todoSelection[kind];
+  const list=$(view+'-list'),signature=JSON.stringify(entries);
+  $(view+'-delete').disabled=!chosen.size;
   if(list.dataset.signature!==signature){
     const selection=window.getSelection();
     if(!force&&selection&&!selection.isCollapsed&&selection.containsNode(list,true))return;
     const focused=document.activeElement,listFocused=list.contains(focused),focusId=focused?.dataset.todo,focusKind=focused?.type;
     list.replaceChildren();list.dataset.signature=signature;
-    const groups=[['ready','Ready to start',state.todos.filter(t=>t.kind!=='idea')],['idea','Ideas · discuss in chat first',state.todos.filter(t=>t.kind==='idea')]];
-    for(const [kind,heading,entries] of groups){
-    if(!entries.length)continue;
-    const group=element('section',undefined,'todo-group');group.dataset.todoKind=kind;group.append(element('h3',heading));list.append(group);
     for(const entry of entries){
       const row=element('article',undefined,'panel'),label=element('label'),checkbox=element('input');
-      checkbox.type='checkbox';checkbox.dataset.todo=entry.id;checkbox.checked=state.todoSelection.has(entry.id);
+      checkbox.type='checkbox';checkbox.dataset.todo=entry.id;
       checkbox.setAttribute('aria-label','Select '+entry.title);
-      checkbox.onchange=()=>{if(checkbox.checked)state.todoSelection.add(entry.id);else state.todoSelection.delete(entry.id);renderTodos();};
-      label.append(checkbox,element('strong',entry.title),element('span',kind==='idea'?'Idea':'Ready','todo-kind todo-kind-'+kind));row.append(label,element('small',projectName(entry.project_id)),element('p',entry.details,'todo-details'));
+      checkbox.onchange=()=>{if(checkbox.checked)chosen.add(entry.id);else chosen.delete(entry.id);renderTodos();};
+      label.append(checkbox,element('strong',entry.title));row.append(label,element('small',projectName(entry.project_id)),element('p',entry.details,'todo-details'));
       if(entry.note){const n=element('small',entry.note+' ','todo-note');if(entry.last_task_id){const a=element('a','job');a.href='/api/tasks/'+encodeURIComponent(entry.last_task_id)+'/execution-records';a.target='_blank';a.dataset.todoJob=entry.last_task_id;n.append(a);}row.append(n);}
       if(entry.source_task_id)row.append(element('small','Linked recording assignment: '+entry.source_task_id));
-      const edit=element('button','Edit');edit.dataset.todo=entry.id;edit.type='button';edit.onclick=()=>editTodo(entry);row.append(edit);
-      if(kind==='idea')row.append(element('small','Not startable: refine it with the manager in chat, then it becomes Ready.','todo-idea-note'));
-      else{const start=element('button','Start');start.type='button';start.dataset.todoStart=entry.id;start.onclick=action(()=>startTodo(entry));row.append(start);}
-      group.append(row);
+      const controls=element('div',undefined,'task-controls'),edit=element('button','Edit'),move=element('button',kind==='idea'?'Move to To-Do':'Move to Ideas');
+      if(kind==='ready'){const start=element('button','Start','primary');start.type='button';start.dataset.todoStart=entry.id;start.onclick=action(()=>startTodo(entry));controls.append(start);}
+      edit.dataset.todo=entry.id;edit.type='button';edit.onclick=()=>editTodo(kind,entry);
+      move.type='button';move.dataset.todoMove=entry.id;move.onclick=action(()=>moveTodo(entry));
+      controls.append(edit,move);row.append(controls);list.append(row);
     }
-    }
-    if(!state.todos.length)list.append(element('p','No To-Dos in this context.','empty'));
+    if(!entries.length)list.append(element('p',empty,'empty'));
     if(listFocused&&focusId)list.querySelector(`[data-todo="${focusId}"][type="${focusKind}"]`)?.focus({preventScroll:true});
   }
-  for(const box of list.querySelectorAll('input[type=checkbox]'))box.checked=state.todoSelection.has(box.dataset.todo);
-  for(const button of list.querySelectorAll('[data-todo-start]'))button.disabled=todoStarts.has(button.dataset.todoStart);
-  $('todo-delete').disabled=!state.todoSelection.size;
-  renderTodoExtra();
+  for(const box of list.querySelectorAll('input[type=checkbox]'))box.checked=chosen.has(box.dataset.todo);
+  for(const button of list.querySelectorAll('[data-todo-start],[data-todo-move]'))button.disabled=todoStarts.has(button.dataset.todoStart||button.dataset.todoMove);
 }
-function renderTodoExtra(){
-  const box=$('todo-extra'),extra=state.todoExtra||{progress:[],archived:[]},signature=JSON.stringify(extra);
+function renderTodoExtra(view){
+  const {kind}=todoViews[view],all=state.todoExtra||{progress:[],archived:[]},of=rows=>rows.filter(t=>(t.kind==='idea'?'idea':'ready')===kind);
+  const box=$(view+'-extra'),extra={progress:of(all.progress),archived:of(all.archived)},signature=JSON.stringify(extra);
   if(box.dataset.signature===signature)return;
   const open=box.querySelector('details')?.open;
   box.replaceChildren();box.dataset.signature=signature;
@@ -1227,6 +1250,12 @@ function renderTodoExtra(){
   }
   box.append(details);
 }
+async function moveTodo(entry){
+  const kind=entry.kind==='idea'?'ready':'idea';
+  await api('/api/todos/'+encodeURIComponent(entry.id),{method:'PATCH',body:JSON.stringify({project_id:entry.project_id,title:entry.title,details:entry.details,kind})});
+  notice(`Moved to ${kind==='ready'?'To-Do':'Ideas'}: ${entry.title}`);
+  await loadTodos();
+}
 const todoStarts=new Map();
 async function startTodo(entry){
   if(todoStarts.has(entry.id))return todoStarts.get(entry.id);
@@ -1236,7 +1265,7 @@ async function startTodo(entry){
     const result=await api('/api/todos/'+encodeURIComponent(entry.id)+'/start',{method:'POST'});
     notice('To-Do started · Assignment '+result.task_id+' · '+result.status);
     if(selection===state.selection){
-      state.todos=state.todos.filter(todo=>todo.id!==entry.id);state.todoSelection.delete(entry.id);renderTodos();
+      state.todos=state.todos.filter(todo=>todo.id!==entry.id);state.todoSelection.ready.delete(entry.id);renderTodos();
       await refresh().catch(error=>updatesUnavailable(error));
     }
     return result;
@@ -1245,27 +1274,29 @@ async function startTodo(entry){
   try{return await pending;}
   finally{todoStarts.delete(entry.id);renderTodos();}
 }
-function editTodo(entry=null){
-  const project=state.project,selection=state.selection;
-  const fields=[{name:'title',label:'Title',required:true,value:entry?.title||''},{name:'details',label:'Details',long:true,value:entry?.details||''},
-    {name:'kind',label:'Kind (Ideas cannot be started; Ready needs a complete worker brief)',options:[['idea','Idea · brainstorm in chat'],['ready','Ready · can be started']],value:entry?.kind||'idea'}];
+function editTodo(kind,entry=null){
+  const project=state.project,selection=state.selection,name=kind==='idea'?'idea':'To-Do';
+  const fields=[{name:'title',label:'Title',required:true,value:entry?.title||''},{name:'details',label:'Details',long:true,value:entry?.details||''}];
+  if(entry)fields.push({name:'kind',label:'Kind (Ideas cannot be started; Ready needs a complete worker brief)',options:[['idea','Idea · brainstorm in chat'],['ready','Ready · can be started']],value:kind});
   if(!entry&&!project)fields.unshift({name:'project_id',label:'Project',required:true,options:state.portfolio.projects.filter(p=>p.status!=='removed').map(p=>[p.id,projectLabel(p)])});
-  if(!entry&&!project&&!fields[0].options.length){notice('Add a project before recording an idea.');return;}
-  editor(entry?'Edit To-Do':'Add idea',fields,async values=>{
-    if(selection!==state.selection||project!==state.project)throw new Error('Context changed. Close this editor and select the idea again.');
-    await api('/api/todos'+(entry?'/'+entry.id:''),{method:entry?'PATCH':'POST',body:JSON.stringify({...values,project_id:entry?.project_id||project||values.project_id})});
+  if(!entry&&!project&&!fields[0].options.length){notice(`Add a project before recording ${kind==='idea'?'an idea':'a To-Do'}.`);return;}
+  editor((entry?'Edit ':'Add ')+name,fields,async values=>{
+    if(selection!==state.selection||project!==state.project)throw new Error('Context changed. Close this editor and select the entry again.');
+    await api('/api/todos'+(entry?'/'+entry.id:''),{method:entry?'PATCH':'POST',body:JSON.stringify({kind,...values,project_id:entry?.project_id||project||values.project_id})});
     await loadTodos(selection);
   },false);
 }
-$('todo-add').onclick=()=>editTodo();
-$('todo-delete').onclick=action(async()=>{
-  const project=state.project,selection=state.selection,selected=[...state.todoSelection];
-  if(!selected.length)return;
-  if(!confirm(`Delete ${selected.length} selected To-Do idea${selected.length===1?'':'s'}?`))return;
-  if(selection!==state.selection||project!==state.project)return;
-  await api('/api/todos/archive',{method:'POST',body:JSON.stringify({project_id:project,selected})});
-  if(selection===state.selection){state.todoSelection.clear();await loadTodos(selection);}
-});
+for(const [view,{kind,name}] of Object.entries(todoViews)){
+  $(view+'-add').onclick=()=>editTodo(kind);
+  $(view+'-delete').onclick=action(async()=>{
+    const project=state.project,selection=state.selection,selected=[...state.todoSelection[kind]];
+    if(!selected.length)return;
+    if(!confirm(`Delete ${selected.length} selected ${name}${selected.length===1?'':'s'}?`))return;
+    if(selection!==state.selection||project!==state.project)return;
+    await api('/api/todos/archive',{method:'POST',body:JSON.stringify({project_id:project,selected})});
+    if(selection===state.selection){state.todoSelection[kind].clear();await loadTodos(selection);}
+  });
+}
 
 function deploymentText(result){
   if(result.request)return `Deploy requested: ${((result.state||{}).phase||'queued').replaceAll('_',' ')}`+(result.installed?'':' (waiting for the one-time install command; see README)');

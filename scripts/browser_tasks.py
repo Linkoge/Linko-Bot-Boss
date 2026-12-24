@@ -1,4 +1,4 @@
-"""Disposable desktop/mobile check of the Tasks view: states, Hold/Release/Cancel/Continue, repair-round status."""
+"""Disposable desktop/mobile check of the Tasks view: running first, start order, Hold/Release/Cancel/Continue, repair-round status."""
 import json
 import os
 import socket
@@ -76,7 +76,7 @@ uvicorn.run(app, host='127.0.0.1', port=PORT, log_level='error')
                     page.locator('[data-view=tasks]').click()
 
                     def row(name):
-                        return page.locator('#task-list article', has_text=f'{name} objective')
+                        return page.locator('#task-list article', has=page.locator('h3', has_text=f'{name} objective'))
 
                     row('running').wait_for()
 
@@ -86,7 +86,10 @@ uvicorn.run(app, host='127.0.0.1', port=PORT, log_level='error')
                     assert buttons('running') == ['Cancel']
                     assert buttons('queued') == ['Hold', 'Cancel']
                     assert buttons('held') == ['Release', 'Cancel'] and 'Held' in row('held').inner_text()
-                    assert buttons('failed') == ['Continue'] and buttons('done') == []
+                    assert row('done').count() == 0  # the chat reports finished work
+                    assert row('running').locator('.task-chip').inner_text() == 'Running'
+                    # This fixture's failure never reached the chat, so it stays with Continue.
+                    assert buttons('failed') == ['Continue']
                     failed = row('failed').inner_text()
                     assert 'Stopped after 5 repair rounds' in failed and 'Repair rounds 5 of 5' in failed
                     assert page.locator('#task-count').inner_text() == '3'  # running, queued, held
@@ -96,7 +99,7 @@ uvicorn.run(app, host='127.0.0.1', port=PORT, log_level='error')
                         row('queued').get_by_role('button', name='Release').click()
                         page.wait_for_function("() => [...document.querySelectorAll('#task-list article')].some(a=>a.innerText.includes('queued objective')&&!a.innerText.includes('Held'))")
                         row('held').get_by_role('button', name='Cancel').click()
-                        page.wait_for_function("() => [...document.querySelectorAll('#task-list article')].some(a=>a.innerText.includes('held objective')&&a.innerText.includes('Cancelled by owner'))")
+                        row('held').wait_for(state='detached')
                         row('failed').get_by_role('button', name='Continue').click()
                         page.wait_for_function("() => [...document.querySelectorAll('#task-list article')].some(a=>a.innerText.includes('failed objective')&&a.innerText.includes('Repair rounds 5 of 5')&&a.querySelector('.task-controls').innerText.includes('Hold'))")
                     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

@@ -136,41 +136,35 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')'''
                     page.locator('#message-input').fill('retain next test')
                     page.locator('#send').click()
                     page.wait_for_function('()=>!state.pending.size&&!state.execution&&state.history.messages.length>=2')
-                # Portfolio responses change output/status on every poll while retaining the output DOM.
-                updates = [0]
-                hide_reading = [False]
+                # Portfolio responses change the output on every poll while the open card keeps its DOM.
+                updates, hide_reading = [0], [False]
                 def portfolio(route):
                     response = route.fetch()
                     data = response.json()
                     updates[0] += 1
-                    data['executions'] = [{'id':'reading-fixture', 'project_id':alpha, 'agent_id':'bot',
-                                           'status':'running' if updates[0]<4 else 'completed', 'finished_at':None if updates[0]<4 else 3,
-                                           'task_id':None, 'started_at':1, 'work_started_at':2,
-                                           'output':'\n'.join(f'Line {i}: stable reading content' for i in range(250))+f'\nUpdate {updates[0]}',
-                                           'error':'', 'thread_id':'fixture-thread', 'turn_id':'fixture-turn'}]
+                    task = {'id':'reading-fixture', 'project_id':alpha, 'title':'Reading fixture', 'description':'Reading fixture',
+                            'status':'running', 'state':'running', 'revision':1, 'rounds':0, 'repair_limit':5, 'blocker':'',
+                            'waiting':'', 'phase':'agent', 'phase_label':'Working', 'created_at':1,
+                            'execution':{'id':'run', 'started_at':1, 'work_started_at':2, 'error':'',
+                                         'output':'\n'.join(f'Line {i}: stable reading content' for i in range(250))+f'\nUpdate {updates[0]}'}}
+                    data['tasks'] = [] if hide_reading[0] else [task]
                     if updates[0]>2:
-                        data['executions'].insert(0, {**data['executions'][0], 'id':'new-fixture', 'output':'New result above reading', 'finished_at':3, 'status':'completed'})
-                    if updates[0]%2==0:
-                        data['executions'].reverse()
-                    if hide_reading[0]:
-                        data['executions']=[e for e in data['executions'] if e['id']!='reading-fixture']
+                        data['tasks'].insert(updates[0]%2, {**task, 'id':'new-fixture', 'title':'Another running task'})
                     route.fulfill(response=response, json=data)
                 page.route('**/api/portfolio*', portfolio)
+                page.route('**/api/tasks/reading-fixture/*', lambda route: route.fulfill(json={'task':{'description':'Reading fixture','acceptance':''}}))
                 for width,height in [(1440,1000), (393,851), (320,420)]:
                     page.set_viewport_size({'width':width, 'height':height})
-                    page.evaluate("fallback=>{$('agent-list').moveBefore=fallback?undefined:Element.prototype.moveBefore;}", width==393)
-                    page.locator('[data-view=agents]').click()
+                    page.evaluate("fallback=>{$('task-list').moveBefore=fallback?undefined:Element.prototype.moveBefore;}", width==393)
+                    page.locator('[data-view=tasks]').click()
                     page.evaluate('()=>refresh(false)')
-                    panel = page.locator('[data-execution-id=reading-fixture]')
-                    panel.locator('summary').click()
-                    page.evaluate("()=>{window.savedDetails=$('agent-list').querySelector('[data-execution-id=reading-fixture] details');window.savedOutput=savedDetails.querySelector('pre');savedOutput.scrollTop=180;window.scrollTo(0,70);}")
-                    scroll = page.evaluate('[window.scrollY,savedOutput.scrollTop,savedOutput.getBoundingClientRect().top]')
+                    panel = page.locator('[data-task-id=reading-fixture]')
+                    panel.locator('.task-agent summary').click()
+                    page.evaluate("()=>{window.savedDetails=$('task-list').querySelector('[data-task-id=reading-fixture] .task-agent');window.savedOutput=savedDetails.querySelector('pre');savedOutput.scrollTop=180;window.scrollTo(0,70);}")
+                    before = page.evaluate('savedOutput.scrollTop')
                     page.wait_for_timeout(6600)  # at least two real automatic polling periods
-                    assert page.evaluate("()=>savedDetails===document.querySelector('[data-execution-id=reading-fixture] details')&&savedDetails.open")
-                    assert page.evaluate('savedOutput.scrollTop') == scroll[1]
-                    position=page.evaluate('[window.scrollY,savedOutput.getBoundingClientRect().top,Math.max(0,document.documentElement.scrollHeight-innerHeight)]')
-                    desired=min(position[2],max(0,position[0]+position[1]-scroll[2]))
-                    assert abs(position[0]-desired)<=1, {'width':width,'before':scroll,'after':position,'desired':desired}
+                    assert page.evaluate("()=>savedDetails===document.querySelector('[data-task-id=reading-fixture] .task-agent')&&savedDetails.open")
+                    assert page.evaluate('savedOutput.scrollTop') == before
                     # Selection survives changing output; latest text is applied on explicit deselection.
                     page.evaluate("()=>{const range=document.createRange();range.setStart(savedOutput.firstChild,0);range.setEnd(savedOutput.firstChild,15);getSelection().removeAllRanges();getSelection().addRange(range);}")
                     selected = page.evaluate('getSelection().toString()')
@@ -179,16 +173,12 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')'''
                     page.evaluate('()=>getSelection().removeAllRanges()')
                     page.wait_for_timeout(100)
                     assert 'Update' in panel.locator('pre').inner_text()
-                    page.screenshot(path=str(evidence / f'agents-{width}.png'))
+                    page.screenshot(path=str(evidence / f'tasks-{width}.png'))
                     hide_reading[0]=True
-                    page.evaluate('()=>refresh(false)')
-                    assert panel.locator('details').evaluate('n=>n.open')
-                    panel.locator('summary').click()
-                    page.evaluate('()=>refresh(false)')
-                    assert panel.count()==0  # closed retained result leaves on next poll
+                    page.wait_for_function("()=>!document.querySelector('[data-task-id=reading-fixture]')")  # finished: gone at the next poll
                     hide_reading[0]=False
-                    page.evaluate('()=>refresh(false)')
-                    assert not panel.locator('details').evaluate('n=>n.open')
+                    panel.wait_for()
+                    assert not panel.locator('.task-agent').evaluate('n=>n.open')
                     page.locator('[data-view=chat]').click()
                 # Context navigation ends retained expansion; unrelated chat scope stays intact.
                 page.evaluate('(id)=>selectProject(id)', beta)

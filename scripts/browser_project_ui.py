@@ -41,7 +41,7 @@ for name in ('Alpha','Beta'):
  t=app.state.scheduler.tasks.add(p['id'],name+' scoped objective')
  with app.state.db.transaction() as conn:
   conn.execute("UPDATE tasks SET held=1,created_at=1700000000,queued_at=1700000000 WHERE id=?",(t['id'],))
-  conn.execute("INSERT INTO executions(id,project_id,agent_id,status,started_at,finished_at,turn_id) VALUES(?,?,'execution','completed',1700000000,1700000060,'turn')",(name,p['id']))
+  conn.execute("INSERT INTO executions(id,project_id,task_id,agent_id,status,started_at,finished_at,turn_id) VALUES(?,?,?,'execution','completed',1700000000,1700000060,'turn')",(name,p['id'],t['id']))
   app.state.db.event(conn,'worker.started',{{}},p['id'],execution_id=name)
   conn.execute("UPDATE events SET created_at=1700000040 WHERE execution_id=?",(name,))
 uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
@@ -93,10 +93,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 assert page.locator('#task-list').inner_text().find('Beta scoped objective') == -1
                 assert page.locator('#task-list time').inner_text() == 'Created 15/11/2023, 02:13 · Tbilisi'
                 assert page.locator('#task-count').inner_text() == '1'
-                page.locator('[data-view=agents]').click()
-                assert page.locator('#agent-list time').first.inner_text() == 'Work started 15/11/2023, 02:14 · Tbilisi'
-                assert page.locator('#agent-list time').nth(1).inner_text() == 'Queued 15/11/2023, 02:13 · Tbilisi'
-                assert page.locator('#agent-count').is_hidden()
+                assert page.locator('#task-count').get_attribute('class') == 'count'  # nothing runs
                 # Delay Alpha's portfolio response, then switch to Beta while it is in flight.
                 page.evaluate('''() => {
                   window.originalFetch=window.fetch;
@@ -113,9 +110,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.locator('#projects').get_by_role('button',name='Beta',exact=True).click()
                 page.wait_for_function('() => state.portfolio.scope_project_id===state.project && state.portfolio.tasks[0]?.description.startsWith("Beta")')
                 page.evaluate('async()=>{delayed.forEach(resolve=>resolve());await oldRefresh;window.fetch=originalFetch;}')
-                assert page.locator('#agent-list .panel').count() == 1
-                assert 'Beta' in page.locator('#agent-list').inner_text()
-                page.locator('[data-view=tasks]').click()
+                assert page.locator('#task-list .panel').count() == 1
+                assert 'Beta' in page.locator('#task-list').inner_text()
                 assert 'Alpha scoped objective' not in page.locator('#task-list').inner_text()
                 # Same-scope reversed polls must not overwrite a newer snapshot.
                 page.evaluate('''async()=>{
@@ -123,7 +119,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                   window.fetch=async(...args)=>{
                     if(!String(args[0]).includes('/api/portfolio'))return originalFetch(...args);
                     const response=await originalFetch(...args), data=await response.json();
-                    const ordinal=++calls;data.active_agents=ordinal;
+                    const ordinal=++calls;data.tasks=Array.from({length:ordinal},(_,i)=>({...data.tasks[0],id:'poll-'+i}));
                     if(ordinal===1)await new Promise(resolve=>release=resolve);
                     return new Response(JSON.stringify(data),{status:200});
                   };
@@ -131,16 +127,16 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                   while(!release)await new Promise(resolve=>setTimeout(resolve,5));
                   await refresh();release();await old;window.fetch=originalFetch;
                 }''')
-                assert page.locator('#agent-count').inner_text() == '2'
-                assert 'Beta' in page.locator('#agent-count').get_attribute('title')
+                assert page.locator('#task-count').inner_text() == '2'
+                assert 'Beta' in page.locator('#task-count').get_attribute('title')
                 page.evaluate('refresh()')
-                assert page.locator('#agent-count').is_hidden()
+                assert page.locator('#task-count').inner_text() == '1'
                 page.locator('#all-projects').click()
                 page.wait_for_function('() => state.portfolio.tasks.length===2')
                 assert page.locator('#task-list .panel').count() == 2
                 receipts.append({'scope':'Alpha/Beta/All Projects, delayed switch and reversed polls passed',
                                  'timestamps':'Tbilisi creation/confirmed-start differ by minute',
-                                 'indicator':'0→2→0; title identifies selected scope'})
+                                 'indicator':'1→2→1; title identifies selected scope'})
                 page.locator('[data-view=chat]').click()
                 page.locator('#message-input').fill('Retain draft during keyboard transitions')
                 for width,height in ((1440,1000),(393,851),(393,420),(320,350)):
@@ -183,32 +179,34 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 safe_gap=page.evaluate('visualViewport.height+visualViewport.offsetTop-document.querySelector(".composer").getBoundingClientRect().bottom')
                 assert safe_gap==28
                 receipts.append({'simulated_safe_area':{'top':20,'bottom':28,'composer_gap':safe_gap}})
-                # Older active records precede newer history through real portfolio APIs.
+                # A running task leads the list through the real portfolio API and shows its confirmed start.
                 with sqlite3.connect(root/'data/manager.sqlite3') as conn:
-                    conn.execute("UPDATE tasks SET state='running',held=0,created_at=1600000000 WHERE description LIKE 'Alpha%'")
-                    conn.execute("UPDATE executions SET status='running',finished_at=NULL,started_at=1600000000 WHERE id='Beta'")
+                    conn.execute("UPDATE tasks SET state='running',held=0,lease_owner='Alpha',created_at=1600000000 WHERE description LIKE 'Alpha%'")
+                    conn.execute("UPDATE executions SET status='running',finished_at=NULL,started_at=1600000000 WHERE id='Alpha'")
                 page.evaluate('()=>refresh()')
                 page.locator('[data-view=tasks]').click()
                 assert 'Alpha scoped objective' in page.locator('#task-list .panel').first.inner_text()
                 assert page.locator('#task-list .panel').count() == 2
-                page.locator('[data-view=agents]').click()
-                assert 'Beta' in page.locator('#agent-list .panel').first.inner_text()
-                assert page.locator('#agent-list .panel').count() == 2
-                receipts.append({'ordering':'Older running task and confirmed active agent first; history retained'})
+                assert page.locator('#task-list .task-time time').inner_text() == 'Started 15/11/2023, 02:14 · Tbilisi'
+                assert page.locator('#task-count').get_attribute('class') == 'count running'
+                receipts.append({'ordering':'Running task first with its confirmed start'})
                 # Reproduce long filenames/paths without relying on an unattached screenshot.
                 filename = 'photo_' + 'unbrokenfilename' * 60 + '.png'
                 content = filename + '\n/home/owner/uploads/' + ('nestedpath' * 100) + '/' + filename
                 with sqlite3.connect(root/'data/manager.sqlite3') as conn:
                     conn.execute('UPDATE tasks SET description=?,blocker=?', (content, 'Review ' + filename))
-                    conn.execute('UPDATE executions SET task_id=(SELECT id FROM tasks WHERE tasks.project_id=executions.project_id LIMIT 1),output=?', (content,))
+                    conn.execute('UPDATE executions SET output=?', (content,))
                 page.evaluate('()=>refresh()')
                 page.locator('[data-view=tasks]').click()
-                page.wait_for_function('(text)=>state.portfolio.tasks.every(t=>t.description===text)',arg=content)
+                page.wait_for_function('(text)=>state.portfolio.tasks.every(t=>text.startsWith(t.description))',arg=content)
+                for summary in page.locator('#task-list .task-brief summary').all():
+                    summary.click()
+                page.wait_for_function('(text)=>[...document.querySelectorAll("#task-list .task-brief p")].every(p=>p.textContent===text)',arg=content)
                 for width,height in ((320,568),(393,851),(1440,1000)):
                     page.set_viewport_size({'width':width,'height':height})
                     geometry = page.evaluate("""() => ({page:document.documentElement.scrollWidth-innerWidth,
                         panels:[...document.querySelectorAll('#task-list .panel')].map(p=>({
-                        width:p.clientWidth,scroll:p.scrollWidth,paragraph:p.querySelector('p').getBoundingClientRect().height,
+                        width:p.clientWidth,scroll:p.scrollWidth,paragraph:p.querySelector('.task-brief p').getBoundingClientRect().height,
                         wrap:getComputedStyle(p).overflowWrap}))})""")
                     assert geometry['page'] == 0, geometry
                     assert all(p['scroll'] <= p['width'] and p['paragraph'] > 50 and p['wrap']=='anywhere' for p in geometry['panels'])
@@ -216,13 +214,12 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     page.evaluate('window.scrollTo(0,0)')
                     page.screenshot(path=str(evidence / f'tasks-long-names-{width}.png'))
                     page.locator('#task-list .panel').first.get_by_role('button',name='History',exact=True).evaluate('(b)=>b.click()')
-                    page.locator('#editor').wait_for(state='visible')
-                    textarea = page.locator('#editor textarea')
-                    assert filename in textarea.input_value()
-                    assert page.locator('#editor').evaluate('(n)=>n.scrollWidth<=n.clientWidth')
+                    page.locator('#history-reader').wait_for(state='visible')
+                    assert filename in page.locator('#reader-content').inner_text()
+                    assert page.locator('#history-reader').evaluate('(n)=>n.scrollWidth<=n.clientWidth')
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                     page.keyboard.press('Escape')
-                    page.locator('#editor').wait_for(state='hidden')
+                    page.locator('#history-reader').wait_for(state='hidden')
                     receipts.append({'tasks_long_names':[width,height],**geometry,'full_names_retained':True,'history_within_panel':True})
                 page.set_viewport_size({'width':320,'height':568})
                 old_css = subprocess.check_output(['git','show','08f0ba712f194ea0f985740ef408c9e033511b98:ai_manager/static/style.css'],text=True)
@@ -235,8 +232,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     link.onload=resolve;link.href='/static/style.css?candidate-long-names'})""")
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 page.evaluate("""() => {const pre=document.createElement('pre');pre.textContent='local_code_token'.repeat(100);
-                    document.querySelector('#task-list .panel').append(pre)}""")
-                assert page.locator('#task-list pre').evaluate('(n)=>n.scrollWidth>n.clientWidth')
+                    pre.id='long-code';document.querySelector('#task-list .panel').append(pre)}""")
+                assert page.locator('#long-code').evaluate('(n)=>n.scrollWidth>n.clientWidth')
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 receipts.append({'long_name_baseline_overflow':old_overflow,'fixed_page_overflow':0,'code_scroll':'local only'})
                 assert not errors, errors

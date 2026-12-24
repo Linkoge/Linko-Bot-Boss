@@ -94,11 +94,12 @@ class Todos:
         )
 
     def archived(self, project_id=None):
-        return self.db.all(
-            "SELECT * FROM todos WHERE archived_at IS NOT NULL"
+        """The latest 100 of each kind: archived To-Dos never push archived ideas out of reach."""
+        return [row for kind in KINDS for row in self.db.all(
+            "SELECT * FROM todos WHERE archived_at IS NOT NULL AND kind=?"
             + (" AND project_id=?" if project_id else LIVE) + " ORDER BY archived_at DESC,id LIMIT 100",
-            (project_id,) if project_id else (),
-        )
+            (kind, project_id) if project_id else (kind,),
+        )]
 
     def restore(self, entry_id, project_id=None):
         """Archived -> active again; the old handoff record goes so the To-Do can be started afresh."""

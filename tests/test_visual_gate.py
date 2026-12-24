@@ -98,7 +98,7 @@ async def test_a_real_report_is_not_flagged_and_a_merge_only_retry_keeps_the_ear
     assert "finished_without_report" not in Chat.result_notice(dict(row))
 
 
-def test_task_card_shows_no_report_and_the_cost_line(tmp_path):
+def test_unfinished_task_card_shows_the_cost_of_earlier_runs_and_done_ones_are_not_listed(tmp_path):
     from fake_codex import FakeServer
     from fastapi.testclient import TestClient
 
@@ -122,11 +122,9 @@ def test_task_card_shows_no_report_and_the_cost_line(tmp_path):
                 conn.execute("INSERT INTO executions(id,agent_id,task_id,project_id,status,started_at,usage,model,output) "
                              "VALUES(?,?,?,?,?,?,?,?,?)", ("e-" + name, "worker", task["id"], project["id"], "completed", 1,
                                                            usage, "claude-opus-5-5", output))
-                conn.execute("UPDATE tasks SET state='done' WHERE id=?", (task["id"],))
-                if name == "quiet":
-                    db.event(conn, "task.summary_fallback", {}, project["id"], task["id"], "e-quiet")
+                conn.execute("UPDATE tasks SET state=?,held=1 WHERE id=?", ("done" if name == "quiet" else "queued", task["id"]))
         cards = {c["description"]: c for c in browser.get("/api/portfolio").json()["tasks"]}
-    assert cards["quiet"]["no_report"] is True and cards["loud"]["no_report"] is False
+    assert set(cards) == {"loud"}  # the chat notice reports a finished task (finished_without_report above)
     assert cards["loud"]["cost_line"] == "Estimated cost ~$0.06 (API-equivalent)"
 
 

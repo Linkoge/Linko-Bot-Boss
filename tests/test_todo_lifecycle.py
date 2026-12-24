@@ -139,3 +139,18 @@ def test_schema19_database_without_last_task_id_gets_the_column_and_failure_path
     row = db.one("SELECT task_id,note,last_task_id FROM todos WHERE id='d'")
     assert row['task_id'] is None and row['last_task_id'] == 't'
     assert row['note'].startswith('Last try failed') and 'tests broke' in row['note']
+
+
+def test_a_long_archive_of_one_kind_never_hides_the_other(client):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    project = app.state.registry.add(settings.project_roots[0] / 'one')['id']
+    todos = Todos(app.state.db)
+    idea = todos.save(project, 'Old idea', kind='idea')['id']
+    todos.archive([idea])
+    ready = [todos.save(project, f'Ready {i}')['id'] for i in range(105)]
+    todos.archive(ready)
+    for scope in (project, None):
+        rows = todos.archived(scope)
+        assert [r['id'] for r in rows if r['kind'] == 'idea'] == [idea]
+        assert len([r for r in rows if r['kind'] == 'ready']) == 100

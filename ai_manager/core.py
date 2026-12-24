@@ -286,32 +286,36 @@ class Tasks:
                 "workspace", "workspace_branch", "merge", "retry_at", "chain_root", "chain_parent", "parallel")
         return {k: task.get(k) for k in keys} | {"worker_route": task.get("worker_route"), "harness": task.get("harness")}
 
-    def page(self, project_id=None, *, limit=CARD_WINDOW, offset=0, query="", status=None, through=None, older=False):
-        if status not in (None, 'queued', 'held', 'running', 'done', 'failed'):
-            raise ValueError('Unknown task status')
-        status_sql = "CASE WHEN held=1 AND state='queued' THEN 'held' ELSE state END"
-        # List only card fields. Full objectives, criteria, gate logs, merge receipts
-        # and workspace references remain available from get()/read_task/history.
-        columns = f"""id,project_id,substr(description,1,300) AS description,
-            length(description)>300 AS description_truncated,state,{status_sql} AS status,
+    STATUS = "CASE WHEN held=1 AND state='queued' THEN 'held' ELSE state END"
+    # Card fields only. Full objectives, criteria, gate logs, merge receipts
+    # and workspace references remain available from get()/read_task/history.
+    CARD = f"""id,project_id,substr(description,1,300) AS description,
+            length(description)>300 AS description_truncated,state,{STATUS} AS status,
             blocker,lease_owner,revision,rounds,created_at,updated_at,retry_at,
             (SELECT history_preview(output) FROM executions e WHERE e.task_id=tasks.id
                 ORDER BY e.rowid DESC LIMIT 1) AS result_summary,
             json_extract(harness,'$.name') AS harness,parallel"""
+
+    @staticmethod
+    def card(row):
+        row['repair_limit'] = REPAIR_ROUNDS
+        row['title'] = row['description'].strip().split('\n', 1)[0][:100]
+        return row
+
+    def page(self, project_id=None, *, limit=CARD_WINDOW, offset=0, query="", status=None):
+        """The manager's list_tasks: every unfinished match first, then finished ones page by page."""
+        if status not in (None, 'queued', 'held', 'running', 'done', 'failed'):
+            raise ValueError('Unknown task status')
         where = "instr(lower(description),lower(?))>0"
         params = [query]
         if status:
-            where += f' AND ({status_sql})=?'
+            where += f' AND ({self.STATUS})=?'
             params.append(status)
-        page = bounded_listing(self.db, table='tasks', columns=columns,
+        page = bounded_listing(self.db, table='tasks', columns=self.CARD,
                                terminal="state IN ('done','failed')", clock='updated_at',
                                scope=project_id, where=where, params=params, limit=limit, offset=offset,
-                               through=through, older=older,
                                active_order="CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,queued_at,id")
-        for row in page['rows']:
-            row['repair_limit'] = REPAIR_ROUNDS
-            row['title'] = row['description'].strip().split('\n', 1)[0][:100]
-        return {'tasks': page.pop('rows'), **page}
+        return {'tasks': [self.card(row) for row in page.pop('rows')], **page}
 
     def list(self, project_id=None):
         return self.page(project_id)['tasks']

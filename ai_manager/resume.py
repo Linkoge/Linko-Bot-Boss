@@ -132,7 +132,8 @@ class Resume:
 
     def report(self, task, kind, reason):
         """One short plain line in the chat the task came from (the global chat when it has none)."""
-        text = f"A task was interrupted ({LABELS.get(kind, 'interrupted')}) and I did not resume it: {reason}."
+        title = task["description"].strip().split("\n", 1)[0][:100]
+        text = f'The task "{title}" was interrupted ({LABELS.get(kind, "interrupted")}) and I did not resume it: {reason}.'
         with self.db.transaction() as conn:
             row = conn.execute("SELECT origin_conversation FROM tasks WHERE id=?", (task["id"],)).fetchone()
             conversation = row and row["origin_conversation"]

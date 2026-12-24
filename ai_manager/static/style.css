@@ -56,7 +56,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-focus);outli
 .record-time{display:block;color:var(--muted);font-size:12px}
 .task-controls .record-time{margin-right:auto}
 
-.todo-group h3{margin:.8rem 0 .4rem;font-size:1rem;color:var(--muted)}.todo-kind{font-size:.75rem;padding:.1rem .5rem;border:1px solid var(--border);border-radius:999px;white-space:nowrap}.todo-kind-idea{color:var(--muted)}.todo-kind-ready{color:var(--accent)}.todo-details{white-space:pre-wrap;overflow-wrap:anywhere}#todo-list label{display:flex;align-items:center;gap:.65rem}#todo-list input[type=checkbox]{width:auto;min-width:24px;min-height:24px}#view-todo .section-head{flex-wrap:wrap;gap:.5rem}
+.todo-details{white-space:pre-wrap;overflow-wrap:anywhere}.todo-list label{display:flex;align-items:center;gap:.65rem}.todo-list input[type=checkbox]{width:auto;min-width:24px;min-height:24px}:is(#view-todo,#view-todo-ideas) .section-head{flex-wrap:wrap;gap:.5rem}
 
 /* Markdown shares the same constrained message column in live and saved chat. */
 .message-content.markdown{white-space:normal;line-height:1.65;min-width:0}
@@ -248,6 +248,22 @@ input,textarea,select{accent-color:var(--accent-solid)}
 #task-list .panel>*{min-width:0;max-width:100%}
 #task-list .task-controls>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 #task-list pre{min-width:0;max-width:100%;overflow-x:auto}
+/* Tasks: the running card stands out by border, background, bar and its "Running" chip, not by colour alone. */
+.task-section{margin:22px 0 10px;font-size:15px}.task-section:first-child{margin-top:0}
+.task-card{padding:16px}.task-card h3{margin:8px 0 6px}.task-card p{margin:6px 0}.task-card small{display:block}
+.task-state{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.task-chip{font-size:12px;font-weight:650;border:1px solid var(--border);border-radius:999px;padding:1px 10px;white-space:nowrap}
+.task-card[data-section=running]{border:2px solid var(--accent-border);border-left-width:6px;background:var(--accent-bg)}
+.task-card[data-section=running] .task-chip{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--accent-text)}
+.task-card[data-section=running] .task-chip::before,.count.running::before{content:"";display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;background:currentColor;vertical-align:1px}
+.task-card[data-section=running] :is(small,.muted,.record-time){color:#c0cbda}
+.task-card[data-section=failed]{border-color:#f2a7a7}
+.task-usage:empty{display:none}.task-phase{font-weight:600}.task-time .record-time{display:inline}
+.task-card summary{min-height:44px;padding:10px 0}.task-card details{margin:4px 0}
+.task-elapsed{font-size:12px}
+@media(max-width:600px){.task-card .task-controls .record-time{flex-basis:100%}}
+#task-list .agent-output{margin:0;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px}
+.count.running{background:var(--accent-solid);color:var(--accent-text);font-weight:700}
 #editor-form,#editor-fields,#editor-fields label{min-width:0;max-width:100%;overflow-wrap:anywhere}
 #editor-fields textarea{min-width:0;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
 /* Families carry a quiet red sheen; reasoning choices keep their plain surface. */
@@ -443,7 +459,7 @@ body:not(.office) .office-only{display:none!important}
    positioned: the audio panel is absolutely placed against the composer. */
 .composer-footer #send-parallel{position:relative;left:-48px;margin:-48px 0 0}
 
-.todo-note{color:var(--danger,#b3261e)}#todo-extra{margin-top:1rem;color:var(--muted)}.todo-archived{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.25rem 0}
+.todo-note{color:var(--danger,#b3261e)}.todo-extra{margin-top:1rem;color:var(--muted)}.todo-archived{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.25rem 0}
 
 #remote-panel[hidden]{display:none}.remote-machine{border-top:1px solid var(--border);padding:10px 0}.remote-machine h3{margin:0 0 6px;font-size:15px}.remote-fields{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}.remote-fields input{flex:1;min-width:110px}.remote-actions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}.remote-task{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}.remote-task textarea{flex:1;min-height:44px}.remote-output pre{margin:6px 0 0;padding:9px 11px;background:#101620;border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font:12px/1.5 ui-monospace,monospace}
 .subtabs{display:flex;gap:6px;margin:4px 0 10px;border-bottom:1px solid var(--border)}.subtabs button{flex:0 1 auto;min-height:40px;padding:6px 16px;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);font-size:14px}.subtabs button[aria-selected=true]{color:var(--text);border-bottom-color:var(--accent)}

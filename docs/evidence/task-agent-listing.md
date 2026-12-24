@@ -2,6 +2,8 @@
 
 Assignment: `4eaa5d1430d249f0ae86faaa86433c29`.
 
+Superseded: the Agents tab and the older-card paging were removed; see "Tasks tab" in README.md.
+
 Root cause: `Tasks.list` selected every task and its full task metadata before
 filtering in Python. The manager then sliced that complete list. The portfolio's
 Agents query selected 20 finished executions **per agent/project**, followed by a

@@ -16,7 +16,7 @@ from ai_manager import history
 from ai_manager.chat import Chat
 from ai_manager.core import Tasks
 from ai_manager.db import Database
-from ai_manager.execution_ui import event_page, execution_page, execution_summary
+from ai_manager.execution_ui import event_page, execution_page
 
 chat, client = chat_fixture, client_fixture
 
@@ -115,7 +115,7 @@ def test_events_workers_and_references_survive_with_bounded_previews(chat, tmp_p
     assert reopened.setting('deployment_receipt')['report'] == '/reports/result.md'
     with monkeypatch.context() as patch:
         patch.setattr(zlib, 'decompress', lambda _: pytest.fail('Default summaries inflated a cold result'))
-        result = execution_summary(reopened, project)['executions'][0]
+        result = execution_page(reopened, project_id=project)['executions'][0]
         assert len(result['output']) == history.SUMMARY_CHARS
         assert 'input' not in result and 'launch_input' not in result
         assert Tasks(reopened).list(project)[0]['result_summary'] == result['output']
@@ -180,7 +180,7 @@ def test_http_older_chat_task_worker_and_full_result_pages(client):
     assert len(result['executions']) == 20 and len(result['events']) == 20
     assert result['next_offset'] == 20 and result['has_more_events']
     assert len(browser.get(f"/api/tasks/{task['id']}/execution-records?offset=20").json()['executions']) == 3
-    assert len(browser.get('/api/execution-history?offset=20').json()['executions']) == 3
+    assert len(execution_page(db, project_id=project, offset=20)['executions']) == 3
     path = '/api/executions/worker-0/history'
     page = browser.get(path).json()
     assert len(page['events']) == 20 and 'output' not in page
@@ -192,7 +192,7 @@ def test_http_older_chat_task_worker_and_full_result_pages(client):
     assert output == db.one("SELECT output FROM executions WHERE id='worker-0'")['output']
     assert browser.get('/api/history?before=foreign').status_code == 409
     assert browser.get(path + '?output_offset=-1').status_code == 409
-    assert browser.get('/api/execution-history?offset=-1').status_code == 409
+    assert browser.get(f"/api/tasks/{task['id']}/execution-records?offset=-1").status_code == 409
     assert browser.get('/api/executions/missing/history').status_code == 409
     assert len(execution_page(db, task_id=task['id'])['executions']) == 20
 

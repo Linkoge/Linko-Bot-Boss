@@ -67,9 +67,9 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 assert page.locator("#task-count").is_hidden()
                 assert page.locator(".tabs button").evaluate_all("(bs)=>bs.map(b=>b.dataset.view)")[:5] == [
                     "chat",
-                    "tasks",
-                    "agents",
                     "todo",
+                    "todo-ideas",
+                    "tasks",
                     "memory",
                 ]
                 snapshot = page.evaluate(
@@ -115,7 +115,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     "() => document.getElementById('editor-error').textContent.includes('Context changed')"
                 )
                 page.locator("#editor").evaluate("(d)=>d.close()")
-                page.locator("#todo-list button").first.click()
+                page.locator("#todo-list button", has_text="Edit").first.click()
                 page.locator("[name=title]").fill("Updated Alpha idea")
                 page.locator("#editor-form .primary").click()
                 page.wait_for_function("() => state.todos.some(t=>t.title==='Updated Alpha idea')")
@@ -163,7 +163,6 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     == snapshot
                 )
                 assert page.evaluate("state.portfolio.tasks.length") == 0
-                assert page.evaluate("state.portfolio.executions.length") == 0
                 # Global is a first-class recent context; ties match existing ordering.
                 page.evaluate(
                     "api('/api/settings/instructions',{method:'PUT',body:JSON.stringify({content:'fixture'})})"

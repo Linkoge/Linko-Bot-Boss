@@ -1,151 +1,216 @@
-"""Real browser card counts, paging, controls and compressed history retrieval."""
+"""Real Chromium: the Tasks tab. Running card with live output, start order, controls, badge, failures and the empty state."""
 import json
+import time
 
+import pytest
 from browser_sync import refreshed
+from playwright.sync_api import expect
 from test_card_listing import seed
-from test_model_picker_browser import browser_context, page, server  # noqa: F401
+from test_model_picker_browser import PROGRAM, browser_context, page, serving  # noqa: F401
 
+from ai_manager.core import Tasks
 from ai_manager.db import Database
 from ai_manager.history import maintain
 from ai_manager.registry import Registry
 
-
-def ids(browser_page, kind):
-    attribute = 'task' if kind == 'task' else 'execution'
-    return browser_page.locator(f'#{kind}-list [data-{attribute}-id]').evaluate_all(
-        f'nodes=>nodes.map(n=>n.dataset.{attribute}Id)')
+TABS = ['Conversation', 'To-Do', 'Ideas', 'Tasks', 'Memory', 'Settings', 'Search in chat']
 
 
-def settle(browser_page, count, agents=None):
-    """Controls and scope switches render through a refresh that the app's own poll may supersede and finish."""
-    browser_page.wait_for_function("""([t,a])=>document.querySelectorAll('#task-list [data-task-id]').length===t&&
-      (a===null||document.querySelectorAll('#agent-list [data-execution-id]').length===a)""", arg=[count, agents])
+@pytest.fixture(scope='module')
+def server(tmp_path_factory):
+    # The watchdog would requeue these fixtures' running tasks: they have no worker process behind them.
+    quiet = PROGRAM.replace('uvicorn.run(', 'from ai_manager.runner import Runner\n\n\nasync def quiet(self):\n    pass\n'
+                            'Runner.watchdog = quiet\nuvicorn.run(')
+    with serving(tmp_path_factory.mktemp('task-tab'), quiet) as running:
+        yield running
 
 
-def test_cards_default_ten_paging_refresh_scope_reload_controls_and_history(page, browser_context):  # noqa: F811
+@pytest.fixture
+def database(browser_context):  # noqa: F811
     _, _, root = browser_context
     db = Database(root / 'data/manager.sqlite3')
-    projects = []
-    for prefix in ('one', 'two'):
-        path = root / 'projects' / prefix
-        path.mkdir()
-        project = Registry(db, (root / 'projects',)).add(path)['id']
-        db.run("UPDATE projects SET status='paused' WHERE id=?", (project,))
-        # The disposable scheduler cannot dispatch these fixtures.
-        db.run("UPDATE tasks SET state='queued' WHERE state='running'")
-        seed(db, project, prefix)
-        projects.append(project)
+    yield db
+    db.run("UPDATE tasks SET state='done',lease_owner=NULL")  # each test starts from an empty tab
+
+
+def project_of(db, root, name):
+    path = root / 'projects' / name
+    path.mkdir()
+    project = Registry(db, (root / 'projects',)).add(path)['id']
+    db.run("UPDATE projects SET status='paused' WHERE id=?", (project,))  # nothing is dispatched
+    return project
+
+
+def run(db, task, output='', started=None):
+    with db.transaction() as conn:
+        conn.execute("INSERT INTO executions(id,project_id,task_id,agent_id,status,started_at,turn_id,output) "
+                     "VALUES(?,?,?,'execution','running',?,'turn',?)",
+                     ('run-' + task['id'], task['project_id'], task['id'], started or time.time() - 125, output))
+        conn.execute("UPDATE tasks SET state='running',lease_owner=? WHERE id=?", ('run-' + task['id'], task['id']))
+
+
+def cards(page):  # noqa: F811
+    return page.locator('#task-list [data-task-id]').evaluate_all('nodes=>nodes.map(n=>n.dataset.taskId)')
+
+
+def open_tasks(page, project):  # noqa: F811
+    refreshed(page, 'refresh(false)')
+    page.evaluate('id=>selectProject(id)', project)
+    page.wait_for_function('id=>state.project===id&&!!state.history', arg=project)
+    page.locator('.tabs [data-view=tasks]').click()
+    refreshed(page, 'refresh(false)')
+
+
+@pytest.mark.parametrize('width,height,native_move', [(1200, 900, True), (390, 844, False)])
+def test_running_card_live_output_survives_refreshes_and_order_changes(  # noqa: F811
+        page, browser_context, database, width, height, native_move):  # noqa: F811
+    db, root = database, browser_context[2]
+    project = project_of(db, root, f'live-{width}')
+    tasks = Tasks(db)
+    brief = 'Repair the gate\n\n' + 'Agreed detail that belongs to the full brief. ' * 40 + 'LAST WORDS'
+    first = tasks.add(project, brief, acceptance='The gate closes.')
+    second = tasks.add(project, 'Paint the fence', parallel=True)
+    text = '\n'.join(f'Line {i}: live' for i in range(120))
+    run(db, first, text)
+    page.set_viewport_size({'width': width, 'height': height})
+    if not native_move:
+        page.evaluate("()=>{$('task-list').moveBefore=undefined;}")  # the fallback must keep the same state
+    open_tasks(page, project)
+    assert [t.strip().split('\n')[0].rstrip('0123456789 ') for t in page.locator('.tabs button').all_inner_texts()] == TABS
+    assert page.locator('[data-view=agents], #view-agents, #tasks-older, #execution-history').count() == 0
+    expect(page.locator('#task-list > .task-section')).to_have_text(['Running now', 'Up next'])
+    card = page.locator(f'[data-task-id="{first["id"]}"]')
+    expect(card.locator('.task-chip')).to_have_text('Running')
+    expect(card.locator('.task-phase')).to_have_text('Working')
+    expect(card.locator('.task-time')).to_contain_text('Started')
+    expect(card.locator('.task-elapsed')).to_have_text(' · 2 min')
+    expect(card.locator('h3')).to_have_text('Repair the gate')
+    assert card.locator('.task-controls button').all_inner_texts() == ['Cancel', 'History']
+    # Highlighted by more than colour, and different from a waiting card.
+    look = 'n=>{const s=getComputedStyle(n);return [s.borderLeftWidth,s.backgroundColor]}'
+    waiting = page.locator(f'[data-task-id="{second["id"]}"]')
+    assert card.evaluate(look)[0] == '6px' and card.evaluate(look)[1] != waiting.evaluate(look)[1]
+    expect(waiting.locator('.task-agent')).to_be_hidden()
+    # The long brief stays closed until asked for, then shows all of it and the acceptance criteria.
+    expect(card.locator('.task-brief p')).to_be_hidden()
+    card.locator('.task-brief summary').click()
+    expect(card.locator('.task-brief p')).to_contain_text('LAST WORDS')
+    expect(card.locator('.task-brief p')).to_contain_text('The gate closes.')
+    # Live output: closed by default; open, scroll, selection and focus outlive refreshes and new output.
+    output = card.locator('pre')
+    expect(output).to_be_hidden()
+    card.locator('.task-agent summary').click()
+    expect(output).to_contain_text('Line 119: live')
+    page.evaluate("""id=>{window.card=document.querySelector(`[data-task-id="${id}"]`);window.output=card.querySelector('pre');
+      window.cancel=[...card.querySelectorAll('button')].find(b=>b.textContent==='Cancel');output.scrollTop=60;cancel.focus();}""", first['id'])
+    top = page.evaluate('output.scrollTop')
+    assert top > 0
+    db.run('UPDATE executions SET output=? WHERE id=?', (text + '\nUpdate one', 'run-' + first['id']))
+    refreshed(page, 'refresh(false)')
+    expect(output).to_contain_text('Update one')
+    same = "()=>card.isConnected&&output.isConnected&&output.closest('details').open&&card.querySelector('.task-brief').open"
+    assert page.evaluate(same) and page.evaluate('output.scrollTop') == top
+    assert page.evaluate('document.activeElement===cancel')
+    page.evaluate("""()=>{const r=document.createRange();r.setStart(output.firstChild,0);r.setEnd(output.firstChild,12);
+      getSelection().removeAllRanges();getSelection().addRange(r);}""")
+    selected = page.evaluate('getSelection().toString()')
+    db.run('UPDATE executions SET output=? WHERE id=?', (text + '\nUpdate two', 'run-' + first['id']))
+    # An earlier running task appears above it at the same time, so the open card moves.
+    earlier = tasks.add(project, 'Started earlier')
+    db.run('UPDATE tasks SET queued_at=1 WHERE id=?', (earlier['id'],))
+    run(db, earlier)
+    refreshed(page, 'refresh(false)')
+    assert cards(page) == [earlier['id'], first['id'], second['id']]
+    assert selected and page.evaluate('getSelection().toString()') == selected
+    assert page.evaluate(same) and page.evaluate('output.scrollTop') == top
+    assert 'Update two' not in output.text_content()  # selected text is never pulled away
+    page.evaluate('()=>getSelection().removeAllRanges()')
+    expect(output).to_contain_text('Update two')
+    # The app's own poll, not only the explicit refresh.
+    db.run('UPDATE executions SET output=? WHERE id=?', (text + '\nUpdate three', 'run-' + first['id']))
+    expect(output).to_contain_text('Update three')
+    assert page.evaluate(same) and page.evaluate('output.scrollTop') == top
+    # Leaving the tab and coming back keeps it open too.
+    page.locator('.tabs [data-view=chat]').click()
+    refreshed(page, 'refresh(false)')
+    page.locator('.tabs [data-view=tasks]').click()
+    expect(output).to_be_visible()
+    assert page.evaluate(same)
+    db.run("UPDATE tasks SET stage='merge',rounds=2 WHERE id=?", (first['id'],))
+    refreshed(page, 'refresh(false)')
+    expect(card.locator('.task-phase')).to_have_text('Merging')
+    expect(card).to_contain_text('Repair rounds 2 of 5')
+    assert page.evaluate(same)
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    # Finished: it leaves the tab, its record stays.
+    db.run("UPDATE tasks SET state='done',lease_owner=NULL WHERE id=?", (first['id'],))
+    refreshed(page, 'refresh(false)')
+    assert first['id'] not in cards(page) and db.one('SELECT 1 FROM tasks WHERE id=?', (first['id'],))
+
+
+def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state(page, browser_context, database):  # noqa: F811
+    db, root = database, browser_context[2]
+    one, two = project_of(db, root, 'one'), project_of(db, root, 'two')
+    page.set_viewport_size({'width': 390, 'height': 844})
+    seed(db, one, 'one')  # 26 finished; one queued, one held, one running, one waiting for its retry
     maintain(db)
-    one, two = projects
-    page.reload()
-    page.wait_for_function('()=>state.ready&&!!state.history')
-    page.evaluate('()=>selectProject(null)')
-    assert len(ids(page, 'task')) == len(ids(page, 'agent')) == 18  # 8 active + 10 terminal across scopes.
-    assert len([id for id in ids(page, 'task') if '-task-' in id]) == 10
-    assert len([id for id in ids(page, 'agent') if '-agent-' in id]) == 10
-    page.locator('[data-view=tasks]').click()
-    delayed = []
-    def delay_older(route):
-        if 'older=' in route.request.url:
-            delayed.append(route)
-        else:
-            route.continue_()
-    page.route('**/api/portfolio?*', delay_older)
-    with page.expect_request(lambda request: 'older=tasks' in request.url):
-        page.locator('#tasks-older').click()
-    assert page.evaluate('()=>refresh(false)') is False  # A poll cannot discard an older-page request.
-    assert len(ids(page, 'task')) == 18
-    route = delayed.pop()
-    route.fulfill(response=route.fetch())
-    page.unroute('**/api/portfolio?*', delay_older)
-    page.wait_for_function('()=>state.portfolio.tasks.length===28')
-    first_twenty = ids(page, 'task')
-    assert len(first_twenty) == len(set(first_twenty)) == 28
-    refreshed(page, 'refresh(false)')
-    assert ids(page, 'task') == first_twenty
-    page.locator('[data-view=agents]').click()
-    page.locator('#agents-older').click()
-    page.wait_for_function('()=>state.portfolio.executions.length===28')
-    assert len(set(ids(page, 'agent'))) == 28
-    refreshed(page, 'refresh(false)')
-    assert len(ids(page, 'agent')) == 28
-    # A late older response from the previous scope must never replace the new scope.
-    page.route('**/api/portfolio?*', delay_older)
-    with page.expect_request(lambda request: 'older=executions' in request.url):
-        page.evaluate("()=>{window.oldListing=refresh(false,'executions');}")
-    page.evaluate('(two)=>selectProject(two)', two)
-    route = delayed.pop()
-    route.fulfill(response=route.fetch())
-    page.unroute('**/api/portfolio?*', delay_older)
-    page.evaluate('()=>window.oldListing')
-    assert len(ids(page, 'task')) == len(ids(page, 'agent')) == 14
-    # Scope changes reset both independent windows, including rapid switches.
-    page.evaluate('([one,two])=>Promise.all([selectProject(one),selectProject(two)])', projects)
-    assert page.evaluate('state.project') == two
-    settle(page, 14, 14)
-    assert len(ids(page, 'task')) == len(ids(page, 'agent')) == 14
-    assert all(id.startswith('two-') for id in ids(page, 'task') + ids(page, 'agent'))
-    page.evaluate('(one)=>selectProject(one)', one)
-    page.locator('[data-view=tasks]').click()
-    headline = page.locator('[data-task-id=one-task-25] h3')
-    assert headline.inner_text() == 'Derived task title one 25'
-    assert headline.inner_text() != 'one'
-    assert {f'one-active-{i}' for i in range(4)} <= set(ids(page, 'task'))
-    assert {f'one-waiting-{i}' for i in range(4)} <= set(page.evaluate('state.portfolio.executions.map(e=>e.id)'))
-    # Existing controls keep revision handling and refresh bounded cards.
+    # The scheduler skips paused projects; make this one active for the reasons, with every task fixed in place.
+    db.run("UPDATE projects SET status='active' WHERE id=?", (one,))
+    tasks = Tasks(db)
+    late = [tasks.add(one, f'Line-up {i}')['id'] for i in range(15)]
+    other = tasks.add(two, 'Other project')['id']
+    open_tasks(page, one)
+    expected = ['one-active-2', 'one-active-0', *late, 'one-active-3', 'one-active-1']
+    assert cards(page) == expected  # more than any page size, in start order, nothing finished
+    badge = page.locator('#task-count')
+    expect(badge).to_have_text('19')
+    expect(badge).to_have_class('count running')
+    assert badge.get_attribute('title') == '1 running, 18 waiting · one'
+    chip = lambda task: page.locator(f'[data-task-id="{task}"] .task-chip')  # noqa: E731
+    expect(chip('one-active-0')).to_have_text('Next')
+    expect(chip(late[0])).to_have_text('Queued')
+    expect(chip('one-active-3')).to_have_text('Waiting')
+    expect(page.locator('[data-task-id=one-active-3] .task-reason')).to_contain_text('Next attempt')
     held = page.locator('[data-task-id=one-active-1]')
+    expect(held.locator('.task-chip')).to_have_text('Held')
+    expect(held.locator('.task-reason')).to_have_text('Skipped until you release it.')
     held.get_by_role('button', name='Release', exact=True).click()
     held.get_by_role('button', name='Hold', exact=True).wait_for()
-    settle(page, 14)
-    assert len(ids(page, 'task')) == 14
+    assert cards(page)[2] == 'one-active-1'  # back at its own place in the line
     held.get_by_role('button', name='Hold', exact=True).click()
     held.get_by_role('button', name='Release', exact=True).wait_for()
     held.get_by_role('button', name='Cancel', exact=True).click()
-    held.get_by_role('button', name='Continue', exact=True).wait_for()
-    settle(page, 13)
-    assert len(ids(page, 'task')) == 13  # 3 active + exactly 10 terminal.
-    held.get_by_role('button', name='Continue', exact=True).click()
-    held.get_by_role('button', name='Hold', exact=True).wait_for()
-    settle(page, 14)
-    assert len(ids(page, 'task')) == 14
-    # Finish a previously old task: ordinary refresh must still have ten terminal cards.
-    db.run("UPDATE tasks SET state='done',updated_at=1000 WHERE id='one-active-0'")
-    refreshed(page, 'refresh(false)')
-    assert len(ids(page, 'task')) == 13
-    assert len([id for id in ids(page, 'task') if id in {f'one-task-{i}' for i in range(26)} | {'one-active-0'}]) == 10
-    # Load all older history in each list, without losing pages on periodic refresh.
-    page.locator('#tasks-older').click()
-    page.wait_for_function('()=>state.portfolio.tasks.length===23')
-    page.locator('#tasks-older').click()
-    page.wait_for_function('()=>state.portfolio.tasks.length===30')
-    assert page.locator('#tasks-older').is_hidden()
-    assert len(set(ids(page, 'task'))) == 30
-    refreshed(page, 'refresh(false)')
-    assert len(ids(page, 'task')) == 30
-    assert page.locator('#tasks-older').is_hidden()
-    page.locator('[data-task-id=one-task-0]').get_by_role('button', name='History', exact=True).click()
+    expect(held).to_have_count(0)
+    expect(badge).to_have_text('18')
+    assert tasks.get('one-active-1')['status'] == 'failed'  # the record stays
+    page.locator('[data-task-id=one-active-0]').get_by_role('button', name='History', exact=True).click()
     page.locator('#history-reader').wait_for(state='visible')
-    history = json.loads(page.locator('#reader-content pre').first.inner_text())
-    assert history['task']['workspace'] == '/kept/workspace'
-    assert len(history['task']['description']) > 1000
+    assert json.loads(page.locator('#reader-content pre').first.inner_text())['task']['id'] == 'one-active-0'
     page.locator('#reader-close').click()
-    page.locator('[data-view=agents]').click()
-    for expected in (24, 30):
-        page.locator('#agents-older').click()
-        page.wait_for_function('(n)=>state.portfolio.executions.length===n', arg=expected)
-    assert page.locator('#agents-older').is_hidden()
-    assert len(set(ids(page, 'agent'))) == 30
-    page.locator('[data-execution-id=one-agent-0]').get_by_role('button', name='History and full output').click()
-    page.locator('#history-reader').wait_for(state='visible')
-    page.get_by_role('button', name='Read full output', exact=True).click()
-    page.wait_for_function("()=>document.querySelectorAll('#reader-content pre').length===2")
-    result = json.loads(page.locator('#reader-content pre').nth(1).inner_text())
-    assert result['output'].startswith('Final result /reports/one-task-0.md')
-    page.locator('#reader-close').click()
-    page.reload()
-    page.wait_for_function('()=>state.ready&&!!state.history')
-    assert len(ids(page, 'task')) == 17 and len(ids(page, 'agent')) == 18
-    page.evaluate('(one)=>selectProject(one)', one)
-    assert len(ids(page, 'task')) == 13 and len(ids(page, 'agent')) == 14
+    # Scope: another project, then every project; a fast switch never mixes them.
+    page.evaluate('([a,b])=>Promise.all([selectProject(a),selectProject(b)])', [one, two])
+    page.wait_for_function('()=>state.portfolio.tasks.length===1')
+    assert cards(page) == [other]
+    expect(page.locator(f'[data-task-id="{other}"] .task-reason')).to_contain_text('The project is paused')
+    expect(badge).to_have_class('count')  # nothing runs here
     page.evaluate('()=>selectProject(null)')
-    assert len(ids(page, 'task')) == 17 and len(ids(page, 'agent')) == 18
+    page.wait_for_function('()=>state.portfolio.tasks.length===19')
+    assert set(cards(page)) == {*expected, other} - {'one-active-1'}
+    # A failure the chat never reported stays, with its reason and Continue, and is not counted as waiting.
+    db.run("UPDATE projects SET status='paused'")
+    db.run("UPDATE tasks SET state='done',lease_owner=NULL")
+    with db.transaction() as conn:
+        conn.execute("UPDATE tasks SET state='queued' WHERE id=?", (other,))
+        tasks.fail_queued(conn, conn.execute('SELECT * FROM tasks WHERE id=?', (other,)).fetchone(), 'Run record lost')
+    refreshed(page, 'refresh(false)')
+    assert cards(page) == [other]
+    expect(page.locator('.task-section')).to_have_text('Failed, not reported in the chat')
+    expect(page.locator('.task-reason')).to_have_text('Run record lost')
+    expect(badge).to_be_hidden()
+    page.get_by_role('button', name='Continue', exact=True).click()
+    page.get_by_role('button', name='Hold', exact=True).wait_for()
+    expect(page.locator('.task-section')).to_have_text('Up next')
+    page.get_by_role('button', name='Cancel', exact=True).click()
+    expect(page.locator('#task-list')).to_have_text('Nothing running or scheduled.')
+    expect(badge).to_be_hidden()
+    assert db.one('SELECT count(*) AS n FROM tasks WHERE project_id=?', (one,))['n'] == 26 + 4 + 15

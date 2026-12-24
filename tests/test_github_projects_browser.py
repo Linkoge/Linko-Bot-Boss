@@ -221,13 +221,15 @@ def test_shared_editor_display_name_save_and_todo_save_still_work(page):
     before = page.evaluate('()=>({...editorChecks})')
     page.locator('[data-view=todo]').click()
     page.locator('#todo-add').click()
-    page.locator('input[name=title]').fill('Saved idea')
+    assert page.locator('#editor [name=kind]').count() == 0  # the tab decides the kind
+    page.locator('input[name=title]').fill('Saved To-Do')
     page.locator('#editor .primary').click()
     expect(page.locator('#editor')).not_to_be_visible()
-    expect(page.locator('#todo-list')).to_contain_text('Saved idea')
+    expect(page.locator('#todo-list')).to_contain_text('Saved To-Do')
     after = page.evaluate('()=>editorChecks')
     assert (after['refresh'], after['select']) == (before['refresh'], before['select'])
-    assert len(requests) == 2 and requests[1].post_data_json['title'] == 'Saved idea'
+    assert len(requests) == 2 and requests[1].post_data_json['title'] == 'Saved To-Do'
+    assert requests[1].post_data_json['kind'] == 'ready'
 
 
 @pytest.mark.parametrize('remote', [
@@ -730,7 +732,7 @@ def test_tapping_any_project_shows_the_conversation(page, width):
     page.set_viewport_size({'width': width, 'height': 844})
     alpha, other = page.evaluate('()=>state.project'), new_project(page)
     page.locator('#message-input').fill('A draft for alpha')
-    for source, view in [('tabs', 'todo'), ('menu', 'agents'), ('tabs', 'settings'), ('menu', 'memory')]:
+    for source, view in [('tabs', 'todo'), ('menu', 'todo-ideas'), ('tabs', 'tasks'), ('tabs', 'settings'), ('menu', 'memory')]:
         for target in (other, other, None, None, alpha):  # another project, the selected one again, All Projects
             page.evaluate('view=>showView(view)', view)
             expect_view(page, view)

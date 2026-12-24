@@ -23,7 +23,7 @@ from .account_usage import AccountUsage
 from .attachments import Attachments
 from .audio import Audio
 from .auth import Auth
-from . import usage_cost
+from . import task_board, usage_cost
 from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
@@ -34,7 +34,7 @@ from .codex import CodexError
 from .config import CODE_ROOT, Settings
 from .core import Core, Tasks
 from .db import Database
-from .execution_ui import event_page, execution_page, execution_summary
+from .execution_ui import event_page, execution_page
 from .humanize_files import HumanizedFiles
 from .github_projects import GitHubError, GitHubProjects
 from .enrollment import in_tailnet
@@ -1543,27 +1543,20 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return {"result": "accepted", "task_id": task["id"], "status": task["status"]}
 
     @app.get("/api/portfolio", dependencies=[Depends(require_owner)])
-    def portfolio(project_id: str | None = None, task_through: str | None = None,
-                  execution_through: str | None = None, older: str | None = None):
+    def portfolio(project_id: str | None = None):
         project_id = scope(project_id)
         if project_id:
             registry.get(project_id)
-        if older not in (None, 'tasks', 'executions'):
-            raise ValueError('Unknown older listing')
-        task_page = tasks.page(project_id, through=task_through, older=older == 'tasks')
-        for card in task_page['tasks']:
+        cards = task_board.board(db, project_id)
+        for card in cards:
             card['usage_line'] = usage_cost.task_line(db, card['id'])
             card['cost_line'] = usage_cost.task_cost(db, card['id'])
-            card['no_report'] = card['status'] == 'done' and bool(db.one(
-                "SELECT 1 FROM events WHERE task_id=? AND kind='task.summary_fallback' LIMIT 1", (card['id'],)))
         return {
             "scope_project_id": project_id,
             "projects": [{**p, "github_sync": pipeline.sync.status(p["id"])} for p in registry.list()],
             "global_last_used_at": db.setting("global_last_used_at", 0),
-            "tasks": task_page['tasks'],
-            "task_cursor": task_page['cursor'],
-            "has_older_tasks": task_page['has_more'],
-            **execution_summary(db, project_id, through=execution_through, older=older == 'executions'),
+            "tasks": cards,
+            "executions": [],  # a page opened before the Agents tab was removed reads it until it is reloaded
             "progress": progress(db, scheduler.pipeline, project_id),
             "host_agent": None if restricted else agent_status(settings.data_dir),
             "host_repair": [] if restricted else [
@@ -1778,11 +1771,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             **event_page(db, task_id=task_id, before=before_event),
             **historical,
         }
-
-    @app.get('/api/execution-history', dependencies=[Depends(require_owner)])
-    def execution_history(project_id: str | None = None, offset: int = 0, before_execution: str | None = None):
-        project_id = scope(project_id)
-        return execution_page(db, project_id=project_id, offset=offset, before=before_execution)
 
     @app.get('/api/executions/{execution_id}/history', dependencies=[Depends(require_owner)])
     def worker_history(execution_id: str, before_event: int | None = None, output_offset: int | None = None):

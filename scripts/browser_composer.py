@@ -95,7 +95,7 @@ def main():
                 # Every workspace category shares text-only selection at desktop/mobile widths.
                 for width in (1440, 393, 320):
                     page.set_viewport_size({'width': width, 'height': 851})
-                    for view in ('chat', 'tasks', 'agents', 'todo', 'memory', 'settings', 'search'):
+                    for view in ('chat', 'todo', 'todo-ideas', 'tasks', 'memory', 'settings', 'search'):
                         tab = page.locator(f'.tabs [data-view={view}]')
                         tab.click()
                         assert tab.get_attribute('aria-current') == 'page'

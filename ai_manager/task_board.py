@@ -1,0 +1,77 @@
+"""The Tasks tab: what runs now, what starts next and why anything waits. Read-only.
+
+Every unfinished task is listed; there is no page limit. Finished tasks are left out because the chat reports them.
+The one exception is a failed task whose failure never reached the chat (see UNREPORTED): it stays listed, so nothing
+fails silently. Older tasks stay in the database and are read through the manager's list_tasks, read_task and read_result.
+"""
+import time
+
+from .core import Tasks
+from .progress import REPORT_WINDOW, task_phase
+
+UNREPORTED_DAYS = 14  # long enough to be noticed; also keeps failures from earlier releases out of the list
+
+# A failure is reported when a manager reply delivered that very run, when Autopilot took its own step's result, or when
+# ai_manager/resume.py wrote its chat line. Not reported: a queued task failed without a run (its project was removed or
+# deleted), a run whose record was lost, a result whose chat no longer exists, or one whose manager reply failed.
+# The owner's own cancellation needs no report.
+UNREPORTED = """state='failed' AND updated_at>? AND blocker NOT LIKE 'Cancelled%'
+    AND EXISTS(SELECT 1 FROM projects p WHERE p.id=tasks.project_id AND p.status!='removed')
+    AND NOT EXISTS(SELECT 1 FROM executions e WHERE e.task_id=tasks.id AND e.finished_at>=tasks.updated_at
+        AND (e.delivery IN ('running','delivered','autopilot') OR (e.delivery='pending' AND e.finished_at>?)))
+    AND NOT EXISTS(SELECT 1 FROM events v WHERE v.task_id=tasks.id AND v.kind='task.resume_stopped'
+        AND v.created_at>=tasks.updated_at)"""
+
+
+def live(db, execution_id):
+    """The running worker's own state; its output is the bounded tail, never the whole report."""
+    return db.one("""SELECT e.id,e.turn_id,e.started_at,history_preview(e.output) AS output,history_preview(e.error) AS error,
+        (SELECT MIN(v.created_at) FROM events v WHERE v.execution_id=e.id AND v.kind IN ('worker.started','turn/started'))
+        AS work_started_at FROM executions e WHERE e.id=?""", (execution_id,))
+
+
+def waits_for(task, now):
+    """Why the queue skips this task for now; '' when it only waits its turn (the same tests as Tasks._claim)."""
+    if task['held']:
+        return 'held'
+    if task['project_status'] != 'active':
+        return 'project'
+    return 'retry' if task['retry_at'] and task['retry_at'] > now else ''
+
+
+def board(db, project_id=None, now=None):
+    """Task cards in display order: running, then queued in start order, then waiting ones, then unreported failures."""
+    now = now or time.time()
+    rows = db.all(f"""SELECT {Tasks.CARD},stage,held,queued_at,rowid AS position,
+        (SELECT status FROM projects p WHERE p.id=tasks.project_id) AS project_status FROM tasks
+        WHERE (state IN ('queued','running') OR ({UNREPORTED}))""" + (' AND project_id=?' if project_id else ''),
+                  (now - UNREPORTED_DAYS * 86400, now - REPORT_WINDOW, *((project_id,) if project_id else ())))
+    busy = {row['project_id'] for row in rows if row['state'] == 'running'}
+
+    def order(row):
+        turn = (row['queued_at'], row['position'])
+        if row['state'] == 'running':
+            return (0, *turn)
+        if row['state'] == 'failed':
+            return (6, *turn)
+        if not row['waiting']:  # a parallel task starts beside its project's running one, ahead of the line
+            return (1 if row['parallel'] and row['project_id'] in busy else 2, *turn)
+        return ({'retry': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)
+
+    for row in rows:
+        row['waiting'] = waits_for(row, now) if row['state'] == 'queued' else ''
+    rows.sort(key=order)
+    lined_up = set()
+    for row in rows:
+        Tasks.card(row)
+        row['next'] = row['state'] == 'queued' and not row['waiting'] and row['project_id'] not in lined_up
+        if row['next']:
+            lined_up.add(row['project_id'])
+        run = live(db, row['lease_owner']) if row['state'] == 'running' and row['lease_owner'] else None
+        row['execution'] = run
+        if row['state'] == 'running':
+            row['phase'], row['phase_label'] = (
+                task_phase(db, {**row, 'turn_id': run['turn_id']}) if run else ('agent', 'Starting'))
+        for internal in ('stage', 'held', 'queued_at', 'position'):
+            del row[internal]
+    return rows

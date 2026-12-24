@@ -1,7 +1,6 @@
 """Read-only execution presentation from durable turn and question state."""
 
 from .history import EVENT_WINDOW
-from .listing import bounded_listing
 
 # Capacity reservations and recovery timers are not active work. Both native
 # workers and interactive manager turns share this predicate, across all scopes.
@@ -51,17 +50,3 @@ def execution_page(db, *, task_id=None, project_id=None, offset=0, before=None):
     return {'executions': page,
             'next_offset': offset + EVENT_WINDOW if len(rows) > EVENT_WINDOW else None,
             'before_execution': page[-1]['id'] if len(rows) > EVENT_WINDOW else None}
-
-
-def execution_summary(db, project_id=None, *, through=None, older=False):
-    columns = f"""{brief_columns('executions')},({ACTIVE.replace('e.', 'executions.')}) AS is_working,
-        (SELECT MIN(v.created_at) FROM events v WHERE v.execution_id=executions.id
-            AND v.kind IN ('worker.started','chat.started','turn/started')) AS work_started_at"""
-    page = bounded_listing(db, table='executions', columns=columns, terminal='finished_at IS NOT NULL',
-                           clock='finished_at', scope=project_id, through=through, older=older,
-                           active_order='is_working DESC,started_at DESC,rowid DESC')
-    scope = ' AND e.project_id=?' if project_id else ''
-    count = db.one(f"SELECT count(*) AS n FROM executions e WHERE {ACTIVE}{scope}",
-                   (project_id,) if project_id else ())["n"]
-    return {"executions": page['rows'], "active_agents": count,
-            "execution_cursor": page['cursor'], "has_older_executions": page['has_more']}

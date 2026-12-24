@@ -149,7 +149,7 @@ def test_portfolio_project_scope_never_reassigns_tasks(client):
         result = browser.get('/api/portfolio', params={'project_id': project}).json()
         assert result['scope_project_id'] == project
         assert [t['id'] for t in result['tasks']] == [expected]
-        assert all(e['project_id'] == project for e in result['executions'])
+        assert all(t['project_id'] == project for t in result['tasks'])
     with app.state.db.transaction() as conn:
         app.state.db.event(conn, 'task.evidence', {'report': '/private/report.md'}, one, a['id'])
     evidence = browser.get(f"/api/tasks/{a['id']}/execution-records").json()['evidence']
