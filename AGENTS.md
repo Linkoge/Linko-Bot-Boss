@@ -7,7 +7,7 @@ UI: plain JS/CSS in `ai_manager/static/`. Tests: `tests/` (pytest, plus Playwrig
 
 ## Known pitfalls
 
-### Gate user ACL after file replacement (last helped 2026-12-25)
+### Gate user ACL after file replacement (last helped 2026-12-26)
 When: a worker-owned file loses the gate user's named ACL after an edit or merge (`sed -i` replaces the file; edit in place).
 Symptom: `not readable by the checks (owner/mode)` recurs after chmod adds other-read.
 Do: compare `getfacl` with a readable worker-owned sibling and restore the gate user's named entry with `setfacl`.
