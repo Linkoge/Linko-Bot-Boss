@@ -3,9 +3,9 @@
 Security: what protects what, and the known gaps, is in [docs/SECURITY.md](docs/SECURITY.md).
 
 A private, single-owner conversational manager for software projects: **you → manager → one worker → merge → deploy**.
-FastAPI + SQLite + plain JavaScript; Codex or Claude does the thinking and coding. The installed names stay unchanged
-(`ai_manager`, `AI_MANAGER_*`, the service, the data directory and the private URL
-`https://coding.tail5ebb9d.ts.net:8787/`). Repository: `Linkoge/Linko-Bot-Boss`.
+FastAPI + SQLite + plain JavaScript; Codex or Claude does the thinking and coding. The package is
+`ai_manager`, settings are `AI_MANAGER_*` variables, and the service and data directory are named `linko-bot-manager`. Main's
+private address is `https://coding.tail5ebb9d.ts.net:8787/`. Repository: `Linkoge/Linko-Bot-Boss`.
 
 New here? Start with the short overview in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 See the [living harness audit](docs/HARNESS_AUDIT.md) for design evidence, Bot Boss guidance and the worker efficiency baseline.
@@ -43,41 +43,41 @@ at 16:00"), and exactly that minute is stored.
   the manager has no action for it but sees `start_at` in `list_tasks` and `read_task`.
 - A task whose time has not come is not active work: it does not delay deploys, restarts or updates, shows no progress
   label, is not in the tab badge and is never a queue stall. Deleting the project lists and cancels it.
-- `retry_at` stays separate: usage-limit and network recovery owns it, and a task with both waits for the later one. The
+- `retry_at` is separate: usage-limit and network recovery owns it, and a task with both waits for the later one. The
   24-hour recovery limits count from the scheduled start. Worker model and harness are chosen when the task is created,
   as for Start; if that model is unavailable when due, the normal recovery applies.
 
-Coverage: `tests/test_schedule.py`, `tests/test_schedule_browser.py` (desktop and phone).
+Coverage: `tests/test_schedule.py`, `tests/test_schedule_browser.py`.
 
-**Parallel send (Main only).** Whenever a worker task of the current project is running or queued, a double-arrow
-button (⇈) shows beside the Send arrow (also with an empty composer and while the manager is replying; the 3-second
-poll shows and hides it as tasks start and finish; its tooltip explains it). A message sent with it is saved with a `parallel` flag (a settings record
-`execution_parallel:<manager execution>`, shown as a "parallel" badge on the message), the manager is told, and a task
-it delegates for that message is flagged too (`tasks.parallel`, a "parallel" badge on the task card). A flagged task may
-start beside the project's running tasks, at most **3** running per project (`MAX_PARALLEL`); an unflagged task still
-waits for the project to be idle in strict order, while a flagged task does not wait behind those queued normal tasks. Merges stay one at a time
-under the checkout fence: work that ran beside a parallel task is re-tested on the current main and merged fast-forward
-only (if another task merged first it brings the new main in and is tested again); a conflict with main goes back to its
-worker as a merge repair round to redo the change on top of main, never as "(AI version)" copies. Instances never
-render the button; their server rejects the flag (403) and their queue ignores it. [RULES.md](RULES.md) is the single source of rules: the manager
-and worker each omit sections marked only for the other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). The manager and worker prompts themselves live in harness files (see
+**Parallel send (Main only).** While a worker task of the current project is running or queued, a double-arrow button (⇈)
+shows beside Send. A message sent with it carries a `parallel` flag (settings record `execution_parallel:<manager execution>`,
+a "parallel" badge), and a task delegated for that message is flagged too (`tasks.parallel`). A flagged task may start beside
+the project's running tasks, at most **3** running per project (`MAX_PARALLEL`), without waiting behind queued normal tasks; an
+unflagged task still waits for the project to be idle in strict order. Merges stay one at a time under the checkout fence: work
+that ran beside a parallel task is re-tested on the current main and merged fast-forward only (if another task merged first it
+brings the new main in and is tested again). A conflict with main goes back to its worker as a merge repair round to redo the
+change on top of main, never as "(AI version)" copies. Instances never render the button; their server rejects the flag (403)
+and their queue ignores it.
+
+**Rules.** [RULES.md](RULES.md) is the single source of rules: the manager and worker each omit sections marked only for the
+other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). The prompts themselves live in harness files (see
 [Harnesses](#harnesses)).
+
+**The path of a task**
 
 1. **Worker.** The oldest eligible queued task gets an isolated Git worktree and branch
    (`linko/assignment-<id>`, kept on disk until the owner [deletes the project](#delete-a-project-from-this-computer)). The worker implements, adds the permanent tests for its change
    and commits. Projects that are not Git repositories run in place, with no checks and no merge.
-   Workers read the repo-root `AGENTS.md` at the start: `## About this project` (a map of at most 5 short lines: what
-   the project is, where its main parts and docs are; a worker replaces a line only when it is wrong; the manager sees
-   these lines for the selected project) and
-   `## Known pitfalls` (lessons of at most 3 lines, each dated `(last helped YYYY-MM-DD)`). Reusable lessons from repair
+   Workers read the repo-root `AGENTS.md` at the start: `## About this project` (a map of at most 5 short lines, which the
+   manager also sees for the selected project; a worker replaces a line only when it is wrong) and `## Known pitfalls`
+   (lessons of at most 3 lines, each dated `(last helped YYYY-MM-DD)`). Reusable lessons from repair
    rounds or non-obvious repo pitfalls go there in the same commit as the work, unless a code fix removes the need.
    The application keeps both small in code (`ai_manager/lessons.py`, run after a job's checks pass and committed on
    the branch): About lines after the fifth move verbatim to `AGENTS-archive.md` under a dated heading; a lesson gets
-   today's date when a failing check of the job matches its test name / backticked symptom or the worker's report names its title; a lesson not helped for 90 days, or the one that helped longest ago while the
-   section is over 2000 tokens / 12 lessons, moves to `AGENTS-archive.md` (committed, never put in prompts, never
-   deleted). Lessons travel with the repo, versioned in Git and merged only with passing work; managers do not write them.
-   Failed/cancelled tasks add no lessons. The old derived project brief (`ai_manager/project_memory.py`) is no longer sent
-   to the manager or workers; its stored versions stay in the database and the Memory page still shows them.
+   today's date when a failing check of the job matches its test name / backticked symptom or the worker's report names its
+   title; a lesson not helped for 90 days, or the one that helped longest ago while the section is over 2000 tokens / 12
+   lessons, moves to `AGENTS-archive.md` (committed, never put in prompts, never deleted). Lessons merge only with passing
+   work; managers do not write them, and failed or cancelled tasks add none.
 2. **Checks.** After every worker turn the application runs the permanent checks: the one fixed smoke suite
    (`python -m pytest -q -m smoke`, 180 s) plus the test files the branch added or changed and tests named `test_<module>*` for each changed module (600 s).
    Check policy, per project (setting `check_policy:<project id>`): `light` (default) runs only that fast tier per turn and
@@ -89,19 +89,16 @@ and worker each omit sections marked only for the other role (manager-only: rule
    and then only the *related* browser files in a separate `browser` check: those named for a changed file
    (`static/office-chats.js` -> `test_office_chats*_browser.py`), those that mention it, and those the project lists
    for it in `tests/browser_map.json` (`{"glob": ["tests/test_x_browser.py"]}`), at most 8; a browser test file the branch
-   itself edited always runs. No UI change, no browser tests (any project); the full tier passes `--ignore` for them
-   when the project has no `scripts/full_suite.py`. A project whose saved deploy setup declares `"runs_full_suite": true` (the manager's own runtime
-   setup counts) skips the pre-merge run: its deploy runs the full suite and a failing deploy returns to the task as a repair round,
-   so a passing change runs the full suite once, in the deploy. Projects without it keep the pre-merge run. A branch whose
-   changed files are all documentation/text (`*.md`, `*.txt`, `*.rst`, `docs/**`, `AGENTS-archive.md`) runs only the secret check and
-   the merge-state check (no smoke, related, browser or full suite); any other file restores the normal path. Only permanent
+   itself edited always runs. A project whose saved deploy setup declares `"runs_full_suite": true` (the manager's own runtime
+   setup counts) skips the pre-merge full run: its deploy runs the full suite, and a failing deploy returns to the task as a
+   repair round. A branch whose changed files are all documentation/text (`*.md`, `*.txt`, `*.rst`, `docs/**`) runs only the
+   secret check and the merge-state check; any other file restores the normal path. Only permanent
    repository suites can block delivery; one-off probes are informational. Probes run under a 60 s timeout. Checks run
    with disposable `AI_MANAGER_DATA`, `PYTHONPATH` set to the worktree and `AI_MANAGER_SECURE_COOKIE=0`, using
-   the project shared checkout's `.venv/bin/python` when available. The test suite's disposable databases skip the
-   per-commit fsync (`tests/conftest.py` sets `AI_MANAGER_SQLITE_SYNCHRONOUS=OFF`; the app itself uses
-   `synchronous=FULL` for any database outside the system temp directory, even if the variable is inherited), so the smoke suite keeps its 45 s budget even when the temporary directory is on a real disk.
-   For the same reason test passwords use minimal argon2 parameters (`AI_MANAGER_TEST_WEAK_PASSWORD_HASH=1`, also set
-   there; the app itself always uses argon2's defaults).
+   the project shared checkout's `.venv/bin/python` when available. To keep the smoke suite within its 45 s budget,
+   `tests/conftest.py` sets `AI_MANAGER_SQLITE_SYNCHRONOUS=OFF` (the app honours it only for a database in the system temp
+   directory and uses `synchronous=FULL` everywhere else) and `AI_MANAGER_TEST_WEAK_PASSWORD_HASH=1` (minimal argon2
+   parameters for test passwords; the app itself always uses argon2's defaults).
    A code worker's opening prompt includes an optional self-check command using the manager installation's interpreter
    and absolute script path, so it also works from other projects. Use focused tests during development and use the
    command to reproduce the light gate when needed:
@@ -131,27 +128,25 @@ and worker each omit sections marked only for the other role (manager-only: rule
    normal result notice. Only the application's own receipt triggers this, never worker or notice text. Withdrawal, a busy
    or dirty checkout, lock/idle timeouts, backup or setup problems and deploys without a task are reported, not re-queued.
 4. **Merge and deploy.** A passing branch always merges into `main` under the checkout fence (one merge at a time across projects, the
-   deploy request is made under the same fence hold); there is no per-project switch; only a task of a file-delivery worker harness (Office, Humanizer) never
+   deploy request is made under the same fence hold). Only a task of a file-delivery worker harness (Office, Humanizer) never
    merges or deploys, see [File delivery](#harnesses). Clean merges of main into the
    branch are checked again before delivery. Before merging into the project folder, tracked local edits, deletions
    and renames are saved on main with the bot identity and the commit message
    `Save local changes in project folder before merging task`.
    Conflicts complete automatically for every project, including code: the folder's version stays at its original
    path and the task's version is saved beside it as `<name> (AI version).<ext>` (or `<name> (AI version)` without
-   an extension). Existing names get ` 2`, ` 3`, etc. before the extension; Georgian filenames work too.
+   an extension). Existing names get ` 2`, ` 3`, etc. before the extension.
    If the task deleted a file the user changed, the user's file is kept without a copy. The merge commit lists the
    copies, and one short plain message in the originating chat reports the preserved paths and copies, including
    across retries. Untracked files (including ignored Syncthing files and stray documents) stay untouched and
    untracked; a task file that collides with one is saved under the same AI version naming rule.
-   Nothing is forced or discarded, and the checkout fence is unchanged.
-   Every project with a saved deploy setup then requests
-   the same deploy script automatically, including
-   the manager itself. Without one the application queues a **Create deploy setup** task (see Automatic deploy setup
-   below) and nothing waits for the owner. The manager's `deploy` action
+   Nothing is forced or discarded.
+   Every project with a saved deploy setup, the manager itself included, then requests the same deploy script automatically.
+   Without a setup the application queues a **Create deploy setup** task (see "Automatic deploy setup" in [Deploy](#deploy))
+   and nothing waits for the owner. The manager's `deploy` action
    (optionally with a `task_id` of a finished, never-merged task) uses the same path on request.
-   After a successful deploy the application schedules a GitHub backup of the receipt’s commit. Projects without
-   a saved deploy setup schedule their backup after merge. This runs independently
-   of the queue and deployment; workers never push. See GitHub backups below.
+   The GitHub backup follows a successful deploy, or the merge when the project has no deploy setup, independently
+   of the queue; workers never push. See [GitHub backups](#github-backups).
 5. **Queue runner** (`ai_manager/runner.py`; independent of any open chat or owner message). A tick every second starts
    the oldest eligible queued task of every project that has nothing running, so a project runs one task at a time and
    different projects run in parallel. Not eligible: held, project paused, waiting for its retry time or scheduled start, or a
@@ -168,24 +163,22 @@ and worker each omit sections marked only for the other role (manager-only: rule
    loading a resumed thread so its manager actions remain available.
    Local failures are not a connection loss and fail the reply (or task) at once with a short reason: the CLI crashing or
    exiting without a result (`transportLost`, broken pipe), a missing binary, permission errors, a full disk or quota
-   (ENOSPC/EDQUOT), (a tool call without an enabled capability is returned to the model as a tool error, never retried as a connection loss).
+   (ENOSPC/EDQUOT). A tool call without an enabled capability is returned to the model as a tool error.
    Exception for the manager chat: when its Codex process dies mid-turn the reply is retried up to 3 times (resuming
    the thread); if it keeps dying, any reply text already produced is kept and shown as the reply (with a short note)
-   instead of "failed". The App Server reader also drops an oversized or non-JSON output line instead of ending, which
-   previously made a live process look dead ("stopped unexpectedly") to every in-flight turn. Codex and Claude share
-   one queue map, so a provider's ending process signals "transport lost" only to its own threads: an unused Codex that
-   fails its login check used to be spawned and killed on every provider start (each delegate/repair tool call) and so
-   broke the running Claude manager turn; a failing unused provider is now also retried at most once a minute.
+   instead of "failed". The App Server reader drops an oversized or non-JSON output line instead of ending. Codex and Claude
+   share one queue map, so a provider's ending process signals "transport lost" only to its own threads, and a failing
+   unused provider is retried at most once a minute.
    A recovery that resumes quickly is not shown: while the current recovery is under 30 seconds old and its next attempt
-   is due within 30 seconds (and it is outside a provider limit wait), the reply keeps showing as in progress and the owner just
-   sees the answer; "Waiting for connection" / "Recovering interrupted execution" appears only after that, or on failure.
+   is due within 30 seconds (and it is outside a provider limit wait), the reply keeps showing as in progress;
+   "Waiting for connection" / "Recovering interrupted execution" appears only after that, or on failure.
    Other permanent errors still fail the reply. The watchdog (every
    minute) requeues a dead or hung worker (30 min without activity) once, then fails it; fails queued tasks of a removed
    project; withdraws a deploy request that is still waiting after 30 min; and reports an idle-queue stall: eligible work
    (not held, project active, retry time and scheduled start passed, no deploy pending) that nothing has started for 5 minutes gets a
    `queue.stalled` event and a visible reason on the task (for example a deploy or merge holding the live checkout), once per
    stall. Held, paused, scheduled, retry-waiting and deploy-waiting work is never a stall. Nothing stays blocked without a visible reason.
-5b. **Interrupted tasks resume on their own** (`ai_manager/resume.py`; the manager tool text is untouched). An
+5b. **Interrupted tasks resume on their own** (`ai_manager/resume.py`). An
    interruption is not a failed job: the worker connection was lost, or the worker process crashed or stalled without a
    result (`transportLost`; a second dead-worker finding by the watchdog). A provider usage limit never fails a task: it
    stays queued and is retried as above. With the scope's Autonomy on Finish request, or the machine on Full (never Ask;
@@ -214,13 +207,13 @@ and worker each omit sections marked only for the other role (manager-only: rule
    pause/resume project, To-Do Start, `ready` To-Dos); owner-typed messages are unaffected. A follow-up is a normal queued
    task (visible, cancellable, normal checks, 5 repair rounds, merge, deploy with rollback) and the originating chat gets one
    line, `Auto follow-up N/3: ...`. When refused or at the limit the manager starts nothing and summarizes what is open.
-   **Auto mode** (`ai_manager/auto_mode.py`) widens this, under the owner's control. It is one global switch stored once
-   (setting `auto_mode`; the top-right project menu shows one read-only line, "Auto mode: on (N/10 today)" or "Auto mode: off", from `/api/portfolio` `auto_mode`; nothing is added to the header), off by
-   default. The owner types "auto mode on/off" and the manager calls `set_auto_mode` (`enabled`), which the application
-   accepts only in owner-typed turns. While on, a notice turn may `delegate` a NEW normal task with `followup_trigger`
+   **Auto mode** (`ai_manager/auto_mode.py`) widens this, under the owner's control. It is one global switch (setting
+   `auto_mode`, off by default; the project menu shows its state and today's count). The owner types "auto mode on/off" and
+   the manager calls `set_auto_mode` (`enabled`), which the application accepts only in owner-typed turns. While on, a notice
+   turn may `delegate` a NEW normal task with `followup_trigger`
    `auto` and a `reason`, in any active, online project the turn's context allows (a project chat stays in its project).
    Limits: at most the owner's jobs/day per rolling 24 hours across all projects (the Autonomy select's field, per
-   machine, default 10; see Autonomy below); never two for the same normalized
+   machine, default 10; see "Autonomy" in [Harnesses](#harnesses)); never two for the same normalized
    cause (the `reason`, normalized like follow-up causes); after 3 auto tasks in a row (since it was last turned on) end
    failed, the scheduler switches auto mode off (`paused`) and posts one plain message to the owner. `continue`, To-Do
    Start and every action listed above stay rejected in notice turns. Auto tasks are ordinary queued tasks without an
@@ -261,9 +254,8 @@ error output); injected instructions must not reach root, keys or the host agent
   permission walk skips a Git-ignored, untracked `.pytest_cache/` at the worktree root, leaving the cache in place for
   its creator. The manager's pytest checks disable the cache provider.
 - **Provider logins for workers.** The worker user keeps its provider logins in its own home (`/var/lib/linko-worker`)
-  and cannot read the service user's files. Claude rotates OAuth refresh tokens, so a copy of the service user's Claude
-  login (as the secrets restore places it) goes stale the first time the original refreshes ("OAuth session expired /
-  could not be refreshed"). So before every worker `claude` turn the Claude host copies the service user's current
+  and cannot read the service user's files. Claude rotates OAuth refresh tokens, so a one-time copy of the service user's
+  login would go stale at the first refresh. So before every worker `claude` turn the Claude host copies the service user's current
   `~/.claude/.credentials.json` to a per-turn file in `DATA/worker-login/` (0600, readable only by the worker user
   through an ACL, deleted when the turn ends) and passes it with `--claude-login`; the launcher, as the worker user,
   installs it atomically (0600) in the worker's home unless the login there expires later (newest `expiresAt` wins,
@@ -273,14 +265,13 @@ error output); injected instructions must not reach root, keys or the host agent
   failed" (no repair round is used). Log in again as the service user (`claude`, then `/login`) and the next turn picks
   it up. Codex logins are not synced: log in, or again after expiry, as an administrator:
   `sudo -u linko-worker -H codex login --device-auth`. Use the executables listed in `/etc/linko/worker.json` if they
-  are not on root's PATH. Never commit credential files. A launcher installed before this sync existed ignores it
-  (doctor reports the launcher as stale): re-run `sudo python3 scripts/install_worker_user.py install` once.
+  are not on root's PATH. Never commit credential files.
   **Long-lived token (recommended, never expires mid-run):** 1. As the service user run `claude setup-token` and copy
   the token. 2. Add `CLAUDE_CODE_OAUTH_TOKEN=<token>` to `~/.config/linko-bot-manager.env` (0600) and restart the app.
-  3. Re-run `sudo python3 scripts/install_worker_user.py install` once so the launcher knows `--claude-token`. The app
-  hands that one variable to each worker turn through a per-turn 0600 file (like the login above; never argv, logs,
+  The app hands that one variable to each worker turn through a per-turn 0600 file (like the login above; never argv, logs,
   task records or the UI), the copied login is then skipped, and a rejected token fails the turn naming
-  `CLAUDE_CODE_OAUTH_TOKEN`. `doctor` prints "Worker login: long-lived token" or "copied login (expires ...)".
+  `CLAUDE_CODE_OAUTH_TOKEN`. `doctor` prints "Worker login: long-lived token" or "copied login (expires ...)", and reports a
+  stale launcher: re-run `sudo python3 scripts/install_worker_user.py install` then.
 - **Install, check, remove.** `sudo python3 scripts/install_worker_user.py install` (once per machine, by the owner or
   the host agent; `--dry-run` prints the plan, re-running is idempotent and refreshes the launcher copies after
   updates). `status` prints a read-only report, including a probe of what the worker user can reach.
@@ -294,17 +285,18 @@ error output); injected instructions must not reach root, keys or the host agent
 - **Hardened service.** A service with `NoNewPrivileges=yes` uses the dedicated
   [local worker socket](docs/WORKER-EXECUTION-RECOVERY.md) to start the same isolated worker.
   The socket service runs as the worker and uses the worker's own provider login.
-- **Fallback.** Without the installation (or with `AI_MANAGER_WORKER_ISOLATION=off`), workers run as the service user
-  exactly as before. The queue never stalls, but the Tasks view shows "Workers run with your user's rights" and every
+- **Fallback.** Without the installation (or with `AI_MANAGER_WORKER_ISOLATION=off`), workers run as the service user.
+  The queue never stalls, but the Tasks view shows "Workers run with your user's rights" and every
   run records a `worker.isolation` event with that warning (an isolated run records the worker user). Activate it when
-  no task is running: a worker's native thread from before the switch belongs to the other user's provider history.
+  no task is running: a native thread started before the switch belongs to the other user's provider history.
 - **Checks.** `doctor` reports the worker user, the launchers matching this checkout, a live isolation probe (env file,
   `~/.ssh`, database and spool unreachable), the repair timer using the root launcher, and no blanket `NOPASSWD: ALL`
   for the service user. Permanent coverage: `tests/test_worker_isolation.py` (mocked sudo/setfacl, no real users).
   Its opt-in probe `LINKO_ISOLATION_PROBE=1 python -m pytest tests/test_worker_isolation.py -k installed` checks a real
   installation.
 
-Owner controls on a task: **Hold / Release** (queued), **Schedule** (waiting; see Scheduling above), **Stop** (queued or running; the branch is kept; see [Stopping a job](#stopping-a-job)),
+Owner controls on a task: **Hold / Release** (queued), **Schedule** (waiting; see Scheduling above), **Stop** (queued or
+running; see [Stopping a job](#stopping-a-job)),
 **Continue** appends instructions to queued/held tasks and releases a hold; failed/done tasks re-queue at the end,
 with counters preserved. Manager `continue` accepts added instructions in `objective`, `details`, or both;
 distinct text from both fields is appended to the original objective and reaches the worker's execution input,
@@ -352,7 +344,7 @@ files and generated/dependency directories (`.git`, `.venv`, `venv`, `node_modul
 `dist`) and has a five-second budget; narrow `path` when needed. Explicit reads/listings can still inspect these
 directories. These repository actions provide read access. Codex uses its read-only sandbox with
 shell and patch tools disabled; Claude exposes only Read (also used for attachments) and the application tools.
-The project brief and repository path travel together. The scratch directory is used only for All Projects and
+The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
 
 ## Stopping a job
@@ -398,17 +390,15 @@ for the owner's page, valid for 10 minutes. Without an id the action means the j
 owner's message.
 
 **On the page** (`static/stop-jobs.js`). **Stop** in the ▾ chat menu lists the selected project's jobs, or every job in All
-Projects; with one job it goes straight to the confirmation. It is off when there is nothing to stop and does not depend on the
-manager. **Stop** on a task card opens the same dialog. (**Stop reply** in the composer only ends the manager's answer.)
-- The dialog names the job, its current step and the elapsed time, live. **Keep running** has the focus; Escape stops nothing. After
-  the press it shows the state until it is closed. An older launcher's `cannot_stop` reason replaces the Stop button.
-- The card, the Running now line and the list show "Stopping…", "Stopping after this step: …" and then "Stopped", "Finished before
-  the stop" or "Could not be stopped" with what still runs. The end is only ever the server's answer: when a job leaves
-  `stoppable`, the page repeats the stop, which just returns the state. A final state stays for a minute and is not counted in the
-  tab's number; the chat has the report.
+Projects; with one job it goes straight to the confirmation. **Stop** on a task card opens the same dialog. (**Stop reply** in
+the composer only ends the manager's answer.)
+- The dialog names the job, its current step and the elapsed time, live, and shows the state until it is closed. An older
+  launcher's `cannot_stop` reason replaces the Stop button.
+- The end is only ever the server's answer: when a job leaves `stoppable`, the page repeats the stop, which just returns the
+  state. A final state stays for a minute and is not counted in the tab's number; the chat has the report.
 - **Stop anyway** appears in that dialog only while the server offers it, with a red warning and a second press; never for a deploy.
 - A `confirmation` opens the dialog once by itself, when nothing else is open. This also works on instances, which have no chat menu
-  or Tasks tab; there the dialog follows the chosen language.
+  or Tasks tab.
 
 **API.** `GET /api/portfolio` (optional `project_id`) returns `stoppable`, built from the same lines as `activity`:
 
@@ -495,12 +485,10 @@ Wiki reports the conflict and retains the displaced inode in the private `.wiki/
 An interrupted edit is resolved on the next access without replaying its file operation. If a directory with a
 pending edit was moved, put it back before accessing the note.
 
-On upgrade, Wiki imports eligible Markdown and retained versions from `WikiLinko/` and earlier configured
-directories such as `linko-files`. The legacy environment variables identify earlier locations and their
-former write policy. Imported files keep their permissions when copied and former read-only notes stay
-protected. Existing files in `Wiki/` take precedence in collisions. Imported versions remain available in
-history. Legacy files and recovery entries stay in place, and Wiki retries incomplete imports. Approval
-cards left pending by an earlier release are closed without being applied. Ask for the edit again.
+Wiki also imports eligible Markdown and retained versions from a project's `WikiLinko/` directory and from the directories
+named in the environment variables `AI_MANAGER_WIKILINKO_DIRECTORIES` and `AI_MANAGER_WIKILINKO_WRITABLE_DIRECTORIES`.
+Notes from a directory that is not listed as writable stay read-only. Existing files in `Wiki/` take precedence in
+collisions, the source files stay in place, and incomplete imports are retried.
 
 Wiki creates local ignore rules inside `Wiki/` and requires write targets and recovery files to be
 ignored and untracked in Git projects. Existing ignore files are kept. Back up `Wiki/`, including its
@@ -542,7 +530,7 @@ link or mount in place of either folder. [Wiki security boundaries](docs/SECURIT
 ## Worker token economy
 
 - **Counting.** A Claude worker's usage is the CLI's own run total (`result` event: every step and sub-agent, from
-  `modelUsage`), replacing the per-message sum that streamed in (each message once, by id). A task's result notice and
+  `modelUsage`), which takes precedence over the per-message sum. A task's result notice and
   the usage line sum every run of the task; a merge-only retry (after "Waiting to merge") runs no turn, so it keeps the
   earlier run's report instead of recording an empty one (`Core.earlier_report`).
 - **Lean prompt.** `harnesses/coding/prompt.md` tells the Coding worker to batch reads, skip progress narration, run only
@@ -564,7 +552,7 @@ rules). **Autonomy** is only how much it may do without asking. The **worker har
 harness never sets or resets autonomy: switching the manager harness keeps the current level. Each harness is a folder
 with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
 
-- **Zero** (`zero`, the one built-in manager and the default): talks naturally and has every manager action
+- **Zero** (`zero`, the default manager): talks naturally and has every manager action
   (delegate, task control, read/inspect, To-Dos, deploy, deployment status, deploy setup, pause/resume, emergency
   repair and its status, auto mode, host helper). Its prompt is the manager view of RULES.md, the short essential rules in
   `harnesses/zero/prompt.md` (inspect code yourself; discuss feature designs until implementation is clearly requested, then finish within scope;
@@ -573,12 +561,12 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
   notices grant no permission and the follow-up limits; To-Do kinds idea and ready; model pick from the allowed pool),
   then the Architecture design principles. Safety comes from the Autonomy level and the code-level guards (notice-turn
   refusals, taint, sensitive checks, Main-only rules), not from hidden tools.
-- The former **Linko manager** is retired and kept in `harnesses/archive/linko-manager` (never loaded or shown). A
-  saved selection of `linko` falls back to Zero.
-- **Coding** (`coding`, the fallback when a task names no worker): today's worker: worktree, permanent checks, repair rounds,
+- **Coding** (`coding`, the fallback when a task names no worker): worktree, permanent checks, repair rounds,
   then merge and deploy by the application. Prompt: the worker view of RULES.md plus `harnesses/coding/prompt.md`.
+- **Zero worker** (`zero-worker`): the same flow with a minimal prompt (only the hard safety rules 1, 3 and 10), for small
+  quick edits, research and experiments.
 - **Office** (`office`, worker): summaries, translations, extracts and writing from large documents (books, long PDFs,
-  email threads). Prompt: RULES.md rules 1, 2, 3, 5, 10 and 11 plus `harnesses/office/prompt.md` (the large-input
+  email threads). Prompt: RULES.md rules 1, 3, 5, 10, 12, 15, 17 and 18 plus `harnesses/office/prompt.md` (the large-input
   procedure and the English/Georgian writing style). It ships `harnesses/office/tools/office.py` (standard library,
   no AI calls): `measure` (pages, characters, estimated tokens, scanned-PDF check; PDFs need `pdftotext` or `pypdf`),
   `plan` (extract and chunk into the git-ignored work folder `.linko-work/<doc>/` of the task workspace, print the
@@ -596,15 +584,16 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
   level 2 the script `harnesses/humanizer/tools/humanize.py` (also `python -m ai_manager.humanize humanize FILE
   --typos 0.2 --punct 2 [--seed N] [--out NEW]`): standard library only, no AI, deterministic for a seed, reads .txt,
   .md and .docx (the text runs of `word/document.xml`; tables untouched) and always writes a NEW file
-  (`<name> humanized.<ext>`). Two separate rates: typos in that % of eligible words (at most one per word: substitution with a neighbour
-  key 45%, insertion of one 20%, omission 20%, swap of two adjacent letters 13%, a random letter of the script 2%;
-  neighbours by real keyboard geometry, rows offset 0/0.25/0.75 key, same-row and nearest above/below weight 1.0, farther
-  diagonal 0.3, anything farther excluded; English QWERTY and the Georgian layout) and deletion of that % of eligible `, ; : . ! ?` (never insertion; the last mark of a line or paragraph is
+  (`<name> humanized.<ext>`). Two separate rates: typos in that % of eligible words (at most one per word, mostly
+  neighbouring keys by the real English QWERTY or Georgian keyboard geometry; the kinds and shares are at the top of the
+  script) and deletion of that % of eligible `, ; : . ! ?` (never insertion; the last mark of a line or paragraph is
   kept). Never touched: tokens with a digit, words of 1-2 letters, capitalised words (names, and sentence-initial
   words too), URLs, emails, paths and identifiers, inline and fenced code, text inside quotes, markdown table rows.
   `humanize.py measure FILE` prints a sample's statistics. "Humanize" runs both levels; "only typos" just the script.
-  Humanizer uses file delivery (below).
-  Permanent coverage: `tests/test_humanizer.py`, `tests/test_writing_browser.py`.
+  Humanizer uses file delivery (below). On an instance the **Humanizer** button also offers **Humanize a
+  file**: the script alone on an uploaded .txt, .md or .docx of at most 20 MB (`ai_manager/humanize_files.py`; the latest 10
+  results are kept, for at most 7 days).
+  Permanent coverage: `tests/test_humanizer.py`, `tests/test_writing_browser.py`, `tests/test_instance_humanizer_browser.py`.
 - **Visual** (`visual`, worker): Coding (same prompt, composed in once by `harness.builtins`, rules, worktree, checks, merge and deploy) plus a visual check
   before finishing: screenshots of only what changed (Playwright element or clip shots; for a Linux desktop
   `harnesses/visual/tools/visual.py capture` crops one window found with xdotool/wmctrl, or a fixed strip, using
@@ -659,8 +648,8 @@ The opening prompt carries `delivery` instead of `self_check`, and the Office an
 outputs uncommitted. Code: `ai_manager/delivery.py`, `ai_manager/core.py`. Permanent coverage:
 `tests/test_file_delivery.py`.
 
-**Writing settings.** Settings > Writing (on Main and on every instance; per profile, since each instance keeps its
-own in its database and Main does not push it) holds an English and a Georgian style sample (2-3 paragraphs of the
+**Writing settings.** Settings > Writing on Main, the **Humanizer** button's sheet on an instance (per profile, since each
+instance keeps its own in its database and Main does not push it). They hold an English and a Georgian style sample (2-3 paragraphs of the
 owner's own writing, at most 6000 characters each), the default typo rate (0.2%) and the default punctuation rate
 (2%), via owner-only `GET`/`PUT /api/writing/settings` (`ai_manager/writing.py`). Saving measures each sample with the
 Humanizer script (average sentence length, commas per sentence, paragraph length, frequency of ! ? : -) and stores the
@@ -674,8 +663,7 @@ manager harness, its autonomy (a separate setting) and, for a project, the **Def
 description. Every
 change saves at once (`GET`/`PUT /api/harnesses?project_id=`). All Projects has its own manager choice. A manager change
 applies from the next manager turn and posts a short notice in that chat. A new prompt or tool starts a fresh native
-thread, which still gets the recent chat history. Keyboard: ArrowDown/ArrowUp on the button opens it, Tab cycles
-inside, Escape closes it and returns focus.
+thread, which still gets the recent chat history.
 
 **Default worker.** **Automatic** is the first entry and the default: the manager picks the worker that fits each task,
 and a task it names no worker for runs Coding. Automatic is stored as no saved worker, so it is never a harness on a
@@ -712,15 +700,14 @@ cannot be checked from outside), so a disabled instance never rolls a deploy bac
 `tests/test_deploy_instances.py`.
 
 **Per task.** `delegate` accepts an optional `harness` (a worker harness id from the manager context
-`harness.worker_options`). Without it the project's forced worker is used, or Coding under Automatic. Every new task records its harness once (`tasks.harness` column plus event
-`task.harness`). The task card shows it (“Harness: Coding”), `read_task`/`list_tasks` return it, and every turn,
-repair round and continue of that task runs it. A later default change does not move it, just like the task's model
-pair. A task from before harnesses records its project's default at its first dispatch. If a task's harness becomes
+`harness.worker_options`). Without it the project's forced worker is used, or Coding under Automatic. Every task records its
+harness once (`tasks.harness` column plus event `task.harness`), and every turn, repair round and continue of that task runs
+it. A later default change does not move it, just like the task's model pair. If a task's harness becomes
 invalid, the task fails with the reason. A broken manager choice also fails the turn with the reason. Neither ever
 switches silently.
 
 **Autonomy** (one select in the harness menu): `ask` means notice turns cannot start follow-ups or auto tasks; they
-report and wait for the owner. `finish_request` keeps today's bounded follow-ups (at most 3 per owner request) plus auto
+report and wait for the owner. `finish_request` allows the bounded follow-ups (at most 3 per owner request) plus auto
 mode when on, with an editable **Jobs/day** field right under the select (auto tasks per 24 hours, default 10, a number
 only). Both are per chat scope and come only from the owner's saved choice, else the one app default
 (`finish_request`, `DEFAULT_AUTONOMY`); no harness sets it. **Full** is for the whole machine and only
@@ -741,8 +728,8 @@ its last report gets one short plain message: the jobs done on its own, tokens s
 and `prompt` (a file name inside the folder; no symlinks or paths). In the prompt, `{{HARNESS_DIR}}` is replaced by the harness folder's
 absolute path, so a harness can name the tools it ships. Optional `rules` is `"all"` or a list of RULES.md
 rule numbers. Rules 1, 3 and 10 are always added. A manager also needs `actions` (`"all"` or a subset of the
-manager tool's actions; a harness cannot add any), and may set `architecture_guide`. An old `autonomy` field in a manager
-manifest is still accepted but ignored. Enabling `deploy`,
+manager tool's actions; a harness cannot add any), and may set `architecture_guide`. An `autonomy` field in a manager
+manifest is accepted but ignored. Enabling `deploy`,
 `save_deploy_setup` or `emergency_repair` (or `"all"`) requires `rules: "all"`. A worker harness may not set `deploy`,
 `push`, `merge`, `actions`, `autonomy`, `tools`, `checks` or `gate`; it may set `delivery` (`"merge"` or
 `"files"`, see File delivery). The picker lists invalid folders with the reason,
@@ -754,8 +741,8 @@ owner-typed message. Follow-up and auto-mode limits stay in place. The host agen
 irreversible or security-weakening work (`scripts/emergency_repair.py`). Workers keep the fixed flow: the application
 runs the checks, merges and deploys (or, for file delivery, runs the file checks and delivers the files), and workers
 never push or deploy (RULES.md rule 3). Code:
-`ai_manager/harness.py`, `ai_manager/static/harness.js`. `harnesses/` is a runtime path: a whole-checkout adapter
-sees it, an old per-path adapter must have it mounted (see [Multiple instances](#multiple-instances-and-the-restricted-work-instance)).
+`ai_manager/harness.py`, `ai_manager/static/harness.js`. `harnesses/` is a runtime path: an instance's code view must
+include it (see [Multiple instances](#multiple-instances-and-the-restricted-work-instance)).
 Permanent coverage: `tests/test_harness.py`, `tests/test_harness_browser.py`.
 
 ## Manager screenshots
@@ -766,9 +753,8 @@ or base64 embedded in text. Select a project (`project_id` is required in All Pr
 Only pages reachable from the server can be captured, including localhost previews and Tailscale sites when the
 host has access. Login-protected pages, session/cookie import and automated login are out of scope.
 
-The screenshot engine is the existing Dev Panel feature reworked into `ai_manager/screenshots.py`: real viewport
-scrolling, lazy-content preparation, image/font readiness, and the panel's session image contract are retained.
-There is one browser engine shared by the manager and the Dev Panel compatibility launcher. No server-side
+The engine is `ai_manager/screenshots.py`: real viewport scrolling, lazy-content preparation and image/font readiness. It
+is shared by the manager and the Dev Panel launcher (below). No server-side
 project code or shell command supplied by the model runs; Chromium renders the requested page in a fresh context.
 
 | Request fields (plus `action: "screenshot"` and `url`) | Result |
@@ -796,21 +782,18 @@ Failures do not enqueue work or block the project queues. Images are returned to
 capture files are removed; they are not saved as project files or login sessions.
 
 Install the runtime dependencies with `uv sync --locked` and Chromium with `uv run playwright install chromium`.
-An existing Chrome executable can be selected with the retained `LINKO_PANEL_CHROME` environment variable.
-To switch the installed Dev Panel to this **same** engine at deployment, set its existing screenshot executable
-setting to the absolute executable launcher path, for example in its service environment:
+The `LINKO_PANEL_CHROME` environment variable selects an existing Chrome executable instead.
+The Dev Panel uses the **same** engine when its screenshot executable setting is the absolute path of
+`scripts/dev_panel_capture.py`, for example in its service environment:
 
 ```ini
-Environment=LINKO_PANEL_NODE=/home/coding/projects/Linko-Bot-Manager/scripts/dev_panel_capture.py
+Environment=LINKO_PANEL_NODE=/path/to/Linko-Bot-Boss/scripts/dev_panel_capture.py
 ```
 
-The launcher accepts the panel's existing `node capture.mjs` invocation and stdin/stdout JSON contract; it runs the
-shared engine instead of executing the old `capture.mjs`. It selects Boss's `.venv/bin/python` and enforces the same
-hard timeout. The panel keeps its configured pages, overlap/sticky-stage sampling, saved sessions, duplicate filtering,
-selection/download interface and latest-success recovery. Its existing Node/Chrome availability checks and terminal
-Node dependencies still apply. Apply this setting when deploying the feature so the old engine is no longer used;
-do not maintain a second capture implementation in Dev Panel. Permanent coverage is `tests/test_screenshots.py` (real local Chromium pages, transport,
-Dev Panel compatibility, selection, per-call limits, and a stuck-page timeout).
+The launcher accepts the panel's `node capture.mjs` invocation and stdin/stdout JSON contract without executing
+`capture.mjs`, selects Boss's `.venv/bin/python` and enforces the same hard timeout. The panel keeps its own pages, saved
+sessions, duplicate filtering and downloads; do not maintain a second capture implementation there. Permanent coverage:
+`tests/test_screenshots.py`.
 
 ## Architecture design principles
 
@@ -860,18 +843,16 @@ one saved selection drives display and dispatch."
 The owner has authorized automatic application pushes, including existing backlog. Every Git project uses its
 single `origin` push URL on `github.com` (SSH or HTTPS). Projects created as Personal or Company use that tier's saved
 token over HTTPS; existing projects without a tier use the service user's Git credentials. The application pushes to
-remote `main` (legacy `master` where that is the project's main branch). It never forces,
+remote `main` (`master` where that is the project's main branch). It never forces,
 resets local commits or rewrites history, and the backup itself never creates repositories or changes remote
 configuration (only the owner's menu actions below do). Non-Git projects keep
 their in-place workflow. Missing/unsupported origins or authentication failures need attention, without holding work.
 
 `ai_manager/github_backup.py` runs network work in a background thread without the checkout fence. For projects with
 a saved deploy setup, backup waits for deploy; only a successful deploy receipt requests an attempt, pinned to exactly its commit even if main later advances. Failed, cancelled or rolled-back deploys never
-request a push; a successful repair deploy requests the next backup. Projects without a setup still request an
-attempt after merge. Startup schedules repositories without a receipt using the same deploy gate, and legacy pending
-receipts without a verified target wait for deploy. Installed runtime setups are migrated before opening the
-backup write transaction so startup cannot lock against its own migration. Offline projects never push. Failures retry the same target every
-five minutes without holding the queue, and never force-push.
+request a push; a successful repair deploy requests the next backup. Projects without a setup request an
+attempt after merge. Startup schedules repositories without a receipt using the same deploy gate. Offline projects never push. Failures retry the same target every
+five minutes without holding the queue.
 Durable per-project receipts in SQLite settings (`github_backup:<project-id>`) preserve pending work and retry times
 across restarts. Project tabs show the last backed-up commit in their tooltip, **GitHub waiting for deploy** while gated,
 and **GitHub needs attention** on failure; project API/manager records include the reason
@@ -919,9 +900,8 @@ still require attention when the local main branch is missing.
 Before the first push, and every subsequent attempt, the application queries the actual remote branch and verifies
 that it is an ancestor of the local branch. Shallow history, unavailable history or a diverged remote refuses only the
 backup. The verified commit ID is pushed explicitly, so changes arriving during a push stay pending for another attempt.
-Local and remote commits remain intact on rejection. The application does not scan project content for passwords
-or sensitive filenames during backup, creation or delivery. The one exception is the worker check below. Existing backup receipts with a
-`secret-check` reason retry through the normal push path; successful attempts replace the old reason and findings.
+Local and remote commits remain intact on rejection. No content scan blocks a backup or project creation; key-shaped
+literals are stopped earlier, by the worker check.
 
 Never commit real credentials (RULES.md rule 10): use environment variables or ignored files. Tests needing
 key-shaped values build them at runtime. The worker check (`scripts/worker_check.py` / `run_gate` in
@@ -936,9 +916,8 @@ plan; an organization may manage this setting. Follow the current
 Provision the service user's normal write access to each origin separately. A protected push rejection stays
 needs-attention and retries, except the test-path-only automatic bypass described above; no secret value is ever stored.
 
-Permanent synthetic regression coverage is in `tests/test_github_backup.py`: key-shaped project content passes delivery
-and backup, legacy scan failures retry, first-push backlog is retained, rejected pushes later catch up, diverged history
-is preserved, and queue/merge/deploy progress continues during backup failure or latency.
+Permanent coverage: `tests/test_github_backup.py`, `tests/test_manual_push.py`, `tests/test_push_diagnosis.py`,
+`tests/test_push_protection_recovery.py`.
 
 ### Offline projects and visibility badges
 
@@ -957,51 +936,40 @@ calls per request, offline projects excluded). Rendering never calls GitHub. Tes
 
 ### Create and rename a project on GitHub
 
-The project menu (▾ left of the model picker, main instance only) groups projects/stashed projects, project actions,
-and **Settings** with dividers. **All Projects** is always available at the end of both the project tab strip and the
-menu's project list; it has no visibility checkbox. Project tabs otherwise keep their recent-use order, while menu
-projects are alphabetical. Tapping a project (tab or menu row, All Projects and the already selected one included)
-always opens its **Conversation** view, and so does creating or importing a project; refreshes and other internal
-reselection keep the view you are on. Project actions end with a red **Delete project…** when a project is selected
-(main instance only; see "Delete a project from this computer"). On mobile the menu fills the visible viewport with a sticky **Projects** header and close
-button; its content scrolls independently. Compact checkboxes keep larger tap targets. Close or Escape returns focus
-to the menu button, and keyboard navigation stays inside the open menu.
+Git projects under `AI_MANAGER_PROJECT_ROOTS` are discovered at startup. The project menu (▾ left of the model picker, main
+instance only) holds the project list, the project actions and
+**Settings**. **All Projects** is always at the end of both the project tab strip and the menu's list. Tapping a project,
+creating one or importing one always opens its **Conversation** view; refreshes and other internal reselection keep the view
+you are on.
 
-**Change display name** only edits the label; its editor shows compact copy buttons for SSH and HTTPS links when
-the saved remote is on GitHub, regardless of whether that remote is stored as SCP-style SSH, `ssh://` or HTTPS. Other
-remotes appear once with a copy button. The repository address also stays directly underneath the label in the menu.
-**Import from GitHub** (project menu, next to Create project) opens a small sheet: a search box over your repositories
+**Change display name** only edits the label; its editor also offers copy buttons for the repository's SSH and HTTPS links.
+**Import from GitHub** opens a small sheet: a search box over your repositories
 (`GET /api/github/repos`, from the saved Personal token; without one the list says so and points to Settings → GitHub) and an
 "Or paste a link" field that takes any github.com https or ssh address. **Import** (`POST /api/github/import`) clones into
 the first project root with `git clone` (argv, no shell, 5-minute timeout; the token goes only through the environment, never
 into argv, logs or responses), registers the project, selects it and shows `Imported to <path>`. A checkout whose `origin`
-matches, or an already registered project, is reused instead of cloned again. Errors are one plain line.
+matches, or an already registered project, is reused instead of cloned again.
 
-**Rename project** appears only when the selected project's token tier is configured. **Create project** is followed
-by a single **Settings** entry, which opens the settings view at **GitHub Settings** with the Personal token field
-focused, alongside the Company token and organization fields. The menu has no duplicate GitHub settings shortcut or
-disabled rename hint. The token forms are absent from the main project navigation. Restricted instances continue to
-hide the project menu, All Projects, and GitHub settings.
-The repository actions are create, rename and Pull updates now (see Incoming GitHub updates); **no code or route deletes a repository on GitHub**
-([Delete project…](#delete-a-project-from-this-computer) removes the local folder only). The API client
-refuses every request except `GET /user`, `GET /user/memberships/orgs/{configured-org}`, `GET /orgs/{configured-org}`,
+The repository actions are create, import, rename, Pull updates now (see [Incoming GitHub updates](#incoming-github-updates))
+and Push to GitHub now; **no code or route deletes a repository on GitHub**
+([Delete project…](#delete-a-project-from-this-computer) removes the local folder only). The project API client
+(`ai_manager/github_projects.py`) refuses every request except `GET /user`, `GET /user/repos` (the import list),
+`GET /repos/{owner}/{repo}` (visibility), `GET /user/memberships/orgs/{configured-org}`, `GET /orgs/{configured-org}`,
 `POST /user/repos`, `POST /orgs/{configured-org}/repos` (exactly the saved organization only), and
-`PATCH /repos/{owner}/{repo}` (`ai_manager/github_projects.py`).
+`PATCH /repos/{owner}/{repo}`. The push-protection bypass described above is the backup's own single request.
 
 *Credentials.* **GitHub Settings** has separate **Personal token** and **Company token** password fields, each with
 **Save**, **Validate**, **Replace** and **Remove**. Save validates a new token; Replace validates and replaces the saved
 token only on success. Validate checks the saved token again without returning it to the browser. Remove deletes only
-that tier's local credential file; it does not revoke the token on GitHub or delete a repository. Each form shows the
-connected username and validation status, including after reload. Pasted values are cleared after an operation and
-never stored in browser local/session storage.
+that tier's local credential file; it does not revoke the token on GitHub or delete a repository. Pasted values are
+cleared after an operation and never stored in browser local/session storage.
 
 Both tokens must be GitHub **classic** personal access tokens with **only the `repo` scope**, leaving `delete_repo`
 unticked. The server checks `GET /user`, rejects fine-grained tokens and rejects every scope other than `repo`.
 `repo` is broad (read/write access to repositories). Personal uses `~/.config/linko-bot-manager/github-token`
 (override `AI_MANAGER_GITHUB_TOKEN_FILE`); Company uses the sibling `github-company-token`
 (override `AI_MANAGER_GITHUB_COMPANY_TOKEN_FILE`). Files have mode 0600 in a private 0700 directory, outside Git.
-The existing single file is migrated **in place as Personal**, preserving its path and contents; it is never copied
-into Company. Validate once to populate the legacy token's username/status. No token is put in SQLite, events, logs,
+No token is put in SQLite, events, logs,
 API responses, tasks, prompts or Git configuration. Token request validation errors also omit submitted inputs.
 
 Company validation checks membership and public repository creation policy for the configured organization when
@@ -1014,17 +982,15 @@ checks and their scope limitations. See the
 [GitHub organization repository API](https://docs.github.com/en/rest/repos/repos#create-an-organization-repository).
 
 Each tier uses its own token for **create, rename, application backup push and incoming fetch**. A missing token disables its create
-option, hides its menu rename action, and blocks rename/push and warns on incoming fetch. The create dialog points to GitHub Settings;
-there is no fallback to the other token or SSH.
-Stored remotes retain the existing SSH URL style. For tiered projects, backup and incoming sync use the equivalent HTTPS URL
-and an ephemeral askpass helper; the credential is passed only in the network subprocess environment, never in command
-arguments or a remote URL. The helper contains no credential and is removed after the operation. Existing projects
-without a saved tier retain their service-user Git credentials. Non-forcing backup behavior remains.
+option, hides its menu rename action, and blocks rename/push and warns on incoming fetch; there is no fallback to the other
+token or SSH. Stored remotes keep the SSH URL style; for tiered projects, backup and incoming sync use the equivalent HTTPS URL
+and an ephemeral askpass helper: the credential is passed only in the network subprocess environment, never in command
+arguments or a remote URL. The helper contains no credential and is removed after the operation. Projects
+without a saved tier use the service user's Git credentials.
 
-*Destinations.* Save the single **Company organization** in **Settings → GitHub**, alongside the two token entries.
-Use its GitHub name (1–39 letters/digits with single hyphens between them), not a URL. The saved value is the value
-shown in Settings and used for creation. Company needs both the Company token and the organization. Leave it blank
-to make Company unavailable; the create dialog points back to Settings. The main project list has no organization field or tier labels.
+*Destinations.* The single **Company organization** is saved in **Settings → GitHub**.
+Use its GitHub name (1–39 letters/digits with single hyphens between them), not a URL. Company needs both the Company token
+and the organization; leave it blank to make Company unavailable.
 
 *Create project*: choose a name and **Personal** or **Company**. Personal always creates a **private** repository in
 the token owner's account via `POST /user/repos`. Company always creates a **public** repository directly in the
@@ -1032,9 +998,8 @@ configured organization via `POST /orgs/{configured-org}/repos`. The dialog requ
 confirmation. For Company, the manager prepares `<first project root>/<name>` with `git init -b main` and one initial
 `README.md` commit before creating the public GitHub repository. A preparation failure removes the prepared folder.
 On success it sets `origin` and registers the project so the existing backup can push. Personal creates on GitHub before
-initializing and registering the local project. No transfer, copy, mirror, publication or destination-change action exists. A small Personal/Company label accompanies the selected project's
-repository information in the project menu and Settings; the saved tier survives rename and organization changes.
-Labels apply to repositories created through this flow.
+initializing and registering the local project. No transfer, copy, mirror, publication or destination-change action exists.
+The saved tier survives rename and organization changes.
 
 *Rename project*: (1) rename the GitHub repository under its actual owner (GitHub redirects old links); (2) rename the local folder; (3) update `origin`, repair retained task worktrees, and update the
 project's name, path and repository in the manager. Rename sends only the new name to GitHub and never changes an
@@ -1043,11 +1008,9 @@ Rename holds the checkout fence (no task starts, merge or deploy meanwhile) and 
 running task or execution, a saved deploy setup or pending deployment (those embed the folder path), or when it is the
 manager's own live checkout.
 
-**Cancel** (or Escape) closes an unsaved create, rename or other shared editor without validating fields, sending a
-request or refreshing the project. Once **Save** dispatches an operation, both buttons and Escape dismissal are
-disabled until it finishes; closing a dialog cannot undo an operation already sent. A failed save keeps the editor
-open with the error so the owner can inspect the result, retry or cancel.
-A successful save closes even if the following project refresh fails; that read failure is reported separately.
+Once **Save** dispatches a create or rename, the dialog stays open and cannot be dismissed until it finishes. A failed save
+keeps the editor open with the error; a successful save closes even if the following project refresh fails, which is reported
+separately.
 
 If a step fails the action stops, undoes what is safely reversible (renames are renamed back, a just-created empty
 folder is removed) and returns the per-step report (`steps`: `done`, `failed`, `rolled back`, `not run`). A repository
@@ -1055,25 +1018,17 @@ created on GitHub cannot be undone by the application (no delete): the report sa
 reused on GitHub. Restricted instances reject all GitHub routes (`/api/github*`) with `Not available on a restricted
 instance`.
 
-Tests: `tests/test_github_projects.py` covers mocked GitHub creation, rename, fixed tiers, saved organization,
-public confirmation, key-shaped project content, rollback, token lifecycles and permissions, legacy migration, each tier's push
-credentials, token-free responses/logs and restricted routes. `tests/test_github_projects_browser.py` covers shared
-editor cancellation and saves, public confirmation, unavailable destinations, Settings persistence, both token
-lifecycles, menu labels/grouping and repository details, All Projects ordering, stash/restore, keyboard focus,
-viewport fit and sticky close controls, and visible fields after opening Settings at desktop/mobile widths with a long
-project menu.
-`tests/test_restricted_browser.py` checks that both fields remain hidden on restricted instances at both widths.
+Permanent coverage: `tests/test_github_projects.py`, `tests/test_github_projects_browser.py` and, for restricted
+instances, `tests/test_restricted_browser.py`.
 
 ### Delete a project from this computer
 
 **Delete project…** (main instance only), in **Settings → Projects** or at the end of the project menu's actions,
 permanently deletes the selected project's folder and
 removes the project from Bot Boss. There is no trash or backup, and nothing on GitHub is deleted, pushed or changed.
-The dialog shows the exact folder, and its **Delete forever** button is the one confirmation: nothing has to be typed,
-and Cancel has the focus at first. The button works once the check has finished and no refusal below applies; local-only
-work and an incomplete check only warn. While a refusal applies it stays disabled, with the reason right above the
-buttons and a **Check again** button (one check per tap, also offered when the check itself failed); the same place says
-when a check is still running. Only the details above scroll, so the reason and buttons stay on screen.
+The dialog shows the exact folder, and its **Delete forever** button is the one confirmation. The button works once the check
+has finished and no refusal below applies; local-only work and an incomplete check only warn. While a refusal applies it stays
+disabled, with the reason and a **Check again** button.
 
 Projects can lie inside each other. Deleting an inner project deletes only its own folder; the project around it stays
 registered and is otherwise untouched. Deleting an outer project also deletes every registered project inside its folder:
@@ -1111,34 +1066,36 @@ Tests: `tests/test_project_delete.py`, `tests/test_project_delete_browser.py`.
 ## Deploy
 
 `scripts/deploy.py` is the only deploy mechanism for every project with a saved setup: wait for idle under the checkout
-fence, back up, deploy `main`, check health, and automatically roll back on failure after changes begin. Passing task
-checks precede the merge. The installed manager runtime adapter also runs its full backend suite once, backs up SQLite,
+fence, back up, deploy `main`, check health, and automatically roll back on failure after changes begin. The installed manager runtime adapter also runs its full backend suite once, backs up SQLite,
 restarts its service and checks scheduler/authentication health; failures restore code and database. The suite is
-`scripts/full_suite.py` from the commit being deployed (the installer saves `[.venv python, scripts/full_suite.py]` as
-`test_cmd`; an older saved `python -m pytest ...` command is run as that same script), so its parallel mode has one
-definition; see Run and develop. **The deploy gate does not run browser tests** (they flake under load and only a UI change can
-break them; the worker checks above cover them); `scripts/full_suite.py --all` or `AI_MANAGER_FULL_SUITE=all` runs the
-complete suite on demand. Rollback, database, deploy and safety unit tests stay in the gate. `test_seconds` in `DATA/deploy/installed.json` (default 3600) still bounds the whole run.
-The suite runs before `uv sync` (which waits for the stopped service), so a venv without pytest-xdist (the first deploy
-that adds it) runs the parallel phase in one process instead of failing; the next deploy is parallel. External command
+`scripts/full_suite.py` from the commit being deployed (`test_cmd`; see [Run and develop](#run-and-develop)).
+**The deploy gate does not run browser tests** (they flake under load and only a UI change can
+break them; the worker checks cover them, see [How work runs](#how-work-runs)). Rollback, database, deploy and safety unit tests stay in the gate.
+`test_seconds` in `DATA/deploy/installed.json` (default 3600) bounds the whole run.
+The suite runs before `uv sync` (which waits for the stopped service), so a venv without pytest-xdist
+runs the parallel phase in one process instead of failing. External command
 and user-systemd service setups use the same consumer, lock, queue deadline, backup/health/rollback phases and receipts.
-A test or health failure of a task's own deploy goes back to that task as a repair round (see Repair rounds above); the
-receipt carries `repairable` for it. No repository-name or manager-only deployment policy remains. The short
-result is `DATA/deploy/last-deploy.txt`. While a request is pending no new work starts and nothing merges, in any project (the
+A test or health failure of a task's own deploy goes back to that task as a repair round (see Repair rounds in
+[How work runs](#how-work-runs)); the receipt carries `repairable` for it. The short
+result is `DATA/deploy/last-deploy.txt`.
+
+While a request is pending no new work starts and nothing merges, in any project (the
 checkout fence, `ai_manager/fence.py`; running tasks of other projects finish or wait to merge, and the deploy waits for idle across all of them), but never for more than 30 minutes: the watchdog withdraws a request that has not
 reached its backup by then (the wait for idle is bounded the same way), tells the originating chat, and the queue runs on.
+A request past its backup finishes or rolls back by itself.
 An active manager chat turn is running work too (an unfinished execution), so the restart waits for it to finish; it is
 never cut off by a deploy. An owner message sent while the fence is held (the restart itself, or a brief merge) is
-accepted and shown as `queued` rather than refused: it is kept as a `chat_held:` setting with no execution, so the
+accepted and shown as `queued`: it is kept as a `chat_held:` setting with no execution, so the
 deploy's idle check does not see it, and the first scheduler tick with the fence free (normally the restarted service's)
-starts it, oldest first, as an ordinary turn. Worker-result deliveries are still refused then and retried later.
-A request past its backup finishes or rolls back by itself. The deploy mechanism installs itself (`scripts/install_service.py`; the manager at startup when run by the checkout's owner; the
+starts it, oldest first, as an ordinary turn. Worker-result deliveries are refused then and retried later.
+
+The deploy mechanism installs itself (`scripts/install_service.py`; the manager at startup when run by the checkout's owner; the
 Update screen's Install button, `POST /api/self-update/install-deploy`). Manual fallback, no sudo:
-`python3 scripts/install_deploy.py`. Manual deploy: `python3 scripts/deploy.py --now`.
-The existing installed runtime is migrated once to its registered project's saved setup; explicit removal stays removed.
-The host CLI's `--now` targets the installed runtime's registered project and respects its saved setup, including
-replacement or removal; before registration it uses the bootstrap installation. Other project deploys use `deploy`.
-Additional instances of the same code are restarted and health-checked by the same deploy; see Multiple instances.
+`python3 scripts/install_deploy.py`. Manual deploy: `python3 scripts/deploy.py --now`; it
+targets the installed runtime's registered project and respects its saved setup, including
+replacement or removal; before registration it uses the bootstrap installation. Other project deploys use the manager's `deploy` action.
+Additional instances of the same code are restarted and health-checked by the same deploy; see
+[Deploys cover every instance](#deploys-and-models-across-instances).
 
 Each project has one setup in SQLite (`deploy_setup:<project-id>`), read through `deployment_status` and replaced with
 `manager_action` action `save_deploy_setup`, `project_id` and `setup`. The owner API has the same contract:
@@ -1146,7 +1103,7 @@ Each project has one setup in SQLite (`deploy_setup:<project-id>`), read through
 The installed runtime's own project is the exception: its row is only the marker `{"runtime": true}`, and the setup
 is always the current `DATA/deploy/installed.json`, read at use time by status, the deploy request, `scripts/deploy.py`
 (health checks and rollback). Edit that file to move a port or service; a missing or unreadable file is reported as an
-error, never replaced by an old copy. Rows from older versions that hold a frozen copy are reduced to the marker.
+error, never replaced by an old copy.
 Replacement/removal is rejected while any deployment is pending. A request freezes that setup and project path;
 another project's request cannot be mistaken for it. A project without a setup creates no request until one is saved.
 
@@ -1187,7 +1144,8 @@ checked again. Keep backup/rollback operations outside versioned code that a dep
 prevents deployment; failed recovery is reported as `rollback_failed`. Receipts of healthy commits are per repository.
 
 Permanent coverage: `tests/test_project_deploy.py`, `tests/test_core_deploy.py`, `tests/test_deploy_script.py` and
-the merge-only cases in `tests/test_core.py`, all using disposable repositories, data and ports.
+the merge-only cases in `tests/test_core.py`.
+
 Concurrent consumers wait on the deployment lock and re-read the request after it is released; a systemd consumer can
 resume a request abandoned by a manual caller. During the idle wait, `DATA/deploy/state.json` records the deploy PID,
 blocker counts and bounded record identities, refreshed at least every 30 seconds (also in `deploy.log`). Queued,
@@ -1208,11 +1166,11 @@ secrets, systemd configuration, and installed privileged launchers local to
 each host. Before updating a root-owned launcher, review and verify the
 installed copy separately.
 
-
 ## Public access through a tunnel
 
 The service listens on `127.0.0.1` only (uvicorn runs with `proxy_headers=False`); a tunnel such as cloudflared
-forwards its public hostname to it. Single owner, username/password login; there is no Google sign-in.
+forwards its public hostname to it. Single owner, username/password login (Argon2 hash,
+one-time setup token, revocable sessions); there is no Google sign-in.
 
 - **Hosts**: `AI_MANAGER_ALLOWED_HOSTS` (localhost and the Tailscale name) is always extended by
   `AI_MANAGER_PUBLIC_HOSTS` (comma-separated; no built-in default, so the main app accepts only what is configured;
@@ -1275,36 +1233,29 @@ GitHub receives verified changes about **15 minutes after merge**, once deployme
 receives them on its next idle check or before its next task. This is intended for machines used in turns, not
 simultaneous editing.
 
-Permanent coverage: `tests/test_github_sync.py` uses disposable bare origins for incoming sync and dispatch gating;
-`tests/test_github_sync_diagnosis.py` covers incoming failure diagnosis/redaction and
-`tests/test_project_menu_layout_browser.py` the mobile/desktop Projects menu geometry in Chromium;
-`tests/test_tempsweep.py` covers the browser-folder sweep and the check runner's process-group kill;
-`tests/test_deploy_instances.py` covers recovery when the main service is current but another instance is stale.
+Permanent coverage: `tests/test_github_sync.py`, `tests/test_github_sync_diagnosis.py`.
 
 ## Multiple instances and the restricted work instance
 
 One shared copy of the code can serve several instances. Each instance is only settings: its own data directory (database,
 login, workspaces, setup token), port, systemd unit and env file. There is no per-user routing inside the app, so each
 instance has one owner login (`python -m ai_manager.cli setup-owner` with that instance's env). The main instance
-(coding) needs no new setting and behaves exactly as before: all values default to `AI_MANAGER_DATA`
-`~/.local/share/linko-bot-manager`, `AI_MANAGER_PORT` 8787, `AI_MANAGER_PROJECT_ROOTS` `~/projects`. The audit found no
-other hard-coded port, path or hostname: the Tailscale name above is documentation, and `scripts/install_service.py`
-only asks Tailscale for a hostname when `--hostname` is not given.
+uses the defaults: `AI_MANAGER_DATA` `~/.local/share/linko-bot-manager`, `AI_MANAGER_PORT` 8787,
+`AI_MANAGER_PROJECT_ROOTS` `~/projects`.
 
 An instance that runs as another Linux user sees the code through its root host adapter. The permanent layout
 (`scripts/instance_adapter.py plan|apply|add NAME`, `check`) bind-mounts the whole checkout read-only with `.git` and
 secrets masked. Read access comes from the shared group `linko-code` with setgid directories and a default ACL that
-git rewrites inherit. The deploy and doctor check every adapter before a restart (`code_view.inspect`). An adapter not
-yet migrated must still list every top-level runtime path (`RUNTIME_PATHS` in `ai_manager/code_view.py`). See
+git rewrites inherit. The deploy and doctor check every adapter before a restart (`code_view.inspect`). An adapter that
+mounts single paths instead must list every top-level runtime path (`RUNTIME_PATHS` in `ai_manager/code_view.py`). See
 [INSTALL.md](docs/INSTALL.md#6-optional-extra-instances), “Instances as other users”. Permanent coverage:
 `tests/test_code_view.py`, `tests/test_instance_adapter.py`.
 
 ### Machines switcher
 
-Project menu → **Machines** (owner only, main-style instances; hidden on a restricted instance) lists saved machines (name + URL) of
-your other Bot Boss instances. Clicking one navigates the same window/PWA to that URL; the entry matching the current origin is
-marked "This machine" and is not a link. **Add machine** opens a small form that takes a name and an http/https URL (a bare
-`100.x.y.z:8787` or MagicDNS name gets `http://`); a rejected save keeps the form open and says why in one line. ✎ edits and × removes.
+Project menu → **Machines** (owner only; hidden on a restricted instance) lists saved machines (name + URL) of
+your other Bot Boss instances. Clicking one navigates the same window/PWA to that URL. **Add machine** takes a name and an
+http/https URL (a bare `100.x.y.z:8787` or MagicDNS name gets `http://`).
 The list is the union of two sources, served by the owner-only `GET`/`PUT /api/machines` (`ai_manager/machines.py`; local
 entries: http/https only, no credentials, query or fragment, unique names/URLs, at most 50):
 
@@ -1349,13 +1300,13 @@ a key or a path into Main.
 - **Send task to this machine** runs the VM's own Claude CLI non-interactively in its repo
   (`claude -p --permission-mode acceptEdits`); the text goes over **stdin**, never argv. It runs in the background (up to
   30 minutes) and the output is posted into Main's chat as an *untrusted report* (data, not instructions).
-- **The manager.** `MANAGER_TOOL` is unchanged (digest-pinned). The manager context gains `remote_machines` (names of
+- **The manager.** The manager context carries `remote_machines` (names of
   the reachable VMs plus how to call them), and the manager delegates a worker task that runs
   `python scripts/remote_machine.py ACTION MACHINE` (`task` reads the objective from stdin; exit 0 ok, 1 remote failure,
   2 refused, e.g. no key because this is not Main). The worker reads `<data>/remote/` (`AI_MANAGER_DATA`), so the worker
   user needs read access to that directory.
 - **Worker network.** The worker sandbox's egress allowlist (Claude/PyPI/npm) is root-level host configuration outside this
-  repository, so it is not changed here. For workers to use SSH it must also allow **outbound TCP 22 to tailnet addresses
+  repository. For workers to use SSH it must also allow **outbound TCP 22 to tailnet addresses
   only** (100.64.0.0/10 and `*.ts.net`) and nothing else; the owner adds that rule once on Main. Until then
   `remote_machine.py` fails with an SSH connection error and the UI buttons (run by the app, not a worker) still work.
 
@@ -1363,7 +1314,7 @@ a key or a path into Main.
 
 The version is derived from git at startup, never bumped by hand: `YYYY.MM.DD.N (hash)`, e.g. `2026.11.28.1873
 (c4fe69b)`, where the date is the HEAD commit's date (UTC), N is `git rev-list --count HEAD` and the hash is the short
-commit (`ai_manager/self_update.py`). It heads the project menu (with or without a selected project), appears in
+commit (`ai_manager/self_update.py`). It appears in the project menu,
 Settings → **Version** (also on restricted instances) and in `/api/auth-status` (`version`). `GET /api/version` is
 unauthenticated and read-only and returns only `{version, commit, commit_count}`.
 
@@ -1373,23 +1324,26 @@ with no role set, a machine where this checkout is a registered project (it merg
 other role value is a non-Main machine. **VMs and every other non-Main machine must set `AI_MANAGER_MACHINE_ROLE=vm`**
 (`python3 scripts/install_service.py --role vm` writes it into `~/.config/linko-bot-manager.env`); the unset fallback keeps
 Main behaviour for safety, so Update only checks, and the page says so (`This machine counts as Main (role not set)…`; `doctor.py`
-warns). The Update line also shows `Testing…` with its start time while a deploy runs and `Update failed: <reason>` from the last
-failed deploy. **Light gate:** on a non-Main machine whose deployed commit equals `refs/remotes/origin/main` (already verified on
-Main) the deploy runs **no tests**: only an import check (`import ai_manager.web` with the deploy venv, after `uv sync --locked` when the
-dependencies changed), then backup, restart, health check and automatic rollback (a failed import or health check leaves or
-restores the old release and the Update line shows the short reason); Main, an unset role or an
-unverified commit run the full suite. Node-based tests skip when `node` is not on `PATH`. Restricted instances never update (they share Main's checkout). Every 30 minutes
+warns). Restricted instances never update (they share Main's checkout).
+
+Every 30 minutes
 (first check 2 minutes after start) it fetches `origin`'s main (any remote URL, e.g. an SSH deploy key
 `git@github.com:...`; 60-second timeout, no prompts) into `refs/remotes/origin/main`. When main moved ahead, the
 installed deploy (`<data>/deploy/installed.json`) runs this checkout, the checkout is on `main` with no tracked local
 changes, and nothing runs (no unfinished execution, running/leased task, streaming reply or pending deploy), it
-fast-forwards under the checkout fence and queues the existing deploy (full tests, backup, restart, health check,
+fast-forwards under the checkout fence and queues the existing deploy (gate, backup, restart, health check,
 rollback). It never force-pushes or commits: local changes, another branch or a diverged main are skipped and the
 reason is shown (a diverged main names the files its local commits change); busy work defers to the next check. One
 exception: when every local-only commit touches only `ai_manager/machines.json` (only Main edits that list), those commits
-are dropped (`git reset --keep origin/main`) and the update proceeds. A machine still running a version without this rule
-needs that reset once by hand, then Settings → Remote access → *Update now* on Main. The menu line and the Settings panel show last checked / last
-updated and an **Update now** button (a manual check that runs even while the switch is off). Permanent coverage:
+are dropped (`git reset --keep origin/main`) and the update proceeds. The Settings panel shows last checked / last
+updated, `Testing…` while a deploy runs, `Update failed: <reason>` from the last failed deploy, and an update button (a
+manual check that runs even while the switch is off).
+
+**Light gate:** on a non-Main machine whose deployed commit equals `refs/remotes/origin/main` (already verified on
+Main) the deploy runs **no tests**: only an import check (`import ai_manager.web` with the deploy venv, after `uv sync --locked` when the
+dependencies changed), then backup, restart, health check and automatic rollback (a failed import or health check leaves or
+restores the old release and the Update line shows the short reason). Main, an unset role or an
+unverified commit run the full suite; Node-based tests skip when `node` is not on `PATH`. Permanent coverage:
 `tests/test_self_update.py` and `tests/test_version_browser.py`.
 
 ### Onboarding
@@ -1400,6 +1354,8 @@ its device ID once over the tailnet with a single-use token; provisioning then c
 a tailnet-only Tailscale Serve URL (no Cloudflare), Syncthing share and deploy registration, and shows the initial login once. The web app never runs
 as root: it spools requests to a root-owned launcher (`scripts/install_onboarding.py`). Setup, credentials, CLI fallback,
 troubleshooting and removal: [docs/ONBOARDING.md](docs/ONBOARDING.md).
+
+### Restricted instances
 
 A **restricted** instance (`AI_MANAGER_RESTRICTED=1`, the single mode setting) is for work that is not coding: Word
 documents, essays, forms, email, browsing. It requires `AI_MANAGER_PROJECT`, one existing folder, and refuses to start if
@@ -1416,31 +1372,33 @@ run in their usual branch/worktree flow on that one project (a Git repository). 
 - **No host agent.** `GET/POST /api/repair` and the manager actions `emergency_repair`/`repair_status` are rejected; no
   host-repair spool is written. Do not install `scripts/install_repair.py` for such an instance.
 - The manager is offered a tool without those actions and gets a short restricted note
-  (`RESTRICTED_NOTE` in `ai_manager/codex.py`). `/api/auth-status` reports `restricted`, and the UI then hides All
-  Projects, the project menu, the model/effort picker button, the Models settings panel, the GitHub panel,
-  Import from GitHub and the Deployment panel (cosmetic: `body.restricted` CSS only, elements stay in the DOM so no script breaks; the server-side
-  rejections are the real protection). Word editing and browsing tools stay
+  (`RESTRICTED_NOTE` in `ai_manager/codex.py`). `/api/auth-status` reports `restricted`, and the UI hides what does not
+  apply (CSS only, `body.restricted`, so no script breaks; the server-side rejections are the real protection). Settings
+  shows Version, Instructions, Language and Session. Word editing and browsing tools stay
   allowed. Rejections use `Not available on a restricted instance` (HTTP 403, or a rejected manager action).
 - **Office mode.** Every instance except Main is a restricted instance, and `/api/auth-status` reports `office` for it.
-  The UI is then one clean chat screen. It hides the project row, the Conversation/To-Do/Ideas/Tasks tab row, the
-  harness ☼ button and panel, the usage-limits display, and the Compact and Archive chat-menu items (`body.office` CSS
-  only, no server-side refusal). Chat, voice, attachments, login and automatic background compaction keep working. Its
-  harness, autonomy and worker harness are set from Main's harness Environment picker (Switchable harnesses), its
-  models from the model picker's Environment selector. It has
+  The UI is then one clean chat screen, without the project row, view tabs, chat menu, harness button and usage display
+  (`body.office` CSS only, no server-side refusal). Chat, voice, attachments, login and automatic background compaction
+  work. Its harness, autonomy and worker harness are set from Main's harness Environment picker
+  ([Harnesses](#harnesses)), its models from the model picker's Environment selector. It has
   several chats in its one project: see [Office chats](#office-chats).
+
+For the GitHub backup, the synced folder is
+a Git repository: put `.git` in the folder's Syncthing ignore list (a `.stignore` file in the folder root
+containing `.git`) so Syncthing never syncs repository internals, and add large binaries to `.gitignore` so they are
+neither committed nor pushed.
+
+For the setup procedure, see [optional extra instances](docs/INSTALL.md#6-optional-extra-instances). Permanent coverage:
+`tests/test_restricted.py`, `tests/test_restricted_browser.py`.
 
 ### Office chats
 
-Office mode only; Main is unchanged (one chat per context, no chat list; `/api/office/chats` answers 403 there and the
-office controls are `.office-only`, hidden by CSS outside `body.office`).
+Office mode only; Main has one chat per context and no chat list (`/api/office/chats` answers 403 there).
 
-- **Layout.** Top left, a round ☰ button opens a left sidebar with the chat list; right next to it **+ New** starts a
-  fresh empty chat in one click (an open chat that is still empty is kept instead of making another). On a wide screen
-  (over 900 px) the list stays open beside the chat and remembers open/closed; on a phone it slides in over the chat
-  and closes after you pick one. Both buttons stay visible on top. The list's **Settings** button opens the settings
-  view (Writing, Instructions, Sign out), since office mode hides the tabs.
-- **List.** Flat, most recently active first (newest owner/assistant message), pinned chats at the top, the current
-  chat highlighted. Per chat: ☆/★ pin, ✎ rename, × delete with a confirm. Delete moves the chat to the chat archive
+- **List.** The ☰ button opens the chat list (its **Settings** button opens the settings view), and **+ New** starts a
+  fresh empty chat (an open chat that is still empty is kept instead of making another). Most recently active first
+  (newest owner/assistant message), pinned chats at the top; per chat pin, rename and delete with a confirm. Delete moves the
+  chat to the chat archive
   (`archive:<id>` + `chat_archives`, titled with the chat's name), never a hard delete; deleting the open chat opens the
   most recently active other chat, or a fresh one. The search box filters by title and message text on the server.
   Empty chats other than the open one are not listed.
@@ -1450,8 +1408,8 @@ office controls are `.office-only`, hidden by CSS outside `body.office`).
   writing to that chat, and worker results go to their originating chat by id. The owner can only send into the open
   chat. Per-chat metadata is the settings record `office_chat:<conversation id>`: `title`, `title_state`
   (`pending` → `running` → `done`/`failed`; `owner` after a rename), `pinned_at`, `memory_mark`, `memory_at`.
-- **Titles.** After the first owner message of a chat, one background call with the newest catalog model whose id
-  contains "haiku" (never a fixed version) at `low` effort writes a short title (about 6 words) from that message. It is
+- **Titles.** After the first owner message of a chat, one background call with the project's saved manager model and effort
+  writes a short title (about 6 words) from that message. It is
   set once: a later message never retitles, a failed call is not retried, and an owner rename made while the call runs
   wins. Until then (and after a failure) the list shows the first words of the message. The call never blocks the chat.
 - **Files.** Uploads stay bound to their chat (an attachment of another chat is refused). The history shows a small
@@ -1460,7 +1418,7 @@ office controls are `.office-only`, hidden by CSS outside `body.office`).
   open one only when a question needs it. The context is sent in full on a new thread and as changes after that, so the
   list is not repeated every turn, and reopening the chat later keeps the files available.
 - **Memory on leaving a chat.** Memory is per environment (the instance's own database) and shared across its chats;
-  every chat, including a new one, gets the active chat memory as context, as before. When the owner leaves a chat
+  every chat, including a new one, gets the active chat memory as context. When the owner leaves a chat
   (opens another one or presses + New), one background memory update runs for it if it has at least `leave_messages`
   (10) new owner/assistant messages since its `memory_mark`, **or** at least `leave_min_messages` (2) new messages and
   `leave_minutes` (15) have passed since its last memory update (since the chat was created, if never). It uses the
@@ -1475,15 +1433,9 @@ office controls are `.office-only`, hidden by CSS outside `body.office`).
   `POST /api/office/chats/{id}/delete` (`confirmed: true`). Opening and + New report the memory-on-leave decision as
   `memory_update`.
 
-Permanent coverage: `tests/test_office_chats.py` (CRUD, pin, search, title once, memory-on-leave rules, per-chat files,
-Main refused) and `tests/test_office_chats_browser.py` (desktop and mobile layout, Main without the controls).
+Permanent coverage: `tests/test_office_chats.py` and `tests/test_office_chats_browser.py`.
 
-The per-project GitHub backup keeps working through the existing path. The synced folder is
-a Git repository only for that: put `.git` in the folder's Syncthing ignore list (a `.stignore` file in the folder root
-containing `.git`) so Syncthing never syncs repository internals, and add large binaries to `.gitignore` so they are
-neither committed nor pushed.
-
-For the setup procedure, see [optional extra instances](docs/INSTALL.md#6-optional-extra-instances).
+### Deploys and models across instances
 
 **Deploys cover every instance.** `DATA/deploy/installed.json` (the saved runtime setup of the main instance) gets an
 `instances` list: `{"name", "service", "data", "url"}` for each, written by `install_deploy.py --instance NAME` from that
@@ -1492,18 +1444,16 @@ every instance database (blockers are labelled `NAME:`); holds every instance's 
 until all are healthy again; snapshots every database (`backups/<id>/NAME/before.sqlite3`, `stopped.sqlite3`); stops the
 main service and every instance, updates the shared checkout, starts them all; and health-checks each one with its own
 URL and database (scheduler running, expected commit, authentication boundary, working session). Any failed check rolls
-back the shared code and restores every database, restarts all and checks them again. The 30-minute bounded wait,
-cancellation and receipts are unchanged. An instance under another Linux user cannot be controlled by `systemctl --user`:
+back the shared code and restores every database, restarts all and checks them again. An instance under another Linux user cannot be controlled by `systemctl --user`:
 give its entry `"service_cmds": {"stop": [...], "start": [...]}` (for example `sudo -n systemctl ...` with a matching
 sudoers rule) in `installed.json`. Deploys of other projects never touch instances.
 
 **Owner-selected user models.** The main instance's model picker has an **Environment** selector at the top: **Main**
 plus every `instances` entry from its own `DATA/deploy/installed.json` (the same `GET /api/environments` list as the
 harness panel). Choosing an instance shows that instance's Manager model/effort and Automatic worker preferences
-and resolved tiers with exactly the controls Main has, and every pick saves to that instance (`GET`/`PUT
-/api/instance-model-settings?name=`). Favorites, the repository toggle and the provider switch belong to Main and are hidden there. If the
-instance's database cannot be opened, the picker says “NAME is unreachable” with the reason and shows no controls.
-Restricted instances never show the selector or accept its API; their existing picker stays hidden. Without the main
+and resolved tiers, and every pick saves to that instance (`GET`/`PUT
+/api/instance-model-settings?name=`). Favorites, the repository toggle and the provider switch belong to Main and are hidden there.
+Restricted instances never show the selector or accept its API. Without the main
 deploy registry the selector is not shown.
 
 The main service opens each registered `data/manager.sqlite3` directly with SQLite `mode=rw` (no database creation or
@@ -1511,8 +1461,7 @@ schema migration), and saves through the existing model validation, optimistic r
 that instance's existing global `settings.model_choice` record and `models.saved` audit event; there is no extra setting
 file, cached choice or second dispatch source. Next chat turns and new tasks read this same record without a restart.
 Existing repository locks and already selected task routes keep their normal semantics. Merely listing an instance never
-saves implicit defaults. The picker projects older worker pairs and pools as Automatic and retains their provider.
-The catalog is the main instance's installed model/effort catalog, shared by the picker controls.
+saves implicit defaults. The catalog is the main instance's installed model/effort catalog.
 
 This local-data mechanism works even when the user's service or URL is offline. The main service's Linux user needs
 traversal permission on all parent directories, read/write access to that instance's database and existing `-wal`/`-shm`
@@ -1524,8 +1473,8 @@ makes the data directory owner-only (0700) and `Database()` the database file (0
 these grants survive restarts (a plain chmod would reset the mask to `---` and void them). Without an extended ACL it is
 a plain chmod. The app never adds ACL entries itself and uses no sudo (coverage: `tests/test_fsmode.py`). Missing databases,
 inaccessible paths, read-only files, busy databases (one-second SQLite lock timeout), invalid registries and failed saves
-produce visible errors in Users. Other instances and the main picker's controls remain usable. Reopen the picker after
-fixing access to retry. Authenticated, CSRF-protected `GET/PUT /api/instance-model-settings?name=...` resolves names only
+show “NAME is unreachable” or the error in the picker; other instances and Main stay usable. Reopen the picker after
+fixing access to retry. `GET/PUT /api/instance-model-settings?name=...` (owner session, CSRF) resolves names only
 through the main registry; writes use the same settings payload and revision as `/api/model-settings`.
 
 **Instance default provider.** Use the target instance's authenticated Settings API. The model settings response
@@ -1559,20 +1508,24 @@ and already queued tasks keep their recorded pair, and messages sent during the 
 
 Permanent coverage: `tests/test_provider_switch.py` and `tests/test_provider_switch_browser.py`.
 
-Without `everything`, saved manager pairs and explicit worker providers remain overrides. The initial default on an existing instance
-comes from its legacy global manager provider. Older project records that contain only a manager pair continue to
-use the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
+Without `everything`, saved manager pairs and explicit worker providers remain overrides. Before a default is saved, it
+comes from the global manager's provider. A project record that contains only a manager pair
+uses the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
 `{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for All Projects
 or specify a locked project. When saving a pair that matches an inherited projection, clients can send
 `"override":["manager"]` (or `"worker"`) to make the selection explicit. Use `PATCH /api/chat-memory/settings`
 with `{"reset":"route","revision":0}` to follow the instance default provider while keeping the compaction thresholds.
 
-After a local default is saved, Main's legacy publisher leaves that instance's model routing and compaction
-settings local. Selecting a default on Main also leaves other instances' routing records in place. Run a default
-change from each instance that should inherit a different provider. The Environment picker's offline model edits
+**What Main publishes** (`ai_manager/instance_sync.py`). Main copies its favorites, picker visibility and Wiki tick to every
+registered instance. It also copies its model routing and compaction settings, but only until a default provider is saved on
+Main or on that instance; from then on that instance's are local. Run a default change from each instance that should
+inherit a different provider. The Environment picker's offline model edits
 edit manager pairs and Automatic worker preferences. Admin and Browser manager harnesses still require Opus. Delegated tasks keep
 their recorded pair, and a chat changing provider starts a fresh native session with recent saved history in the
 same visible conversation.
+
+Permanent coverage: `tests/test_deploy_instances.py` (multi-instance deploy, rollback, installers, unit template),
+`tests/test_instance_models.py`, `tests/test_instance_settings.py` and `tests/test_model_picker_browser.py`.
 
 Permanent coverage: `tests/test_restricted.py` (settings, server-side rejections, default behavior) and
 `tests/test_deploy_instances.py` (multi-instance deploy, rollback, installers, unit template). `tests/test_instance_models.py`
@@ -1598,7 +1551,7 @@ See **[docs/AUTOPILOT.md](docs/AUTOPILOT.md)** for setup, commands and rules.
 The **Machine access** switch under the Autonomy select in the harness menu (☼; owner only, local to the machine, off by
 default, never on an instance) turns the manager's machine tools on. On a full-control machine it is Full's sub-option:
 shown and effective only while Autonomy is Full (choosing Full turns it on, leaving Full turns it off and kills its
-shells); on Main it is the same read-only switch as before. Off is exactly the normal manager: only `manager_action`. What on grants
+shells); on Main it is a read-only switch. Off is exactly the normal manager: only `manager_action`. What on grants
 is fixed at server startup from env and host (`ai_manager/autonomy.py`) and shown next to the switch:
 
 - **Full control** only when all three hold: `AI_MANAGER_MACHINE_ROLE` is set and not `main`, the Autopilot env line
@@ -1674,24 +1627,24 @@ not a sandbox; the request authorizes the host work, restarts and deploys it des
 [How work runs](#how-work-runs)), `/etc/sudoers.d/linko-worker` also lets the service user run exactly one command as
 root without a password. It runs the root-owned copy of this launcher (`/usr/local/lib/linko/repair-launcher.py`,
 root:root 0755, not writable by the service or worker user):
-`/usr/bin/sudo -n /usr/bin/python3 -I /usr/local/lib/linko/repair-launcher.py --data DATA tick`. After installing the
-worker user, re-run `python3 scripts/install_repair.py install` as the service user. Its timer then uses that exact
-command, and `status` shows `"as_root": true`. The launcher drops to the service user's effective ids for the spool,
+`/usr/bin/sudo -n /usr/bin/python3 -I /usr/local/lib/linko/repair-launcher.py --data DATA tick`. The repair timer uses that
+exact command when `python3 scripts/install_repair.py install` is (re-)run as the service user after installing the worker
+user, and `status` then shows `"as_root": true`. The launcher drops to the service user's effective ids for the spool,
 logs and database, so they stay the service user's files. It becomes root only to start the provider CLI turn. The
 agent is told to run the app's commands, Git and deploy script as the service user (`runuser -u USER -- ...`,
 `systemctl --user -M USER@ ...`). The root agent uses a [trusted Codex or Claude runtime with its own login](docs/INSTALL.md#root-host-agent-runtimes).
 Requests still enter only through the spool. It belongs to the service user
 and the worker user has an explicit no-access ACL on it, so only the app (owner-typed turns) and the owner's terminal
 can submit them. Re-run `sudo python3 scripts/install_worker_user.py install` after changing `scripts/emergency_repair.py`
-(doctor reports a stale copy). `install_worker_user.py uninstall` followed by `install_repair.py install` returns to the
-earlier same-user host agent.
+(doctor reports a stale copy). `install_worker_user.py uninstall` followed by `install_repair.py install` returns to a
+host agent that runs as the service user.
 
-**Remove the temporary blanket NOPASSWD rule** (added on mint1 so the host agent could do VM/firewall work unattended).
-After the steps above, the service user needs no other sudo right. Find the rule:
+**No blanket NOPASSWD rule.** With the worker user installed, the service user needs no other sudo right (an Autopilot
+machine is the exception, see [Autopilot](#autopilot)). `doctor` reports a remaining `NOPASSWD: ALL`. Find it with
 `sudo grep -rn NOPASSWD /etc/sudoers /etc/sudoers.d`. Delete only the line granting everything, for example
 `mint1 ALL=(ALL) NOPASSWD: ALL`, with `sudo visudo -f /etc/sudoers.d/FILE` (or `sudo visudo` for the main file). Never
-touch `/etc/sudoers.d/linko-worker`. Verify with `sudo -l` as that user: only the two `linko` rules may say NOPASSWD.
-Then confirm the agent still works with a small owner request. `doctor` reports any remaining `NOPASSWD: ALL`.
+touch `/etc/sudoers.d/linko-worker`. Verify with `sudo -l` as that user: only the `linko` rules may say NOPASSWD.
+Then confirm the agent still works with a small owner request.
 
 **Progress in the UI.** The host agent runs outside the queue, so the portfolio response reads each request's durable
 receipt (`DATA/repair/requests/*.json`) and the age of its run log, read-only and tolerant of missing or half-written files
@@ -1699,17 +1652,15 @@ receipt (`DATA/repair/requests/*.json`) and the age of its run log, read-only an
 are shown, never commands, provider, attempts or log text. It reads "Possibly stuck" when a running request has no log
 activity for longer than the turn limit, or when the harness menu's host agent line says stuck. A failed request stays in
 the Tasks tab for 10 minutes, not counted, with a short plain reason when the receipt has one; a successful one disappears at
-once. Restricted instances report and show nothing. `started_at` is written by the launcher, so re-run `install` to get
-exact start times (older receipts fall back to the deadline).
+once. Restricted instances report and show nothing.
 
 **Stopping it.** The app writes `DATA/repair/stops/<id>.json` with exactly `id`, `requested_at`, `route` and `anyway_at`; only the
 launcher then changes a running job's receipt. The launcher reads the file every second during a turn, before a job starts and
 during retry waits, for every request in the line. It ignores anything that is not a small regular file of the right owner, name and
 format, and such a file can only stop the request it names. See [Stopping a job](#stopping-a-job).
 
-**Provider and model.** The emergency agent always uses the worker provider and has no settings of its own; the Worker
-line of the model picker reads "Workers and emergency agent: Automatic". Restricted instances have no emergency agent
-and keep the worker-only line. Values saved by the former Privileged Administration section are ignored.
+**Provider and model.** The emergency agent always uses the worker provider and has no settings of its own. Restricted
+instances have no emergency agent.
 
 - An app request uses the effective worker provider of its chat's project. The manager passes a model or tier, an effort
   and a short rationale for each operation, and the app resolves the tier to its newest installed version. A model of
@@ -1726,7 +1677,7 @@ and keep the worker-only line. Values saved by the former Privileged Administrat
   except for the temporary owner-typed [bootstrap](docs/INSTALL.md#root-host-agent-runtimes) that updates it.
 - As root, Claude runs with an explicit tool list (Bash, Read, Edit, Write, Glob, Grep) in `dontAsk` mode: anything else
   is denied, including writes to protected paths such as `.git` and removal of system directories. It loads no user,
-  project, plugin, hook, skill or MCP configuration. As the service user (no root launcher) the CLI runs as before.
+  project, plugin, hook, skill or MCP configuration. As the service user (no root launcher) it runs with `bypassPermissions`.
 - Acceptance pins the provider, model, effort and rationale in the request's `selection`. The receipt's
   `execution_attempts` records the pair passed to the CLI on every attempt, along with launch and outcome information
   and the model reported by the CLI when available. It records reported cached, uncached, cache-creation
@@ -1756,9 +1707,8 @@ checkout/venv and enables independent `linko-bot-manager-repair.service` and `.t
 `linko-bot-manager.service`). It does not deploy or restart the application, and tries `loginctl enable-linger` (it
 prints a warning if the host refuses; run it yourself for operation after logout/reboot). It uses the same optional
 `~/.config/linko-bot-manager.env`; configure provider executable paths/login for that host user. The host needs
-Python 3, Linux flock/process groups, writable durable DATA, and a working user systemd manager. Installation,
-lingering and real provider authorization are **not** activated or verified
-by repository tests or by the implementing worker. A dead host, lost storage, unavailable provider login or broken
+Python 3, Linux flock/process groups, writable durable DATA, and a working user systemd manager. A dead host, lost storage,
+unavailable provider login or broken
 systemd cannot be repaired by a timer on that host. The launcher remains manually callable without systemd.
 
 Owner escape hatch over a host terminal/SSH, even with the app stopped (replace DATA and the chat ID):
@@ -1790,8 +1740,9 @@ job, last 5 jobs with one-line results, last error). The same status (`idle`/`ru
 job, started, heartbeat, last error; also `GET /api/repair/agent` and `host_agent` in the portfolio) shows as one line in
 the harness menu, with a red dot on the button when stuck or the login expired. The launcher writes
 `repair/heartbeat.json` on every tick; a running job silent for 20 min, or no tick for 10 min, is `stuck`; provider
-auth failures are detected explicitly, not retried, and shown as "Agent login expired - run `claude /login`". Only the head of the line runs, even while it waits for a bounded retry; when it finishes (succeeded or
-failed) the next starts in the same tick, and each request keeps its own receipt and result notice in its originating
+auth failures are detected explicitly, not retried, and shown as "Agent login expired - run `claude /login`".
+
+Only the head of the line runs, even while it waits for a bounded retry; when it finishes (succeeded or
 chat. A stuck head cannot block the line forever: a request that has held the line longer than `max_active_seconds`
 (installed config, default 6 hours, retries and waits included; each turn is still bounded by `turn_seconds`) is marked
 failed with a "timed out ... released" notice and the next request starts. The watchdog queues nothing while a repair
@@ -1805,8 +1756,9 @@ execution of arbitrary shell commands. A crash between CLI spawn and PID receipt
 holding the lock: the unit's cgroup timeout handles installed runs; a manual operator must inspect that process before
 terminating it. The launcher never breaks an unproven lock to start a duplicate.
 
-Connection/timeouts and usage/rate-limit errors retry at 1, 2, 4, 8 minutes (one-hour delay cap); five total attempts,
-two hours per turn by default (configurable from 300 to 86400 seconds), with counters and retry deadlines preserved
+Connection errors and timeouts retry after 1, 2, 4 and 8 minutes, throttling after 5 minutes, and an exhausted usage limit at
+the provider's reported reset (after one hour when none is given); a protected request whose attempt may have changed the host
+goes to review instead (see above). At most five total attempts, with counters and retry deadlines preserved
 across restart. Other errors fail immediately.
 There is no provider fallback or indefinite usage-limit loop. Unattended detection, when enabled, checks app health
 and read-only task activity each timer wake. Thirty minutes of app outage or running task silence requests a repair;
@@ -1831,11 +1783,8 @@ repairable checkout/dependencies and a known previous release for code rollback.
 failures instead of claiming this flag fixes corruption or bypasses backup/health safeguards.
 
 Permanent coverage: `tests/test_emergency_repair.py`, `tests/test_repair_selection.py` (provider, versions,
-bootstrap), `tests/test_root_runtimes.py` (trusted runtimes, root command lines), emergency cases in `tests/test_deploy_script.py` and
-`tests/test_web.py`: mocked CLIs, disposable spool/database, absent app/queue, deduplication, orphan lock, interruption,
-bounded retries, detection, result delivery, bootstrap snapshot, deploy safeguards and rollback. No paid provider
-probes, live database changes, service restarts or host installation are part of those checks.
-
+bootstrap), `tests/test_root_runtimes.py` (trusted runtimes, root command lines), emergency cases in
+`tests/test_deploy_script.py` and `tests/test_web.py`.
 
 ## Root host helper
 
@@ -1865,7 +1814,7 @@ A small fixed set of host checks and repairs that would otherwise mean the owner
   root-owned snapshot's `instance_adapter.py apply` for an existing instance unit). Nothing deletes data, changes
   network, firewall or Tailscale exposure, or reads or writes secrets.
 - **Chat**: only where the helper is installed and reachable, the manager gets the extra tool action `host_helper`
-  (`{op: check|propose|list}`) and a `host_helper` context entry; the default manager tool is unchanged. `propose`
+  (`{op: check|propose|list}`) and a `host_helper` context entry. `propose`
   (owner's own message only) creates a pending card with a plain-English line and Approve / No; nothing runs before
   Approve. API: `GET /api/host-helper`, `POST /api/host-helper/checks/NAME`, `POST /api/host-helper/actions`,
   `POST /api/host-helper/actions/ID/decision`. Every check, request, decision and result is an event
@@ -1879,16 +1828,13 @@ A small fixed set of host checks and repairs that would otherwise mean the owner
   nothing about current service health. Existing cards and events are kept as history and are never backfilled.
   Incident state survives a restart. Provider startup and model selection failures get up to three attempts with five
   minutes between attempts. A submitted turn with a failed or unknown outcome is not replayed. Unresolved observations remain
-  available as data on owner turns, with no action arguments or helper output. Approval cards and the outdated
-  warning keep their existing behavior. Restricted instances do not collect or receive these notices.
+  available as data on owner turns, with no action arguments or helper output. Restricted instances do not collect or
+  receive these notices.
 - **Limits**: Approve is the app's gate; a process running as the app user could talk to the socket directly, which is
   why every action is narrow and self-checking. With the separate worker user installed, workers cannot reach the
   socket at all. Restricted instances never offer it.
 
-Permanent coverage: `tests/test_host_helper.py` (allowlist, preconditions, real mountinfo lines, socket mode and peer
-check, install snapshot, Approve flow, manager action), `tests/test_host_incidents.py` (background delivery, recovery,
-deduplication, and isolation), and `tests/test_host_helper_browser.py` (card, Approve, outdated notice). These use
-fakes in place of mount, chown and systemctl.
+Permanent coverage: `tests/test_host_helper.py`, `tests/test_host_incidents.py` and `tests/test_host_helper_browser.py`.
 
 
 ## Root cloud approver
@@ -2010,9 +1956,8 @@ are enforced in code, not only in its prompt:
 - **Main only.** It exists only where `AI_MANAGER_MACHINE_ROLE=main`: elsewhere the picker hides it, choosing it is
   refused, and every admin read, proposal, decision and endpoint (`/api/admin*`, 403) refuses. Instances never get it.
 - **Tailscale and Cloudflare** are the action `cloud` ("In the chat" above); Admin has it without a project switch. The app has no
-  key for them and no other way to reach them. The former variables `AI_MANAGER_TAILSCALE_OAUTH_*` and
-  `AI_MANAGER_CLOUDFLARE_API_TOKEN` are ignored and taken out of the app's environment at start; remove them from the env file. Cards
-  that still waited on that path are marked expired; finished ones stay readable, without Undo.
+  key for them and no other way to reach them. `AI_MANAGER_TAILSCALE_OAUTH_*` and
+  `AI_MANAGER_CLOUDFLARE_API_TOKEN` in the env file are ignored and taken out of the app's environment at start; remove them.
 - **One allowlisted client** for GitHub: `admin_api.Client`, https only to `api.github.com` on port 443, no userinfo, no
   environment proxies, no redirects, and no `DELETE` method. Any other host raises before anything is sent.
 - **The GitHub token comes from the env file only** (`~/.config/linko-bot-manager.env` on Main; never a setting):
@@ -2127,158 +2072,156 @@ setup is an error, never a silent fallback); without it, it runs as the applicat
 settings API carry a warning. Run the script again after updating the driver or Playwright, or changing the box folder.
 Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_browser.py`.
 
-## Product behaviour that is unchanged
+## Chat, models, ideas and To-Dos
 
-- Chat has no modes: the manager does what is asked. Composer with recording/transcription,
-  Discard/Upload, arbitrary attachments (only verified raster images become native image input), drafts and sequential Send.
-  New uploads keep an ID-based name with a safe lowercase filename extension, or a MIME-derived extension when
-  the filename has none usable, falling back to `.bin`. Existing `.bin` uploads stay unchanged. Attachment notices
-  carry the exact paths through to delegated workers. The manager can read PDFs (including figures where the
-  provider supports them) via their `.pdf` path. DOCX uploads also get a private `<id>.docx.txt` sidecar containing
-  main-document paragraphs, tabs and line breaks, listed as `text_path` for the manager to read. The stdlib ZIP/XML
-  extraction allows at most 4 MiB of document XML/output and two seconds of processing, rejects XML entities,
-  and does not extract embedded images. Failed extraction is reported in the notice without blocking the original
-  upload. Backups include successful text sidecars. Permanent coverage: `tests/test_attachments.py`.
-- Model settings: one global manager/worker choice and optional repo locks. The header is
-  **Manager · [current repo name] · ×**. The repo name is a picker-style toggle showing the active repository tab,
-  clearly highlighted when ON. ON creates `model_choice:<project_id>` as a copy of current global `model_choice`;
-  OFF deletes it completely. Re-enabling copies global again, with no prior repo state restored.
-  One resolution rule applies everywhere: use the repo record if it exists, otherwise global. Every manager model/effort,
-  worker provider, and savings preference edit that scope. Unlocked repos share global changes; locked repos
-  keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
-  even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
-  `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
-  Missing provider visibility defaults to showing both providers.
-  `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
-  and scope checks. `PUT /api/projects/{id}/model-lock` accepts `{revision, locked}`. The old worker override API and UI
-  are removed. Favorites store manager pairs; Insert reads the current scope and Recall edits the current scope.
-  Manager and worker can use different providers. The Manager picker shows each provider's three established
-  family buttons and keeps saved or favorited catalog pairs visible, including older versions and other models.
-  Missing catalog models cannot be selected.
-  **Provider show/hide.** The logo buttons under **Models shown**, beside the model list, show or hide each provider's cards and favorites
+### Chat and attachments
+
+Chat has no modes: the manager does what is asked. The composer has recording/transcription, arbitrary attachments (at most
+4 files of 8 MiB per message; only verified raster images become native image input), drafts and sequential Send. The app is an
+installable PWA (`/` scope, no service worker).
+
+Uploads keep an ID-based name with a safe lowercase filename extension, or a MIME-derived extension when
+the filename has none usable, falling back to `.bin`. Attachment notices
+carry the exact paths through to delegated workers. The manager can read PDFs (including figures where the
+provider supports them) via their `.pdf` path. DOCX uploads also get a private `<id>.docx.txt` sidecar containing
+main-document paragraphs, tabs and line breaks, listed as `text_path` for the manager to read. The stdlib ZIP/XML
+extraction allows at most 4 MiB of document XML/output and two seconds of processing, rejects XML entities,
+and does not extract embedded images. Failed extraction is reported in the notice without blocking the original
+upload. Backups include successful text sidecars. Permanent coverage: `tests/test_attachments.py`.
+
+**Archive all** saves the entire conversation and opens a fresh chat.
+**Archive part 10** saves all earlier messages while keeping the latest 10 visible messages
+in the active chat; it is unavailable with 10 or fewer messages and
+resets the AI thread and summary so subsequent responses use the retained history. Both use a named, searchable archive and
+require confirmation with no response running.
+Message IDs, attachments, execution evidence, other projects and trash are preserved.
+Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser.py`.
+
+Opening a chat positions the loaded history at its latest end; streaming, polling, sends and loading older messages preserve
+the reader's scroll position afterwards. Permanent coverage: `tests/test_chat_open_start_browser.py`.
+
+### Model settings
+
+There is one global manager/worker choice (`model_choice`) and an optional lock per repository. The repo name in the picker's
+header is a toggle: ON creates `model_choice:<project_id>` as a copy of the current global record, OFF deletes it completely.
+One resolution rule applies everywhere: use the repo record if it exists, otherwise global. Every manager model/effort,
+worker provider, and savings preference edit that scope. Unlocked repos share global changes; locked repos
+keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
+even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
+
+`GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
+`PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
+and scope checks. `PUT /api/projects/{id}/model-lock` accepts `{revision, locked}`. Favorites store manager pairs; Insert reads
+the current scope and Recall edits the current scope.
+Manager and worker can use different providers. The Manager picker shows each provider's three
+family buttons and keeps saved or favorited catalog pairs visible, including older versions and other models.
+Missing catalog models cannot be selected.
+
+- **Provider show/hide.** The logo buttons under **Models shown** show or hide each provider's cards and favorites
   and never switch providers. The preference is
   saved across devices and leaves model choices alone. Until saved, providers with no available model are hidden.
-  **Workers.** Automatic is the only mode, and the emergency agent uses the same provider. The manager chooses a tier and effort per task. The worker section
-  shows the newest installed text model for each available tier. Codex offers Luna, Terra, Sol and Astra.
-  Claude offers Haiku, Sonnet and Opus. Favor savings defaults to off and asks the manager to prefer lower cost
-  when it fits. Switching providers preserves this preference. When the saved worker provider has no worker
+- **Workers.** Automatic is the only mode: the record stores the provider, the mode and `favor_savings`, and the manager
+  chooses a tier and effort per task. The section shows the newest installed text model for each available tier: Luna, Terra,
+  Sol and Astra for Codex; Haiku, Sonnet and Opus for Claude. Favor savings defaults to off and asks the manager to prefer
+  lower cost when it fits. When the saved worker provider has no worker
   models or (for Claude) fails the worker sign-in probe, the section says so and keeps Use Codex/Use Claude
-  available; a hidden saved provider is named in a note. Older payload shapes render without changing the record.
-  **Stale pages.** Every response carries `X-Asset-Build`; a page whose `asset-build` meta differs (opened before a
-  deploy) shows a Reload banner and the picker shows only Reload instead of reading newer settings with old scripts.
-  The worker record stores the provider, mode and `favor_savings`. Existing fixed pairs and pools migrate to
-  Automatic on access. A manager can pass a tier name or a versioned ID. Both resolve to the newest installed
-  release of that tier by numeric version, using that release's supported efforts. The manager receives these
+  available. A manager can pass a tier name or a versioned ID. Both resolve to the newest installed
+  release of that tier by numeric version, using that release's supported efforts; the manager receives these
   versions and efforts in context. Tasks retain their first resolved pair across retries, repairs, catalog
-  changes and restarts. Execution history records the actual model and effort
-  used. Permanent coverage in `tests/test_model_settings.py`, `tests/test_model_picker_ui.py`,
-  `tests/test_model_picker_browser.py` and `tests/test_project_worker_models.py` checks cards at mobile/desktop sizes,
-  tier selection, scope, reload, migration, catalog additions, validation and real thread/turn arguments.
-  Earlier picker visual evidence remains in `docs/evidence/model-picker/`.
-- Project list with display names, visibility/stash, pause, discovery at startup (there is no Discover or Add project button; use Import from GitHub); To-Do and Ideas lists (never execute by themselves; Start hands the
-  To-Do directly to one queued task); project memory page with the stored, owner-reviewed briefs (kept in the database, no longer sent to the manager or
-  workers: the manager gets the selected project's `## About this project` lines instead; limits live only in
-  `ai_manager/project_memory.py`: brief target 3000 / maximum 3200 UTF-8 bytes. The Memory view flags briefs above
-  target/maximum; a review candidate over the maximum is truncated and flagged as a mismatch for the owner. Review output
-  may be wrapped in prose/fences; failures show their reason in the review panel);
-  chat clear/trash/archive/search. **Archive all** saves the entire conversation and opens a fresh chat.
-  **Archive part 10** saves all earlier messages while keeping the latest 10 visible messages
-  (usually 5 owner and 5 AI) in the active chat. Both use a named, searchable archive and require
-  confirmation with no response running. Partial archiving is unavailable with 10 or fewer messages;
-  it resets the AI thread and summary so subsequent responses use the retained history.
-  Message IDs, attachments, execution evidence, other projects and trash are preserved.
-  Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser.py`.
-- Chat compaction and two-tier chat memory (`ai_manager/chat_memory.py`; no new store). A chat saves only the owner's
-  messages and the manager's reply text (agent-message deltas); reasoning and tool events stay in the event log and
-  never enter chat history or compaction input. **Compact** (chat menu, after Archive part 10) means "compact now":
-  the click starts a background job and returns at once, with no dialog and no Apply step. A notice under the chat
-  says "Compacting chat in the background…" and the chat stays usable, including sending messages. The job captures
-  the chat up to its last message, makes one model call with the existing chat memory first, then that chat (newest
-  200 000 characters), bounded by a 300 s timeout, and applies the result itself once the chat is between turns (a
-  turn running then is waited for, up to 30 min). Applying is one transaction: the chat up to the captured message
-  moves to a named, searchable chat archive "<project> · <date time UTC> · before compaction" (Search in chat,
-  `list_history`/`read_history`; nothing is deleted), the current chat keeps its ID (pending worker results still
-  arrive), its AI thread resets, memory is updated and one message `Chat compacted: N items kept (...)` with the
-  summary is posted. Messages sent while the compaction ran stay in the chat after that summary (the archived rows
-  are re-appended so the summary takes their position; the newer rows keep their IDs and positions). The next turn
-  starts a fresh thread from the summary and those messages. The notice then reads "Chat compacted: ..." (dismissible)
-  and the chat reloads. On failure (invalid output, timeout, the chat cleared or archived meanwhile) the chat is
-  unchanged and the notice says why. One compaction per chat at a time: a second click only says it is already
-  running. A "running" notice left by a restart reads as interrupted. With the **Wiki** tick beside it on, a manual or
-  automatic compaction also starts a separate [Wiki update](#wiki-knowledge-editing) from the same captured messages.
-  **Automatic compaction** uses the same background job: the scheduler checks every 10 s between turns. When the
-  characters of the owner messages and replies in the current chat (what the manager's thread carries) reach
-  `threshold_tokens` (default 150 000 tokens, estimated as characters / 4; range 10 000–1 000 000), it starts the job. Never while a turn is queued, running, held or recovering;
-  one attempt per threshold crossing (recorded before the call, so the next attempt waits for another
-  `threshold_tokens` of growth). The notice is `compaction_notice` (`text`, `state` running/done/failed) in
-  `/api/history`.
-  The model output is JSON (`summary`, `items` with `new`/`update`/`keep`/`drop`), validated before anything is applied
-  (unknown IDs, bad tiers, empty text are rejected), and every text has key-shaped values (the
-  `push_diagnosis` secret patterns, provider tokens, URL credentials, `password: ...` style assignments) replaced with
-  `[redacted]`. Memory lives in the `memory` table, per project (All Projects: `project_id` NULL): `chat_memory`
-  (active) and `chat_memory_archive`. Short-term items carry `last_used`; a compaction that keeps or updates an item
-  refreshes it, and one reused in 3 compactions becomes long-term. Size is the only reason to archive: nothing is
-  archived for age or idleness. When a tier is over its cap (50 long-term, 5 short-term), its least recently used
-  items (oldest `last_used`) move to the archive with `archive_reason` "capacity" (never deleted; `drop` also archives).
-  The old `short_term_days` setting is gone (a stored value is ignored). Short-term memory covers only
-  what we are doing now, what waits on the owner and what is next. When long-term is within 3 items of its cap, or
-  short-term within 1, the same compaction call's instructions say memory is full and to drop finished items and merge
-  similar ones (one `update` + `drop`s) before adding new ones. The compaction model gets memory as plain numbered lines under two headers (`L1 ...` long-term,
-  `S1 ...` short-term; no ids, dates or counts) and answers with those refs; the server maps them back to the real item
-  ids before validating (unknown refs are rejected). Only active items are sent
-  to the manager as `chat_memory`, a plain-text string: the item texts as lines under the same two headers, the archived-item count and one retrieval hint (no ids, no dates), in the manager's context (outside the brief's `CONTEXT_MAXIMUM`); archived ones are searched on
-  demand with `read_memory` (`path: chat_memory_archive`, `query`). Settings → **Chat memory** edits the one
-  `chat_compaction` record. By default, manual and automatic compaction use the smallest tier of the
-  provider in use, at the saved effort (default `low`). That provider is the configured instance default, or before one
-  is saved or the compaction route is reset, the scoped manager's. The option is **Fastest model of the current
-  provider**; its stored value is still `latest-haiku` on both providers. The panel's **Used** line shows the resolved pair. Choosing a
-  model saves its tier and compaction effort (default `low`). Older versioned choices migrate to tiers.
-  Compaction uses the newest installed release and nearest supported effort. Only the resolved provider starts.
-  Records with the old `threshold_chars` convert to tokens (150 000 or 60 000 become 150 000 tokens, other values
-  use chars / 4). Settings also keep the automatic threshold and, in office mode, the three
-  memory-on-leave numbers `leave_messages` (10), `leave_min_messages` (2) and `leave_minutes` (15) (see
-  [Office chats](#office-chats)). A client that omits them keeps the saved values. The API provides `POST /api/chat/compact` (start),
-  `GET /api/chat/compact/status`, `POST /api/chat/compact/notice/dismiss`, `GET|PUT /api/chat-memory/settings`. Permanent coverage: `tests/test_chat_compaction.py` and
-  `tests/test_chat_compaction_browser.py`.
-- Installable PWA (`/` scope, no service worker), account usage display, Tailscale-only private hosting.
-- Security: Argon2 owner login, one-time setup token, revocable sessions, CSRF/origin/host checks, CSP, throttling.
-  See Public access through a tunnel below.
-  Workers run as the service user with broad access; the rules ask them to confirm before irreversible loss.
-  That is an agent convention, not a sandbox.
+  changes and restarts. Execution history records the actual model and effort used.
+- **Stale pages.** Every response carries `X-Asset-Build`; a page whose `asset-build` meta differs (opened before a
+  deploy) shows a Reload banner and the picker shows only Reload instead of reading newer settings with old scripts.
 
-Chat opening (reload, context selection, reopening Conversation and authentication recovery)
-positions the loaded history at its latest end after fonts, images and composer sizing
-settle. A deliberate chat gesture cancels pending positioning. Subsequent streaming,
-polling and sends preserve the reader’s scroll position; loading older messages keeps
-the previously visible message in place. Permanent Chromium coverage lives in
-`tests/test_chat_open_start_browser.py`, including 155-message histories and delayed layout.
+Permanent coverage: `tests/test_model_settings.py`, `tests/test_model_picker_ui.py`,
+`tests/test_model_picker_browser.py` and `tests/test_project_worker_models.py`.
 
-**Project ideas** opens from the first group in the project menu, above the project
-list. It is a global notebook for projects that do not exist yet, separate from
-per-project To-Dos. Add free-form idea/instruction text (up to 24000 characters) and
-an optional title (up to 200 characters). A blank title uses the first nonblank text
-line, with whitespace collapsed and trimmed to 80 characters; no model is called.
-Descriptions are collapsed by default. Each entry has Copy, Edit and Delete;
-Delete asks for confirmation. Copy puts the title, a blank line and the complete
-original description on the clipboard, ready to paste into chat. To use an idea,
-create the repository through **Create project**, then paste the copied prompt.
-Nothing in this notebook creates projects, repositories, tasks or dispatches work.
+### Memory page
 
-Ideas persist server-side in the global `project_ideas` database table. The
+The **Memory** page shows and edits what the manager remembers (the active chat memory items), and shows the repo's Lessons
+and the Rules. The stored project briefs (`ai_manager/project_memory.py`) are not put in the manager or worker prompts: the
+manager gets the `## About this project` lines instead and can read a brief on request with `read_memory`. Brief review and
+versions are available only through the owner API `/api/projects/{id}/brief`, with no page for them; the size limits live only in
+that module. Permanent coverage: `tests/test_memory_page.py`, `tests/test_project_memory.py`.
+
+### Chat compaction and memory
+
+Code: `ai_manager/chat_memory.py`. A chat saves only the owner's
+messages and the manager's reply text (agent-message deltas); reasoning and tool events stay in the event log and
+never enter chat history or compaction input.
+
+**Compact** (chat menu) means "compact now": the click starts a background job and returns at once, and the chat stays usable,
+including sending messages. The job captures
+the chat up to its last message, makes one model call with the existing chat memory first, then that chat (newest
+200 000 characters), bounded by a 300 s timeout, and applies the result itself once the chat is between turns (a
+turn running then is waited for, up to 30 min). Applying is one transaction: the chat up to the captured message
+moves to a named, searchable chat archive "<project> · <date time UTC> · before compaction" (Search in chat,
+`list_history`/`read_history`; nothing is deleted), the current chat keeps its ID (pending worker results still
+arrive), its AI thread resets, memory is updated and one message `Chat compacted: N items kept (...)` with the
+summary is posted. Messages sent while the compaction ran stay in the chat after that summary (the archived rows
+are re-appended so the summary takes their position; the newer rows keep their IDs and positions). The next turn
+starts a fresh thread from the summary and those messages. On failure (invalid output, timeout, the chat cleared or archived
+meanwhile) the chat is unchanged and the notice says why. One compaction per chat at a time. A "running" notice left by a
+restart reads as interrupted. With the **Wiki** tick beside it on, a manual or
+automatic compaction also starts a separate [Wiki update](#wiki-knowledge-editing) from the same captured messages.
+
+**Automatic compaction** uses the same background job: the scheduler checks every 10 s between turns. When the
+characters of the owner messages and replies in the current chat (what the manager's thread carries) reach
+`threshold_tokens` (default 150 000 tokens, estimated as characters / 4; range 10 000–1 000 000), it starts the job. Never while a turn is queued, running, held or recovering;
+one attempt per threshold crossing (recorded before the call, so the next attempt waits for another
+`threshold_tokens` of growth). The notice is `compaction_notice` (`text`, `state` running/done/failed) in
+`/api/history`.
+
+**Validation.** The model output is JSON (`summary`, `items` with `new`/`update`/`keep`/`drop`), validated before anything is applied
+(unknown IDs, bad tiers, empty text are rejected), and every text has key-shaped values (the
+`push_diagnosis` secret patterns, provider tokens, URL credentials, `password: ...` style assignments) replaced with
+`[redacted]`.
+
+**Memory tiers.** Memory lives in the `memory` table, per project (All Projects: `project_id` NULL): `chat_memory`
+(active) and `chat_memory_archive`. Short-term items carry `last_used`; a compaction that keeps or updates an item
+refreshes it, and one reused in 3 compactions becomes long-term. Short-term memory covers only
+what we are doing now, what waits on the owner and what is next. Size is the only reason to archive, never age: when a tier is
+over its cap (50 long-term, 5 short-term), its least recently used
+items move to the archive with `archive_reason` "capacity" (never deleted; `drop` also archives). When long-term is within 3
+items of its cap, or
+short-term within 1, the same compaction call's instructions say memory is full and to drop finished items and merge
+similar ones before adding new ones. The compaction model gets memory as plain numbered lines under two headers (`L1 ...` long-term,
+`S1 ...` short-term; no ids, dates or counts) and answers with those refs; the server maps them back to the real item
+ids before validating. Only active items are sent
+to the manager, as the plain-text string `chat_memory`: the item texts under the same two headers, the archived-item count and
+one retrieval hint; archived ones are searched on
+demand with `read_memory` (`path: chat_memory_archive`, `query`).
+
+**Settings → Chat memory** edits the one `chat_compaction` record. By default, manual and automatic compaction use the smallest
+tier of the provider in use, at the saved effort (default `low`). That provider is the configured instance default, or before one
+is saved or the compaction route is reset, the scoped manager's. The option is **Fastest model of the current
+provider**; its stored value is `latest-haiku` on both providers. The panel's **Used** line shows the resolved pair. Choosing a
+model saves its tier; compaction uses the newest installed release and nearest supported effort. Only the resolved provider starts.
+Settings also keep the automatic threshold and, in office mode, the three
+memory-on-leave numbers `leave_messages` (10), `leave_min_messages` (2) and `leave_minutes` (15) (see
+[Office chats](#office-chats)). A client that omits them keeps the saved values.
+
+API: `POST /api/chat/compact` (start),
+`GET /api/chat/compact/status`, `POST /api/chat/compact/notice/dismiss`, `GET|PUT /api/chat-memory/settings`. Permanent coverage: `tests/test_chat_compaction.py` and
+`tests/test_chat_compaction_browser.py`.
+
+### Project ideas
+
+**Project ideas** in the project menu is a global notebook for projects that do not exist yet, separate from per-project
+To-Dos (text up to 24000 characters, optional title up to 200; a blank title uses the first nonblank line). Nothing in it
+creates projects, repositories, tasks or dispatches work.
+Ideas persist in the global `project_ideas` database table. The
 owner-authenticated `/api/project-ideas` API supports GET/POST and PATCH/DELETE
 `/api/project-ideas/{id}`; mutations use the standard CSRF and origin checks.
-Restricted instances hide the notebook and reject all its endpoints with
-"Not available on a restricted instance", preserving their single-project scope.
-Permanent coverage: `tests/test_project_ideas.py` and
-`tests/test_project_ideas_browser.py` (including clipboard, collapse, reload and
-confirmation behavior).
+Restricted instances hide the notebook and reject all its endpoints.
+Permanent coverage: `tests/test_project_ideas.py` and `tests/test_project_ideas_browser.py`.
 
-To-Do **Start** uses authenticated, CSRF-protected `POST /api/todos/{id}/start` to queue
-one task directly with its full title and details verbatim in the worker objective,
-including multi-paragraph text and whitespace at the maximum saved length. The backend resolves the
+### To-Dos and Ideas
+
+Lists never execute by themselves. To-Do **Start** uses authenticated, CSRF-protected `POST /api/todos/{id}/start` to queue
+one task directly with its full title and details verbatim in the worker objective. The backend resolves the
 source project’s Automatic worker selection from its current catalog,
 retains the original conversation and complete source, and marks the entry in progress
-(`todos.task_id`, schema 19; hidden from the list) in the same transaction that accepts the task.
+(`todos.task_id`; hidden from the list) in the same transaction that accepts the task.
 The scheduler tick (`Todos.reconcile`) then follows the task: done archives the entry
 (`archived_at`, never deleted; the collapsed **Archive** in the To-Do and Ideas tabs has a Restore button,
 `POST /api/todos/{id}/restore`), failed or cancelled returns it to the list with a short
@@ -2286,10 +2229,8 @@ The scheduler tick (`Todos.reconcile`) then follows the task: done archives the 
 the journal records the test fixed; 3+ tests sharing an error signature make one grouped To-Do;
 new auto-created ones (`todos.auto`) appear once in the manager prompt as `new_auto_todos`. A durable per-entry handoff makes repeat clicks,
 concurrent requests and retries after a lost response return the original task. Catalog,
-model or persistence failure leaves the entry available for retry. The UI disables
-pending Start controls and displays either the assignment ID/status or an actionable
-error. `tests/test_todos.py` covers atomic failure/replay; the browser suite covers the
-full click-to-queue path, duplicate clicks and lost-response recovery.
+model or persistence failure leaves the entry available for retry. Permanent coverage: `tests/test_todos.py`,
+`tests/test_todo_lifecycle.py`.
 
 The manager's `save_todo` instructions in `ai_manager/codex.py` require complete worker
 briefs with the goal, observed problem and why, all agreed chat decisions, concrete
@@ -2297,39 +2238,30 @@ details, acceptance criteria and relevant ordering. Workers do not receive the c
 Each To-Do is one task; larger work uses numbered family parts (`1/3 <family>: <part>`),
 each self-contained with its own criteria and order note, started individually by the
 owner. Later refinements rewrite the existing entry and affected siblings by ID.
-Every To-Do has a `kind` (`todos.kind`, schema 17): `idea` or `ready`. An **Idea** is an
+
+Every To-Do has a `kind` (`todos.kind`): `idea` or `ready`. An **Idea** is an
 unrefined capture that may be short; it is only discussed in chat, shows no Start button
 and can never be dispatched (`POST /api/todos/{id}/start`, chat `todos` and
 `delegate`/`continue` with `todos:[id]` all reject it with a message asking to refine it
 first). When chat has refined an idea the manager rewrites it into a full brief with
 `save_todo` (`kind: "ready"`), or the owner uses **Move to To-Do** (or Kind in the Edit dialog).
-The UI has one tab per kind: **To-Do** (ready, with Start, Schedule and **Move to Ideas**) and **Ideas** (no
-Start). Each has its own add button, selection, delete and Archive (the latest 100 of that kind), so
+The UI has one tab per kind, each with its own selection, delete and Archive (the latest 100 of that kind), so
 deleting in one never touches the other. The Ideas tab is view `todo-ideas`; view `ideas` is the
 separate global Project ideas notebook. `list_todos` accepts an optional `kind` filter,
 `save_todo` and `POST`/`PATCH /api/todos` accept `kind` (new entries default to `ready`,
-updates keep the current kind). The schema 17 migration turned every old `Draft:`-titled
-entry into an Idea and removed the prefix; there is no other "Draft:" convention and no
-manager draft-expansion on Start. No extra approval gates.
+updates keep the current kind).
 
 ## Whole-session audio recording
 
 Microphone capture requires a secure context (HTTPS, or localhost for development),
 MediaRecorder, microphone permission and a supported recording format. One app-level
 session retains its original project and conversation across internal views,
-project switches and stashing. In Conversation, the recording controls sit in the
-composer bottom row immediately left of Send: elapsed time only, Upload and Discard.
-Record, Attach file and Send retain their right-hand stack, size and visibility during
-capture on desktop and mobile. The existing Record button toggles capture off; there
-is no second Stop button. `tests/test_audio_continuity.py` checks unchanged button
-bounds and the bottom recording row in real Chromium at desktop and mobile widths.
-The destination remains available in the controls’ tooltip. Startup shows "Starting microphone…"; a failure shows its
-reason (for example a missing ffprobe or `XAI_API_KEY`) in the status line and the panel tooltip. After failure, the separate Retry button still transcribes the retained audio, while the normal
-microphone icon starts a new recording from zero. Download and Discard remain in the same bottom row. Other
-views hide the composer while the same capture continues. Toggling Record off transcribes the whole
-recording once into the original draft; explicit composer Send retains the existing
+project switches and stashing. The Record button toggles capture; toggling it off transcribes the whole
+recording once into the original draft, and explicit composer Send uses the
 whole-recording send flow. Navigation suppresses automatic Send. Before insertion,
-the original conversation is checked; a replacement chat never receives its transcript.
+the original conversation is checked; a replacement chat never receives its transcript. A failure shows its
+reason (for example a missing ffprobe or `XAI_API_KEY`), and Retry transcribes the retained audio again. A recording is at most
+20 minutes and 32 MiB.
 
 **Troubleshooting audio.** If the microphone does nothing or reports that audio is unavailable, sign in and open
 `/api/audio` on the manager's origin. `available: true` means the server is ready. When it is `false`, the `reason`
@@ -2337,44 +2269,37 @@ field names the missing piece: install ffmpeg (`ffprobe`), set `XAI_API_KEY` in 
 reconfigure the audio provider/model. Restart the service after changing its environment. If `available` is true but
 the microphone is still refused, check that the page is served over HTTPS or localhost.
 
-Changing browser tabs/apps or document visibility does not stop capture. Delayed timers
-are not evidence that the microphone stopped. Where available, a screen wake lock is
+Changing browser tabs/apps or document visibility does not stop capture. Where available, a screen wake lock is
 requested during visible recording, released on hide/stop/discard, and requested again
-on return. Denial, low-power policy and missing wake-lock support leave capture usable;
-the recording timer remains the only active status text. This API keeps a visible screen
+on return. Denial, low-power policy and missing wake-lock support leave capture usable. This API keeps a visible screen
 awake; it does not grant background execution. See the
 [Screen Wake Lock specification](https://w3c.github.io/screen-wake-lock/).
 
 Recorder errors/stops, ended tracks and page freeze/departure retain captured audio
-for the existing review/retry flow and remove the active indicator. A muted microphone
-records a pause warning in the controls’ tooltip, continues the same recorder where
+for the review/retry flow and remove the active indicator. A muted microphone
+records a pause warning, continues the same recorder where
 possible, and requires review after capture ends because audio may be missing. All
 MediaRecorder data events are assembled into one Blob and one transcription request after capture ends: no separately transcribed
-segments or partial transcript insertion. Existing IndexedDB recovery checkpoints are
+segments or partial transcript insertion. IndexedDB recovery checkpoints are
 best effort; final data may never arrive if the browser/process is killed. Download
 important interrupted recordings before leaving. Ending capture or Discard releases
 microphone, timers and screen lock, including a lock granted after the session has ended.
 
-Permanent regression coverage: `tests/test_audio_continuity.py` uses real headless
-Chromium capture with a fake microphone and transcription provider, internal navigation,
-a second browser tab, visibility events, recorder/track interruption, and simulated
-denied/unsupported wake locks, plus timer-only bottom-row layout and Record-toggle
-stopping at 1200/393/320px. The browser suite generates disposable login credentials at runtime.
-`scripts/browser_audio.py` additionally covers upload, Send, retry,
-recovery and narrow-layout flows. Visibility simulation does not establish mobile OS
-background support. Mobile app switching, screen lock, browser freezing, calls,
-permission revocation and power policy can pause or terminate microphone capture.
-Physical iOS/Android locked-screen behavior has not been verified here. Neither a PWA
-nor screen wake lock bypasses OS/browser suspension; keep the app visible for the best
-chance of continuity. Existing 20-minute/32-MiB limits still apply.
+Mobile app switching, screen lock, browser freezing, calls,
+permission revocation and power policy can pause or terminate microphone capture; neither a PWA
+nor screen wake lock bypasses OS/browser suspension, and recording behind a locked iOS/Android screen is not verified. Keep the
+app visible for the best chance of continuity.
 
-## Whole-message Copy and Delete
+Permanent coverage: `tests/test_audio.py`, `tests/test_audio_continuity.py` (real headless
+Chromium with a fake microphone and transcription provider) and `scripts/browser_audio.py`.
 
-Each whole owner/assistant message in Chat and saved/archive history has one small, low-opacity
-lower-right arrow after its text and attachments. Expand it to reveal Copy and Delete underneath.
-There is no Edit. Keyboard activation is supported. Copy includes the entire source text across all
-rendered paragraphs, lists, tables and code blocks; during streaming it includes all text received so far.
-The existing clipboard fallback applies.
+## Copy and Delete in messages
+
+Each whole owner/assistant message in Chat and saved/archive history has a small arrow that reveals Copy and Delete.
+There is no Edit. Copy includes the entire source text across all
+rendered paragraphs, lists, tables and code blocks; during streaming it includes all text received so far. Every fenced code
+block also has its own Copy button for the block's exact text. Both use the Clipboard API and fall back to a hidden textarea
+with `execCommand('copy')` on non-secure pages.
 
 Delete opens a confirmation dialog with Cancel focused. Queued/running/recovering responses and their
 owner messages must finish or be stopped first. The owner/CSRF-protected endpoint independently checks
@@ -2385,18 +2310,8 @@ execution output, tasks and attachments; this is not provider-side erasure. Poll
 while preserving older undeleted rows outside the rolling history tail. Clear/archive/trash confirmation
 uses the visible tail after deletion.
 
-## Code block Copy
-
-Every fenced code block in an assistant or worker message shows a small Copy button at its top-right. It copies
-the block's exact text (not the rest of the message) and shows "Copied" for about a second and a half. It uses the
-Clipboard API and falls back to a hidden textarea with `execCommand('copy')` on non-secure pages. The button is
-created by the Markdown renderer, so streamed, polled, cached and saved-history messages all get it.
-Permanent check: `tests/test_code_copy_browser.py`.
-
-Permanent checks: `tests/test_message_actions.py`, `tests/test_chat_history.py` and
-`scripts/browser_markdown.py` (streamed multi-block responses, owner/assistant copying, Cancel/confirm,
-reload, saved-reader removal, keyboard and narrow layouts). Historical source and assignment evidence:
-[retained Copy/Delete report](docs/MESSAGE_ACTIONS_978211.md).
+Permanent coverage: `tests/test_message_actions.py`, `tests/test_chat_history.py`, `tests/test_code_copy_browser.py` and
+`scripts/browser_markdown.py`.
 
 ## Run and develop
 
@@ -2408,7 +2323,7 @@ uv run python -m ai_manager.cli setup-owner     # first time only
 uv run pytest -q -m smoke                       # the fixed smoke suite, every task
 uv run python scripts/full_suite.py              # the deploy gate: parallel, then the serial tests; no browser tests
 uv run python scripts/full_suite.py --all        # the complete suite, browser tests included, on demand
-uv run pytest -q                                # the same full suite in one process, for debugging (also -p no:xdist)
+uv run pytest -q                                # everything, browser tests included, in one process, for debugging (also -p no:xdist)
 uv run ruff check ai_manager scripts tests
 node --check ai_manager/static/app.js
 PYTHONPATH=. uv run python scripts/browser_smoke.py   # sweeps stale /tmp/linko-browser-* (>1 h, own user) first, always closes Chromium; also browser_tasks.py and the other browser_*.py checks
@@ -2416,8 +2331,7 @@ PYTHONPATH=. uv run python scripts/browser_smoke.py   # sweeps stale /tmp/linko-
 
 `scripts/full_suite.py` runs every test not marked `serial` or `browser` under pytest-xdist (`-n` = 1.5 workers per core, capped at
 `MAX_WORKERS` = 6; `--dist loadfile` keeps each file on one worker in order, because browser modules share one page),
-then the `serial` tests alone (`--all` adds the `browser` ones to both phases). On the 4-core host the complete suite takes 215-225 s (about 190 s parallel + 25 s serial) instead of
-583 s serially; the floor is CPU, since browsers, uvicorn services, git and ffmpeg keep the cores busy. Tests must
+then the `serial` tests alone. `--all` (or `AI_MANAGER_FULL_SUITE=all`) adds the `browser` ones to both phases. Tests must
 stay safe side by side: ephemeral ports (`bind(('127.0.0.1', 0))`), `tmp_path` data directories, no fixed shared files,
 and stable parametrize ids (never runtime-random values: every worker must collect the same test names). Load widens
 browser races: a test's `refresh()` may be superseded by the app's own poll and return `false` unrendered, so use
@@ -2431,8 +2345,8 @@ line, and the deploy receipt and the repair rounds carry that list. After a fail
 rerun once, serially: those that pass are *flaky*, are recorded and do not fail the deploy (the success receipt names them);
 any that fail again are *real* and fail it (the serial phase is rerun the same way); only a test that fails twice blocks.
 Node ids come from pytest's junit `file`, which is relative to the invocation directory and may reach the repository through
-another path (a bind mount or symlink): `flaky.repo_path` maps them back to repository-relative ids, because ids that
-cannot be found made the rerun report nothing and blocked deploys on tests that pass on rerun. The rerun runs from the repository root. With the deploy's
+another path (a bind mount or symlink): `flaky.repo_path` maps them back to repository-relative ids, because the rerun cannot
+find a test by any other id. The rerun runs from the repository root. With the deploy's
 `AI_MANAGER_FLAKY_JOURNAL` set, each failure is appended to `<data dir>/flaky-journal.jsonl` (JSON lines: time, commit, test,
 error, `flaky`|`real`; a later green run appends `fixed` lines with the fix commit). A test flaky once is only journaled (and named
 in the deploy receipt); flaky twice within 14 days, it becomes one ready To-Do "Fix flaky test <id>" in the manager's
@@ -2446,25 +2360,15 @@ Verify an installation with `uv run python -m ai_manager.cli doctor`, including 
 
 ## Data and history
 
-Existing projects, chats, To-Dos (including their hand-off records) and task/execution history rows are preserved. Schema 13 (the task queue) added columns to
-`tasks` and closed every older non-final task once (failed, "Cancelled: closed when the task queue was rebuilt"; branches and
-workspaces untouched). Old columns (`lifecycle`, `legacy`, …) and old settings keys are ignored history; the old per-provider model
-settings (`model_settings`, `model_settings:claude`) are adopted once (the most recently edited one) into `model_choice`. Schema 14
-dropped the per-project Auto-deploy values unread (older tasks that were left unmerged keep their branches and are never merged
-retroactively; `deploy` with their `task_id` merges one on request); the chat mode column and manager brief-upkeep records
-are ignored history. Schema 15 drops the unused columns `tasks.round_limit`, `open_round`, `checkpoints`, `merge_requested`
-and `waits` and the stored `todos.revision`; no data is read from them. The earlier release/helper/tier/reviewer/integration/follow-up machinery is
-gone; its history is in Git. Schema 16 migrates each explicit legacy `project_worker:<project_id>` override into a
-full repo lock, combining its worker/manual with the current global manager. Inherited null overrides remain unlocked.
-The old keys are deleted; migration runs once and never recreates a lock after OFF. Existing full locks take precedence.
+SQLite schema migrations run once at start (`ai_manager/db.py`) and keep existing projects, chats, To-Dos and task/execution
+rows. Columns and settings keys that the code no longer reads may remain in an older database and are ignored.
 
 History retention uses lossless compression only; there is no 90-day purge. The current chat loads
 its latest **30 messages**; scrolling (or wheeling up) to the top retrieves preceding 30-message
 pages without any visible control in insertion order. Saved-chat pages retain their 50-message **Load earlier messages** pages.
 New manager threads receive the last 50 context
 messages (plus the latest owner request if it falls outside that window); native thread continuity and
-explicit historical search/read actions remain available. Hidden transport rows and display tombstones
-keep their existing behavior.
+explicit historical search/read actions remain available.
 
 Each loaded project's chat, parsed message nodes, older pages and reading position stay in client memory.
 Switching back shows them synchronously, then immediately syncs in parallel with the portfolio request.
@@ -2481,34 +2385,22 @@ cached unfinished replies whose content/status can change without new rows (up t
 and `first_position` reconcile deletion/partial archive, and `reset` plus a new tail reconcile an invalid
 cursor or replaced conversation. Older pages remain in memory through ordinary delta refreshes.
 
-Switch profiling (2026-10-16, disposable server/Chromium, 150 replies with 100 formatted paragraphs each):
-the old return switch took **519 ms** unthrottled, or **3,056 ms at 6× CPU throttling**. In the throttled
-run, SQLite history reads were 14–21 ms, the history round trip 23 ms, and Markdown rendering 2,725 ms.
-Rebuilding parsed nodes dominated; the portfolio/history waterfall and per-message scroll/layout reads
-also contributed. With cached nodes, deferred preview writes, parallel sync and one scroll restoration
-per history batch, the measured return was **64 ms** to restore unthrottled; at 6× it restored in
-**552 ms**, painted in **686 ms**, and completed background sync in **713 ms**, with **0 ms Markdown
-reparsing**. Cold first-switch time at 6× fell from 3,429 ms (50 rows) to 1,600 ms (30 rows). These are
-fixture measurements, not live-host timings. Reproduce with
-`python -m pytest -q -s tests/test_chat_switch_browser.py`; it records query, API, render, restore and paint
-times and verifies node reuse, immediate delta sync, reload previews, deletion/reset, older scrolling and
-late-response isolation.
+Permanent coverage: `tests/test_chat_sync.py` and `tests/test_chat_switch_browser.py`, which also prints query, render, restore
+and paint times (`python -m pytest -q -s tests/test_chat_switch_browser.py`).
 
 Task and worker history opens with the last **20 events** and up to **20 execution references** per page.
 **Tasks tab** (`ai_manager/task_board.py`, portfolio `tasks`): what runs now and what is lined up, for the selected
 project or for every project in All Projects. It has no page limit, so an unfinished task is never missing.
-- **Running now**: a panel with one line per ongoing job, deploys and the host agent included (see Progress indicator).
-- **Running tasks**: highlighted cards with a "Running" label, start and elapsed time, the phase (working, checks, repair
-  round n of 5, merge), Stop, and **What the agent is doing** with the worker's latest output (a tail of at most 1,200
-  characters). Open expanders, scroll, selection and focus survive the polling refresh: cards are updated in place.
+- **Running now**: a panel with one line per ongoing job, deploys and the host agent included (see "Progress indicator" in
+  [How work runs](#how-work-runs)).
+- **Running tasks**: each card has the phase, Stop, and **What the agent is doing** with the worker's latest output (a tail of
+  at most 1,200 characters).
 - **Up next**: queued tasks in the queue's own start order (a parallel task goes ahead of its busy project's line), then
   tasks waiting for a retry, in a paused project, or held, each with the reason, and with Hold or Release, Schedule and Stop.
-- **Scheduled**: tasks waiting for their start time, earliest first, each with the time and how long until then, and with
+- **Scheduled**: tasks waiting for their start time, earliest first, with
   **Reschedule**, **Start now** and Stop.
-- The card shows the title; **Description** loads the full brief and acceptance criteria when opened. **History** opens
+- **Description** loads the full brief and acceptance criteria when opened. **History** opens
   the stored record with its executions, events and full output.
-- The number beside "Tasks" is the panel's lines plus the queued jobs that start by themselves, in the word's own font and
-  color. Held, paused and scheduled tasks are only in its tooltip.
 - **Finished tasks are not listed**; the chat reports them, failures included. A failed task whose failure did not reach the
   chat stays for 14 days under "Failed, not reported in the chat" with **Continue**. That covers a queued task failed without
   a run (its project was removed or deleted), a lost run record, a result whose chat was deleted, and a manager reply that
@@ -2519,8 +2411,7 @@ delivery references remain permanent. The manager's `list_tasks` returns every u
 tasks five at a time (SQL `query`/`status` filters, `next_offset`), without criteria, gate logs or workspace/merge
 payloads; `read_task`, `read_history` and `read_result` retrieve the full records. Portfolio refreshes never load
 historical prompts or inflate compressed results. Coverage: `tests/test_task_board.py`, `tests/test_card_listing.py`,
-`tests/test_card_listing_browser.py` (desktop and phone) and `scripts/browser_tasks.py`. The earlier paged listing is
-recorded in [the bounded listing result](docs/evidence/task-agent-listing.md).
+`tests/test_card_listing_browser.py` and `scripts/browser_tasks.py`.
 
 A single maintenance loop starts with the existing scheduler, runs outside the task
 queues, and retries once per minute. Each atomic transaction handles at most 250 messages, 250 events
@@ -2539,10 +2430,7 @@ file management is needed. Maintenance failure is logged and retried without sto
 Compression reuses free SQLite pages; it does not promise an immediate reduction in the database file's
 allocated size, and retention does not remove referenced files from disk.
 
-Permanent regressions: `tests/test_retention.py` covers windows, bounded default reads, chronological
-cold retrieval, scoped HTTP paging, restart/small-batch idempotency, atomic rollback, active/delivery
-exemptions, backup/restore and permanent references. `tests/test_retention_browser.py` exercises the
-actual chat, event and full-output controls in Chromium with disposable data and a disposable server.
+Permanent coverage: `tests/test_retention.py` and `tests/test_retention_browser.py`.
 
 `ai_manager/static/icons/README.md` records the owner artwork provenance.
 
@@ -2552,62 +2440,41 @@ The usage button follows the provider of the **saved effective manager selection
 same `manager_route` rule used for dispatch: the active repository's full lock when enabled, otherwise
 global. `GET /api/account-usage?project_id=…` resolves that saved pair and returns both providers through
 its `providers` map; the top-level reading remains scoped to the effective manager for the compact widget.
-Both views reuse the existing `AccountUsage` caches/listeners and metadata readers, with one concurrent,
-throttled read per provider. Provider caches/listeners stay isolated, so an unavailable provider never
+Provider caches/listeners stay isolated (one concurrent, throttled read per provider), so an unavailable provider never
 falls back to the other's readings. The response includes the effective manager pair; changing selection
 while a read is in flight discards that compact reading.
 
-The upper bar is the five-hour allowance; the lower bar is weekly. Details show reported remaining
-percentages and bare reset countdowns (e.g. `4h 12m`, no "Resets in" prefix); reset timestamps are available to assistive technology and on hover.
-The footer reads `Last refresh HH:MM` (time of day only; no date or zone label).
-Opening the widget always shows **OpenAI / Codex** and **Claude** together, regardless of the selected
-manager. Each provider has a separate large rounded card with its bundled inline SVG logo (no visible provider name; the logo carries the accessible name), five-hour
-and weekly remaining bars, and its own Unavailable states. Cards use the Model Picker's neutral fill,
-muted section typography, compact spacing and buttons. No logo is fetched externally. Credit/reset
-metadata remains available under each card's **Credits & resets** disclosure; a failure or stale reading
-for one provider does not hide the other provider's values.
-A project switch or saved model/lock change clears the widget immediately and starts a scoped refresh.
-Late context responses are ignored. Missing, expired, failed or stale readings display **unavailable**
+The upper bar is the five-hour allowance; the lower bar is weekly. Opening the widget always shows **OpenAI / Codex** and
+**Claude** together, regardless of the selected manager, each with its own Unavailable states and **Credits & resets**.
+Missing, expired, failed or stale readings display **unavailable**
 instead of a previous percentage (stale after three minutes or a passed reset). Claude's reader accepts
-both nested `unifiedWindows` and flat `rateLimitType`/`utilization` events; the previous nested-only parser
-silently dropped flat events. Separate five-hour/weekly events merge without refreshing the other
+both nested `unifiedWindows` and flat `rateLimitType`/`utilization` events, because CLI versions emit either.
+Separate five-hour/weekly events merge without refreshing the other
 window's observation time. Claude readings retain their original event time across disk reads and
 restarts; reading saved metadata does not refresh the observation.
 
 Claude limits are fetched actively. The Claude host's `account/rateLimits/read` makes one read-only GET to
 Anthropic's OAuth usage endpoint (the source behind Claude Code's `/usage`) under an 8-second timeout, using the
-CLI's stored login (`$CLAUDE_CONFIG_DIR` or `~/.claude/.credentials.json`). This is the only place credentials are
-read: the token is never logged, persisted or returned, an expired token is not refreshed, and raw error text is
+CLI's stored login (`$CLAUDE_CONFIG_DIR` or `~/.claude/.credentials.json`). For this reading
+the token is never logged, persisted or returned, an expired token is not refreshed, and raw error text is
 discarded. The five-hour and weekly utilization and reset times are normalized into the saved
 `claude-rate-limits.json` snapshot (primary 300 min, secondary 10080 min), so the 60-second refresh picks up new
 values after a reset. Passive `rate_limit_event` updates still merge in. On any failure (no login, network/HTTP error,
+unexpected shape) the last saved reading is returned and shows as stale; with none it shows unavailable.
 unexpected shape) the last saved reading is returned and shows as stale; with none it shows unavailable.
 
 The metadata-only `account/rateLimits/read` request includes available reset-credit details. The dialog
 shows each provider's available reset count, individual available-credit expiration dates, and reported
 credit balance/unlimited status. Counts are never inferred from the detail list: it may be partial or
 unavailable. Explicit null expiration means no expiration; absent/invalid expiration is Unavailable.
-Balance expiration is unavailable in the current protocol. Claude's retained event adapter supplies
-windows only, so reset credits, balance and expiration remain Unavailable unless authoritative metadata
+Balance expiration is unavailable in the current protocol. Claude supplies
+windows only, so its reset credits, balance and expiration remain Unavailable unless authoritative metadata
 is supplied. Unsupported data is never represented as zero. Account/provider changes discard old readings.
 There is no reset/redeem action. Cached limits, empty balances, unavailable metadata and refresh failures
 never disable Send or preflight a message. Real provider errors still follow the existing queue behavior.
 
-Permanent regressions: `tests/test_account_usage.py`, `tests/test_usage_display.py`, and
-`tests/test_claude_provider.py`, `tests/test_claude_usage_fetch.py` (mocked endpoint and fake login), plus `tests/test_usage_limits_browser.py` for saved manager/repo-lock
-switching, simultaneous provider cards for either manager, independent stale/unavailable states, inline logos,
-credits, keyboard focus and desktop/mobile/narrow layouts; responsive interaction checks remain in `scripts/browser_account_usage.py`.
-Protocol reference: installed Codex 0.162.1 generated `GetAccountRateLimitsResponse`,
-`RateLimitResetCreditsSummary`, `RateLimitResetCredit`, and `CreditsSnapshot` (also available in the
+Permanent coverage: `tests/test_account_usage.py`, `tests/test_usage_display.py`, `tests/test_claude_provider.py`,
+`tests/test_claude_usage_fetch.py`, `tests/test_usage_limits_browser.py` and `scripts/browser_account_usage.py`.
+Protocol reference: the Codex app-server types `GetAccountRateLimitsResponse`,
+`RateLimitResetCreditsSummary`, `RateLimitResetCredit` and `CreditsSnapshot` (
 [upstream schema](https://github.com/openai/codex/tree/main/codex-rs/app-server-protocol/schema/typescript/v2)).
-
-Selected source: To-Do `4e9e0e7b530543e3a19dee56acddb351`, revision 0, implemented by assignment
-`a51aadfc0f6f455d8873efe1c67ab91c` after inspecting the retained implementation and
-[original assignment handoff](docs/MESSAGE_ACTIONS_978211.md). Its selected description is:
-“Fix Claude usage/reset display to match available Codex information. Expose available reset
-counts/credits and expiration for both where authoritative data exists. Information only, no reset
-action; unsupported fields honest; never block Send.” The original assignment
-`978211a9c69a48dfa9347b3620b4db1b` runs only Copy/Delete (revision 8); this sequential assignment does
-not amend or resume it. Original descriptions, links, screenshot and archived records remain preserved
-in that handoff and commit `11ff4765c8fcd897bc03baf99cde1d19bdd31087`. This worker does not consume or
-archive the source To-Do; the application owns disposition only upon successful acceptance.
