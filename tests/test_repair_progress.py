@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from ai_manager.repair_progress import host_requests, redact, trim
+from ai_manager.repair_progress import host_requests, redact
 
 NOW = 1_000_000.0
 
