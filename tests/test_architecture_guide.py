@@ -59,12 +59,12 @@ def test_rule_sections_have_one_source_and_reach_only_the_intended_role():
 def test_known_pitfalls_guidance_covers_recording_graduation_and_evidence():
     for guidance in (
         'Its `## About this project` and `## Known pitfalls` are written by',
-        'update About in the same commit (write it if missing)',
+        'About is a map of at most 5\n    short lines', 'replace a line only when wrong, never add one per feature',
         'task needed a\n    repair round or hit a non-obvious trap',
         'prefer fixing the trap in code and\n    then write nothing',
         'delete an entry the fix makes obsolete',
         'A match merges into the existing entry',
-        "describing the kind of situation, not this task's facts",
+        "on the kind of situation, not this task's facts",
         '### <short title>   (last helped <YYYY-MM-DD>)',
         'When: <the situation it applies to>', 'Symptom: <what goes wrong / the error seen, in `backticks`',
         'Do: <what to do instead; name files/functions when relevant>',

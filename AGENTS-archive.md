@@ -1,6 +1,6 @@
 # Archived lessons
 
-Lessons moved out of the Known pitfalls section of AGENTS.md by the application (not helped for 90 days, or over the size limit). Never loaded into prompts; search here when an old error looks familiar, and move a lesson back to AGENTS.md if it helps again.
+Text moved out of AGENTS.md by the application: Known pitfalls not helped for 90 days or over the size limit, and About lines over its limit. Never loaded into prompts; search here when an old error looks familiar, and move a lesson back to AGENTS.md if it helps again.
 
 ### New static asset breaks only the full suite (last helped 2026-10-25; archived 2026-12-02)
 When: you add a `.js`/`.css` file under `ai_manager/static/` (and its `<script>`/`<link>` in `ai_manager/static/index.html`).

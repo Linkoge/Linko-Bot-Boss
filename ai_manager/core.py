@@ -1116,8 +1116,9 @@ class Core:
             conn.execute("UPDATE tasks SET stage='merge',gate_history=? WHERE id=?", (json.dumps(history), task_id))
 
     def keep_lessons(self, task, eid, root, report):
-        """Known pitfalls housekeeping, in code: lessons this job's failing checks or report pointed at get today's date,
-        lessons not helped for 90 days or over the size limit move to AGENTS-archive.md. Never blocks the task."""
+        """Project memory housekeeping, in code: lessons this job's failing checks or report pointed at get today's date;
+        lessons not helped for 90 days or over the size limit, and About lines over its limit, move to
+        AGENTS-archive.md. Never blocks the task."""
         if not task["workspace_base"]:
             return
         failed = [h for h in task["history"] if not h.get("ok")]
@@ -1127,7 +1128,8 @@ class Core:
                 changes = lessons.maintain_root(root, failures, report)
                 if changes:
                     git(root, "add", *[n for n in (lessons.DOCUMENT, lessons.ARCHIVE) if (Path(root) / n).exists()])
-                    git(root, *IDENTITY, "commit", "-q", "-m", "Lessons: refresh last-helped dates, archive old lessons")
+                    git(root, *IDENTITY, "commit", "-q", "-m",
+                        "Lessons: refresh last-helped dates, archive old lessons and About overflow")
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             log.warning("task %s: lesson upkeep failed: %s", task["id"], error)
             return

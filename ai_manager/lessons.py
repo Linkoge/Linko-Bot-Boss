@@ -1,6 +1,7 @@
 """Project memory that lives in the repo: `## About this project` and `## Known pitfalls` of the root AGENTS.md.
 
-The application, not a prompt, keeps the lessons small. A lesson carries one date, `(last helped YYYY-MM-DD)`; it
+The application, not a prompt, keeps both small. About holds at most ABOUT_LINES non-blank lines; further lines move
+verbatim to AGENTS-archive.md under a dated heading. A lesson carries one date, `(last helped YYYY-MM-DD)`; it
 helps when a failing check hits the error it describes or when the worker's report names it. A lesson not helped
 for DAYS days, or the one that helped longest ago while the section is over its limit, moves to AGENTS-archive.md
 (committed, never loaded into prompts, searchable). Nothing is ever deleted.
@@ -13,9 +14,9 @@ DOCUMENT, ARCHIVE = "AGENTS.md", "AGENTS-archive.md"
 LESSONS_TITLE, ABOUT_TITLE = "## Known pitfalls", "## About this project"
 MAX_TOKENS, MAX_LESSONS, DAYS = 2000, 12, 90
 ABOUT_LINES, ABOUT_LINE_CHARS = 5, 200
-ARCHIVE_HEAD = ("# Archived lessons\n\nLessons moved out of the Known pitfalls section of AGENTS.md by the application "
-                "(not helped for 90 days, or over the size limit). Never loaded into prompts; search here when an "
-                "old error looks familiar, and move a lesson back to AGENTS.md if it helps again.\n")
+ARCHIVE_HEAD = ("# Archived lessons\n\nText moved out of AGENTS.md by the application: Known pitfalls not helped for 90 days "
+                "or over the size limit, and About lines over its limit. Never loaded into prompts; search here when "
+                "an old error looks familiar, and move a lesson back to AGENTS.md if it helps again.\n")
 DATE = re.compile(r"\d{4}-\d\d-\d\d")
 ENTRY = re.compile(r"(?m)^### [^\n]*\n(?:(?!### ).*\n?)*")
 
@@ -72,12 +73,38 @@ def helped(source, failures="", report=""):
     return out
 
 
+def trim_about(source):
+    """(source, overflow): About cut after its ABOUT_LINES-th non-blank line; overflow is the rest, verbatim."""
+    span = section(source, ABOUT_TITLE)
+    if not span:
+        return source, ""
+    lines = source[span[0]:span[1]].splitlines(keepends=True)
+    filled = [n for n, line in enumerate(lines) if line.strip()]
+    if len(filled) <= ABOUT_LINES:
+        return source, ""
+    cut, tail = filled[ABOUT_LINES], source[span[1]:]
+    kept = "".join(lines[:cut]).rstrip() + "\n"
+    return source[:span[0]] + kept + ("\n" + tail if tail else ""), "".join(lines[cut:]).strip("\n")
+
+
+def archived(archive, blocks):
+    """The archive with `blocks` appended (and its head, when new)."""
+    return (archive if archive.strip() else ARCHIVE_HEAD).rstrip("\n") + "\n\n" + "\n".join(blocks)
+
+
 def maintain(source, archive, hits=(), today=None):
-    """Return (source, archive, changes): dates refreshed for `hits`, aged and surplus lessons moved to the archive."""
+    """Return (source, archive, changes): About overflow and aged or surplus lessons moved to the archive, dates
+    refreshed for `hits`. `changes["about"]`, present only when About was cut, counts the non-blank lines moved."""
     today = today or datetime.date.today()
+    source, overflow = trim_about(source)
+    about_changes = {}
+    if overflow:
+        # A `###` entry, so the Memory page does not read it as part of the lesson above it.
+        archive = archived(archive, [f"### About overflow (archived {today.isoformat()})\n{overflow}\n"])
+        about_changes["about"] = sum(1 for line in overflow.splitlines() if line.strip())
     span = section(source, LESSONS_TITLE)
     if not span:
-        return source, archive, {"helped": [], "archived": []}
+        return source, archive, {"helped": [], "archived": [], **about_changes}
     body = source[span[0]:span[1]]
     first = ENTRY.search(body)
     prelude = body[:first.start()] if first else body
@@ -102,11 +129,10 @@ def maintain(source, archive, hits=(), today=None):
     tail = source[span[1]:]
     new += ("\n" + tail) if tail else ""
     if moved:
-        archive = archive if archive.strip() else ARCHIVE_HEAD
-        archive = archive.rstrip("\n") + "\n\n" + "\n".join(
-            item.render(f"last helped {item.date}; archived {today.isoformat()}") for item in moved)
+        archive = archived(archive, [item.render(f"last helped {item.date}; archived {today.isoformat()}")
+                                     for item in moved])
     return new, archive, {"helped": [t for t in hits if any(i.title == t for i in lessons)],
-                          "archived": [item.title for item in moved]}
+                          "archived": [item.title for item in moved], **about_changes}
 
 
 def maintain_root(root, failures="", report="", today=None):
@@ -121,9 +147,9 @@ def maintain_root(root, failures="", report="", today=None):
     new, new_archive, changes = maintain(source, archive, hits, today)
     if new == source and new_archive == archive:
         return None
-    (root / DOCUMENT).write_text(new)
     if new_archive != archive:
-        (root / ARCHIVE).write_text(new_archive)
+        (root / ARCHIVE).write_text(new_archive)  # first: a failed write must not drop text from AGENTS.md
+    (root / DOCUMENT).write_text(new)
     return changes
 
 

@@ -138,7 +138,7 @@ async def test_worker_checks_are_independent_and_same_execution_repair_reuses_br
     assert "repair" not in first and "continuation" not in first
     assert [item["ok"] for item in done["history"]] == [False, True]
     for text in instructions:
-        assert "7. Update the relevant docs in place" in text
+        assert "7. Docs say how things work now" in text
         assert "Managers read/search" not in text
         assert "8. The owner's host agent" not in text
         assert "9. A restricted work instance" not in text

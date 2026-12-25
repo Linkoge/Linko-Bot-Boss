@@ -66,13 +66,14 @@ and worker each omit sections marked only for the other role (manager-only: rule
 1. **Worker.** The oldest eligible queued task gets an isolated Git worktree and branch
    (`linko/assignment-<id>`, kept on disk until the owner [deletes the project](#delete-a-project-from-this-computer)). The worker implements, adds the permanent tests for its change
    and commits. Projects that are not Git repositories run in place, with no checks and no merge.
-   Workers read the repo-root `AGENTS.md` at the start: `## About this project` (at most 5 short lines, updated by the
-   worker when its change alters what the project does; the manager sees these lines for the selected project) and
+   Workers read the repo-root `AGENTS.md` at the start: `## About this project` (a map of at most 5 short lines: what
+   the project is, where its main parts and docs are; a worker replaces a line only when it is wrong; the manager sees
+   these lines for the selected project) and
    `## Known pitfalls` (lessons of at most 3 lines, each dated `(last helped YYYY-MM-DD)`). Reusable lessons from repair
    rounds or non-obvious repo pitfalls go there in the same commit as the work, unless a code fix removes the need.
-   The application keeps lessons small in code (`ai_manager/lessons.py`, run after a job's checks pass and committed on
-   the branch): a lesson gets today's date when a failing check of the job matches its test name / backticked symptom or
-   the worker's report names its title; a lesson not helped for 90 days, or the one that helped longest ago while the
+   The application keeps both small in code (`ai_manager/lessons.py`, run after a job's checks pass and committed on
+   the branch): About lines after the fifth move verbatim to `AGENTS-archive.md` under a dated heading; a lesson gets
+   today's date when a failing check of the job matches its test name / backticked symptom or the worker's report names its title; a lesson not helped for 90 days, or the one that helped longest ago while the
    section is over 2000 tokens / 12 lessons, moves to `AGENTS-archive.md` (committed, never put in prompts, never
    deleted). Lessons travel with the repo, versioned in Git and merged only with passing work; managers do not write them.
    Failed/cancelled tasks add no lessons. The old derived project brief (`ai_manager/project_memory.py`) is no longer sent

@@ -86,12 +86,40 @@ def test_about_is_at_most_five_short_lines(tmp_path):
     assert len(out) == 5 and all(len(line) == lessons.ABOUT_LINE_CHARS for line in out)
 
 
+def test_about_over_the_limit_moves_verbatim_to_the_archive_once():
+    kept = [f"Line {n}." for n in range(1, 6)]
+    extra = "- Sixth, `kept` as is.\n\n  indented " + "w" * 300
+    pitfalls = "## Known pitfalls\n\n" + lesson("Alpha one", "last helped 2026-11-30")
+    rest = "## Other\n\n\ntext  \n"
+    source = "# Title\n\n## About this project\n" + "\n".join(kept) + "\n" + extra + "\n\n" + pitfalls + "\n" + rest
+    new, archive, changes = lessons.maintain(source, "", (), TODAY)
+    assert changes == {"helped": [], "archived": [], "about": 2}
+    assert new == "# Title\n\n## About this project\n" + "\n".join(kept) + "\n\n" + pitfalls + "\n" + rest
+    assert archive == lessons.ARCHIVE_HEAD + f"\n### About overflow (archived 2026-12-02)\n{extra}\n"
+    assert lessons.maintain(new, archive, (), TODAY) == (new, archive, {"helped": [], "archived": []})
+
+
+def test_about_is_trimmed_in_a_repo_without_pitfalls(tmp_path):
+    head = "## About this project\n" + "".join(f"Line {n}.\n" for n in range(1, 6))
+    (tmp_path / "AGENTS.md").write_text(head + "Line 6.\n\n## Other\nkeep\n")
+    (tmp_path / "AGENTS-archive.md").write_text("# Mine\n\nold text\n")
+    assert lessons.maintain_root(tmp_path, today=TODAY) == {"helped": [], "archived": [], "about": 1}
+    assert (tmp_path / "AGENTS.md").read_text() == head + "\n## Other\nkeep\n"
+    assert (tmp_path / "AGENTS-archive.md").read_text() == (
+        "# Mine\n\nold text\n\n### About overflow (archived 2026-12-02)\nLine 6.\n")
+    assert lessons.maintain_root(tmp_path, today=TODAY) is None
+    (tmp_path / "AGENTS.md").write_text(head)  # exactly at the limit, About last in the file
+    assert lessons.maintain_root(tmp_path, today=TODAY) is None
+
+
 def test_this_repos_own_lessons_fit_the_limit_and_about_is_five_lines():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     source = (root / "AGENTS.md").read_text()
     assert source.startswith("## About this project")
-    assert len(lessons.about(root).splitlines()) <= 5
+    start, end = lessons.section(source, lessons.ABOUT_TITLE)  # the file itself: about() already truncates
+    lines = [line for line in source[start:end].splitlines() if line.strip()]
+    assert 0 < len(lines) <= lessons.ABOUT_LINES and all(len(line) <= lessons.ABOUT_LINE_CHARS for line in lines)
     found = lessons.lessons_of(source)
     assert 0 < len(found) <= lessons.MAX_LESSONS and all(item.date for item in found)
     assert lessons.maintain(source, "", (), datetime.date.today())[2]["archived"] in ([], [item.title for item in found if
