@@ -50,6 +50,7 @@ MANAGER_TOOL = {
             "selected_context": {"type": "array", "items": {"type": "string"}},
             "objective": {"type": "string"},
             "task_id": {"type": "string"},
+            "job_id": {"type": "string", "description": "cancel only: an admin job or deploy. cancel stops any job; without an id, this chat's. If it returns candidates, ask the owner which one."},
             "execution_id": {"type": "string"},
             "todo_id": {"type": "string"},
             "kind": {"type": "string", "enum": ["idea", "ready"], "description": "save_todo: 'idea' = unrefined, discuss in chat, never startable; 'ready' = a complete worker brief the owner can Start. list_todos: optional filter."},
@@ -85,6 +86,7 @@ RESTRICTED_TOOL["description"] = (
 RESTRICTED_TOOL["inputSchema"]["properties"]["action"]["enum"] = [
     a for a in MANAGER_TOOL["inputSchema"]["properties"]["action"]["enum"] if a not in RESTRICTED_ACTIONS]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["setup"]
+del RESTRICTED_TOOL["inputSchema"]["properties"]["job_id"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["rationale"]
 
 
@@ -182,6 +184,8 @@ class Scheduler:
             return await submit_repair(self.db, self.chat.server, repair,
                                        'manager:' + str(params.get('manager_execution_id')), args.get('objective', ''),
                                        params['conversation_id'], args, selected_project, owner_typed=not internal)
+        if action == 'cancel':  # the owner's own typed message only; a longer one asks for a confirmation on the page
+            return await self.core.stops.from_chat(args, selected_project, params, self.restricted)
         if action in {'deployment_status', 'save_deploy_setup'}:
             project_id = args.get('project_id') or selected_project
             if selected_project and project_id != selected_project:
@@ -342,7 +346,7 @@ class Scheduler:
             if safe["model"] != route["model"]:
                 return {**self.tasks.context(task), "model_note": taint.upgrade_note(self.db, task["id"])}
             return self.tasks.context(task)
-        if action in {"hold", "release", "cancel", "continue"}:
+        if action in {"hold", "release", "continue"}:
             task = self.tasks.get(args["task_id"])
             if task["project_id"] != project_id:
                 raise ValueError("Task belongs to another project")
@@ -488,6 +492,7 @@ class Scheduler:
             if receipt := self.pipeline.report():
                 await asyncio.to_thread(self.core.repair_deploy, receipt)
             await self.core.runner.tick()  # first: no chat state can keep queued work from starting
+            await self.core.stops.tick()  # carry on every requested stop, also after a restart
             self.followups.auto.check_pause()
             await asyncio.to_thread(self.followups.check_loops)  # same failure twice in a row: stop that chain
             await self.observer.observe({key: self.chat.server for key in self.chat.jobs})

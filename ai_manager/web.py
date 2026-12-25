@@ -41,6 +41,7 @@ from .enrollment import in_tailnet
 from .onboarding import NeedsAuthKey, Onboarding, Unknown
 from .orchestration import Scheduler
 from .pipeline import RESTRICTED, Pipeline
+from .pipeline import read as read_receipt
 from .repair_agent import agent_status
 from .repair_progress import host_requests
 from .project_delete import ProjectDeletion
@@ -283,6 +284,14 @@ class TaskControl(BaseModel):
     start_at: float | None = None  # with "schedule": epoch seconds, not before this time
 
 
+class StopBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    kind: Literal["task", "host", "deploy"]
+    id: str = Field(min_length=1, max_length=80)
+    anyway: bool = Field(default=False, strict=True)  # only where the job's entry offers it
+    confirmation: str | None = Field(default=None, max_length=64)  # the pending confirmation a chat message left
+
+
 class TodoStart(BaseModel):
     model_config = {"extra": "forbid"}
     start_at: float | None = None  # epoch seconds; none starts it as soon as the queue allows
@@ -522,6 +531,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def owner_wiki_request(request: Request):
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
             raise HTTPException(403, "Wiki commands require the owner's own chat")
+
+    def owner_stop(request: Request):
+        """Only the owner's own page stops a job; a page the Browser harness opened is not the owner."""
+        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
+            raise HTTPException(403, "Only the owner can stop a job")
 
     def owner_schedule(request):
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
@@ -845,9 +859,16 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def deployment_status():
         return scheduler.pipeline.status()
 
-    @app.post('/api/deployment/cancel', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    def cancel_deployment():
-        return {'cancelled': scheduler.pipeline.cancel()}
+    @app.post('/api/deployment/cancel', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_stop)])
+    async def cancel_deployment():
+        """The earlier Cancel button: the pending deploy, through the one stop operation."""
+        request = read_receipt(scheduler.pipeline.root / 'request.json') or {}
+        if not request.get('id'):
+            return {'cancelled': False}
+        state = (await core.stops.stop('deploy', request['id']))['state']
+        if state == 'stopping_after_step':
+            raise ValueError('Deploy already started; it finishes or rolls back automatically')
+        return {'cancelled': state == 'stopped', 'state': state}
 
     @app.get('/api/projects/{project_id}/deploy-setup', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def project_deploy_setup(project_id: str):
@@ -1659,6 +1680,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "tasks": cards,
             "executions": [],  # a page opened before the Agents tab was removed reads it until it is reloaded
             "activity": activity,
+            "stoppable": core.stops.jobs(cards, activity, project_id, restricted),
             "host_agent": agent,
             "host_actions": [] if restricted else host_helper.HostHelper(db).list()[-20:],
             "machine_actions": [] if restricted else sensitive.MachineActions(db).list()[-20:],
@@ -1848,7 +1870,20 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             owner_schedule(request)
         elif body.start_at is not None:
             raise ValueError("A start time belongs to the schedule action only")
+        if body.action == "cancel":
+            owner_stop(request)
         return await core.control(task_id, body.action, body.revision, start_at=body.start_at)
+
+    @app.post("/api/stop", dependencies=[Depends(require_owner), Depends(owner_stop)])
+    async def stop_job(body: StopBody):
+        """Stop, Stop anyway and the confirmation of a chat request for every kind of job (README.md, "Stopping a job")."""
+        if body.kind != "task":
+            unrestricted()
+        if body.confirmation is not None:
+            if body.anyway:
+                raise ValueError("Stop anyway needs its own press")
+            return await core.stops.confirm(body.kind, body.id, body.confirmation)
+        return await core.stops.stop(body.kind, body.id, anyway=body.anyway, wait=3)
 
     @app.get("/api/tasks/{task_id}/execution-records", dependencies=[Depends(require_owner)])
     def records(task_id: str, offset: int = 0, before_event: int | None = None, before_execution: str | None = None):
@@ -1889,9 +1924,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return result
 
     @app.post("/api/executions/{execution_id}/interrupt", dependencies=[Depends(require_owner)])
-    async def interrupt(execution_id: str):
+    async def interrupt(execution_id: str, request: Request):
         execution = db.one("SELECT task_id FROM executions WHERE id=?", (execution_id,))
         if execution and execution["task_id"]:
+            owner_stop(request)
             await core.cancel(execution_id)
         else:
             await chat.interrupt(execution_id)

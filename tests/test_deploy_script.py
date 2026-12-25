@@ -583,6 +583,43 @@ def test_explicit_emergency_intent_bypasses_scheduling_gates_but_preserves_cance
         deploy.check_request(request)
 
 
+def test_a_withdrawn_request_ends_the_running_suite_with_its_children(tmp_path):
+    code = ("import os, pathlib, subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\ntime.sleep(60)")
+    started, pids = time.monotonic(), tmp_path / 'child'
+    with pytest.raises(deploy_script.Stop, match='withdrawn') as stopped:
+        deploy_script.run([sys.executable, '-c', code, str(pids)], timeout=50, withdrawn=lambda: pids.exists() and pids.read_text())
+    assert stopped.value.status == 'cancelled' and time.monotonic() - started < 20
+    fields = Path(f'/proc/{pids.read_text()}/stat')
+    assert not fields.exists() or fields.read_text().rsplit(')', 1)[1].split()[0] == 'Z'
+    done = deploy_script.run([sys.executable, '-c', 'print(1)'], timeout=50, withdrawn=lambda: False)
+    assert done.returncode == 0 and done.stdout == '1\n'
+
+
+def test_an_emergency_deploy_withdrawn_before_its_backup_changes_nothing(tmp_path, monkeypatch):
+    deploy = deploy_script.Deploy({'repo': str(tmp_path), 'data': str(tmp_path), 'branch': 'main'})
+    request = {'id': 'repair', 'source': 'owner', 'emergency': True}
+    deploy.root.mkdir()
+    deploy.id = request['id']
+    deploy_script.atomic(deploy.root / 'request.json', request)
+    fences = deploy.fences
+
+    def withdrawn_meanwhile(wait):
+        (deploy.root / 'request.json').unlink()
+        return fences(wait)
+
+    monkeypatch.setattr(deploy_script.fence, 'main_branch', lambda *a: 'main')
+    monkeypatch.setattr(deploy, 'git', lambda *a, **k: {'status': '', 'symbolic-ref': 'main'}.get(a[0], 'new-commit'))
+    monkeypatch.setattr(deploy, 'running_commit', lambda: 'old-commit')
+    monkeypatch.setattr(deploy, 'fences', withdrawn_meanwhile)
+    monkeypatch.setattr(deploy, 'backup', lambda *a: pytest.fail('nothing may be touched'))
+    monkeypatch.setattr(deploy_script, 'run', lambda argv, **kwargs: pytest.fail('nothing may run'))
+    assert deploy.execute(request)['status'] == 'cancelled'
+    with deploy_script.fence.hold(tmp_path, exclusive=True):  # the checkout is free again
+        pass
+
+
 @pytest.mark.parametrize('role,target,origin,kind', [
     ('vm', 'abc', 'abc', 'light'),    # non-Main, commit already verified on Main
     ('main', 'abc', 'abc', 'full'),   # Main keeps the full suite

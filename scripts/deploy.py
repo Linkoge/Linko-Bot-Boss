@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -124,11 +125,43 @@ def read(path):
         return None
 
 
-def run(argv, cwd=None, timeout=300, check=True, env=None):
-    result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+def run(argv, cwd=None, timeout=300, check=True, env=None, withdrawn=None):
+    """`withdrawn`: asked every second; once true the whole command is ended and the deploy stops (nothing has changed yet)."""
+    if withdrawn is None:
+        result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+    else:
+        result = run_until(argv, cwd, timeout, env, withdrawn)
     if check and result.returncode:
         raise RuntimeError(f"{' '.join(map(str, argv[:3]))} failed: {(result.stderr or result.stdout).strip()[-300:]}")
     return result
+
+
+def run_until(argv, cwd, timeout, env, withdrawn):
+    process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                               start_new_session=True)
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                out, err = process.communicate(timeout=min(1, max(0.01, deadline - time.monotonic())))
+                return subprocess.CompletedProcess(argv, process.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if withdrawn():
+                    raise Stop('cancelled', 'request withdrawn before the restart') from None
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(argv, timeout) from None
+    finally:
+        for number, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, number)
+                    process.wait(wait)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)  # test children whose parent is already gone
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 class Stop(Exception):
@@ -667,6 +700,7 @@ class Deploy:
             # Explicit host-only escape hatch: stop the app under the existing checkout fence,
             # then ignore stale queue records. Never race a still-live native worker.
             fenced.enter_context(self.fences(5))
+            self.check_request(request)  # withdrawn (stopped) up to here: nothing has changed; from here it finishes
             self.state('emergency_backing_up')
             self.backup(backups / 'before.sqlite3')
             stopped = True
@@ -726,7 +760,8 @@ class Deploy:
                        flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target,
                        'AI_MANAGER_DATA': scratch}
                 try:
-                    result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env)
+                    result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env,
+                                 withdrawn=lambda: not self.request())
                 finally:
                     shutil.rmtree(scratch, ignore_errors=True)
                 report = suite_report(result.stdout + result.stderr)

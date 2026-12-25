@@ -30,6 +30,7 @@ from .recovery import (
     waiting_text,
 )
 from .registry import DELETING
+from .stops import blocker
 
 WATCHDOG_SECONDS, STALL_SECONDS, IDLE_STALL_SECONDS = 60, 1800, 300
 log = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ class Runner:
     def startup(self):
         """The service just started: resume interrupted work without penalty and keep queued retry deadlines."""
         core = self.core
+        core.pipeline.recover_merge()  # a merge cut by the restart never stays half written in the shared checkout
         self.reconcile_leases()
         for task in core.db.all("SELECT * FROM tasks WHERE state='running'"):
             self.stop_orphan(task["lease_owner"])
@@ -118,6 +120,8 @@ class Runner:
 
     def failed(self, task, eid, error, failure=None):
         """A run ended with an error: a usage limit or lost connection waits in the queue, anything else fails plainly."""
+        if self.core.stops.open("task", task["id"]):  # a stopped run's processes were ended on purpose: no wait, no retry
+            return self.core.end(eid, "failed", plain(error))
         failure = failure or limit_failure(error)
         limit = failure and failure.kind in LIMIT_LABELS
         if (kind := resume.kind_of(error)) and not limit:
@@ -180,6 +184,8 @@ class Runner:
                 reason = "Recovered abandoned lease with missing or terminal run; workspace retained"
                 if state == "running":
                     state = "queued" if retries < 1 else "failed"
+                    if record := core.stops.open("task", task["id"]):
+                        state, reason = "failed", blocker(record)
                     retries += 1
                 conn.execute("UPDATE tasks SET state=?,lease_owner=NULL,requeues=?,"
                              "blocker=?,revision=revision+1,updated_at=? WHERE id=? AND lease_owner=?",

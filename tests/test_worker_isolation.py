@@ -454,7 +454,8 @@ def test_root_repair_launcher_keeps_files_as_the_service_user_and_runs_the_agent
 
     privileged_argv, options = calls[0]
     assert privileged_argv[0] == str(repair_module.host_binary(provider)) and options['cwd'] == root_cwd
-    assert {key: options[key] for key in trusted} == trusted
+    # The one addition: the tag that proves which processes belong to this attempt when it is stopped.
+    assert {key: options[key] for key in trusted} == {**trusted, 'env': {**trusted['env'], 'LINKO_REPAIR_RUN': 'test-run.1'}}
     plain_argv, options = calls[1]
     assert plain_argv[0] == sys.executable and options['cwd'] == config['repo']
     assert 'user' not in options and options['env']['TMPDIR'] == str(tmp_path / 'scratch' / 'repair')

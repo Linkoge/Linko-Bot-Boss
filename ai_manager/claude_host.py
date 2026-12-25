@@ -8,6 +8,7 @@ for ``thread/read`` reconciliation after a restart.
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import math
 import os
@@ -229,11 +230,20 @@ def socket_dir(data=None):
     raise SystemExit('No temporary folder is short enough for the Claude host bridge socket')
 
 
+def step_reader():
+    """emergency_repair.Steps.describe: what a tool call does, in plain words. Loaded by file, because this host runs alone."""
+    spec = importlib.util.spec_from_file_location('linko_steps', Path(__file__).with_name('emergency_repair.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Steps.describe
+
+
 class Host:
     def __init__(self, data, claude, native, worker_prefix=None, worker_tag=None, worker_own_login=False):
         self.dir = Path(data) / 'claude-threads'
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.claude, self.native = claude, native
+        self.describe = step_reader() if native else None
         # Isolated worker (ai_manager/isolation.py): turns run as the worker user through the fixed launcher argv.
         self.worker_prefix, self.worker_tag = worker_prefix, worker_tag
         self.worker_own_login = worker_own_login
@@ -559,6 +569,19 @@ class Host:
         return {}
 
     # Turn translation --------------------------------------------------------------------
+    async def steps(self, event, ids):
+        """A worker's tool calls and their ends, its sub-agents' too: what each step does, never its command (stops.py)."""
+        blocks = (event.get('message') or {}).get('content')
+        for block in blocks if isinstance(blocks, list) else []:
+            item = None
+            if isinstance(block, dict) and block.get('type') == 'tool_use':
+                item = {'id': block.get('id'), 'step': {**self.describe(block.get('name'), block.get('input')),
+                                                        'parent': event.get('parent_tool_use_id')}}
+            elif isinstance(block, dict) and block.get('type') == 'tool_result':
+                item = {'id': block.get('tool_use_id'), 'status': 'failed' if block.get('is_error') else 'completed'}
+            if item:
+                await self.notify('item/updated', {**ids, 'item': {'type': 'toolCall', **item}})
+
     async def pump(self, thread_id, turn_id, process, login=None, again=None):
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
@@ -570,6 +593,8 @@ class Host:
                 except ValueError:
                     continue
                 kind = event.get('type')
+                if self.native and kind in {'assistant', 'user'}:
+                    await self.steps(event, ids)
                 if kind == 'system' and event.get('subtype') == 'init':
                     thread = self.load(thread_id)
                     if not thread['session']:

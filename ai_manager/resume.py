@@ -98,6 +98,9 @@ class Resume:
     # Interruption -----------------------------------------------------------------------------------------------------
     def interrupt(self, task, eid, kind, why, reset_at=None):
         """The run `eid` was interrupted. Requeue the same task to wait for its resume, or end it failed (and say why)."""
+        if self.core.stops.open("task", task["id"]):
+            self.core.end(eid, "failed", why)
+            return False
         rec = load(self.db, task["id"])
         rec.update(last=kind, stopped="")
         if self.began(eid):

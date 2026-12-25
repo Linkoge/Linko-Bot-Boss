@@ -285,6 +285,8 @@ async def test_owner_typed_actions_are_unaffected_and_start_their_own_chain(worl
         made = await world.act("delegate", manager, internal=False, objective="Owner asked for " + manager)
         assert made["chain_root"] == manager and world.tasks.get(made["id"])["chain_parent"] is None
         assert (await world.act("hold", manager, internal=False, task_id=made["id"]))["status"] == "held"
+        world.db.run("INSERT INTO messages(id,conversation_id,role,content,status,execution_id,created_at) VALUES(?,?,'user',"
+                     "'cancel it','completed',?,1)", (manager, world.conversation, manager))
         assert (await world.act("cancel", manager, internal=False, task_id=made["id"]))["status"] == "failed"
     assert (await world.act("continue", "owner-continue", internal=False, task_id=task["id"]))["status"] == "queued"
     assert not world.chat_lines() and not world.db.all("SELECT 1 FROM events WHERE kind='task.auto_followup'")

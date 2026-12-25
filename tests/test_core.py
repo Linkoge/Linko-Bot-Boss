@@ -1064,6 +1064,10 @@ async def test_manager_controls_hold_release_cancel_continue_and_deploy_now(worl
     assert (await act("hold", task_id=task["id"]))["status"] == "held"
     assert (await act("release", task_id=task["id"]))["status"] == "queued"
     assert (await act("continue", task_id=task["id"], objective="plus this"))["description"].endswith("plus this")
+    with pytest.raises(ValueError, match="own typed message"):  # stops.py: a turn without the owner's message stops nothing
+        await act("cancel", task_id=task["id"])
+    world.db.run("INSERT INTO messages(id,conversation_id,role,content,status,execution_id,created_at) VALUES('own',?,'user',"
+                 "'cancel queued work','completed',?,1)", (conversation, "m-4"))
     assert (await act("cancel", task_id=task["id"]))["status"] == "failed"
     assert (await act("continue", task_id=task["id"]))["status"] == "queued"
     for action in ("hold", "cancel", "continue", "delegate"):  # a worker-result notice may not start or change work

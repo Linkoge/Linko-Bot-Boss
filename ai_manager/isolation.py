@@ -79,6 +79,16 @@ class Isolation:
         except (OSError, subprocess.SubprocessError):
             return False
 
+    def signalled(self, tag, sig):
+        """signal() that also says how many processes with this tag it reached; 0 means none is left, None unknown."""
+        argv = [*self.prefix(), 'kill', '--tag', tag, '--signal', str(int(sig))]
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=SIGNAL_SECONDS)
+            count = json.loads(result.stdout)['signalled'] if result.returncode == 0 else None
+            return count if type(count) is int else None
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return None
+
     # -- workspace access: the service user changes ACLs on its own files; no root needed ---------------------------
     def setfacl(self, *args):
         subprocess.run(['setfacl', *args], check=True, capture_output=True, timeout=ACL_SECONDS)

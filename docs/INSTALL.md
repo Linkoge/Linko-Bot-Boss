@@ -325,6 +325,8 @@ manual recovery commands. Restricted instances must not install their own repair
 
 Run this once per machine, with root, from the checkout. It is idempotent: re-run it
 after updating `scripts/worker_launcher.py`, `scripts/worker_socket.py` or `scripts/emergency_repair.py`.
+A running admin job can be [stopped](../README.md#stopping-a-job) only after this update; until then the app refuses with the
+exact command, and starting admin jobs keeps working.
 
 Default-provider readiness checks use the running instance's CLI configuration and login for the manager. The
 worker check uses the native worker environment and the installed isolation launcher when present. For Claude,
@@ -469,7 +471,8 @@ sudo install -o root -g root -m 0755 /root/linko-repair-backup/repair-launcher.p
 sudo install -o root -g root -m 0600 /root/linko-repair-backup/host-repair.json /etc/linko/host-repair.json
 ```
 
-The old launcher runs only Codex, so set workers to Codex as well, otherwise requests are refused. If the application
+A launcher from before `STOP_PROTOCOL` ignores stop requests, so running admin jobs can then no longer be stopped; receipts stay
+readable. A launcher from before protocol 3 runs only Codex, so set workers to Codex as well, otherwise requests are refused. If the application
 itself is rolled back to a release before this change, restore the launcher too: that release accepts only its own
 launcher protocol. A new launcher keeps working with the old one's receipts.
 

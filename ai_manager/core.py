@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import browser_tests, delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, taint, writing
+from . import browser_tests, delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, stops, taint, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -70,8 +70,11 @@ log = logging.getLogger(__name__)
 # ---- checks: the only thing that can block delivery -------------------------------------------------------------
 def execute(argv, cwd, env, timeout):
     """Run one command in its own process group; kill the whole group on timeout. Returns (code, output, timed_out)."""
-    process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               start_new_session=True)
+    run = stops.RUN.get()  # the worker run these checks belong to: its tag proves that when the run is stopped
+    if run in stops.ENDED:
+        return -1, "stopped by the owner", False
+    process = subprocess.Popen(argv, cwd=cwd, env={**env, stops.WORKER_TAG: run} if run else env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
         output, _ = process.communicate(timeout=timeout)
         return process.returncode, output, False
@@ -457,6 +460,7 @@ class Tasks:
                 fields = {"description": text, "acceptance": extra, "held": 0}
                 for reason in taint.at_creation(additions):  # new outside content makes the task untrusted too
                     taint.mark(self.db, conn, task["project_id"], task_id, reason)
+                conn.execute("DELETE FROM settings WHERE key=?", (stops.KEY + "task:" + task_id,))  # an earlier stop is over
                 if state in {"done", "failed"}:  # counters stay: repair rounds are never reset
                     merge_retry = task["stage"] == "merge"
                     fields |= {"state": "queued", "queued_at": now, "blocker": "",
@@ -589,6 +593,7 @@ class Core:
         self.gates = {}  # execution id -> directories opened to the isolated worker user, closed when the run ends
         self.resume = Resume(self)  # automatic resume of interrupted tasks: ai_manager/resume.py
         self.captures = RealCapture(self)  # real-screen shots taken by the app for a running worker: ai_manager/real_capture.py
+        self.stops = stops.Stops(self)  # the one stop operation: ai_manager/stops.py
         self.runner = Runner(self, stall)  # starts, resumes and unsticks work: ai_manager/runner.py
         self.autonomy = None  # autonomy.Autonomy, set by create_app: on a full-control VM it widens the worker's grant
 
@@ -601,31 +606,29 @@ class Core:
         self.jobs[execution_id] = job
         job.add_done_callback(lambda _: self.jobs.pop(execution_id, None))
 
-    async def control(self, task_id, action, revision=None, additions="", acceptance="", start_at=None):
-        task = self.tasks.get(task_id)
-        if action == "cancel" and task["state"] == "running":
-            await self.cancel(task["lease_owner"])
+    async def control(self, task_id, action, revision=None, additions="", acceptance="", start_at=None, *, by="owner",
+                      route="page"):
+        """cancel goes through the one stop operation (stops.py): a repeated or late cancel returns the true final state."""
+        if action == "cancel":
+            task = self.tasks.get(task_id)
+            if revision is not None and task["state"] == "queued" and task["revision"] != revision:
+                raise ValueError("Task changed; refresh before editing")
+            await self.stops.stop("task", task_id, by=by, route=route)
             return self.tasks.get(task_id)
+        if action == "continue":
+            self.stops.check_continue(task_id)
         return self.tasks.control(task_id, action, revision, additions, acceptance, start_at)
 
     async def cancel(self, execution_id):
-        """Signal the owned process group at once, retain the workspace, and fail the task as cancelled."""
-        self.cancelling.add(execution_id)
-        try:
-            if server := self.servers.get(execution_id):
-                server.terminate()
-            if job := self.jobs.get(execution_id):
-                job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-            else:
-                self.runner.stop_orphan(execution_id)
-            self.end(execution_id, "failed", "Cancelled by owner; partial work retained on its branch")
-        finally:
-            self.cancelling.discard(execution_id)
+        """Stop the task of one run."""
+        row = self.db.one("SELECT task_id FROM executions WHERE id=?", (execution_id,))
+        if row and row["task_id"]:
+            await self.stops.stop("task", row["task_id"])
 
     # -- one run ---------------------------------------------------------------------------------------------------
     async def _run(self, task):
         eid, started = task["lease_owner"], time.monotonic()
+        stops.RUN.set(eid)
         server = self.servers[eid] = self.factory(self.settings, native=True)
         server.scratch = eid  # its provider processes get their own temp folder (ai_manager/scratch.py)
         try:
@@ -647,6 +650,8 @@ class Core:
             if gate := self.gates.pop(eid, None):
                 await asyncio.to_thread(gate[0].close, *gate[1])
             self.servers.pop(eid, None)
+            if eid not in self.cancelling:
+                self.stops.forget(eid)
             self.db.run("UPDATE executions SET latency_ms=? WHERE id=? AND latency_ms IS NULL", ((time.monotonic() - started) * 1000, eid))
 
     def isolate(self, task, eid, server):
@@ -739,10 +744,11 @@ class Core:
                         if stop := self.next_round(task["id"], result):
                             return self.end(eid, "failed", stop, text + "\n\nFile checks failed:\n" + result["output"])
                         continue
-                    done = await asyncio.to_thread(delivery.deliver, self.db, self.registry, task, project, root)
+                    done = await self.stops.critical(eid, "Delivering files", delivery.deliver, self.db, self.registry, task, project, root)
                     self.event(task, eid, "task.delivered", {"count": done["count"],
                                                              "files": [f["path"] for f in done["files"]][:20]})
-                    text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
+                    if not self.stops.open("task", task["id"]):
+                        text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                     return self.end(eid, "done", done["summary"], text, done)
                 self.event(task, eid, "task.check_started", {"round": task["rounds"]})
                 turn_tier = "full" if self.check_policy(task["project_id"]) == "full" else "light"
@@ -768,6 +774,8 @@ class Core:
             task = self.tasks.get(task["id"])
             done = await self.deliver(task, project, root, eid)
             if "reason" in done:
+                if self.stops.open("task", task["id"]):
+                    return self.end(eid, "done", done["reason"], text or None, done.get("merge"))  # stopped: no further turn
                 if ran:
                     text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                 elif thin(text):  # a merge-only retry ran no turn: carry the earlier run's report, never record an empty one
@@ -952,6 +960,7 @@ class Core:
                 if method == "thread/tokenUsage/updated":
                     conn.execute("UPDATE executions SET usage=? WHERE id=?", (json.dumps(usage.record(params.get("tokenUsage", {}))), eid))
                 self.db.event(conn, method, params, task["project_id"], task["id"], eid)
+                self.stops.observe(eid, method, params)
                 if reason := taint.detect(method, params):  # outside content seen: the task is untrusted (rule 15)
                     taint.mark(self.db, conn, task["project_id"], task["id"], reason)
             if method == "turn/completed":
@@ -1024,6 +1033,10 @@ class Core:
             return False
         if self.db.one("SELECT 1 FROM events WHERE task_id=? AND kind='task.deploy_repair' AND payload LIKE ?",
                        (task["id"], '%"' + receipt["id"] + '"%')):
+            return False
+        if self.stops.record("deploy", receipt["id"]):  # the owner asked to stop it: it is over, whatever its result
+            self.db.run("INSERT INTO events(kind,project_id,task_id,payload,created_at) VALUES('task.deploy_repair',?,?,?,?)",
+                        (task["project_id"], task["id"], json.dumps({"deploy": receipt["id"], "stop": "stopped by the owner"}), time.time()))
             return False
         project = self.registry.get(task["project_id"])
         shared = Path(self.registry.allowed_path(project["path"]))
@@ -1173,8 +1186,8 @@ class Core:
                 if not result["ok"]:
                     return {"outcome": result}
             try:
-                main_head, changed, deployment = await asyncio.to_thread(
-                    self.pipeline.merge, project["path"], head,
+                main_head, changed, deployment = await self.stops.critical(
+                    eid, "Merging into main", self.pipeline.merge, project["path"], head,
                     (task["project_id"], "auto", task["id"], task["origin_conversation"], "task " + task["id"][:8]),
                     **({"fast_forward": True} if strict else {}))
                 break
@@ -1184,6 +1197,10 @@ class Core:
             raise Busy("main keeps moving under parallel merges")
         deployment = deployment or {}
         requested = bool(deployment.get('id'))
+        if not requested and self.stops.open("task", task["id"]):
+            return {"reason": stops.AFTER_MERGE, "merge": {
+                "state": "merged" if changed else "already in main", "main": main_head, "deploy": False,
+                "deployment": stops.AFTER_MERGE, "copies": deployment.get("copies", [])}}
         text = 'deploy requested' if requested else deployment.get('reason', 'already in main')
         note = deployment.get('setup_file') or {}
         if note.get('state') == 'missing':
@@ -1232,9 +1249,14 @@ class Core:
             task = conn.execute("SELECT * FROM tasks WHERE id=? AND lease_owner=?", (execution["task_id"], eid)).fetchone() if execution else None
             if not execution or execution["finished_at"] is not None or not task:
                 return
-            now = time.time()
-            conn.execute("""UPDATE executions SET status=?,output=COALESCE(?,output),error=?,finished_at=?,delivery='pending'
-                WHERE id=?""", ("completed" if state == "done" else "failed", output, reason, now, eid))
+            now, delivery_state = time.time(), "pending"
+            if record := self.stops.open("task", task["id"]):  # being stopped: final, and reported without a manager turn
+                if state != "done":
+                    reason = stops.blocker(record)
+                if record["by"] == "owner":
+                    delivery_state = "delivered"
+            conn.execute("""UPDATE executions SET status=?,output=COALESCE(?,output),error=?,finished_at=?,delivery=?
+                WHERE id=?""", ("completed" if state == "done" else "failed", output, reason, now, delivery_state, eid))
             conn.execute("""UPDATE tasks SET state=?,blocker=?,lease_owner=NULL,retry_at=NULL,connection_waits=0,merge=COALESCE(?,merge),
                 revision=revision+1,updated_at=? WHERE id=?""",
                          (state, reason, json.dumps(merge) if merge else None, now, task["id"]))
@@ -1242,7 +1264,11 @@ class Core:
             self.db.event(conn, "worker.finished", {"status": state, "error": reason}, task["project_id"], task["id"], eid)
 
     def release(self, eid, state_fields, status="waiting"):
-        """Give the task back to the queue (queued) without finishing it as a result: no delivery to the manager."""
+        """Give the task back to the queue (queued) without finishing it as a result: no delivery to the manager. A task
+        whose stop was requested never goes back."""
+        row = self.db.one("SELECT task_id FROM executions WHERE id=?", (eid,))
+        if row and self.stops.open("task", row["task_id"]):
+            return self.end(eid, "failed", "")
         with self.db.transaction() as conn:
             execution = conn.execute("SELECT * FROM executions WHERE id=?", (eid,)).fetchone()
             task = conn.execute("SELECT * FROM tasks WHERE id=? AND lease_owner=?", (execution["task_id"], eid)).fetchone() if execution else None
@@ -1262,6 +1288,7 @@ class Core:
     async def close(self):
         for job in list(self.jobs.values()):
             job.cancel()
+        await self.stops.close()
         await asyncio.gather(*list(self.jobs.values()), return_exceptions=True)
         await self.pipeline.sync.close()
         await self.pipeline.backups.close()

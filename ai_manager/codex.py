@@ -149,7 +149,9 @@ class AppServer:
         """A worker (native) process never inherits API tokens or keys (RULES.md rule 18, safe_env.scrub); a manager process
         never the administration keys. Claude's host (claude_host.py) starts with this too and passes it on."""
         base = safe_env.scrub() if self.native else safe_env.without_admin_keys()
-        return {**base, **scratch.env(getattr(self, "scratch", None))}
+        run = getattr(self, "scratch", None)
+        # The run's tag proves which processes belong to it when it is stopped (stops.py); an isolated worker gets the same.
+        return {**base, **scratch.env(run), **({"LINKO_WORKER_TAG": run} if run and self.native else {})}
 
     def unavailable(self, message, info="launchFailed"):
         self.catalog_error = message

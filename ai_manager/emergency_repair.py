@@ -2,6 +2,7 @@
 """Host emergency repair. Standard library only; no application imports or queue writes."""
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -70,6 +72,10 @@ Report what changed, verification, remaining problems and whether owner action i
 For long installs, run the operation in the foreground under a timeout. If it is already running with a known
 PID, use one bounded local wait (for example, timeout 600s tail --pid=PID -f /dev/null), then verify the result.
 Schedule the command tool to wait for that operation locally and avoid repeated status requests to the model.
+The owner can stop this job at any moment. Commands that change disks, databases, the firewall or network, or system
+packages are recognized and never cut in the middle. Mark every other step that must not be cut, also inside a script you
+write, by running it through the launcher's protect command shown below: the mark begins and ends with that one command.
+Keep it short and never wrap a whole job in it.
 End an unsuccessful or blocked request with RESULT: FAILED and its reason.
 This role is authorized to restart/deploy; normal queue worker restrictions do not apply.
 """
@@ -104,9 +110,27 @@ def atomic(path, value):
 @contextlib.contextmanager
 def locked(path, blocking=True):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with path.open('a') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        yield stream
+    while True:
+        with path.open('a') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            try:
+                current = os.path.samestat(os.fstat(stream.fileno()), os.stat(path))
+            except FileNotFoundError:
+                current = False
+            if current:
+                yield stream
+                return
+        # replace_lock() put a new file here meanwhile: lock that one
+
+
+def replace_lock(path):
+    """A process that could not be ended still holds the old lock file. Put a new, already locked one in its place, so the
+    line goes on. Only for a caller that owns the line. Returns the open lock; closing it releases it."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.lock-')
+    stream = os.fdopen(fd, 'a')
+    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.replace(name, path)
+    return stream
 
 
 def identity(pid):
@@ -410,6 +434,1061 @@ def turn_usage(raw):
     return counts
 
 
+# ---- redaction (ai_manager/repair_progress.py imports it) --------------------------------------------------------------
+SECRET = [
+    (re.compile(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}'), r'\1 ***'),
+    (re.compile(r'(?i)(--?(?:password|passwd|token|secret|api[-_]?key|key)[= ])\S+'), r'\1***'),
+    (re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*=\S+'), lambda m: m.group(0).split('=', 1)[0] + '=***'),
+    (re.compile(r'\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}'), '***'),
+    (re.compile(r'\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{28,}'), '***'),
+]
+
+
+def redact(text):
+    for pattern, replacement in SECRET:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def trim(text, limit=120):
+    text = redact(' '.join(str(text).split()))
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+# ---- steps: what a command does ----------------------------------------------------------------------------------------
+# The fixed list of protected steps (README, "Stopping a job"). A stop never cuts one of these in the middle.
+PROTECTED = {'disk': 'Changing a disk or file system', 'database': 'Changing a database',
+             'network': 'Changing the firewall or network', 'packages': 'Installing packages', 'deploy': 'Deploying'}
+SHELLS = {'sh', 'bash', 'dash', 'zsh', 'ksh', 'ash', 'busybox'}
+RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'time', 'esac', 'coproc'}
+QUIET_PROGRAMS = {'cd', 'echo', 'printf', 'set', 'export', 'true', 'false', 'test', '[', '[[', 'sleep', 'for', 'case',
+                  'pwd', 'source', '.', 'unset', 'local', 'return', 'exit', 'trap', 'umask', 'wait', 'read', 'shopt'}
+# Commands that run another command: name -> (options that take a value, positional words before the command).
+WRAPPERS = {
+    'sudo': ('ugpCrtTUDRh --user --group --prompt --chdir --chroot --role --type --host --other-user --close-from', 0),
+    'doas': ('uC', 0), 'pkexec': ('--user', 0), 'nohup': ('', 0), 'setsid': ('', 0), 'command': ('', 0), 'builtin': ('', 0),
+    'exec': ('a', 0), 'timeout': ('ks --kill-after --signal', 1), 'nice': ('n --adjustment', 0),
+    'ionice': ('cnpPu --class --classdata --pid', 0), 'stdbuf': ('ioe --input --output --error', 0),
+    'chrt': ('TPD', 1), 'taskset': ('', 1), 'time': ('fo --format --output', 0), 'chroot': ('--userspec --groups', 1),
+    'xargs': ('nIPLdasE --max-args --replace --max-procs --max-lines --delimiter --arg-file --max-chars', 0),
+    'nsenter': ('tSGr --target --setuid --setgid --root --wd', 0), 'unshare': ('SGR --setuid --setgid --root --wd', 0),
+    'systemd-run': ('uptHMGE --unit --property --slice --description --uid --gid --nice --working-directory --setenv '
+                    '--machine --host --service-type --on-active --on-calendar', 0),
+    'systemd-inhibit': ('--what --who --why --mode', 0), 'flock': ('wE --timeout --conflict-exit-code', 1),
+    'watch': ('n --interval', 0), 'strace': ('eopPs', 0), 'unbuffer': ('', 0), 'dbus-run-session': ('', 0),
+    'ssh': ('bcDEeFIiJLlmOopQRSWw', 1), 'env': ('uCS --unset --chdir --split-string', 0),
+}
+MUTATING_SQL = re.compile(
+    r'\b(?:insert|update|delete|drop|alter|create|truncate|replace|merge|vacuum|reindex|grant|revoke|load|import|restore|'
+    r'attach|call|optimize|repair|begin|commit|copy)\b|(?:^|\s)\.(?:restore|import|read|clone|recover)\b|\\(?:i|ir|copy)\b|'
+    r'\bpragma\s+\w+\s*=|\bset\s+(?:global|persist)\b|\b(?:insert|update|delete|replace|bulkWrite)(?:One|Many)?\s*\(|'
+    r'\bdrop(?:Database|Index|Indexes)?\s*\(', re.I)
+DATABASE_FILE = re.compile(r'\.(?:sqlite3?|db3?|mdb)$', re.I)
+DISK_FILE = re.compile(r'\.(?:qcow2?|vdi|vmdk|vhdx?|raw|img)$', re.I)
+DEVICE = re.compile(r'^/dev/(?!null$|zero$|stdout$|stderr$|stdin$|fd/|tty|pts/|shm/|full$|u?random$)')
+DISK_ALWAYS = re.compile(
+    r'(?:mkfs(?:\..+)?|mke2fs|mkswap|mkdosfs|mkntfs|cfdisk|cgdisk|growpart|blkdiscard|ntfsresize|fatresize|xfs_growfs|'
+    r'btrfstune|(?:lv|vg|pv)(?:create|remove|extend|reduce|resize|change|convert|rename|merge|split|move|import|export|'
+    r'importclone|cfgrestore)|virt-resize|virt-sparsify|virt-customize|grub-install|debugfs|partclone(?:\..+)?|e4defrag)')
+DATABASE_ALWAYS = {'pg_restore', 'createdb', 'dropdb', 'createuser', 'dropuser', 'vacuumdb', 'reindexdb', 'clusterdb',
+                   'pg_resetwal', 'pg_upgrade', 'pg_rewind', 'initdb', 'mysqlimport', 'mysql_upgrade', 'mariadb-upgrade',
+                   'mysql_install_db', 'mongorestore', 'mongoimport', 'myisamchk', 'db_load', 'db_recover'}
+SQL_CLIENTS = {'psql', 'mysql', 'mariadb', 'sqlite3', 'sqlite', 'mongosh', 'mongo', 'clickhouse-client', 'duckdb', 'cqlsh'}
+REDIS_READ = {'get', 'mget', 'info', 'ping', 'keys', 'scan', 'ttl', 'pttl', 'dbsize', 'monitor', 'exists', 'type', 'llen',
+              'lrange', 'hget', 'hgetall', 'hkeys', 'hlen', 'smembers', 'scard', 'zrange', 'zcard', 'strlen', 'time',
+              'lastsave', 'role', 'slowlog', 'client', 'memory', 'object', 'command', 'xinfo', 'xlen', 'xrange'}
+# tool -> words that only read; any other subcommand changes something.
+PACKAGE_READ = {
+    **dict.fromkeys(('apt', 'apt-get', 'aptitude', 'nala', 'apt-cache'), {
+        'list', 'search', 'show', 'policy', 'showpkg', 'showsrc', 'depends', 'rdepends', 'changelog', 'madison', 'download',
+        'source', 'indextargets', 'pkgnames', 'stats', 'why', 'why-not', 'history', 'check', 'moo', 'help', 'versions'}),
+    'apt-mark': {'showhold', 'showmanual', 'showauto', 'showinstall', 'showremove', 'showpurge'},
+    'snap': {'list', 'info', 'find', 'search', 'changes', 'change', 'tasks', 'version', 'services', 'connections',
+             'warnings', 'known', 'logs', 'get', 'interface', 'interfaces', 'whoami', 'run', 'watch', 'model', 'download', 'help'},
+    'flatpak': {'list', 'info', 'search', 'remotes', 'remote-ls', 'remote-info', 'history', 'ps', 'run', 'config',
+                'permissions', 'documents'},
+    **dict.fromkeys(('dnf', 'dnf5', 'yum', 'microdnf'), {
+        'list', 'info', 'search', 'repolist', 'repoinfo', 'repoquery', 'check-update', 'check-upgrade', 'provides',
+        'whatprovides', 'deplist', 'history', 'updateinfo', 'help'}),
+    'zypper': {'search', 'se', 'info', 'if', 'list-updates', 'lu', 'list-patches', 'lp', 'packages', 'pa', 'repos', 'lr',
+               'patch-check', 'pchk', 'what-provides', 'wp', 'locks', 'll'},
+    'apk': {'info', 'list', 'search', 'policy', 'version', 'stats', 'audit', 'dot'},
+    'brew': {'list', 'ls', 'info', 'search', 'outdated', 'deps', 'uses', 'config', 'doctor', 'home', 'desc', 'leaves', 'cat'},
+    'pkcon': {'search', 'get-updates', 'get-packages', 'get-details', 'get-depends-on', 'resolve', 'get-files'},
+    'fwupdmgr': {'get-devices', 'get-updates', 'get-history', 'get-remotes', 'get-topology', 'security'},
+    'mintupdate-cli': {'list'}, 'nix-env': set(), 'emerge': set(), 'xbps-install': set(), 'eopkg': {'li', 'list-installed', 'search', 'sr', 'info'},
+}
+PACKAGE_ALWAYS = {'dpkg-reconfigure', 'add-apt-repository', 'apt-add-repository', 'do-release-upgrade', 'gdebi', 'dpkg-divert',
+                  'unattended-upgrade', 'unattended-upgrades', 'nixos-rebuild', 'debconf-set-selections', 'rpm-ostree'}
+NETWORK_UNITS = re.compile(r'^(?:NetworkManager|systemd-networkd|systemd-resolved|networking|ufw|firewalld|nftables|iptables|'
+                           r'ip6tables|netfilter-persistent|tailscaled|cloudflared|wg-quick@.*|fail2ban)(?:\.service|\.socket)?$', re.I)
+
+
+class Command:
+    """One simple command of a shell text: its words, output redirections and, when visible, the text on its input."""
+
+    def __init__(self, words, targets=(), stdin=None, piped=False):
+        self.words, self.targets, self.stdin, self.piped = list(words), list(targets), stdin, piped
+
+    @property
+    def name(self):
+        return os.path.basename(self.words[0]) if self.words else ''
+
+
+def closing(text, i, end):
+    """Index of the `end` that closes a `$(`, `<(` or backtick opened before `i`, quotes skipped; len(text) if none."""
+    depth = 0
+    while i < len(text):
+        char = text[i]
+        if char == '\\':
+            i += 1
+        elif char == "'" and end != '`':
+            i = text.find("'", i + 1)
+            if i < 0:
+                return len(text)
+        elif char == end and depth == 0:
+            return i
+        elif end == ')' and char in '()':
+            depth += 1 if char == '(' else -1
+        i += 1
+    return len(text)
+
+
+def shell_commands(text, depth=0):
+    """Every simple command in a shell text, nested ones included. Unfinished quotes end with the text."""
+    out = []
+    if depth > 6 or not isinstance(text, str):
+        return out
+    text = text[:200_000].replace('\\\n', ' ')
+    command, word, heredocs, target = Command([]), None, [], ''
+    i, size = 0, len(text)
+
+    def end_word():
+        nonlocal word, target
+        if word is None:
+            return
+        value, word = ''.join(word), None
+        if target == '>':
+            command.targets.append(value)
+        elif target == '<<<':
+            command.stdin = value
+        elif target == '<<':
+            heredocs.append((command, value))
+        elif target != '<':
+            command.words.append(value)
+        else:
+            command.piped = True  # input from a file nobody here has read
+        target = ''
+
+    def end_command(piped=False):
+        nonlocal command, target
+        end_word()
+        target = ''
+        if command.words or command.targets:
+            out.append(command)
+        previous, command = command, Command([], piped=piped)
+        if piped and previous.name in {'echo', 'printf', 'cat'}:
+            shown = previous.stdin if previous.name == 'cat' else ' '.join(previous.words[1:])
+            if shown is not None:
+                command.stdin = shown
+
+    while i < size:
+        char = text[i]
+        two = text[i:i + 2]
+        if char == "'":
+            stop = text.find("'", i + 1)
+            stop = size if stop < 0 else stop
+            word = (word or []) + [text[i + 1:stop]]
+            i = stop
+        elif char == '"':
+            word = word or []
+            i += 1
+            while i < size and text[i] != '"':
+                if text[i] == '\\' and i + 1 < size:
+                    i += 1
+                    word.append(text[i])
+                elif text[i:i + 2] == '$(' or text[i] == '`':
+                    begin = i + (2 if text[i] == '$' else 1)
+                    stop = closing(text, begin, ')' if text[i] == '$' else '`')
+                    out += shell_commands(text[begin:stop], depth + 1)
+                    word.append('$()')
+                    i = stop
+                else:
+                    word.append(text[i])
+                i += 1
+        elif char == '\\':
+            i += 1
+            word = (word or []) + [text[i:i + 1]]
+        elif two in {'$(', '<(', '>('} or char == '`':
+            begin = i + (1 if char == '`' else 2)
+            stop = closing(text, begin, '`' if char == '`' else ')')
+            out += shell_commands(text[begin:stop], depth + 1)
+            word = (word or []) + ['$()']
+            i = stop
+        elif two == '${':
+            stop = text.find('}', i)
+            stop = size if stop < 0 else stop
+            word = (word or []) + [text[i:stop + 1]]
+            i = stop
+        elif char == '#' and word is None:
+            stop = text.find('\n', i)
+            i = (size if stop < 0 else stop) - 1
+        elif char in '<>' or two == '&>':
+            if word and ''.join(word).isdigit():
+                word = None  # a file descriptor number
+            end_word()
+            if text[i:i + 3] == '<<<':
+                target, i = '<<<', i + 2
+            elif two == '<<':
+                target, i = '<<', i + (2 if text[i + 2:i + 3] == '-' else 1)
+            else:
+                target = '<' if char == '<' else '>'
+                while text[i + 1:i + 2] and text[i + 1] in '>|&':
+                    i += 1
+        elif char in ' \t\r':
+            end_word()
+        elif char in ';&|()\n':
+            piped = char == '|' and two != '||'
+            end_command(piped)
+            while text[i + 1:i + 2] and text[i + 1] in ';&|':
+                i += 1
+            if char == '\n' and heredocs:
+                for owner, mark in heredocs:
+                    body = []
+                    while i < size:
+                        stop = text.find('\n', i + 1)
+                        stop = size if stop < 0 else stop
+                        line = text[i + 1:stop]
+                        i = stop
+                        if line.strip() == mark:
+                            break
+                        body.append(line)
+                    owner.stdin = '\n'.join(body)
+                heredocs = []
+        else:
+            word = (word or []) + [char]
+        i += 1
+    end_command()
+    return out
+
+
+def skip_options(words, valued):
+    """The words after a wrapper's own options, and those options as {name: value}."""
+    short = valued.split(' ')[0] if not valued.startswith('--') else ''
+    names, found, i = set(valued.split()), {}, 0
+    while i < len(words) and words[i].startswith('-') and words[i] != '-':
+        word = words[i]
+        i += 1
+        if word == '--':
+            break
+        if word.startswith('--'):
+            name, joined, value = word.partition('=')
+            if not joined and name in names and i < len(words):
+                value = words[i]
+                i += 1
+            found[name] = value
+            continue
+        for at, letter in enumerate(word[1:], 1):
+            found['-' + letter] = ''
+            if letter in short:
+                found['-' + letter] = word[at + 1:]
+                if at == len(word) - 1 and i < len(words):
+                    found['-' + letter] = words[i]
+                    i += 1
+                break
+    return words[i:], found
+
+
+def effective(command, depth=0):
+    """The commands that really run once sudo, env, timeout, `bash -c` and similar wrappers are taken off."""
+    if depth > 8:
+        return [command]
+    words = list(command.words)
+    while words and (words[0] in RESERVED or re.match(r'[A-Za-z_]\w*\+?=', words[0])):
+        words.pop(0)
+    if not words:
+        return [Command([], command.targets)] if command.targets else []
+
+    def inner(rest):
+        return effective(Command(rest, command.targets, command.stdin, command.piped), depth + 1)
+
+    def script(text):
+        found = [c for part in shell_commands(text, depth + 1) for c in effective(part, depth + 1)]
+        return found + ([Command([], command.targets)] if command.targets else [])
+
+    name, args = os.path.basename(words[0]), words[1:]
+    if name in SHELLS:
+        rest, options = skip_options(args, 'oO --rcfile --init-file')
+        if name == 'busybox':
+            return inner(args)
+        if '-c' in options:
+            return script(rest[0]) if rest else []
+        if command.stdin is not None and (not rest or '-s' in options):
+            return script(command.stdin)
+    elif name == 'eval':
+        return script(' '.join(args))
+    elif name in {'su', 'runuser'}:
+        rest, options = skip_options(args, 'ugGswc --user --group --supp-group --shell --whitelist-environment --command')
+        text = options.get('-c', options.get('--command'))
+        if text is None and len(rest) > 1:  # `su USER -c TEXT`
+            text = next((rest[n + 1] for n, word in enumerate(rest[:-1]) if word in {'-c', '--command'}), None)
+        if text is not None:
+            return script(text)
+        if '-u' in options or '--user' in options:
+            return inner(rest)
+    elif name == 'find':
+        found = []
+        for at, word in enumerate(args):
+            if word in {'-exec', '-execdir', '-ok', '-okdir'}:
+                stop = next((n for n in range(at + 1, len(args)) if args[n] in {';', '+'}), len(args))
+                found += inner(args[at + 1:stop])
+        return found or [Command(words, command.targets, command.stdin, command.piped)]
+    elif name in {'docker', 'podman'}:
+        at = next((n for n, word in enumerate(args) if word == 'exec'), None)
+        if at is not None:
+            rest, _ = skip_options(args[at + 1:], 'euw --env --env-file --user --workdir --detach-keys')
+            return inner(rest[1:])
+    elif name in WRAPPERS:
+        valued, positional = WRAPPERS[name]
+        rest, options = skip_options(args, valued)
+        if name == 'env':
+            split = options.get('-S', options.get('--split-string'))
+            return script(' '.join([split, *rest])) if split is not None else inner(rest)
+        rest = rest[positional:]
+        if name == 'flock' and rest[:1] in (['-c'], ['--command']):
+            return script(' '.join(rest[1:2]))
+        if name == 'ssh' and rest:
+            return script(' '.join(rest))
+        if rest:
+            return inner(rest)
+        return []
+    elif mark_label(words) is not None:
+        rest, _ = skip_options(args[args.index('protect') + 2:], '')
+        return [Command(words[:args.index('protect') + 3]), *inner(rest)]
+    return [Command(words, command.targets, command.stdin, command.piped)]
+
+
+LAUNCHER_NAMES = {'repair-launcher.py', 'emergency_repair.py', 'launcher.py'}
+
+
+def mark_label(words):
+    """The label of a `python3 LAUNCHER protect LABEL -- COMMAND` marker; None for any other command."""
+    for at in range(min(4, len(words) - 2)):
+        if os.path.basename(words[at]) in LAUNCHER_NAMES:
+            return trim(words[at + 2], 60) if words[at + 1] == 'protect' else None
+    return None
+
+
+def verbs(args):
+    return [word for word in args if not word.startswith('-')]
+
+
+def has(args, *options):
+    """An option given as itself, `--name=value` or inside a cluster of short letters."""
+    for word in args:
+        for option in options:
+            if word == option or option.startswith('--') and word.startswith(option + '=') or (
+                    len(option) == 2 and re.fullmatch(r'-[A-Za-z]+', word) and option[1] in word):
+                return True
+    return False
+
+
+def disk(name, args, command):
+    plain = verbs(args)
+    if DISK_ALWAYS.fullmatch(name):
+        return True
+    if name == 'dd':
+        out = next((word[3:] for word in args if word.startswith('of=')), '')
+        return bool(DEVICE.match(out) or DISK_FILE.search(out))
+    if name in {'cp', 'mv', 'rsync', 'install', 'truncate', 'fallocate', 'shred', 'tee', 'cat', 'zcat', 'gunzip'}:
+        touched = plain[-1:] if name in {'cp', 'mv', 'rsync', 'install'} else plain if name not in {'cat', 'zcat'} else []
+        return any(DEVICE.match(word) or DISK_FILE.search(word) for word in touched)
+    if name == 'parted':
+        changes = {'mklabel', 'mktable', 'mkpart', 'rm', 'resizepart', 'set', 'name', 'toggle', 'disk_set', 'disk_toggle',
+                   'rescue', 'move', 'resize'}
+        return bool(changes & set(plain))
+    if name in {'fdisk', 'sfdisk', 'gdisk', 'sgdisk'}:
+        return not has(args, '-l', '--list', '-J', '--json', '--print', '--info', '--verify') and not (
+            has(args, '-d', '--dump') if name == 'sfdisk' else has(args, '-p', '-i', '-v') if name == 'sgdisk' else False)
+    if name.startswith('fsck') or name in {'e2fsck', 'xfs_repair', 'ntfsfix'}:
+        return not has(args, '-n', '-N')
+    if name in {'resize2fs', 'tune2fs', 'wipefs', 'partprobe', 'sync'}:
+        return {'resize2fs': not has(args, '-P'), 'tune2fs': not has(args, '-l'), 'partprobe': not has(args, '-d', '-s'),
+                'wipefs': has(args, '-a', '--all', '-o', '--offset') and not has(args, '-n', '--no-act')}.get(name, False)
+    if name in {'btrfs', 'zfs', 'zpool', 'nvme'}:
+        reading = {'show', 'df', 'usage', 'du', 'list', 'stats', 'status', 'get', 'holds', 'diff', 'history', 'iostat',
+                   'events', 'version', 'inspect-internal', 'dump-tree', 'help', 'smart-log', 'id-ctrl', 'id-ns', 'error-log'}
+        return bool(plain) and not reading & set(plain[:2])
+    if name == 'cryptsetup':
+        return bool(plain) and plain[0].lower() not in {'status', 'luksdump', 'isluks', 'benchmark', 'luksuuid'}
+    if name == 'mdadm':
+        return bool(args) and not has(args, '-D', '--detail', '-E', '--examine', '-Q', '--query', '--monitor')
+    if name == 'losetup':
+        return bool(plain) and not has(args, '-l', '--list', '-j', '-a', '--all')
+    if name == 'dmsetup':
+        return bool(plain) and plain[0] not in {'ls', 'info', 'status', 'table', 'deps', 'targets', 'version'}
+    if name == 'qemu-img':
+        if plain[:1] == ['snapshot']:
+            return not has(args, '-l')
+        return bool(plain) and (plain[0] not in {'info', 'check', 'compare', 'map', 'measure'} or
+                                plain[0] == 'check' and has(args, '-r'))
+    if name == 'qemu-nbd':
+        return not has(args, '-r', '--read-only', '-l')
+    if name == 'guestfish':
+        return not has(args, '-r', '--ro')
+    if name == 'virsh':
+        return any(re.fullmatch(r'vol-(?:create.*|delete|resize|wipe|clone|upload)|pool-(?:build|delete|create.*|define.*|'
+                                r'undefine)|snapshot-(?:create.*|delete|revert)|block(?:commit|pull|resize|copy)|'
+                                r'attach-(?:disk|device)|detach-(?:disk|device)', word) or
+                   word == '--remove-all-storage' for word in args)
+    if name == 'VBoxManage':
+        return bool(plain) and (plain[0] in {'modifymedium', 'modifyhd', 'clonemedium', 'clonehd', 'createmedium', 'createhd',
+                                             'closemedium', 'convertfromraw', 'storageattach', 'import'} or
+                                plain[0] == 'snapshot' and not {'list', 'showvminfo'} & set(plain))
+    return False
+
+
+def database(name, args, command):
+    plain = verbs(args)
+    if name in DATABASE_ALWAYS:
+        return not (name == 'pg_restore' and (has(args, '-l', '--list') or not has(args, '-d', '--dbname')))
+    if name in SQL_CLIENTS:
+        if has(args, '-readonly', '--readonly', '--read-only'):
+            return False
+        if name in {'psql', 'mongosh', 'mongo', 'mysql', 'mariadb'} and has(args, '-f', '--file') and name == 'psql':
+            return True  # a script nobody here has read
+        if any(word.endswith(('.sql', '.js')) for word in plain) or command.piped and command.stdin is None:
+            return True
+        return bool(MUTATING_SQL.search(' '.join([*args, command.stdin or ''])))
+    if name in {'redis-cli', 'valkey-cli'}:
+        rest, options = skip_options(args, 'hpnaurid --user --pass')
+        return bool(rest) and rest[0].lower() not in REDIS_READ or not rest and (command.piped or '--pipe' in options)
+    if name in {'mysqladmin', 'mariadb-admin'}:
+        return any(word in {'create', 'drop', 'reload', 'refresh', 'password', 'shutdown'} or word.startswith('flush')
+                   for word in plain)
+    if name in {'mysqlcheck', 'mariadb-check'}:
+        return has(args, '-r', '--repair', '-o', '--optimize', '--auto-repair')
+    if name == 'alembic':
+        return bool({'upgrade', 'downgrade', 'stamp'} & set(plain))
+    if name in {'flyway', 'liquibase', 'dbmate', 'goose', 'knex', 'sequelize', 'prisma', 'npx', 'rails', 'rake', 'manage.py',
+                'python', 'python3', 'uv', 'sqlx', 'diesel'} or re.fullmatch(r'python3?\.\d+', name):
+        joined = ' '.join(args)
+        if re.search(r'\bmanage\.py (?:migrate|flush|loaddata|sqlflush)\b|\bdb:(?:migrate|rollback|reset|drop|schema:load|seed)\b|'
+                     r'\balembic\S* (?:upgrade|downgrade|stamp)\b|\bai_manager\.cli restore\b|'
+                     r'\bprisma (?:migrate (?:deploy|reset|dev)|db push)\b|\bmigrat(?:e|ion):(?:run|latest|rollback)\b', name + ' ' + joined):
+            return True
+        if name in {'flyway', 'liquibase', 'dbmate', 'goose', 'sqlx', 'diesel'}:
+            return bool({'migrate', 'update', 'up', 'down', 'rollback', 'clean', 'repair', 'drop', 'reset', 'run', 'redo'} & set(plain))
+        code = (args[args.index('-c') + 1] if '-c' in args[:-1] else '') + (command.stdin or '')
+        return bool(re.search(r'\b(?:sqlite3|psycopg2?|pymysql|MySQLdb|asyncpg|pymongo)\b', code) and MUTATING_SQL.search(code))
+    if name in {'cp', 'mv', 'rsync', 'install'}:  # putting a database file in place
+        return bool(plain) and bool(DATABASE_FILE.search(plain[-1]))
+    return False
+
+
+def network(name, args, command):
+    plain = verbs(args)
+    if name == 'ufw':
+        return bool(plain) and plain[0] not in {'status', 'show', 'version'} and plain[:2] not in (['app', 'list'], ['app', 'info']) \
+            and '--dry-run' not in args
+    if name == 'firewall-cmd':
+        return any(word.startswith('--') and not re.match(
+            r'--(?:list|get|state|query|info|zone|permanent|version|help|path|policy|service|ipset|direct)', word) for word in args)
+    if re.fullmatch(r'(?:ip6?|eb|arp)tables(?:-legacy|-nft)?', name):
+        return bool(args) and not has(args, '-L', '-S', '--list', '--list-rules', '-C', '--check', '-V', '--version', '-h')
+    if re.fullmatch(r'(?:ip6?|eb|arp)tables(?:-legacy|-nft)?-(?:restore|apply)', name):
+        return not has(args, '-t', '--test')
+    if name == 'nft':
+        return bool(plain or has(args, '-f', '-i')) and not has(args, '-c', '--check') and \
+            plain[:1] not in (['list'], ['monitor'], ['describe'])
+    if name == 'ipset':
+        return bool(plain) and plain[0] not in {'list', 'save', 'test', 'version', 'help'}
+    if name in {'ip', 'tc', 'bridge'}:
+        if plain[:2] == ['netns', 'exec']:
+            return any(category(c) == 'network' for c in effective(Command(plain[3:])))
+        return bool({'add', 'del', 'delete', 'change', 'replace', 'set', 'flush', 'append', 'prepend', 'restore', 'link-local'}
+                    & set(plain[1:3]))
+    if name == 'nmcli':
+        rest, _ = skip_options(args, 'fgmcew --fields --mode --colors --escape --wait --get-values')
+        reading = {'show', 'status', 'list', 'monitor', 'permissions', 'hostname', 'wifi', 'connectivity', 'help', 'lldp', 's'}
+        changing = {'up', 'down', 'add', 'modify', 'mod', 'delete', 'del', 'reload', 'load', 'on', 'off', 'connect', 'edit',
+                    'disconnect', 'import', 'clone', 'reapply', 'set', 'hotspot', 'logging'}
+        return bool(changing & set(rest[1:4])) or bool(rest[1:2]) and not {rest[1]} & (reading | changing)
+    if name == 'netplan':
+        return bool(plain) and plain[0] not in {'get', 'status', 'info', 'help'}
+    if name in {'networkctl', 'resolvectl', 'systemd-resolve'}:
+        return bool(plain) and plain[0] not in {'status', 'list', 'lldp', 'label', 'cat', 'query', 'statistics', 'show-cache',
+                                                'show-server-state', 'service', 'monitor', 'openpgp', 'tlsa'}
+    if name in {'ifup', 'ifdown', 'dhclient', 'dhcpcd', 'netfilter-persistent', 'iptables-persistent', 'brctl', 'route', 'ifconfig'}:
+        if name == 'route':
+            return bool({'add', 'del', 'delete', 'flush'} & set(plain))
+        if name == 'ifconfig':
+            return len(plain) > 1
+        return bool(plain) and plain[0] not in {'show', 'showmacs', 'showstp'} or name in {'dhclient', 'dhcpcd'}
+    if name == 'wg-quick':
+        return bool({'up', 'down', 'save'} & set(plain))
+    if name == 'wg':
+        return bool(plain) and plain[0] not in {'show', 'showconf', 'genkey', 'genpsk', 'pubkey'}
+    if name == 'tailscale':
+        if plain[:1] and plain[0] in {'serve', 'funnel'}:
+            return plain[1:2] not in ([], ['status'], ['help']) or has(args, '--bg', '--https', '--http', '--tcp')
+        return bool(plain) and plain[0] in {'up', 'down', 'set', 'login', 'logout', 'switch', 'lock', 'update', 'cert', 'configure'}
+    if name == 'cloudflared':
+        return bool({'create', 'delete', 'route', 'cleanup'} & set(plain)) or plain[:2] == ['service', 'install']
+    if name == 'sysctl':
+        return any(re.match(r'net\.[\w./-]+=', word) for word in plain) or has(args, '-p', '--system')
+    if name in {'systemctl', 'service'}:
+        acting = {'start', 'stop', 'restart', 'reload', 'try-restart', 'reload-or-restart', 'enable', 'disable', 'mask', 'unmask', 'kill'}
+        return bool(acting & set(plain)) and any(NETWORK_UNITS.match(word) for word in plain)
+    return False
+
+
+def packages(name, args, command):
+    if name in PACKAGE_ALWAYS:
+        return not has(args, '--dry-run', '--check-dist-upgrade-only')
+    if name in {'dpkg', 'rpm', 'pacman', 'yay', 'paru'}:
+        if name == 'dpkg':
+            return bool(args) and not has(args, '-l', '-L', '-s', '-S', '-p', '-I', '-c', '-V', '-C', '-x', '-e', '-X', '--list',
+                                          '--listfiles', '--status', '--search', '--info', '--contents', '--verify', '--audit',
+                                          '--get-selections', '--print-architecture', '--print-foreign-architectures',
+                                          '--compare-versions', '--print-avail', '--dry-run', '--no-act', '--simulate', '--extract')
+        if name == 'rpm':
+            return bool(args) and not has(args, '-q', '--query', '-V', '--verify', '-K', '--checksig', '--test', '--eval', '-E')
+        operation = next((word for word in args if re.match(r'-[A-Z]', word)), '')
+        return operation[:2] in {'-S', '-R', '-U'} and not re.match(r'-S\w*[sigl]', operation) or name != 'pacman' and not args
+    if name in PACKAGE_READ:
+        if has(args, '-s', '--simulate', '--dry-run', '--just-print', '--no-act', '--recon') and name.startswith('apt'):
+            return False
+        rest, _ = skip_options(args, 'otc --option --target-release --config-file --releasever --repo --enablerepo --disablerepo'
+                               if name not in {'snap', 'flatpak', 'brew'} else '')
+        first = next(iter(verbs(rest)), '')
+        if name == 'snap' and first == 'refresh' and has(args, '--list', '--time'):
+            return False
+        return bool(first) and first not in PACKAGE_READ[name]
+    return False
+
+
+def deploying(name, args, command):
+    return any(os.path.basename(word) == 'deploy.py' for word in [name, *args[:4]]) and not has(args, '--help', '-h') and (
+        name == 'deploy.py' or name.startswith('python') or name == 'uv')
+
+
+def category(command):
+    """The protected kind of one unwrapped command, or ''. Reading (list, status, query) with the same tools is ''."""
+    name, args = command.name, command.words[1:]
+    if any(DEVICE.match(target) or DISK_FILE.search(target) for target in command.targets):
+        return 'disk'
+    if any(DATABASE_FILE.search(target) for target in command.targets):
+        return 'database'
+    if not name or args and set(args) <= {'--help', '--version', 'help', 'version', '-V'}:
+        return ''
+    for kind, check in (('deploy', deploying), ('packages', packages), ('disk', disk), ('database', database), ('network', network)):
+        if check(name, args, command):
+            return kind
+    return ''
+
+
+def classify(command):
+    """(protected kind or '', marker label or None, program names) of a shell text or an argument list."""
+    try:
+        found = ([c for part in shell_commands(command) for c in effective(part)] if isinstance(command, str)
+                 else effective(Command([str(word) for word in command or []])))
+    except (RecursionError, IndexError, ValueError):
+        return '', None, []
+    kinds = {category(c) for c in found} - {''}
+    kind = next((k for k in ('disk', 'database', 'packages', 'network', 'deploy') if k in kinds), '')
+    marks = [label for c in found if (label := mark_label(c.words)) is not None]
+    names = []
+    for c in found:
+        if c.name and c.name not in QUIET_PROGRAMS and c.name not in names and re.fullmatch(r'[A-Za-z0-9][\w.+-]{0,30}', c.name):
+            names.append(redact(c.name))
+    return kind, (marks[0] if marks else None), names
+
+
+def hands_over(command):
+    """Names of independent services a command gave work to; they are not part of the job and keep running."""
+    found = set()
+    parts = shell_commands(command) if isinstance(command, str) else [Command(command or [])]
+    for part in parts:
+        if any(os.path.basename(word) == 'systemd-run' for word in part.words):
+            found.add('systemd')
+        for c in effective(part):
+            if c.name in {'docker', 'podman', 'docker-compose'} and {'run', 'start', 'restart', 'up'} & set(c.words[1:4]):
+                found.add(c.name.split('-')[0].title())
+            if c.name == 'systemctl' and {'start', 'restart', 'enable', 'reload-or-restart'} & set(verbs(c.words[1:])):
+                found.add('systemd')
+            if c.name in {'at', 'batch', 'crontab'}:
+                found.add('scheduled jobs')
+    return found
+
+
+class Steps:
+    """The steps of one job, from its recorded events: what is running, what finished, what was left open."""
+    READING = {'Read', 'Glob', 'Grep', 'LS', 'ImageView', 'imageView'}
+    EDITING = {'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'file_change', 'fileChange'}
+    COMMANDS = {'Bash', 'command_execution', 'commandExecution'}
+    SEARCHING = {'WebSearch', 'WebFetch', 'web_search', 'webSearch'}
+
+    def __init__(self, serial=False):
+        self.serial = serial  # Claude: calls of one message are listed together, but changing ones run one after another
+        self.open, self.done, self.services = {}, [], set()
+        self.finished, self.said = False, ''
+
+    def start(self, key, tool, value, parent=None):
+        value = value if isinstance(value, dict) else {}
+        step = {'kind': '', 'mark': None, 'names': [], 'parent': parent, 'seen': time.monotonic(), 'at': time.time()}
+        if tool in self.COMMANDS:
+            command = value.get('command')
+            step['kind'], step['mark'], step['names'] = classify(command)
+            self.services |= hands_over(command)
+            step['label'] = PROTECTED.get(step['kind']) or step['mark'] or 'Running a command'
+        elif tool in self.EDITING:
+            changes = value.get('changes')
+            paths = [value.get('file_path') or value.get('notebook_path')] + (
+                [c.get('path') for c in changes if isinstance(c, dict)] if isinstance(changes, list) else list(changes) if isinstance(changes, dict) else [])
+            step['names'] = [trim(os.path.basename(p), 40) for p in paths if isinstance(p, str) and p]
+            step['label'] = 'Editing files'
+        else:
+            step['label'] = ('Reading files' if tool in self.READING else 'Searching the web' if tool in self.SEARCHING
+                             else 'Using a tool')
+        previous = self.open.get(key)
+        if previous:
+            step.update(seen=previous['seen'], at=previous['at'])
+        self.open[key] = step
+
+    def put(self, key, described):
+        """A step another process already classified (describe()); its command is not passed on."""
+        names = described.get('names')
+        kind = described.get('kind') if described.get('kind') in PROTECTED else ''
+        self.services |= {str(name)[:40] for name in described.get('services') or []}
+        self.open[key] = {'kind': kind, 'mark': None, 'parent': described.get('parent'), 'seen': time.monotonic(), 'at': time.time(),
+                          'names': [str(name)[:40] for name in names][:20] if isinstance(names, list) else [],
+                          'label': PROTECTED.get(kind) or str(described.get('label') or 'Using a tool')[:60]}
+
+    @classmethod
+    def describe(cls, tool, value):
+        """{'kind', 'label', 'names', 'services'} of one tool call: what a step does without its command."""
+        steps = cls()
+        steps.start('one', tool, value)
+        step = steps.open['one']
+        return {'kind': step['kind'], 'label': step['label'], 'names': step['names'], 'services': sorted(steps.services)}
+
+    def finish(self, key, ok=True):
+        step = self.open.pop(key, None)
+        if step:
+            step['ok'] = ok
+            self.done.append(step)
+
+    def running(self):
+        """Steps that can be executing now. A serial provider starts the next call only after the previous result."""
+        if not self.serial:
+            return list(self.open.values())
+        firsts = {}
+        for step in self.open.values():
+            firsts.setdefault(step['parent'], step)
+        return list(firsts.values())
+
+    def label(self):
+        """The current step in plain words; never a command."""
+        steps = self.running()
+        chosen = next((s for s in steps if s['kind']), None) or (steps[-1] if steps else None)
+        return chosen['label'] if chosen else 'Thinking'
+
+    def protected(self):
+        """(kind, label) of a running step that must not be cut, from the log alone; a marker counts through its process."""
+        found = [s for s in self.running() if s['kind']]
+        return (found[0]['kind'], found[0]['label']) if found else None
+
+
+class StepLog(Steps):
+    """Follows a provider's JSON stream file while it is written. Half-written lines wait for their end."""
+
+    def __init__(self, path, provider=None):
+        super().__init__(serial=provider == 'claude')
+        self.path, self.offset, self.rest, self.partial_since = Path(path), 0, b'', None
+
+    def poll(self):
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return self
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.lseek(fd, self.offset, os.SEEK_SET)
+                while chunk := os.read(fd, 1 << 20):
+                    self.offset += len(chunk)
+                    *lines, self.rest = (self.rest + chunk).split(b'\n')
+                    for line in lines:
+                        self.feed(line)
+                    if len(self.rest) > 1 << 25:
+                        self.rest = b''  # no event is this long
+        finally:
+            os.close(fd)
+        self.partial_since = (self.partial_since or time.monotonic()) if self.rest else None
+        return self
+
+    def writing(self):
+        """A line is only partly written: the step it announces is not known yet. True for at most a second."""
+        return bool(self.rest) and time.monotonic() - (self.partial_since or 0) < 1
+
+    def feed(self, line):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(event, dict):
+            return
+        kind, item, message = event.get('type'), event.get('item'), event.get('message')
+        if kind in {'item.started', 'item.updated', 'item.completed'} and isinstance(item, dict):
+            tool, key = item.get('type'), str(item.get('id'))
+            if tool == 'agent_message':
+                self.said = item.get('text') if isinstance(item.get('text'), str) else self.said
+            elif tool in self.COMMANDS | self.EDITING | self.SEARCHING | {'mcp_tool_call'}:
+                if kind != 'item.updated' and key not in self.open:
+                    self.start(key, tool, item)
+                if kind == 'item.completed':
+                    self.finish(key, item.get('status') not in {'failed', 'declined'} and item.get('exit_code') in (None, 0))
+        elif kind in {'assistant', 'user'} and isinstance(message, dict) and isinstance(message.get('content'), list):
+            for block in message['content']:
+                if not isinstance(block, dict):
+                    continue
+                if kind == 'assistant' and block.get('type') == 'tool_use':
+                    self.start(str(block.get('id')), str(block.get('name')), block.get('input'), event.get('parent_tool_use_id'))
+                elif kind == 'user' and block.get('type') == 'tool_result':
+                    self.finish(str(block.get('tool_use_id')), not block.get('is_error'))
+                elif kind == 'assistant' and block.get('type') == 'text' and isinstance(block.get('text'), str):
+                    self.said = block['text']
+        if kind in {'turn.completed', 'turn.failed', 'result'}:
+            self.finished = True
+            for key in list(self.open):
+                self.finish(key, False)
+
+
+def listed(steps, limit=8):
+    """Steps as short plain text: 'Installing packages (apt-get), Running a command (git) ×3'."""
+    counts = {}
+    for step in steps:
+        names = ', '.join(dict.fromkeys(step['names'][:3]))
+        text = step['label'] + (f' ({names})' if names else '')
+        counts[text] = counts.get(text, 0) + 1
+    shown = [text + (f' ×{n}' if n > 1 else '') for text, n in list(counts.items())[-limit:]]
+    return ('… ' if len(counts) > limit else '') + ', '.join(shown)
+
+
+def stop_report(title, steps, *, started=True, remains=(), independent=(), anyway=False, notes=()):
+    """The one short message after a stop, from the recorded steps alone. Labels, program and file names only."""
+    head = 'Could not be ended' if remains else 'Stopped'
+    lines = [f'{head}: {title}']
+    if not started:
+        lines.append('It had not started, so nothing was done.')
+        return '\n'.join([*lines, *notes])
+    if steps is None:
+        lines.append('What it did is unknown: no readable record was kept.')
+    else:
+        done = [s for s in steps.done if s.get('ok') and s['label'] != 'Reading files']
+        failed = [s for s in steps.done if not s.get('ok') and s['label'] != 'Reading files']
+        half = list(steps.running())
+        lines.append('Done: ' + (listed(done) or ('only reading' if steps.done else 'nothing recorded')) + '.')
+        if failed:
+            lines.append('Ended with an error: ' + listed(failed) + '.')
+        lines.append('May be half-finished: ' + (listed(half) or 'nothing recorded') + '.')
+        lines.append('Not done: the rest of the request.')
+        if steps.said.strip():
+            lines.append('Its last note: ' + trim(steps.said, 240))
+    services = sorted((steps.services if steps else set()) | set(independent))
+    if services:
+        lines.append('Handed to services outside the job (may still be running): ' + ', '.join(services) + '.')
+    elif steps is None:
+        lines.append('Whether it handed work to other services is unknown.')
+    if anyway:
+        lines.append('You chose Stop anyway during a protected step, so check that step before starting again.')
+    if remains:
+        lines.append('Still running: ' + ', '.join(remains) + '.')
+    return '\n'.join([*lines, *notes, 'Nothing was undone.'])
+
+
+# ---- the processes of one attempt ----------------------------------------------------------------------------------------
+STOP_PROTOCOL = 1  # published in the heartbeat: this launcher acts on DATA/repair/stops (ai_manager/stops.py)
+RUN_TAG = 'LINKO_REPAIR_RUN'
+STOP_POLL_SECONDS = 0.5
+STEP_POLL_SECONDS = 0.05  # while a protected step runs: end the job before the provider starts another one
+SCAN_SECONDS = 1
+GRACE_SECONDS = 10  # what processes get between the polite request and the forced end
+MAIN_GRACE_SECONDS = 2  # the provider CLI itself gets less, so it cannot begin another step
+FORCE_SECONDS = 5
+FINISH_SECONDS = 10  # a turn whose final result is already recorded may exit by itself this long
+ANYWAY_SECONDS = 600
+MARK_START_SECONDS = 3  # a marker's process may need this long to appear after its call was recorded
+PRE_BACKUP = {None, 'testing', 'waiting_idle'}  # scripts/deploy.py phases before anything is changed
+REQUEST_ID = re.compile(r'[0-9a-f]{32}')
+ROUTES = {'page', 'chat', 'confirmed chat'}
+UPDATE_COMMANDS = {True: 'sudo python3 scripts/install_worker_user.py install', False: 'python3 scripts/install_repair.py install'}
+CGROUPS = Path('/sys/fs/cgroup')
+
+
+def process_table():
+    """{pid: (parent, process group, session, start time)} of every live process."""
+    table = {}
+    for entry in os.listdir('/proc'):
+        if entry.isdigit():
+            try:
+                with open(f'/proc/{entry}/stat', 'rb') as stream:
+                    fields = stream.read().rsplit(b')', 1)[1].split()
+            except (OSError, IndexError):
+                continue
+            if fields[0] not in (b'Z', b'X'):
+                table[int(entry)] = (int(fields[1]), int(fields[2]), int(fields[3]), fields[19].decode())
+    return table
+
+
+def process_cgroup(pid):
+    try:
+        for line in Path(f'/proc/{pid}/cgroup').read_text().splitlines():
+            if line.startswith('0::'):
+                return line[3:]
+    except OSError:
+        pass
+    return ''
+
+
+def service_unit(path):
+    return next((part for part in reversed(path.split('/')) if part.endswith('.service')), '')
+
+
+def process_name(pid):
+    try:
+        return re.sub(r'[^\w.+ -]', '', Path(f'/proc/{pid}/comm').read_text().strip())[:40] or 'unnamed process'
+    except OSError:
+        return 'unnamed process'
+
+
+def send_signal(pid, start, number):
+    """Signal exactly the process with this PID and start time, never one that got the number later."""
+    try:
+        handle = os.pidfd_open(pid)
+    except (OSError, AttributeError):
+        return
+    try:
+        if identity(pid) == start:
+            signal.pidfd_send_signal(handle, number)
+    except OSError:
+        pass  # already gone, or not ours to signal: verification reports what is left
+    finally:
+        os.close(handle)
+
+
+def tagged(pid, name, value):
+    """The process was started with this exact environment entry; children inherit it."""
+    try:
+        return f'{name}={value}'.encode() in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
+    except OSError:
+        return False
+
+
+def kernel_write(path, text):
+    """Write a cgroup control file; never creates one."""
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+
+
+def job_group(tag):
+    return 'linko-repair-' + hashlib.sha256(tag.encode()).hexdigest()[:32]
+
+
+class Job:
+    """Everything one attempt started, by proof only: its own cgroup (enforced by the kernel for every child), an inherited
+    environment tag, and descendants recorded while their parents lived. A bare PID from a file is never proof."""
+
+    def __init__(self, tag, *, name=RUN_TAG, elevate=contextlib.nullcontext, group=None):
+        self.tag, self.name, self.elevate, self.known, self.independent = tag, name, elevate, {}, set()
+        self.untagged, self.main = set(), None
+        self.unit = service_unit(process_cgroup(os.getpid()))
+        self.group = group if group is not None else self.default_group()
+
+    def default_group(self):
+        own = process_cgroup(os.getpid()).strip('/')
+        return CGROUPS / own / job_group(self.tag)
+
+    def contain(self, pid):
+        """Put the just started process into a cgroup of its own; children cannot leave it unnoticed. False without one."""
+        try:
+            if not (CGROUPS / 'cgroup.controllers').is_file():
+                return False  # no unified hierarchy here
+            self.group.mkdir(mode=0o755)
+            kernel_write(self.group / 'cgroup.procs', str(pid))
+            return True
+        except OSError:
+            with contextlib.suppress(OSError):
+                self.group.rmdir()
+            return False
+
+    def adopt(self, pid, start):
+        """Record a process proven to be the attempt's CLI. Never this process itself."""
+        if pid == os.getpid():
+            return
+        self.main = (pid, start)
+        if start:
+            self.known[pid] = start
+
+    def grouped(self):
+        pids = set()
+        for root, _, files in os.walk(self.group):
+            with contextlib.suppress(OSError, ValueError):
+                pids |= {int(line) for line in (Path(root) / 'cgroup.procs').read_text().split()}
+        return pids
+
+    def members(self):
+        """{pid: start time} of every live process of the job; remembered, so a later orphan is still recognized."""
+        with self.elevate():
+            table = process_table()
+            found = {pid for pid, start in self.known.items() if table.get(pid, (0, 0, 0, None))[3] == start}
+            found |= self.grouped() & set(table)
+            elsewhere = {}  # tagged, but run by another systemd unit
+            for pid, (*_, start) in table.items():
+                if pid in found or (pid, start) in self.untagged:
+                    continue
+                if not tagged(pid, self.name, self.tag):
+                    self.untagged.add((pid, start))
+                    continue
+                unit = service_unit(process_cgroup(pid))
+                if unit and self.unit and unit != self.unit:
+                    elsewhere[pid] = unit
+                else:
+                    found.add(pid)
+        if self.main and self.main[0] in found:  # its own session and process group (start_new_session)
+            found |= {pid for pid, (_, group, session, _) in table.items() if self.main[0] in (group, session)}
+        children = {}
+        for pid, (parent, *_) in table.items():
+            children.setdefault(parent, []).append(pid)
+        queue = list(found)
+        while queue:
+            for child in children.get(queue.pop(), ()):
+                if child not in found:
+                    found.add(child)
+                    queue.append(child)
+        # systemd runs these for their own unit: they are not this job's to end.
+        self.independent |= {unit for pid, unit in elsewhere.items() if pid not in found}
+        found.discard(os.getpid())
+        self.known = {pid: table[pid][3] for pid in found}
+        return dict(self.known)
+
+    def commands(self):
+        """Argument lists of the job's processes, without the provider CLI itself."""
+        result = []
+        for pid in self.members():
+            if self.main and pid == self.main[0]:
+                continue
+            with contextlib.suppress(OSError):
+                raw = Path(f'/proc/{pid}/cmdline').read_bytes()[:20_000]
+                result.append([word.decode(errors='replace') for word in raw.rstrip(b'\0').split(b'\0')])
+        return result
+
+    def signal(self, members, number):
+        with self.elevate():
+            for pid, start in members.items():
+                send_signal(pid, start, number)
+
+    def force(self, members):
+        with self.elevate():
+            with contextlib.suppress(OSError):
+                kernel_write(self.group / 'cgroup.kill', '1')
+        self.signal(members, signal.SIGKILL)
+
+    def end(self, grace=None):
+        """Ask politely, then force, then look again. Returns the names of what still runs: [] only when verified gone."""
+        grace = GRACE_SECONDS if grace is None else grace
+        started, asked = time.monotonic(), set()
+        while members := self.members():
+            waited = time.monotonic() - started
+            if waited >= grace:
+                break
+            new = {pid: start for pid, start in members.items() if (pid, start) not in asked}
+            self.signal(new, signal.SIGTERM)
+            asked |= set(new.items())
+            if waited >= min(grace, MAIN_GRACE_SECONDS) and self.main and members.get(self.main[0]) == self.main[1]:
+                self.signal({self.main[0]: self.main[1]}, signal.SIGKILL)
+            time.sleep(0.1)
+        started = time.monotonic()
+        while members and time.monotonic() - started < FORCE_SECONDS:
+            self.force(members)
+            time.sleep(0.05)
+            members = self.members()
+        if not members:
+            self.discard()
+        return sorted(f'{process_name(pid)} (PID {pid})' for pid in members)
+
+    def discard(self):
+        with contextlib.suppress(OSError), self.elevate():
+            self.group.rmdir()
+
+
+def adopt_orphans(on=True):
+    """Children whose parent died stay below this process, so their link to the job is not lost."""
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL(None, use_errno=True).prctl(36, int(on), 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+
+
+def read_plain(path, limit):
+    """The bytes of a small regular file, opened without following a link or waiting on a FIFO; None otherwise."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022 or info.st_nlink != 1
+                or info.st_size > limit):
+            return None
+        return os.read(fd, limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def parse_stop(raw, request_id):
+    """A stop request is exactly {id, requested_at, route, anyway_at}; anything else is ignored. It can only name one
+    existing receipt: it holds no command, path, PID or option."""
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(value, dict) or set(value) != {'id', 'requested_at', 'route', 'anyway_at'}:
+        return None
+
+    def moment(number):
+        return type(number) in (int, float) and 0 < number < 253402300799
+
+    if (value['id'] != request_id or not REQUEST_ID.fullmatch(request_id)
+            or not isinstance(value['route'], str) or value['route'] not in ROUTES
+            or not moment(value['requested_at']) or not (value['anyway_at'] is None or moment(value['anyway_at']))):
+        return None
+    return value
+
+
+class Stopped(Exception):
+    """The owner's stop ended this attempt; `remains` names what could not be ended."""
+
+    def __init__(self, remains=()):
+        super().__init__('Stopped by the owner')
+        self.remains = list(remains)
+
+
+def protect(label, command):
+    """Run one risky command as a marked step: it begins with this process and ends with it, whatever happens to either."""
+    if not label.strip() or not command:
+        raise ValueError('protect requires a label and a command: protect "LABEL" -- COMMAND [ARGUMENTS]')
+    try:
+        code = subprocess.run(command).returncode
+    except OSError as error:
+        print(f'protect: {error}', file=sys.stderr)
+        return 127
+    return code if code >= 0 else 128 - code
+
+
 def wait_local(pid, seconds):
     """Wait for a local process identity to disappear without signalling it."""
     if pid <= 0 or not 1 <= seconds <= 600:
@@ -431,6 +1510,7 @@ class Repair:
         self.config = config if config is not None else read(self.root / 'installed.json', {})
         self.invoker = invoker  # (uid, gid) of the service user when this launcher runs as root
         self.identity_lock = threading.Lock()  # effective IDs are process-wide
+        self.lock = None  # the open run.lock while this process owns the line
 
     @staticmethod
     def scratch(home, name):
@@ -470,6 +1550,352 @@ class Repair:
     def notice(self, row, text):
         row.setdefault('notices', []).append(text)
         self.save(row)
+
+    # ---- stopping (README, "Stopping a job") ----------------------------------------------------------------------------
+    # The app writes DATA/repair/stops/<id>.json; receipts change only under run.lock, so neither side loses an update.
+    def receipt(self, request_id):
+        if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
+            return None
+        try:
+            row = read(self.root / 'requests' / (request_id + '.json'))
+        except (OSError, ValueError):
+            return None
+        return row if isinstance(row, dict) and row.get('id') == request_id and 'status' in row else None
+
+    def stop_path(self, request_id):
+        return self.root / 'stops' / (request_id + '.json')
+
+    def stop_request(self, request_id):
+        """The owner's valid stop request for this receipt, or None. Malformed, linked or foreign files are ignored."""
+        if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
+            return None
+        folder = self.root / 'stops'
+        try:
+            info = folder.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            return None
+        raw = read_plain(self.stop_path(request_id), 1024)
+        return parse_stop(raw, request_id) if raw else None
+
+    def forget_stop(self, request_id):
+        with contextlib.suppress(OSError):
+            self.stop_path(request_id).unlink()
+
+    def as_root(self):
+        """Root only for this block (the real uid stayed root); a no-op for a launcher that runs as the service user."""
+        @contextlib.contextmanager
+        def block():
+            with self.identity_lock, elevated(self.invoker):
+                yield
+        return block() if self.invoker else contextlib.nullcontext()
+
+    def job(self, row):
+        """The processes of the current attempt. The receipt's PID counts only when that process proves itself."""
+        job = Job(f"{row['id']}.{row['attempts']}", elevate=self.as_root)
+        pid, start = row.get('pid'), row.get('process_start')
+        if type(pid) is int and pid > 1 and start and identity(pid) == start:
+            proven = not self.invoker
+            if not proven:
+                with contextlib.suppress(OSError), self.as_root():
+                    proven = tagged(pid, RUN_TAG, job.tag) or os.readlink(f'/proc/{pid}/exe') == str(host_binary(row.get('provider')))
+            if proven:
+                job.adopt(pid, start)
+        return job
+
+    def step_log(self, row, attempt=None):
+        name = f"{row['attempts'] if attempt is None else attempt}.jsonl"
+        return StepLog(self.root / 'runs' / row['id'] / name, row.get('provider'))
+
+    def recorded(self, row):
+        """All attempts' steps for the report; None when no log can be read."""
+        total, readable = Steps(serial=False), False
+        for attempt in range(1, row['attempts'] + 1):
+            log = self.step_log(row, attempt)
+            if not log.path.is_file():
+                continue
+            readable = True
+            log.poll()
+            total.done += log.done
+            total.open.update({(attempt, key): step for key, step in enumerate(log.running())})
+            total.services |= log.services
+            total.said = log.said or total.said
+        return total if readable else None
+
+    def withdraw_deploy(self, since):
+        """Take back a deploy this job requested itself, before its backup. False while the checkout fence is held."""
+        root = self.data / 'deploy'
+        try:
+            with locked(root / 'checkout.lock', False):
+                request = read(root / 'request.json')
+                state = read(root / 'state.json')
+                if (isinstance(request, dict) and request.get('source') == 'owner' and not request.get('project_id')
+                        and request.get('requested_at', 0) >= since
+                        and (state.get('phase') if isinstance(state, dict) else None) in PRE_BACKUP):
+                    (root / 'request.json').unlink(missing_ok=True)
+                    (root / 'emergency.json').unlink(missing_ok=True)
+                return True
+        except BlockingIOError:
+            return False
+        except (OSError, ValueError, TypeError):
+            return True
+
+    def protected_step(self, row, job, log):
+        """(kind, label) of a running step that must not be cut, from the log and from the job's live processes."""
+        commands = [(argv, *classify(argv)[:2]) for argv in job.commands()]
+        running = log.running()
+        if any(kind == 'deploy' for _, kind, _ in commands) or any(s['kind'] == 'deploy' for s in running):
+            try:
+                state = read(self.data / 'deploy' / 'state.json')
+            except (OSError, ValueError):
+                state = None
+            phase, pid = (state.get('phase'), state.get('pid')) if isinstance(state, dict) else (None, None)
+            if isinstance(phase, str) and phase not in PRE_BACKUP and type(pid) is int and pid in job.known:
+                return 'deploy', PROTECTED['deploy']
+            if not self.withdraw_deploy(row.get('started_at') or 0):
+                return 'deploy', PROTECTED['deploy']  # it may be starting its backup right now: look again
+        if mark := next((mark for _, _, mark in commands if mark is not None), None):
+            return 'mark', mark
+        now = time.monotonic()
+        if mark := next((s['mark'] for s in running if s['mark'] is not None and now - s['seen'] < MARK_START_SECONDS), None):
+            return 'mark', mark
+        kinds = [s['kind'] for s in running] + [kind for _, kind, _ in commands]
+        kind = next((k for k in kinds if k and k != 'deploy'), None)
+        return (kind, PROTECTED[kind]) if kind else None
+
+    def may_end(self, row, request, job, log):
+        """One look at a requested stop: True when nothing protected runs. Otherwise the receipt says what it waits for."""
+        now, before = time.time(), json.dumps(row.get('stop'), sort_keys=True)
+        stop = row.setdefault('stop', {})
+        stop.setdefault('state', 'stopping')
+        stop.update(route=request['route'], requested_at=request['requested_at'])
+        log.poll()
+        ready = False
+        if log.finished:
+            ready = now - stop.setdefault('result_at', now) >= FINISH_SECONDS  # let a finished turn exit by itself
+        elif not log.writing():
+            step = self.protected_step(row, job, log)
+            if step is None:
+                ready = True
+                stop.update(state='stopping', step='', ending_at=now)
+                stop.pop('anyway_offered_at', None)
+            else:
+                kind, label = step
+                waiting = stop.setdefault('waiting_since', now)
+                stop.update(state='stopping_after_step', step=label)
+                if kind == 'deploy':
+                    stop.pop('anyway_offered_at', None)  # a deploy always finishes or rolls back
+                elif now - waiting >= ANYWAY_SECONDS:
+                    offered = stop.setdefault('anyway_offered_at', now)
+                    if request['anyway_at'] is not None and request['anyway_at'] >= offered:
+                        stop.update(state='stopping', anyway=True, ending_at=now)
+                        ready = True
+        if json.dumps(stop, sort_keys=True) != before:
+            self.save(row)
+        return ready
+
+    def conclude(self, row, remains=(), job=None, note=''):
+        """The final record and the one report of a stopped job. `failed` is final for every launcher version."""
+        request = self.stop_request(row['id']) or {}
+        stop = row.setdefault('stop', {})
+        for key in ('route', 'requested_at'):
+            if key in request:
+                stop[key] = request[key]
+        stop.update(state='could_not_stop' if remains else 'stopped', finished_at=time.time(), remains=list(remains), by='owner')
+        stop.pop('anyway_offered_at', None)
+        text = stop_report(trim(row.get('instructions') or row['id'], 80), self.recorded(row), started=bool(row['attempts']),
+                           remains=remains, independent=job.independent if job else (), anyway=bool(stop.get('anyway')),
+                           notes=[note] if note else [])
+        row.update(status='failed', result=text, error='Stopped by the owner', retry_at=0)
+        row.pop('failure_kind', None)
+        self.execution_status(row, 'could_not_stop' if remains else 'stopped')
+        self.notice(row, text)
+        self.forget_stop(row['id'])
+        if remains and self.lock is not None:
+            self.lock = replace_lock(self.root / 'run.lock')  # the line goes on without what could not be ended
+        self.deliver(row)
+
+    def close_stop(self, row):
+        """The job reached its own end first: say so, whatever was asked in between."""
+        if (row.get('stop') or {}).get('state') in {'stopping', 'stopping_after_step'}:
+            row['stop'].update(state='finished', finished_at=time.time())
+            self.save(row)
+        self.forget_stop(row['id'])
+
+    def settle(self, row, *, wait=True):
+        """End a requested job that has no live launcher: waiting, retrying, or left behind by a crash or reboot.
+        Needs run.lock. False when a protected leftover is still running (only without `wait`)."""
+        job, log, remains = self.job(row), self.step_log(row), []
+        if row['attempts']:
+            until = time.time() + 2 * ANYWAY_SECONDS
+            while job.members():
+                request = self.stop_request(row['id'])
+                if not request or self.may_end(row, request, job, log) or time.time() > until:
+                    remains = job.end()
+                    break
+                if not wait:
+                    return False
+                time.sleep(STEP_POLL_SECONDS)
+            if row['status'] == 'running' and log.poll().finished:
+                directory = self.root / 'runs' / row['id']
+                with contextlib.suppress(ProviderFailure):
+                    result = self.outcome(row, log.path, directory / f"{row['attempts']}.txt", row.get('returncode', 0))
+                    row['status'], row['result'] = 'succeeded', result
+                    self.execution_status(row, 'succeeded', recovered=True)
+                    self.notice(row, 'Emergency repair succeeded (recovered):\n' + result)
+                    self.close_stop(row)
+                    self.deliver(row)
+                    return True
+        self.conclude(row, remains, job)
+        return True
+
+    def settle_requests(self, active=None):
+        """Act on every stop request except the active attempt's own; also for requests further back in the line."""
+        try:
+            names = sorted(name for name in os.listdir(self.root / 'stops') if name.endswith('.json'))[:500]
+        except OSError:
+            return
+        for request_id in (name[:-5] for name in names):
+            if request_id == active or not (row := self.receipt(request_id)):
+                continue
+            if row['status'] in FINAL:
+                self.forget_stop(request_id)
+            elif self.stop_request(request_id):
+                self.settle(row, wait=active is None)
+
+    def recheck(self, row):
+        """A job that could not be ended is looked at again on every tick, until it is really gone."""
+        job = self.job(row)
+        if remains := (job.members() and job.end(grace=0)):
+            if remains != row['stop'].get('remains'):
+                row['stop']['remains'] = remains
+                self.save(row)
+            return
+        row['stop'].update(state='stopped', remains=[], finished_at=time.time())
+        self.execution_status(row, 'stopped')
+        self.notice(row, 'Stopped: nothing of the earlier job runs any more.')
+
+    def launcher_alive(self, row):
+        """Whether the launcher that started this attempt still watches it."""
+        started_by = row.get('launcher')
+        if isinstance(started_by, dict):
+            return bool(started_by.get('start')) and identity(started_by.get('pid')) == started_by['start']
+        parent = process_table().get(row.get('pid'), (0,))[0]  # started by an older launcher
+        try:
+            words = Path(f'/proc/{parent}/cmdline').read_bytes().decode(errors='replace').split('\0')
+        except OSError:
+            return False
+        return 'tick' in words and any(os.path.basename(word) in LAUNCHER_NAMES for word in words)
+
+    def watch_orphan(self):
+        """The CLI outlived its launcher and still holds the line. Watch it here: a stop request or its deadline ends it."""
+        try:
+            with locked(self.root / 'supervise.lock', False):
+                row = next((r for r in self.line() if r['status'] == 'running'), None)
+                if not row or self.launcher_alive(row):
+                    return
+                job, log, stopping, remains = self.job(row), self.step_log(row), False, []
+                if not job.members():
+                    return
+                with self.heartbeat():
+                    while job.members():
+                        request = self.stop_request(row['id'])
+                        stopping = bool(request)
+                        if time.time() > row.get('deadline', float('inf')):
+                            remains = job.end(grace=0)
+                            break
+                        if request and self.may_end(row, request, job, log):
+                            remains = job.end()
+                            break
+                        time.sleep(STEP_POLL_SECONDS if stopping else STOP_POLL_SECONDS)
+                    if not stopping:
+                        return  # the next tick reconciles the interrupted attempt
+                    try:
+                        with locked(self.root / 'run.lock', False) as self.lock:
+                            self.settle(row)
+                    except BlockingIOError:  # held only by what could not be ended
+                        if remains:
+                            self.lock = replace_lock(self.root / 'run.lock')
+                            self.conclude(row, remains, job)
+        except BlockingIOError:
+            return
+        finally:
+            self.lock = None
+
+    def stop_unsupported(self):
+        """'' when the installed launcher acts on stop requests; otherwise the exact reason with the update command."""
+        try:
+            beat = read(self.root / 'heartbeat.json', {})
+            as_root = bool(beat.get('as_root'))
+            text = (ROOT_LAUNCHER if as_root else self.root / 'launcher.py').read_text()
+        except (OSError, ValueError, AttributeError):
+            return 'The installed host repair launcher is unreadable or has not run, so a running admin job cannot be stopped.'
+        found = re.search(r'^STOP_PROTOCOL = (\d{1,6})\b', text, re.M)
+        if found and beat.get('stop_protocol') == int(found[1]):
+            return ''
+        if found:
+            return 'The updated host repair launcher has not completed its first run yet; try again in a minute.'
+        return ('The installed host repair launcher is an older version that cannot stop a running admin job. '
+                f'Update it on the host: {UPDATE_COMMANDS[as_root]}')
+
+    def stop_state(self, row):
+        """{'state', 'step', 'protected', 'stop_anyway', 'remains'} of one receipt, for the application."""
+        stop = row.get('stop') if isinstance(row.get('stop'), dict) else {}
+        state = {'step': '', 'protected': False, 'stop_anyway': False, 'remains': []}
+        if row['status'] in FINAL:
+            ended = stop.get('state') if stop.get('state') in {'stopped', 'could_not_stop'} else 'finished'
+            return {**state, 'state': ended, 'remains': stop.get('remains') or [] if ended == 'could_not_stop' else []}
+        if stop.get('state') == 'stopping_after_step':
+            return {**state, 'state': 'stopping_after_step', 'step': str(stop.get('step') or ''), 'protected': True,
+                    'stop_anyway': bool(stop.get('anyway_offered_at'))}
+        if stop.get('state') == 'stopping' or self.stop_request(row['id']):
+            return {**state, 'state': 'stopping'}
+        return {**state, 'state': 'running' if row['status'] == 'running' else 'waiting'}
+
+    def stop(self, request_id, route, *, anyway=False):
+        """The application's half: record the request durably, then settle at once whatever needs no launcher."""
+        row = self.receipt(request_id)
+        if not row:
+            raise ValueError('Admin job not found')
+        if row['status'] in FINAL and self.stop_state(row)['state'] != 'could_not_stop':
+            return row
+        if row['status'] in FINAL:
+            return row  # every launcher tick tries again
+        offered = (row.get('stop') or {}).get('anyway_offered_at')
+        if anyway and not offered:
+            raise ValueError('Stop anyway is not offered for this job')
+        unsupported = self.stop_unsupported()
+        if not unsupported:
+            (self.root / 'stops').mkdir(mode=0o700, exist_ok=True)
+            earlier = self.stop_request(request_id) or {}
+            now = time.time()
+            atomic(self.stop_path(request_id), {
+                'id': request_id, 'route': earlier.get('route', route), 'requested_at': earlier.get('requested_at', now),
+                'anyway_at': max(now, offered) if anyway else earlier.get('anyway_at')})
+        try:
+            with locked(self.root / 'run.lock', False) as self.lock:
+                row = self.receipt(request_id)
+                if row['status'] in FINAL:
+                    return row
+                last = (row.get('execution_attempts') or [{}])[-1]
+                if row['attempts'] and not unsupported and self.config.get('as_root') and (
+                        row['status'] == 'running' or last.get('left_running') or self.job(row).members()):
+                    return row  # only the root launcher can look at these processes; its next run ends them
+                if unsupported and row['status'] == 'running':
+                    raise ValueError(unsupported)
+                if unsupported:
+                    row['stop'] = {'route': route, 'requested_at': time.time()}
+                    self.conclude(row, note='Whether an earlier attempt left background processes is unknown.' if row['attempts'] else '')
+                else:
+                    self.settle(row, wait=False)
+        except BlockingIOError:
+            if unsupported:
+                raise ValueError(unsupported if row['status'] == 'running' else unsupported.replace(
+                    'stop a running admin job', 'withdraw a waiting admin job while another one runs')) from None
+        finally:
+            self.lock = None
+        return self.receipt(request_id)
 
     def availability(self, provider):
         """Can the installed launcher run an app request on `provider`? {'ready': bool} plus the exact 'reason' when not,
@@ -730,7 +2156,8 @@ class Repair:
             with self.identity_lock, contextlib.suppress(OSError):
                 atomic(self.root / 'heartbeat.json', {'at': time.time(), 'pid': os.getpid(),
                                                       'as_root': bool(self.invoker), 'providers': providers,
-                                                      'selection_protocol': SELECTION_PROTOCOL})
+                                                      'selection_protocol': SELECTION_PROTOCOL,
+                                                      'stop_protocol': STOP_PROTOCOL})
 
         def pulse():
             while not stop.wait(HEARTBEAT_SECONDS):
@@ -754,6 +2181,8 @@ class Repair:
         prompt = INSTRUCTIONS + '\nHost repository: ' + self.config['repo'] + '\nRequest: ' + row['instructions'] + '\nDurable receipt: ' + str(
             self.root / 'requests' / (row['id'] + '.json')) + '\nRetained logs: ' + str(directory)
         prompt += f'\nThis launcher provides a passive wait: python3 {Path(__file__).resolve()} wait-local PID SECONDS.'
+        prompt += (f'\nMark a step that must not be cut: python3 {Path(__file__).resolve()} protect "SHORT PLAIN LABEL" -- '
+                   'COMMAND ARGUMENTS. It returns the exit code of the command.')
         if self.invoker:
             name = pwd.getpwuid(self.invoker[0]).pw_name
             prompt += (f'\nYou run as root. The application belongs to user {name}: run its commands, Git, deploy script '
@@ -766,6 +2195,8 @@ class Repair:
                            f'{DEFAULT_TURN_SECONDS * 1000} ms. The CLI denies a few operations, such as writes to .git or '
                            '.claude and removal of system directories. Never work around a denial: if the request needs '
                            'the denied operation, report exactly what was denied and end with RESULT: FAILED.')
+        if self.stop_request(row['id']):
+            raise Stopped()
         if row['attempts'] > 1:
             prompt += '\nRECOVERY: prior attempt interrupted/failed; reconcile its effects before proceeding.'
         with log.open('x') as stream, tempfile.TemporaryFile() as stdin:
@@ -781,31 +2212,77 @@ class Repair:
                     cwd = self.config['repo'] if Path(self.config['repo']).is_dir() else self.data
                     kept = {k: v for k, v in os.environ.items() if not k.startswith(ADMIN_KEYS)}
                     options = {'env': {**kept, **self.scratch(Path.home(), 'repair')}}
+                job = Job(f"{row['id']}.{row['attempts']}", elevate=self.as_root)
+                options['env'] = {**options['env'], RUN_TAG: job.tag}
+                adopt_orphans()
                 process = subprocess.Popen(command, cwd=cwd, stdin=stdin, stdout=stream,
                                            stderr=subprocess.STDOUT, start_new_session=True,
                                            pass_fds=(lock.fileno(),), **options)
-            timed_out = False
+                contained = job.contain(process.pid)
+            timed_out, stopping, remains = False, False, []
+            job.adopt(process.pid, identity(process.pid))
+            steps = StepLog(log, row['provider'])
             try:
                 row['pid'] = process.pid
                 row['process_start'] = identity(process.pid)
+                row['launcher'] = {'pid': os.getpid(), 'start': identity(os.getpid())}
                 row['started_at'] = time.time()
                 active_until = row.get('activated_at', row['started_at']) + self.config.get('max_active_seconds', DEFAULT_ACTIVE_SECONDS)
                 row['deadline'] = min(active_until, row['started_at'] + self.config.get('turn_seconds', DEFAULT_TURN_SECONDS))
-                self.execution_status(row, 'launched', launched_at=row['started_at'])
+                self.execution_status(row, 'launched', launched_at=row['started_at'],
+                                      containment='cgroup' if contained else 'process tracking')
                 self.save(row)
-                process.wait(timeout=max(0, row['deadline'] - time.time()))
-            except subprocess.TimeoutExpired:
-                timed_out = True
+                timed_out, stopping = self.supervise(row, process, job, steps)
+                if stopping:
+                    remains = job.end()
             finally:
                 # Also reap command descendants after the CLI exits.
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
-                process.wait(timeout=5)
+                if not remains:
+                    process.wait(timeout=5)
+                adopt_orphans(False)
         row['returncode'] = process.returncode
+        job.known.pop(process.pid, None)
+        job.main = None
+        if stopping:
+            if steps.poll().finished:  # it reached its own result first
+                with contextlib.suppress(ProviderFailure):
+                    return self.outcome(row, log, output, process.returncode)
+            raise Stopped(remains)
+        if job.members():
+            self.execution_status(row, left_running=True)  # background processes the agent left on purpose, or a crash
+        else:
+            job.discard()
         self.save(row)
         return self.outcome(row, log, output, process.returncode, timed_out=timed_out)
+
+    def supervise(self, row, process, job, log):
+        """Wait for one turn while following stop requests. Returns (timed out, may be ended because of a stop)."""
+        done, expired = threading.Event(), []
+
+        def wait():
+            try:
+                process.wait(timeout=max(0, row['deadline'] - time.time()))
+            except subprocess.TimeoutExpired:
+                expired.append(True)
+            finally:
+                done.set()
+
+        threading.Thread(target=wait, daemon=True).start()
+        scanned, pace = 0, STOP_POLL_SECONDS
+        while not done.wait(pace):
+            if time.monotonic() - scanned >= SCAN_SECONDS:
+                job.members()
+                self.settle_requests(row['id'])
+                scanned = time.monotonic()
+            if request := self.stop_request(row['id']):
+                if self.may_end(row, request, job, log):
+                    return False, True
+                pace = STEP_POLL_SECONDS
+        return bool(expired), False
 
     def outcome(self, row, log, output, returncode, *, timed_out=False):
         text, error, completed = '', {}, False
@@ -974,12 +2451,21 @@ class Repair:
 
     def run(self, provider=None):
         try:
-            with locked(self.root / 'run.lock', False) as lock, self.heartbeat():
+            with locked(self.root / 'run.lock', False) as self.lock, self.heartbeat():
+                self.settle_requests()
                 self.detect()
                 blocked = False  # only the head of the line may run; later requests wait for it to finish
                 for row in self.records():
+                    row = self.receipt(row['id']) or row  # an earlier job in this loop may have seen its stop request
+                    if (row.get('stop') or {}).get('state') == 'could_not_stop':
+                        self.recheck(row)
                     self.deliver(row)
-                    if row['status'] in FINAL or blocked:
+                    if row['status'] in FINAL:
+                        continue
+                    if self.stop_request(row['id']):
+                        self.settle(row)
+                        continue
+                    if blocked:
                         continue
                     blocked = True
                     uncertain = self.protected(row) and row['attempts'] and (
@@ -1054,26 +2540,27 @@ class Repair:
                     self.notice(row, f"Emergency repair {row['id']} running on {self.runs_on(row)}, attempt {row['attempts']}.")
                     self.deliver(row)
                     try:
-                        result = (provider or self.provider)(row, lock)
+                        result = (provider or self.provider)(row, self.lock)
                         row['status'], row['result'] = 'succeeded', result
                         self.execution_status(row, 'succeeded')
                         self.notice(row, 'Emergency repair succeeded:\n' + result)
+                    except Stopped as stopped:
+                        self.conclude(row, stopped.remains, self.job(row))
                     except Exception as error:
                         self.failed_attempt(row, error)
+                        if row['status'] not in FINAL and self.stop_request(row['id']):
+                            self.settle(row)  # a stop is final: no retry
+                    if row['status'] in FINAL:
+                        self.close_stop(row)
                     self.deliver(row)
                     if row['status'] not in FINAL:
                         return  # waiting for a bounded retry: it keeps the line
                     blocked = False  # finished: the next request in line starts right away
         except BlockingIOError:
-            # An orphan CLI retains the inherited lock. Only kill our verified group after its deadline.
-            for row in self.records():
-                pid = row.get('pid')
-                if (row['status'] == 'running' and pid and row.get('process_start')
-                        and identity(pid) == row['process_start'] and time.time() > row.get('deadline', float('inf'))):
-                    with contextlib.suppress(ProcessLookupError):
-                        if os.getpgid(pid) == pid:
-                            os.killpg(pid, signal.SIGKILL)
-            return
+            # An orphan CLI retains the inherited lock.
+            self.watch_orphan()
+        finally:
+            self.lock = None
 
 
 class ProviderFailure(RuntimeError):
@@ -1093,6 +2580,9 @@ class IncompleteResult(ProviderFailure):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ['protect'] and len(argv) > 3 and argv[2] == '--':  # before the umask: the command runs unchanged
+        sys.exit(protect(argv[1], argv[3:]))
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data', type=Path, default=Path(os.getenv(
@@ -1111,7 +2601,10 @@ def main(argv=None):
     wait = commands.add_parser('wait-local')
     wait.add_argument('pid', type=int)
     wait.add_argument('seconds', type=int)
+    commands.add_parser('protect', help='Run one step that a stop must not cut: protect "LABEL" -- COMMAND [ARGUMENTS]')
     args = parser.parse_args(argv)
+    if args.command == 'protect':
+        parser.error('use: protect "LABEL" -- COMMAND [ARGUMENTS]')
     if args.command == 'wait-local':
         try:
             done = wait_local(args.pid, args.seconds)

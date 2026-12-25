@@ -173,6 +173,8 @@ class Followups:
         if categories := sensitive.classify_text(intended):
             raise refuse(sensitive.refusal(categories))
         source = self.source(params.get("manager_execution_id"))
+        if source and source["state"] == "failed" and source["blocker"].startswith("Cancelled by owner"):
+            raise refuse("the owner stopped that task: no repair rounds or follow-ups")
         if args.get("followup_trigger") == "auto":
             plan = self.auto.authorize(action, args, selected_project, source)
             self.guard_loop(source, plan.get("failure"), params.get("conversation_id"))
@@ -192,9 +194,11 @@ class Followups:
         if source["state"] not in {"done", "failed"}:
             raise refuse("the result is no longer current")
         if action == "continue":
-            task = self.db.one("SELECT project_id,chain_root FROM tasks WHERE id=?", (args.get("task_id"),))
+            task = self.db.one("SELECT project_id,chain_root,state,blocker FROM tasks WHERE id=?", (args.get("task_id"),))
             if not task or task["project_id"] != project_id or task["chain_root"] != source["chain_root"]:
                 raise refuse("continue is only for a task of the same request")
+            if task["state"] == "failed" and task["blocker"].startswith("Cancelled"):
+                raise refuse("that task was stopped; only the owner continues it")
         elif args.get("task_id"):
             raise refuse("use continue to add instructions to an existing task")
         trigger = args.get("followup_trigger")
@@ -207,7 +211,7 @@ class Followups:
         elif trigger == "deploy_failed":
             last = (self.pipeline.status(project_id) or {}).get("last_result") or {}
             if (last.get("task_id") != source["task_id"] or last.get("status") not in {"failed", "rolled_back"}
-                    or not last.get("repairable")):
+                    or not last.get("repairable") or self.db.setting(f"stop:deploy:{last.get('id')}")):
                 raise refuse("no failed or rolled-back deploy for a code reason is recorded for this task")
             text = last.get("reason", "")
         else:

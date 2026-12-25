@@ -7,6 +7,7 @@ request holds new work and merges for at most DEPLOY_WAIT seconds. No AI call de
 """
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -25,6 +26,8 @@ NO_SETUP = 'no deploy setup; a Create deploy setup task is queued automatically'
 MERGE_WAIT = 30  # seconds a merge waits for another project's merge to leave the checkout fence
 DEPLOY_WAIT = 1800  # a pending deploy request holds the queue at most this long, then it is withdrawn
 IDENTITY = ['-c', 'user.name=Linko Bot Boss', '-c', 'user.email=bot-boss@linko.invalid']
+
+log = logging.getLogger(__name__)
 
 
 def atomic(path, value):
@@ -95,11 +98,12 @@ class MainMoved(ValueError):
     """fast_forward merge: main moved past the commit's tested base (another parallel task merged first)."""
 
 
-def merge_into_main(root, commit, fast_forward=False):
+def merge_into_main(root, commit, fast_forward=False, journal=lambda head, tree: None):
     """Return (head, changed, copies), keeping the folder's conflicting files untouched. Never forces.
 
     fast_forward: only a commit that already contains main merges (it was tested on exactly this main); otherwise
-    MainMoved is raised and nothing changes, so the task brings the new main in and is tested again."""
+    MainMoved is raised and nothing changes, so the task brings the new main in and is tested again.
+    journal(head, tree) is called right before Git writes the folder (Pipeline.recover_merge)."""
     root = Path(root)
     commit = git(root, 'rev-parse', '--verify', commit + '^{commit}')
     branch = main_branch(root)
@@ -125,6 +129,7 @@ def merge_into_main(root, commit, fast_forward=False):
                   or (path not in main and os.path.lexists(root / path))}
     conflicts = sorted(set(conflicts) | collisions)
     if not conflicts:
+        journal(head, tree)
         git(root, *IDENTITY, 'merge', '--no-edit', '--no-overwrite-ignore', commit)
         return git(root, 'rev-parse', 'HEAD'), True, []
 
@@ -164,13 +169,44 @@ def merge_into_main(root, commit, fast_forward=False):
     message = ('Merge task; preserve user files and save AI versions\n\n' + listing +
                '\n\nAI task commit: ' + commit + '\nAI conflict copies: ' + json.dumps(copies, ensure_ascii=False))
     resolved = git(root, *IDENTITY, 'commit-tree', tree, '-p', head, '-p', commit, input=message + '\n')
+    journal(head, tree)
     git(root, *IDENTITY, 'merge', '--ff-only', '--no-overwrite-ignore', resolved)
     return git(root, 'rev-parse', 'HEAD'), True, copies
 
 
+def restore_half_merge(root, head, tree):
+    """Undo a merge that was cut while Git wrote it: only paths the merge changes, and only where the file is still the old
+    version, the new one or the beginning of it. Anything the owner edited meanwhile stays as it is."""
+    old, new = tree_files(root, head), tree_files(root, tree)
+
+    def blob(entry):
+        return None if entry is None else subprocess.run(['git', '-C', str(root), 'cat-file', 'blob', entry[1]],
+                                                         capture_output=True, timeout=120, check=True).stdout
+
+    restore = []
+    for path in sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p)):
+        file = root / path
+        try:
+            current = os.readlink(file).encode() if file.is_symlink() else file.read_bytes() if file.is_file() else None
+        except OSError:
+            continue
+        written = blob(new.get(path))
+        if path in old:
+            if current is None or written is not None and written.startswith(current):
+                restore.append(path)
+        elif current is not None and written.startswith(current):
+            file.unlink()
+    git(root, 'reset', '--quiet')  # the index and any merge state; files stay
+    for start in range(0, len(restore), 100):
+        git(root, 'checkout', '--quiet', head, '--', *(':(literal)' + p for p in restore[start:start + 100]))
+
+
 class Pipeline:
+    STOPPED_TEXT = 'Stopped: the deploy was withdrawn before its backup. Nothing changed; merged work stays on main.'
+
     def __init__(self, db, registry, restricted=False):
         self.db, self.registry, self.job, self.restricted = db, registry, None, restricted
+        self.stopping = lambda task_id: False  # stops.Stops: the owner asked to stop this task
         self.self_update = None  # self_update.SelfUpdate, set by the app
         self.discovery = None  # machine_discovery.Discovery, set by the app
         self.root = db.path.parent / 'deploy'
@@ -347,9 +383,15 @@ class Pipeline:
         except Busy:
             raise ValueError('Deploy holds the checkout; it finishes or rolls back automatically') from None
 
-    def _cancel(self, project_id):
+    def withdraw(self, request_id):
+        """cancel() for exactly this request. Busy while the checkout is fenced, ValueError once its backup has started."""
+        with fence.hold(self.db.path.parent, exclusive=True):
+            return self._cancel(None, request_id)
+
+    def _cancel(self, project_id, request_id=None):
         request = read(self.root / 'request.json')
-        if not request or (project_id and request.get('project_id') != project_id):
+        if (not request or (project_id and request.get('project_id') != project_id)
+                or (request_id and request.get('id') != request_id)):
             return False
         phase = (read(self.root / 'state.json') or {}).get('phase')
         if phase not in {None, 'testing', 'waiting_idle'}:
@@ -378,7 +420,11 @@ class Pipeline:
                     'rolled_back': 'Deploy failed and was rolled back',
                     'rollback_failed': 'Deploy failed and could not be rolled back; the service needs attention',
                     'cancelled': 'Deploy cancelled'}.get(result['status'], 'Deploy ' + result['status'])
-            self.post(conn, result.get('conversation_id'), key, f"{text}: {result['reason']}"[:1600])
+            text = f"{text}: {result['reason']}"[:1600]
+            if result['status'] == 'cancelled' and conn.execute(
+                    'SELECT 1 FROM settings WHERE key=?', ('stop:deploy:' + result['id'],)).fetchone():
+                text = self.STOPPED_TEXT
+            self.post(conn, result.get('conversation_id'), key, text)
             if result['status'] == 'success' and result.get('commit') and result.get('project_id'):
                 self.backups.request(result['project_id'], result['commit'], conn=conn)
             conn.execute('INSERT INTO settings VALUES(?,?)', (key, json.dumps(payload)))
@@ -416,8 +462,13 @@ class Pipeline:
             if self.pending():
                 raise Busy('a deploy is pending')
             commit = git(project_path, 'rev-parse', '--verify', commit + '^{commit}')
+            self._recover_merge(project_path)
+            if deploy and self.stopping(deploy[2]):  # stopped while it waited: nothing is written
+                raise ValueError('Stopped before the merge')
             with permissions.git_lock(project_path):  # also against other processes writing the same .git
-                head, changed, copies = merge_into_main(project_path, commit, fast_forward)
+                head, changed, copies = merge_into_main(project_path, commit, fast_forward, lambda head, tree: atomic(
+                    self.root / 'merge.json', {'repo': str(project_path), 'head': head, 'tree': tree, 'at': time.time()}))
+                (self.root / 'merge.json').unlink(missing_ok=True)
                 permissions.normalize(project_path)
             self.report_merge_copies(commit, copies, deploy)
             project = self.db.one('SELECT id FROM projects WHERE path=?', (str(project_path),))
@@ -426,6 +477,8 @@ class Pipeline:
                 note = self.adopt(project['id'], project_path)
                 self.backups.request(project['id'])
             seeded = bool(note) and note['state'] == 'seeded'
+            if deploy and self.stopping(deploy[2]):  # stopped while Git wrote the merge: it is complete, but never deployed
+                deploy = None
             deployment = self._request(*deploy) if deploy and (changed or seeded) else None
             details = dict(deployment or {})
             if note:
@@ -433,6 +486,40 @@ class Pipeline:
             if copies:
                 details['copies'] = copies
             return head, changed, details or None
+
+    def recover_merge(self):
+        """After a restart: a merge that was cut while it was written is completed (its commit exists) or cleanly undone."""
+        if not (self.root / 'merge.json').is_file():
+            return
+        try:
+            with fence.hold(self.db.path.parent, exclusive=True, wait=5):
+                self._recover_merge()
+        except Busy:
+            pass  # the next merge does it first
+
+    def _recover_merge(self, project_path=None):
+        """An error stops only a merge into the same repository; it never blocks another project or the start."""
+        journal = read(self.root / 'merge.json')
+        if not journal:
+            return
+        root = Path(journal['repo'])
+        try:
+            with permissions.git_lock(root):
+                lock = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'index.lock'))
+                deadline = time.monotonic() + 5
+                while lock.exists() and time.monotonic() < deadline:  # in case that Git process still runs
+                    time.sleep(0.1)
+                if git(root, 'rev-parse', 'HEAD') == journal['head']:
+                    if lock.exists() and lock.stat().st_mtime >= journal['at'] - 1:
+                        lock.unlink()  # left by the Git process that was cut
+                    restore_half_merge(root, journal['head'], journal['tree'])
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            log.warning('could not check the interrupted merge in %s: %s', root, error)
+            if project_path and Path(project_path) == root:
+                raise ValueError(f'An interrupted merge could not be cleaned up: {error}') from error
+            if root.exists():
+                return
+        (self.root / 'merge.json').unlink(missing_ok=True)
 
     def expire(self, max_age=DEPLOY_WAIT):
         """A deploy request that has not finished in time (script not installed, stuck unit, endless idle wait) must not

@@ -7,29 +7,11 @@ import re
 import time
 from pathlib import Path
 
+from .emergency_repair import SECRET, redact, trim  # noqa: F401 (one definition of the redaction rules)
+
 DEFAULT_TURN_SECONDS = 7200  # same default as scripts/emergency_repair.py
 FAILED_SHOW_SECONDS = 600  # a failed request stays visible this long
-STEP_CHARS = 120
 STATES = {'pending': 'queued', 'running': 'running', 'waiting': 'waiting', 'succeeded': 'done', 'failed': 'failed'}
-
-SECRET = [
-    (re.compile(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}'), r'\1 ***'),
-    (re.compile(r'(?i)(--?(?:password|passwd|token|secret|api[-_]?key|key)[= ])\S+'), r'\1***'),
-    (re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*=\S+'), lambda m: m.group(0).split('=', 1)[0] + '=***'),
-    (re.compile(r'\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[a-z]|AKIA|AIza)[-_A-Za-z0-9]{8,}'), '***'),
-    (re.compile(r'\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{28,}'), '***'),
-]
-
-
-def redact(text):
-    for pattern, replacement in SECRET:
-        text = pattern.sub(replacement, text)
-    return text
-
-
-def trim(text, limit=STEP_CHARS):
-    text = redact(' '.join(str(text).split()))
-    return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
 def _json(path):
@@ -70,6 +52,11 @@ def request_progress(root, receipt, config, now):
     started = receipt.get('started_at') or (receipt.get('deadline', 0) - turn if receipt.get('deadline') else 0) \
         or receipt.get('created_at') or 0
     state = STATES.get(status, 'queued')
+    ended = (receipt.get('stop') or {}).get('state') if status == 'failed' else None
+    if ended == 'could_not_stop':
+        return {'id': receipt['id'], 'state': 'failed', 'conversation_id': receipt.get('conversation_id'),
+                'started_at': receipt.get('created_at'), 'updated_at': receipt.get('updated_at'), 'stale': False,
+                'reason': 'It could not be ended completely. Part of it is still running.'}
     if state == 'running' and attempts > 1:
         state = 'retrying'
     activity = max(log_at, receipt.get('updated_at') or 0, started)
@@ -94,6 +81,8 @@ def host_requests(data_dir, now=None):
         if not receipt or not isinstance(receipt.get('id'), str) or receipt.get('status') == 'succeeded':
             continue
         try:
+            if receipt.get('status') == 'failed' and (receipt.get('stop') or {}).get('state') == 'stopped':
+                continue  # the owner stopped it: not a failure
             if receipt.get('status') == 'failed' and now - (receipt.get('updated_at') or 0) > FAILED_SHOW_SECONDS:
                 continue
             rows.append(request_progress(root, receipt, config, now))

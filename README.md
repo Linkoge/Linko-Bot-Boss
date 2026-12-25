@@ -303,7 +303,7 @@ error output); injected instructions must not reach root, keys or the host agent
   Its opt-in probe `LINKO_ISOLATION_PROBE=1 python -m pytest tests/test_worker_isolation.py -k installed` checks a real
   installation.
 
-Owner controls on a task: **Hold / Release** (queued), **Schedule** (waiting; see Scheduling above), **Cancel** (queued or running; the branch is kept),
+Owner controls on a task: **Hold / Release** (queued), **Schedule** (waiting; see Scheduling above), **Cancel** (queued or running; the branch is kept; see [Stopping a job](#stopping-a-job)),
 **Continue** appends instructions to queued/held tasks and releases a hold; failed/done tasks re-queue at the end,
 with counters preserved. Manager `continue` accepts added instructions in `objective`, `details`, or both;
 distinct text from both fields is appended to the original objective and reaches the worker's execution input,
@@ -353,6 +353,75 @@ directories. These repository actions provide read access. Codex uses its read-o
 shell and patch tools disabled; Claude exposes only Read (also used for attachments) and the application tools.
 The project brief and repository path travel together. The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
+
+## Stopping a job
+
+One operation stops worker tasks, admin jobs (host agent) and deploys: `Stops.stop()` in `ai_manager/stops.py`. The task card's
+**Cancel**, `POST /api/stop` and the manager's `cancel` action all use it. The request is saved before anything is ended, so an
+app, launcher or computer restart in the middle still ends in stopped.
+
+| State | Meaning |
+| --- | --- |
+| `waiting`, `running` | Not asked to stop. |
+| `stopping` | Asked to quit; whatever is left after 10 seconds is force-ended. |
+| `stopping_after_step` | A protected step, a merge or a deploy finishes first; nothing starts after it. |
+| `stopped` | Checked: nothing of the job runs any more. |
+| `could_not_stop` | Part of it still runs; `remains` names it. Both lines continue, and it is checked again every minute. |
+| `finished` | The job reached its own end first. |
+
+- **Final.** A stopped job is never retried, repaired, resumed, followed up, merged or deployed, and Autopilot pauses the goal
+  of a stopped step. Stopping twice returns the same state. The branch and workspace stay; the owner may **Continue** a task.
+- **What is ended.** Only processes that are provably the job's: descendants of its process, holders of its inherited run tag
+  (`LINKO_REPAIR_RUN`, `LINKO_WORKER_TAG`) and, for the root launcher, members of its own cgroup, each checked by PID and start
+  time. This includes children in other sessions. Without a writable cgroup the launcher uses the other two. Work handed to
+  Docker or systemd may live on; the report says so.
+- **Merge.** A merge being written completes, is reported as merged and is not deployed. One cut by a crash is undone at the
+  next start (`DATA/deploy/merge.json`); files the owner edited meanwhile stay.
+- **Deploy.** Before its backup it is withdrawn, also during its tests. Afterwards it always finishes or rolls back by its own rules.
+- **Report.** The chat that started the job gets one message built from the log, without a model call: done, not done, possibly
+  half-finished. Nothing is undone and no manager turn starts. Events `stop.requested`, `stop.anyway` and `stop.finished`
+  record who, when, route (`page`, `chat`, `confirmed chat`, `autopilot`) and outcome; an admin receipt has the same in `stop`.
+
+**Protected steps** are never cut in the middle: changes to disks, partitions, file systems and VM disks; database changes and
+restores; firewall and network changes; system package installs and updates; deploys after their backup started. Reading with the
+same tools is not protected. The step is recognized from the command itself, also behind `sudo`, `env`, `timeout`,
+`bash -c`, pipes and `&&` (`classify` in `ai_manager/emergency_repair.py`). The host agent marks other risky steps, also inside a
+script, with `protect "LABEL" -- COMMAND`; the mark ends with that process. After 10 minutes of waiting **Stop anyway** is offered,
+only on the owner's page and never for a deploy. An admin job's turn deadline stays the upper bound of the wait.
+
+**In chat.** Only the owner's own message can stop a job; result notices, untrusted turns, Browser handoffs and Wiki reference
+turns are refused. One rule decides whether it acts at once (`plain_stop`): *one line of at most 60 characters with a stop word
+(English or Georgian) and no link, quotation, attachment, question, negation or condition.* Any other message only leaves a confirmation
+for the owner's page, valid for 10 minutes. Without an id the action means the jobs this chat started. Several matches return
+`candidates` and nothing stops until the owner names one. A job of another chat needs its id or a distinctive word of its title in the
+owner's message.
+
+**API.** `GET /api/portfolio` (optional `project_id`) returns `stoppable`, built from the same lines as `activity`:
+
+| Field | Content |
+| --- | --- |
+| `kind`, `id` | `task`, `host` or `deploy`, and its id. A deploy requested by a task is that task's entry. |
+| `project_id`, `title` | The project (or null) and a short title. |
+| `step` | The current step in plain words ("Installing packages"), never a command. |
+| `since`, `elapsed` | Start (epoch) and seconds so far; `elapsed` is null while waiting. |
+| `state` | See above. |
+| `protected`, `stop_anyway` | The current step is protected; Stop anyway may be shown. |
+| `remains` | With `could_not_stop`: what still runs. |
+| `confirmation` | null, or `{id, expires_at}` left by a longer chat message. |
+| `cannot_stop` | Only when the installed launcher is too old: the reason with the update command. |
+
+`POST /api/stop` with `{kind, id}` stops, `{kind, id, anyway: true}` is Stop anyway, and `{kind, id, confirmation}` confirms a chat
+request. It needs the owner's session and CSRF token, refuses the Browser harness's origin, and on a restricted instance accepts
+tasks only. It answers within a few seconds with `{kind, id, state, step, protected, stop_anyway, remains}`; keep reading `stoppable`
+while the state is `stopping` or `stopping_after_step`. Refusals are 409 with a plain `detail`.
+
+**Limits.** A risky command hidden in a script without a mark can be missed and cut. Without a cgroup, a process that both clears its
+environment and detaches from its parents is not found. An admin job whose launcher died is ended at the timer's next run, within a
+minute. A running admin job can be stopped only when the installed launcher supports it (`STOP_PROTOCOL`); with an older one the
+app says so and names the update command, a waiting admin job can be removed only while no other one runs, and starting admin
+jobs keeps working ([update](docs/INSTALL.md#root-host-agent-runtimes)).
+
+Permanent coverage: `tests/test_stops.py`, `tests/test_repair_stop.py`, `tests/test_deploy_script.py`.
 
 ## Wiki knowledge editing
 
@@ -1619,6 +1688,11 @@ the Tasks tab for 10 minutes, not counted, with a short plain reason when the re
 once. Restricted instances report and show nothing. `started_at` is written by the launcher, so re-run `install` to get
 exact start times (older receipts fall back to the deadline).
 
+**Stopping it.** The app writes `DATA/repair/stops/<id>.json` with exactly `id`, `requested_at`, `route` and `anyway_at`; only the
+launcher then changes a running job's receipt. The launcher reads the file every second during a turn, before a job starts and
+during retry waits, for every request in the line. It ignores anything that is not a small regular file of the right owner, name and
+format, and such a file can only stop the request it names. See [Stopping a job](#stopping-a-job).
+
 **Provider and model.** The emergency agent always uses the worker provider and has no settings of its own; the Worker
 line of the model picker reads "Workers and emergency agent: Automatic". Restricted instances have no emergency agent
 and keep the worker-only line. Values saved by the former Privileged Administration section are ignored.
@@ -2424,7 +2498,7 @@ project or for every project in All Projects. It has no page limit, so an unfini
 - **Finished tasks are not listed**; the chat reports them, failures included. A failed task whose failure did not reach the
   chat stays for 14 days under "Failed, not reported in the chat" with **Continue**. That covers a queued task failed without
   a run (its project was removed or deleted), a lost run record, a result whose chat was deleted, and a manager reply that
-  failed. The owner's own Cancel is not reported and not listed.
+  failed. The owner's own Cancel is not listed; the chat gets a short report ([Stopping a job](#stopping-a-job)).
 
 Nothing is deleted: task records, executions, usage, full reports, deployment receipts, report paths, attachments and
 delivery references remain permanent. The manager's `list_tasks` returns every unfinished match first, then finished

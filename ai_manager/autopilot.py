@@ -922,7 +922,7 @@ class Engine:
 
     async def cancel_step(self, task_id):
         if self.core is not None:
-            await self.core.control(task_id, "cancel")
+            await self.core.control(task_id, "cancel", by="autopilot", route="autopilot")
 
 
 def worker_tokens(usage):

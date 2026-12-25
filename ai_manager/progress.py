@@ -149,7 +149,7 @@ def activity(db, pipeline, cards, requests=(), agent=None, project_id=None, now=
             if source.get('task_id') not in lines:  # requested without a task
                 name = db.one('SELECT name,display_name FROM projects WHERE id=?', (project,)) or {}
                 plain = step.removeprefix('Deploying: ').removeprefix('Deploy ')
-                lines['deploy'] = {'key': 'deploy', 'kind': 'deploy', 'task_id': None, 'project_id': project,
+                lines['deploy'] = {'key': 'deploy', 'kind': 'deploy', 'task_id': None, 'deploy_id': source.get('id'), 'project_id': project,
                                    'title': ' '.join(filter(None, ('Deploy', name.get('display_name') or name.get('name')))),
                                    'step': plain[:1].upper() + plain[1:], 'since': source.get('requested_at')}
     if (last := read(pipeline.root / 'result.json')):

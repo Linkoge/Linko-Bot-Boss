@@ -46,6 +46,10 @@ def _title(row):
     return trim(text, 80)
 
 
+def _stopped(row):
+    return row.get('status') == 'failed' and isinstance(row.get('stop'), dict) and row['stop'].get('state') == 'stopped'
+
+
 def _error(row):
     if row.get('auth_expired') or looks_expired(row.get('error')):
         return AUTH_MESSAGE
@@ -101,10 +105,10 @@ def agent_status(data_dir, now=None):
     finished = [r for r in rows if r.get('status') in {'succeeded', 'failed'}]
     out['heartbeat'] = beat or None
     out['launcher_live'] = bool(beat and now - beat <= HEARTBEAT_STALE_SECONDS)
-    out['recent'] = [{'id': r['id'], 'status': r['status'], 'title': _title(r),
+    out['recent'] = [{'id': r['id'], 'status': 'stopped by owner' if _stopped(r) else r['status'], 'title': _title(r),
                       'result': trim(r.get('result') or r.get('error') or '', RESULT_CHARS),
                       'at': r.get('updated_at'), **_models(r)} for r in reversed(finished[-SUMMARY_JOBS:])]
-    failed = [r for r in finished if r['status'] == 'failed']
+    failed = [r for r in finished if r['status'] == 'failed' and not _stopped(r)]
     if active:
         out['job'] = {'id': active['id'], 'title': _title(active), 'status': active.get('status'),
                       'attempt': active.get('attempts') or 0, 'provider': active.get('provider'), **_models(active)}
