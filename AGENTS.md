@@ -4,27 +4,6 @@ Core: `core.py` (queue, workers, gate, repair rounds), `chat.py`/`orchestration.
 Workers run in git worktrees; the app runs the checks, merges and deploys. Rules in `RULES.md`; design in `README.md` and `docs/`.
 Workers use focused development checks with optional light-gate reproduction. Same-execution repairs send compact diagnostics on the native thread.
 Isolated assignment worktrees retain Git-ignored, untracked root pytest caches outside the workspace ACL walk.
-Cross-user code-view adapters mount required Python and checkout paths. Optional provider CLIs resolve as the instance user, and queued assignments keep their saved provider when the manager's provider is unavailable.
-Root cloud approver (`scripts/cloud_approver.py`, menu `cloud_operations.py`): passkey-signed Tailscale/Cloudflare changes by a root service. `cloud_approvals.py` offers it in the chat (action `cloud`: Admin, and projects switched on in Settings); its cards extend `admin_api.py`'s. It installs `scripts/linko_cloud.py` (the key tool), `risk.py` and `dns_rules.py` as root copies, so keep those free of app imports.
-Cloud protocol 2 keeps grouped Cloudflare updates and the Atlas enrollment recipe on a live owner job socket (`scripts/cloud_groups.py`). Settings guides terminal-confirmed enrollment. Changes require a trusted host reinstall.
-Main uses a local worker socket with NoNewPrivileges and a separate root-owned emergency runtime.
-Automatic Codex and Claude workers use the newest installed version of the manager’s chosen tier, with optional savings. Tasks pin the resolved pair.
-One stop operation (`stops.py`; the launcher's half is in `emergency_repair.py`) ends worker tasks, admin jobs and deploys, waits for protected steps and verifies that nothing is left; `/api/stop`, the page's Stop (`static/stop-jobs.js`: chat menu and task cards, one dialog) and the manager's `cancel` use it.
-The emergency host agent always uses the worker provider (app requests pin the chat project's; unattended ones read `DATA/repair/worker-provider.json`), with no fallback and per-provider trusted root runtimes. Its separate launcher tracks liveness, progress and usage, publishes runtime state and protocol, and sends uncertain privileged outcomes to review.
-Manager and worker recovery preserve provider reset waits across restart and distinguish subscription exhaustion from transient throttling.
-Main watches host-helper version mismatches and failed approved actions, delivering private manager notices from durable incident state (`host_incidents.py`).
-Each instance can validate and save a default provider for manager, worker and compaction. The model window's “Use for everything” switch saves it and clears overrides on the other provider in one transaction (`model_settings.update_default(everything=True)`); `provider_settings.parts` names each part's readiness. Managers keep exact versions. Explicit compaction preferences track tiers. Compaction defaults to the smallest tier of the provider in use at low effort (`model_settings.tier_route`).
-The ☼ menu's Default worker is Automatic (the manager picks per task; Coding if it names none) unless the owner forces one.
-The owner can schedule a To-Do or waiting task: `tasks.start_at` is a "not before" time, separate from the recovery wait `retry_at`.
-The Tasks tab's number and “Running now” lines come from one source (`progress.activity`): one line per job from start to delivered result, deploys and host agent included; the chat composer shows no progress.
-The Tasks tab lists only running and waiting tasks plus failures the chat never reported (`task_board.py`); finished ones stay in history. To-Dos have a tab per `kind`.
-Wiki gives each project a local `Wiki/` directory, bounded native manager references, immediate edits in owner-typed turns (Admin included) and SQLite history. `wiki_migration.py` imports legacy notes and preserves read-only protections.
-“Add to Wiki” and the saved tick beside Compact start `wiki_update.py`: one tool-less background job per project that reads the captured chat (without Browser turns), edits only that Wiki and leaves a `wiki` line in the chat with Undo or Retry.
-Wiki notes always open; `wiki_secrets.py` masks confident secrets for the model and refuses new ones on save.
-Wiki refusals name the step and cause (`wiki_errors.py`), and a folder that cannot be written reaches the manager context as `write_problem`.
-The owner can delete a project's local folder with the registered projects inside it (`project_delete.py`, warnings from `local_only.py`); GitHub is untouched, and an explicit add or import revives the `removed` project.
-UI is plain JS/CSS under `ai_manager/static/`; pages opened before a deploy detect the newer `X-Asset-Build` and offer Reload; `tests/` holds pytest suites plus Playwright browser tests.
-Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
 
 ## Known pitfalls
 
