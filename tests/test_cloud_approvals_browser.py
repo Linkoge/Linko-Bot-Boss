@@ -3,6 +3,7 @@
 The app and the root service (tests/test_cloud_approvals.py) run in this process with disposable data and fake APIs. The page is
 opened at http://localhost, where browsers allow passkeys without https.
 """
+import asyncio
 import json
 import re
 import socket
@@ -28,11 +29,33 @@ LONG_ACL = ACL.replace('  "acls": [', '  "acls": [\n' + '\n'.join(
     f'    {{"action": "accept", "src": ["alice@example.com"], "dst": ["tag:server:{port}"]}}, // a line that is much too long for a phone screen' for port in range(100, 140)))
 
 
+class GroupManager(FakeServer):
+    """Exercise the installed manager tool through the actual chat job and its owner origin."""
+
+    async def request(self, method, params, timeout=30):
+        if method != 'turn/start':
+            return await super().request(method, params, timeout)
+        thread = params['threadId']
+
+        async def ask():
+            try:
+                result = await self.tool_handlers[thread]({
+                    'tool': 'manager_action', 'arguments': {'action': 'cloud', 'cloud': {'op': 'group', 'recipe': 'atlas'}}})
+                text = 'Group result ' + result['status']
+            except Exception as error:
+                text = str(error)
+            self.queues[thread].put_nowait({'method': 'item/agentMessage/delta', 'params': {'delta': text}})
+            self.queues[thread].put_nowait({'method': 'turn/completed', 'params': {'turn': {'id': 'test', 'status': 'completed'}}})
+
+        asyncio.create_task(ask())
+        return {'turn': {'id': 'test'}}
+
+
 class Owner:
     """The signed-in owner's page and the service behind it."""
 
-    def __init__(self, page, box, app, url):
-        self.page, self.box, self.db, self.url = page, box, app.state.db, url
+    def __init__(self, page, service_box, app, url):
+        self.page, self.box, self.db, self.url = page, service_box, app.state.db, url
         self.approvals = Approvals(self.db)
         self.cdp = page.context.new_cdp_session(page)
         self.cdp.send('WebAuthn.enable')
@@ -109,7 +132,7 @@ def owner(tmp_path, box):  # noqa: F811
     box.listen()
     (tmp_path / 'projects/sysadmin').mkdir(parents=True)
     settings = Settings(data_dir=tmp_path / 'webdata', project_roots=(tmp_path / 'projects',), secure_cookie=False)
-    app = create_app(settings, FakeServer(settings))
+    app = create_app(settings, GroupManager(settings))
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port, log_level='error'))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -279,3 +302,54 @@ def test_long_changes_scroll_inside_the_card_and_foreign_passkeys_do_not_count(o
     page.evaluate("()=>{showView('chat');return refresh();}")
     expect(page.locator('#host-actions .cloud-outdated')).to_contain_text('systemctl')
     expect(card.get_by_role('button', name=APPROVE)).to_be_disabled()
+
+
+def test_group_in_chat_guides_setup_rejects_and_approves_exact_atlas_plan(owner):
+    from test_cloud_approvals import atlas_fixture
+    page = owner.page
+    atlas_fixture(owner.box)
+    project = page.evaluate('()=>state.project')
+    cloud_approvals.set_enabled(owner.db, project, True)
+    page.evaluate('()=>refresh()')
+    page.get_by_role('button', name='Open cloud settings').click()
+    panel = page.locator('#cloud-panel')
+    expect(panel.locator('#cloud-guide')).to_contain_text('Compare the entire fingerprint')
+    expect(panel.locator('#cloud-add-passkey')).to_be_disabled()
+    assert panel.bounding_box()['y'] >= page.locator('.navigation').bounding_box()['height']
+    owner.enrol()
+    expect(panel.locator('#cloud-problem')).to_be_hidden()
+    page.evaluate("()=>showView('chat')")
+    for reject in (True, False):
+        page.evaluate("""()=>api('/api/chat',{method:'POST',body:JSON.stringify({
+            project_id:state.project,conversation_id:state.history.conversation.id,content:'Connect Atlas to Tailscale'})})""")
+        pending = page.locator('#host-actions .cloud-action[data-status=pending]')
+        expect(pending).to_be_visible(timeout=10000)
+        card = owner.card(pending.get_attribute('data-id'))
+        expect(card).to_contain_text('Connect Atlas to Tailscale')
+        expect(card).to_contain_text('Single use')
+        expect(card).to_contain_text('TCP 8787')
+        expect(card.locator('ol li')).to_have_count(4)
+        for width in (320, 1280):
+            page.set_viewport_size({'width': width, 'height': 900})
+            assert owner.fits()
+        card.locator('summary').click()
+        expect(card.locator('pre')).to_contain_text('tcp:8787')
+        expect(card.locator('pre')).to_contain_text('tag:atlas')
+        page.evaluate('()=>refresh()')
+        expect(card.locator('pre')).to_be_visible()
+        card.locator('summary').click()
+        if reject:
+            card.get_by_role('button', name='Reject').click()
+            expect(page.get_by_text('Group result declined', exact=True)).to_be_visible(timeout=10000)
+            assert owner.box.cloud.writes == []
+            continue
+        owner.verified(False)
+        card.get_by_role('button', name='Approve all').click()
+        expect(page.locator('#notice')).to_contain_text('The card still waits')
+        assert owner.box.cloud.writes == []
+        owner.verified(True)
+        card.get_by_role('button', name='Approve all').click()
+        expect(card).to_have_attribute('data-status', 'done')
+        expect(card).to_contain_text('Undo step 1')
+        expect(page.get_by_text('Group result done', exact=True)).to_be_visible(timeout=10000)
+        assert len(owner.box.cloud.auth_keys) == 1

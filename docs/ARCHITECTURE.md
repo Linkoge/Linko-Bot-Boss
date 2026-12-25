@@ -64,7 +64,7 @@ Other components worth knowing:
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Admin harness: GitHub access and the approval cards | `admin_api.py` |
-| Tailscale and Cloudflare in the chat (project switch, cards, passkeys) through the root service | `cloud_approvals.py`, `scripts/cloud_approver.py` |
+| Tailscale and Cloudflare in the chat (project switch, cards, passkeys) through the root service | `cloud_approvals.py`, `scripts/cloud_approver.py`, `scripts/cloud_groups.py` (job-bound plans) |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
 | Health, doctor, emergency repair | `doctor.py`, `recovery.py`, `scripts/emergency_repair.py` |

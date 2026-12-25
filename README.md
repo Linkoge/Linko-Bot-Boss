@@ -1896,7 +1896,7 @@ Tailscale and Cloudflare changes that the owner approves with a **passkey**, run
 user of the keys for chat work. The app user, its database, its session and the manager AI are all the same Linux user, so
 none of them can prove an approval; a fingerprint, face or PIN on the owner's own device can. Code:
 `scripts/cloud_approver.py` (service, socket, installer, root commands), `scripts/cloud_operations.py` (the fixed menu and
-the texts), `scripts/cloud_webauthn.py` (passkey checks), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
+the texts), `scripts/cloud_groups.py` (ordered changes and checks), `scripts/cloud_webauthn.py` (passkey checks), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
 root-owned copies. The app's side is `ai_manager/cloud_approvals.py` ("In the chat" below). Until the owner installs the service,
 nothing is offered and nothing changes.
 
@@ -1916,6 +1916,38 @@ HTTPS code exist once. Answers of the services are masked: the keys, the bearer 
 4. The plan is marked as used on disk **before** anything is sent. Then the live state is read again; if it or the request would
    differ, nothing is sent. The way back is saved, and the one stored request is sent once.
 5. No clear answer, or a stop in between, gives `unknown` ("look before repeating"). It is never repeated by itself.
+
+**Approve all** covers a single ordered job. The root service builds the steps and dependencies from a closed menu.
+It signs nothing itself. The owner reviews the targets, scope, warnings and expandable diffs in chat and confirms once.
+The challenge includes the job id, random plan id, deadline, origin, account binding, all requests and checks, live
+snapshots, backups and display text. A different target, order or permission needs a new card. Reject ends the group.
+Single cards still last 10 minutes. Groups last up to **8 minutes** from preparation or until job end, whichever comes
+first, to fit the manager tool timeout. There is no continuing grant.
+
+The manager waits on the original proposal socket. The root service challenges that connection periodically and before
+each write or key delivery. The app answers only for the running owner turn while access remains enabled. A stop,
+disconnect or restart cuts off further steps. A request already sent may still complete. A separate signature is always
+required even if an app process keeps a connection open. The service claims a plan once before execution, re-derives the
+entire plan, rechecks targets and records progress on disk. It stops at the first mismatch or failure. Check the card for
+the last completed step and inspect the provider after an unknown result. Never retry a group blindly. **Undo step**
+uses the saved inverse of a completed change and needs a new passkey approval. There is no automatic rollback.
+
+Two group forms are available.
+
+* **Cloudflare** accepts two to five distinct targets using `cloudflare_set_zone_setting` and
+  `cloudflare_update_dns_record`. Each write is read back before proceeding. Other operations keep their single cards.
+* **Connect Atlas to Tailscale** uses the root-registered VM target `atlas`. Main must match the configured origin host
+  uniquely in the authorized tailnet inventory. The service preserves the existing HuJSON and adds a dedicated
+  `tag:atlas` owned by tailnet admins and a single grant from Main's Tailscale IPv4 to that tag on TCP 8787.
+  Atlas has no rule to initiate to Main or peers. The recipe accepts only explicit allow lists with known identity
+  selectors and no previous Atlas tag. Wildcards, unsupported sections or ambiguous selectors require separate review.
+  The service validates the new policy, backs up the old one, writes conditionally and checks the exact live text,
+  Main, guest and inventory before issuing and delivering a fresh five-minute, one-use, preauthorized tagged key.
+  No old enrollment link is used. The final check matches the running guest's node ID to the sole authorized Atlas
+  device and rechecks policy and inventory. This checks control-plane state, not application reachability. A failed
+  enrollment triggers attempted key revocation. A joined device must be removed separately. If the policy was already
+  applied, inspect or undo that change before another attempt. External administrators can still change policy between
+  reads or reassign an address or tag later.
 
 **Undo** is a new plan with its own passkey approval, made from the root-only saved state (the last 100 plans are kept). The
 Tailscale policy is handled as its original HuJSON text, comments included, and written with `If-Match`. Cloudflare has no
@@ -1940,11 +1972,12 @@ fails it is revoked at once, and the result says whether that worked.
 
 | Action | Arguments | Result |
 | --- | --- | --- |
-| `status` | | `version` (installed file hashes, to tell "outdated"), `origin`, `rp_id`, `keys`, `passkeys`, `enrolment {open, offered}`, `targets`, `pending`, `next_step` |
+| `status` | | `protocol` (2), `version` (running file manifest, to tell "outdated"), `origin`, `rp_id`, `keys`, `passkeys`, `enrolment {open, offered}`, `targets`, `pending`, `next_step` |
 | `operations` | | name → `args`, `optional`, `does` |
 | `call` | `service`, `method`, `path`, and `body` or `body_base64`, `content_type` | `success`, `data`, `note` |
 | `propose` | `operation`, `args` | a card |
-| `undo` | `plan_id` | a new card |
+| `group` | `job_id`, `spec` | a card followed by nonce lines the same job must echo within three seconds. Up to three waiting group sockets |
+| `undo` | `plan_id`, `step` for a group | a new card |
 | `card`, `list` | `plan_id` / none | a card / the last 30 without `diff` |
 | `approve` | `plan_id`, `assertion {id, clientDataJSON, authenticatorData, signature}` | the card with its result; waits until the change is finished |
 | `decline` | `plan_id` | the card (no passkey needed) |
@@ -1952,7 +1985,7 @@ fails it is revoked at once, and the result says whether that worked.
 | `enrol_register` | `credential {id, clientDataJSON, attestationObject}` | `fingerprint` to show in the browser |
 
 A card has `id`, `service`, `operation`, `summary`, `diff`, `warnings`, `undoable` (`yes`, `partly`, `no`), `undo_text`, `undo_of`,
-`undo_status`, `created_at`, `expires_at`, `status` (`pending`, `running`, `done`, `failed`, `refused`, `unknown`, `declined`, `expired`),
+`undo_status`, `created_at`, `expires_at`, `status` (`pending`, `running`, `done`, `failed`, `refused`, `unknown`, `declined`, `expired`, `partial`, `cancelled`),
 `result {status, text, code, ...}` and, while pending, `public_key` for `navigator.credentials.get()`. All binary values, `challenge` and
 credential ids included, are base64url text: the page turns them into bytes and back. Limits: 20 waiting plans, 8 connections, 2 MB per request
 (12 MB for `call`). Joining a VM can take about 4 minutes, everything else seconds.
@@ -1973,15 +2006,16 @@ value (`cloud_access:PROJECT`) that is shown, offered and checked again at every
 | `read` | One GET, or a Tailscale policy validate / preview. The answer is marked untrusted and comes in pages of 20,000 characters (`next_offset`) | no |
 | `run` | An ordinary Cloudflare change from the "No approval" row above, at once | yes |
 | `propose`, `undo` | A card in this chat | yes |
+| `group` | `{"op":"group","recipe":"atlas"}` or `{"op":"group","steps":[{"operation":"…","args":{}},…]}`. Waits for the decision and returns the outcome | yes |
 | `list` | Cards, service state and, on request, every operation with its arguments | no |
 
-A worker result, an automatic turn or an untrusted turn cannot run, propose or undo. Cards are the Admin harness's cards (settings rows
+A worker result, an automatic turn or an untrusted turn cannot run, propose, group or undo. Cards are the Admin harness's cards (settings rows
 `admin_action:ID`, the same routes and the same place in the chat), but such a card is only a pointer to the service's plan: the summary, diff, warnings, expiry and undo note are read from
 the service, so editing the app's database changes neither what is shown for a waiting card nor what runs. **Approve** (or **Do it** when the service names a drawback)
 asks for the passkey and forwards the signature; an app-side `approve: true` without one runs nothing. A cancelled prompt leaves the card waiting. **No** needs no passkey.
-An expired card, or one whose live state changed, offers **Prepare it again**: a new plan from the live state on a new card. **Undo** is a new card too.
+An expired single card, or a single card whose live state changed, offers **Prepare it again**: a new plan from the live state on a new card. **Undo** is a new card too.
 An unknown outcome says so and offers no retry. A joined VM's card shows the key's id, tag, VM, expiry and outcome, never the key. There is no "Narrower" here. Switching the project off stops
-the chat at once; cards already waiting can still be decided by the owner or expire within 10 minutes.
+the chat at once. Single cards already waiting can still be decided by the owner or expire within 10 minutes. Groups tied to that switch stop.
 
 The same Settings block lists the passkeys by name and fingerprint. **Add passkey** works only while `enrol` waits in the terminal and
 shows the fingerprint to compare there; nothing on the web removes one. The block and the chat name what is wrong (not installed, not running, outdated,
@@ -1997,7 +2031,7 @@ waiting places, and read what the keys may read. The masking of reads knows usua
 
 Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent and real signatures (`tests/fake_cloud.py`);
 `tests/test_cloud_approvals.py` (the app against that service: switch, action, cards, keys, web routes) and `tests/test_cloud_approvals_browser.py`
-(Chromium with a virtual authenticator: enrolment, approve, cancel, expiry, prepare again, undo).
+(Chromium with a virtual authenticator: enrolment, approve, cancel, expiry, prepare again, undo and the Atlas manager flow).
 
 
 ## Admin harness
