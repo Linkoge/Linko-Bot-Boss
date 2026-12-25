@@ -15,7 +15,7 @@ import uvicorn
 from fake_cloud import Authenticator
 from fake_codex import FakeServer
 from playwright.sync_api import expect, sync_playwright
-from test_cloud_approvals import box, nothing_installed  # noqa: F401 -- fixtures
+from test_cloud_approvals import box, cloud_install, nothing_installed  # noqa: F401 -- fixtures
 from test_cloud_approver import ACL, RECORD, ZONE, approver
 
 from ai_manager import cloud_approvals

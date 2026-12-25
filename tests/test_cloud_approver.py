@@ -39,13 +39,21 @@ OPEN_ACL = ACL.replace('"alice@example.com"', '"*"')
 ops, webauthn = approver.operations, approver.webauthn
 
 
+@pytest.fixture(scope='session')
+def cloud_install(tmp_path_factory):
+    """A pristine installation without keys, credentials, targets or runtime state."""
+    root = tmp_path_factory.mktemp('cloud-install')
+    approver.install(approver.Paths(root), ORIGIN, user=pwd.getpwuid(os.getuid()).pw_name, output=lambda *_: None)
+    return root
+
+
 class Box:
     """An installed service with one enrolled passkey, saved fake keys and fake services."""
 
-    def __init__(self, tmp_path, monkeypatch, enrolled=True):
+    def __init__(self, tmp_path, monkeypatch, cloud_install, enrolled=True):
         self.time = 1_800_000_000
-        self.paths = approver.Paths(tmp_path / 'root')
-        approver.install(self.paths, ORIGIN, user=pwd.getpwuid(os.getuid()).pw_name, output=lambda *_: None)
+        # A private copy for each test, including files that tests replace in place.
+        self.paths = approver.Paths(shutil.copytree(cloud_install, tmp_path / 'root'))
         self.cloud = FakeCloud(approver.cloud)
         monkeypatch.setattr(approver.cloud, 'fetch_all', self.cloud.fetch)
         monkeypatch.setattr(approver.cloud, 'STORE', '')
@@ -136,8 +144,8 @@ class Box:
 
 
 @pytest.fixture
-def box(tmp_path, monkeypatch):
-    return Box(tmp_path, monkeypatch)
+def box(tmp_path, monkeypatch, cloud_install):
+    return Box(tmp_path, monkeypatch, cloud_install)
 
 
 SSL = {'zone_id': ZONE, 'setting': 'ssl', 'value': 'full'}
@@ -219,8 +227,8 @@ def test_expired_and_declined_cards_cannot_run(box):
     box.refused('approve', 'expired', plan_id=card['id'], assertion=signed)
 
 
-def test_the_counter_must_grow_where_a_passkey_counts(tmp_path, monkeypatch):
-    box = Box(tmp_path, monkeypatch, enrolled=False)
+def test_the_counter_must_grow_where_a_passkey_counts(tmp_path, monkeypatch, cloud_install):
+    box = Box(tmp_path, monkeypatch, cloud_install, enrolled=False)
     box.key.count = 7
     box.enrol(box.key)
     first, second = box.propose('cloudflare_set_zone_setting', **SSL), box.propose('cloudflare_set_zone_setting', **{**SSL, 'value': 'off'})
@@ -307,8 +315,8 @@ def test_nothing_is_sent_when_the_live_state_changed(box):
 # -- enrolment ---------------------------------------------------------------------------------------------------------
 
 @pytest.mark.smoke
-def test_the_socket_alone_can_never_enrol(tmp_path, monkeypatch):
-    box = Box(tmp_path, monkeypatch, enrolled=False)
+def test_the_socket_alone_can_never_enrol(tmp_path, monkeypatch, cloud_install):
+    box = Box(tmp_path, monkeypatch, cloud_install, enrolled=False)
     assert 'linko-cloud-approver enrol' in box.refused('propose', 'no_passkey', operation='cloudflare_set_zone_setting', args=SSL)
     assert box.ask('status')['result']['next_step'].endswith('enrol')
     forged = box.key.create({'challenge': b64(bytes(32))})

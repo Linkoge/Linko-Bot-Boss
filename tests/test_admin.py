@@ -93,7 +93,9 @@ def apis(monkeypatch):
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _serve
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # shutdown() waits for the next poll even when the last request has finished.
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    thread.start()
     base = f'http://127.0.0.1:{server.server_address[1]}'
     sent = []
 
@@ -117,6 +119,9 @@ def apis(monkeypatch):
     fake.sent = sent
     yield fake
     server.shutdown()
+    thread.join(timeout=5)
+    server.server_close()
+    assert not thread.is_alive()
 
 
 @pytest.fixture

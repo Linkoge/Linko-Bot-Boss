@@ -14,7 +14,7 @@ import threading
 import pytest
 from fake_codex import FakeServer
 from fastapi.testclient import TestClient
-from test_cloud_approver import ACCOUNT, ACL, OPEN_ACL, RECORD, RULE, ZONE, Box, approver
+from test_cloud_approver import ACCOUNT, ACL, OPEN_ACL, RECORD, RULE, ZONE, Box, approver, cloud_install  # noqa: F401
 from test_followups import World
 from test_harness import TOOL_BEFORE, Threads, digest, without_harness_field
 from test_web import sign_in
@@ -44,9 +44,9 @@ def nothing_installed(monkeypatch):
 
 
 @pytest.fixture
-def box(tmp_path, monkeypatch, nothing_installed):
+def box(tmp_path, monkeypatch, nothing_installed, cloud_install):  # noqa: F811
     """The service of tests/test_cloud_approver.py behind a socket, installed as far as the app can see."""
-    box, short = Box(tmp_path, monkeypatch), tempfile.mkdtemp(prefix='ca')
+    box, short = Box(tmp_path, monkeypatch, cloud_install), tempfile.mkdtemp(prefix='ca')
     path = os.path.join(short, 's')
 
     def listen():
