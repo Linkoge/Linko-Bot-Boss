@@ -130,6 +130,22 @@ def nearest(effort, levels):
     return min(levels, key=lambda e: abs(order.index(e) - order.index(effort)) if e in order else len(order))
 
 
+# The tier for demanding background work: Opus on Claude, and on Codex the tier `worker_context` recommends for the same
+# complex work (Astra stays for exceptional cases). A catalog without it falls back to the biggest tier below.
+TOP_TIER = {'codex': 'Sol', 'claude': 'Opus'}
+
+
+def tier_route(server, provider, effort, *, top=False):
+    """The provider's smallest tier, or its TOP_TIER, at the newest installed version and the nearest supported effort."""
+    entries = newest(server, provider)  # smallest tier first
+    if not entries:  # a catalog without named tiers: its own default model
+        return server.route(server.route(None, None)['model'], nearest(effort, default_levels(server)))
+    names = FAMILIES[provider]
+    upto = [entries[key] for name in names[:names.index(TOP_TIER[provider]) + 1] if (key := tier_id(name)) in entries]
+    entry = upto[-1] if top and upto else next(iter(entries.values()))
+    return server.route(entry['model'], nearest(effort, _levels(entry)))
+
+
 def default_levels(backend):
     """The efforts of the model that a role without its own model runs on."""
     model = backend.route(None, None)['model']

@@ -126,7 +126,7 @@ async function api(path, options={}){
 }
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
-function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
+function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
 async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const initial=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)].sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
 let refreshVersion=0;
@@ -555,7 +555,8 @@ async function loadHistory(selection=state.selection,before=null){
   if(before)query.set('before',before);
   else if(state.history?.cursor){
     query.set('since',state.history.cursor);
-    const watch=state.history.messages.filter(m=>m.execution_id&&m.finished_at===null).map(m=>m.id);
+    // A Wiki line also changes in place (Retry, Undo), possibly on another device.
+    const watch=[...state.history.messages.filter(m=>m.execution_id&&m.finished_at===null),...state.history.messages.filter(m=>m.role==='wiki').slice(-5)].map(m=>m.id);
     for(let i=0;i<watch.length;i+=100)watchGroups.push(watch.slice(i,i+100));
   }
   const request=before?null:state.loadHistoryRequest=(state.loadHistoryRequest||0)+1;
@@ -612,7 +613,9 @@ function renderHistory(history,selection,before=null,cached=false){
     label.hidden=m.status==='completed';
     badge.textContent=m.status==='waiting'&&m.retry_at?recoveryLabel(m):m.status;
     badge.className=`badge ${m.status==='completed'?'':m.status}`;
-    updateMessageContent(row.querySelector('.message-content'),messageText(m),m.role,false);renderMessageAttachments(row,m);renderParallelBadge(row,m);renderMessageActions(row,m,history.conversation.id);
+    if(m.wiki_update)renderWikiLine(row.querySelector('.message-content'),m);
+    else updateMessageContent(row.querySelector('.message-content'),messageText(m),m.role,false);
+    renderMessageAttachments(row,m);renderParallelBadge(row,m);renderMessageActions(row,m,history.conversation.id);
 
   }
   if(before){messages.scrollTop=previousTop+messages.scrollHeight-previousHeight;return;}
@@ -770,6 +773,7 @@ function updateChatActions(){
   for(const id of ['archive-chat','clear-chat'])$(id).disabled=disabled;
   $('archive-part-chat').disabled=disabled||(!state.history?.has_more&&state.history.messages.length<=10);
   $('compact-chat').disabled=!state.history?.messages.length;if(typeof renderCompactionNotice==='function')renderCompactionNotice();
+  if(typeof renderWikiControls==='function')renderWikiControls();
   updateChatTrashAvailability();
   for(const id of ['copy-all','copy-five'])$(id).disabled=!state.history?.messages.length||!!state.copyingChat;
   renderAttachments();
@@ -872,7 +876,7 @@ async function openSavedHistory(id,older=false,search=''){
   $('history-detail-meta').textContent=`${projectName(state.project)} · ${data.conversation.archived_at?'Archived '+new Date(data.conversation.archived_at*1000).toLocaleString():'Active conversation'}${data.search?' · Messages matching “'+data.search+'”':''}`;
   $('history-full').hidden=!data.search;
   $('history-detail-messages').replaceChildren();
-  for(const m of state.savedHistory.messages){const row=element('article',undefined,`message ${m.role}`),body=element('div');row.setAttribute('aria-label',messageAuthor(m));body.append(element('small',new Date(m.created_at*1000).toLocaleString(),'history-time'),element('div',undefined,'message-content'));updateMessageContent(body.querySelector('.message-content'),m.content,m.role);row.append(body);row.dataset.message=m.id;renderMessageAttachments(row,m);renderMessageActions(row,m,id);$('history-detail-messages').append(row);}
+  for(const m of state.savedHistory.messages){const row=element('article',undefined,`message ${m.role}`),body=element('div');row.setAttribute('aria-label',messageAuthor(m));body.append(element('small',new Date(m.created_at*1000).toLocaleString(),'history-time'),element('div',undefined,'message-content'));if(m.wiki_update)renderWikiLine(body.querySelector('.message-content'),m);else updateMessageContent(body.querySelector('.message-content'),m.content,m.role);row.append(body);row.dataset.message=m.id;renderMessageAttachments(row,m);renderMessageActions(row,m,id);$('history-detail-messages').append(row);}
   if(!state.savedHistory.messages.length)$('history-detail-messages').append(element('p','This chat is empty.','empty'));
   $('history-older').hidden=!data.has_more;$('history-detail').hidden=false;
   if(!older)$('history-detail').scrollIntoView({block:'start'});

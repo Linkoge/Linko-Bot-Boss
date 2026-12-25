@@ -55,6 +55,7 @@ from .machine_discovery import Discovery
 from .self_update import SelfUpdate
 from . import admin_api, browser_agent, browser_driver, cloud_approvals, flaky, host_helper, host_incidents, sensitive
 from .wiki import INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
+from .wiki_update import WikiUpdates
 from .todos import Todos
 
 
@@ -229,6 +230,11 @@ class ChatCompactStart(BaseModel):
     project_id: str | None = None
 
 
+class CompactWikiTick(BaseModel):
+    model_config = {"extra": "forbid"}
+    enabled: bool = Field(strict=True)
+
+
 class ChatMemorySettingsBody(BaseModel):
     revision: int
     model: str | None = Field(default=None, max_length=200)
@@ -323,6 +329,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     chat = Chat(db, registry, server or provider_factory(settings))
     wiki = Wiki(db, chat, settings)
     chat.wiki = wiki
+    wiki_updates = chat.wiki_updates = WikiUpdates(chat, wiki)
     # Send the exclusion through the existing protocol, including to an older installed Browser driver.
     chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
     usage_backends = getattr(chat.server, 'backends', {'codex': chat.server})
@@ -411,6 +418,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             deletion.recover()
             registry.discover()
             reviews.recover()
+            wiki_updates.recover()
             scheduler.start()
             if not restricted:
                 from .model_settings import save_worker_provider
@@ -512,7 +520,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if restricted:
             raise HTTPException(403, RESTRICTED)
 
-    def owner_wiki_request(request):
+    def owner_wiki_request(request: Request):
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
             raise HTTPException(403, "Wiki commands require the owner's own chat")
 
@@ -1031,9 +1039,32 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return chat.office.delete(scope(None), conversation_id, body.confirmed)
 
     @app.post("/api/chat/compact", dependencies=[Depends(require_owner)])
-    async def compact_chat(body: ChatCompactStart):
-        """Compact click: starts the background compaction and returns at once; it applies itself when ready."""
-        return chat.compactor.start(scope(body.project_id))
+    async def compact_chat(body: ChatCompactStart, request: Request):
+        """Compact click: starts the background compaction and returns at once; it applies itself when ready. The saved
+        tick also starts a Wiki update, only for the owner's own click."""
+        return chat.compactor.start(scope(body.project_id),
+                                    wiki=browser_driver.BROWSER_ORIGIN_HEADER not in request.headers)
+
+    @app.put("/api/chat/compact/wiki", dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_wiki_request)])
+    def save_compact_wiki(body: CompactWikiTick):
+        """The tick beside Compact: one setting for this instance; office instances follow Main's."""
+        wiki_updates.set_tick(body.enabled)
+        publish()
+        return {"enabled": wiki_updates.ticked()}
+
+    @app.post("/api/wiki/updates", dependencies=[Depends(require_owner), Depends(owner_wiki_request)])
+    async def start_wiki_update(body: ChatCompactStart):
+        """Add to Wiki click: update the Wiki from a copy of the current chat; the chat stays as it is."""
+        return wiki_updates.add(scope(body.project_id))
+
+    @app.post("/api/wiki/updates/{update_id}/{action}", dependencies=[Depends(require_owner), Depends(owner_wiki_request)])
+    async def change_wiki_update(update_id: str, action: Literal["retry", "undo"], body: ChatCompactStart):
+        project_id = scope(body.project_id)
+        return wiki_updates.retry(project_id, update_id) if action == "retry" else await wiki_updates.undo(project_id, update_id)
+
+    @app.get("/api/wiki/page", dependencies=[Depends(require_owner), Depends(owner_wiki_request)])
+    def wiki_page(path: str = Query(max_length=320), project_id: str | None = None):
+        return wiki.owner_page(scope(project_id), path)
 
     @app.get("/api/chat/compact/status", dependencies=[Depends(require_owner)])
     def compact_status(project_id: str | None = None):

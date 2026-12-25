@@ -94,6 +94,7 @@ PROCESS_LOST_NOTE = "\n\n(The manager's process stopped before the turn finished
 class Chat:
     def __init__(self, db: Database, registry: Registry, server: AppServer):
         self.wiki = None
+        self.wiki_updates = None  # wiki_update.WikiUpdates, set by create_app: the Wiki update from a saved chat copy
         self.db, self.registry, self.server = db, registry, server
         self.jobs = {}
         self.resumed = False
@@ -196,7 +197,8 @@ class Chat:
                     "SELECT id FROM messages WHERE conversation_id=? AND EXISTS(SELECT 1 FROM settings "
                     "WHERE key='chat_deleted_message:' || messages.id)", (conversation['id'],))],
                 'trash': self.db.setting('chat_trash:' + (project_id or 'global')),
-                'compaction_notice': self.compactor.current_notice(project_id)}
+                'compaction_notice': self.compactor.current_notice(project_id),
+                'wiki_controls': self.wiki_updates.controls(project_id) if self.wiki_updates else None}
 
     def message_attachments(self, row):
         """An owner message's uploads, or the output files a delivered task result attached to the reply."""
@@ -592,7 +594,7 @@ class Chat:
             prompt["context"] = {k: v for k, v in context.items() if k != "worker"}
         if not prior:
             rows = self.db.all(
-                """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND conversation_id=? AND execution_id IS NOT ?
+                """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND role!='wiki' AND conversation_id=? AND execution_id IS NOT ?
                 AND (execution_id IS NULL OR execution_id IN
                     (SELECT id FROM executions WHERE rowid<(SELECT rowid FROM executions WHERE id=?)))""" + unseen + """
                 ORDER BY created_at DESC,rowid DESC LIMIT 50""",
@@ -1391,6 +1393,8 @@ class Chat:
         await self.office.close()
         await self.browser.close()
         await self.compactor.close()
+        if self.wiki_updates:
+            await self.wiki_updates.close()
         for job in list(self.jobs.values()):
             job.cancel()
         await asyncio.gather(*list(self.jobs.values()), return_exceptions=True)

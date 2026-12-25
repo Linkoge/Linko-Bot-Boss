@@ -130,6 +130,11 @@ Summary of RULES.md 12-18, enforced in code:
   read excerpts are labelled untrusted reference data. The application restricts other consequential manager actions,
   including Admin's, on Wiki reference turns and excludes reference-derived replies from compaction memory. Literal
   displays use the owner-only transcript.
+  The background Wiki update (`wiki_update.py`) is a separate path, authorised by the owner's click or saved tick, never
+  by a manager turn. Its model gets the chat copy and Wiki pages as untrusted data and no tools, and returns JSON. The
+  application applies it through four methods that reach only that project's Wiki, with the same checks as other edits.
+  Browser harness turns are left out of its copy, and it cannot start under the Browser harness or from the Browser's
+  origin. Text in a chat can still influence what is written, so every edit is versioned, listed in the chat and can be undone.
   Descriptor-relative operations confine note writes to the registered project's `Wiki/` directory,
   including on fixed-project instances. They reject symlinks, cross-mount traversal, nested repositories and
   hardlinked files. The `.wiki/` recovery folder must belong to the app's user and stay private. If a later `chmod` or

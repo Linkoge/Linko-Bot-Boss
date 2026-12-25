@@ -19,6 +19,15 @@ const KA={
   'What the agent is doing':'რას აკეთებს აგენტი','No output yet.':'შედეგი ჯერ არ არის.',
   'Chat controls':'ჩატის მართვა','Chat history actions':'ჩატის ისტორიის მოქმედებები','Clear this chat':'ჩატის გასუფთავება',
   'Clear':'გასუფთავება','Archive all':'მთლიანის დაარქივება','Copy 5':'ბოლო 5-ის კოპირება','Copy all':'ყველაფრის კოპირება',
+  'Archive part 10':'ნაწილის დაარქივება (10)','Compact':'შეკუმშვა','Wiki':'ვიკი','Add to Wiki':'ვიკიში დამატება',
+  'Also update the Wiki when compacting':'შეკუმშვისას ვიკის განახლებაც',
+  'Update the project Wiki from this chat in the background; the chat stays as it is':'პროექტის ვიკის განახლება ამ ჩატიდან ფონურ რეჟიმში; ჩატი უცვლელი რჩება',
+  'Undo':'უკან დაბრუნება','This page is archived.':'ეს გვერდი დაარქივებულია.',
+  'Updating the Wiki in the background…':'ვიკი ფონურ რეჟიმში ახლდება…',
+  'A Wiki update is already running for this project.':'ამ პროექტის ვიკის განახლება უკვე მიმდინარეობს.',
+  'A Wiki update is already running for this project. The newer messages follow right after it.':'ამ პროექტის ვიკის განახლება უკვე მიმდინარეობს. ახალი შეტყობინებები მის შემდეგ დამუშავდება.',
+  'The Wiki belongs to a project. Open a project chat to use it.':'ვიკი პროექტს ეკუთვნის. გამოსაყენებლად გახსენით პროექტის ჩატი.',
+  'The Wiki is not available to the Browser harness.':'ვიკი Browser რეჟიმში მიუწვდომელია.',
   'Copy the latest five messages':'ბოლო ხუთი შეტყობინების კოპირება','Copy the whole chat, including earlier messages':'მთელი ჩატის კოპირება ადრინდელი შეტყობინებებითურთ',
   'Restore Trash':'კალათის აღდგენა','Empty Trash':'კალათის დაცლა','Cleared chat trash':'გასუფთავებული ჩატის კალათა',
   'Humanizer':'ჰიუმანაიზერი','Message Bot Boss':'მისწერეთ Bot Boss-ს','Send message':'შეტყობინების გაგზავნა','Stop reply':'პასუხის შეჩერება',
@@ -71,7 +80,7 @@ function tr(text){return i18nActive&&currentLanguage()==='ka'?(KA[text]??text):t
 function trWhole(base){const t=base.trim();if(!t||!(t in KA))return base;return base.replace(t,KA[t]);}
 const textRecords=new WeakMap();
 const I18N_ATTRS=['title','aria-label','placeholder'];
-function i18nSkip(node){return !!node.parentElement?.closest('#messages,#reader-content,textarea,script,style,.message');}
+function i18nSkip(node){return !!node.parentElement?.closest('#messages,#reader-content,#wiki-page-title,#wiki-page-content,textarea,script,style,.message');}
 function i18nText(node){
   if(i18nSkip(node))return;
   const rec=textRecords.get(node),base=rec&&node.data===rec.shown?rec.base:node.data;
@@ -80,7 +89,7 @@ function i18nText(node){
   textRecords.set(node,{base,shown});
 }
 function i18nAttrs(element){
-  if(element.closest?.('#messages,#reader-content'))return;
+  if(element.closest?.('#messages,#reader-content,#wiki-page-content'))return;
   const records=element.i18nAttrs||(element.i18nAttrs={});
   for(const name of I18N_ATTRS){
     if(!element.hasAttribute(name))continue;

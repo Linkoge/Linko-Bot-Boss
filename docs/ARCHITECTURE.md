@@ -60,6 +60,7 @@ Other components worth knowing:
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
 | Wiki reference context, owner-directed editing, history and publication | `wiki.py`, `wiki_index.py`, `wiki_source.py`, `wiki_files.py`, `wiki_secrets.py`, `wiki_errors.py`, `wiki_migration.py` |
+| Wiki update from a saved chat copy (Add to Wiki, the tick beside Compact) | `wiki_update.py`, `static/wiki-updates.js` |
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Admin harness: GitHub access and the approval cards | `admin_api.py` |
@@ -149,9 +150,15 @@ background...". Messages sent meanwhile stay after the summary.
    a summary and a list of memory items.
 3. The server validates the result, applies it, and the chat **continues from the summary message**.
 
-**Compaction model setting.** Compaction follows the instance default once configured or after a route reset.
-Legacy scopes still follow the scoped manager pair until then. The inherited route accepts the legacy
-`latest-haiku` value and legacy unset models. A concrete model
+**Wiki update.** With the saved tick beside Compact on (the default), a manual or automatic compaction in a project chat
+also starts a separate background job from the same captured message ids (`wiki_update.py`). It has no tools and reaches
+only that project's Wiki. Its record is the settings row `wiki_update:<id>`, and its result line is a `messages` row with
+the role `wiki`, which no manager or compaction reads.
+README: [Wiki knowledge editing](../README.md#wiki-knowledge-editing).
+
+**Compaction model setting.** By default compaction uses the smallest tier of the provider in use, at the saved effort
+(`low` unless changed): the instance's default provider once configured or after a route reset, until then the scoped
+manager's. The stored value `latest-haiku` and legacy unset models mean this default. A concrete model
 keeps its saved compaction effort. The settings view, manual compaction, automatic compaction and Office memory
 updates share the same resolver and start only the provider for the chosen pair. A failed call leaves history
 and memory intact. Thresholds are in tokens.
@@ -159,13 +166,13 @@ and memory intact. Thresholds are in tokens.
 **Memory items.** Two tiers, per chat scope (one project, or All Projects):
 
 - **Long-term**: lasting facts (decisions, preferences, how things work).
-- **Short-term**: current state that may become outdated.
+- **Short-term**: what we are doing now, what waits on the owner and what is next.
 
 For every item the compaction model answers with one action: **new**, **update**, **keep** or **drop**. Each compaction
 that keeps or updates an item counts as a reuse and refreshes its last-used time; a short-term item reused **3 times**
 is **promoted** to long-term (`PROMOTE_AFTER`).
 
-**Capacity, not age.** There is no time-based expiry. Each tier has a cap (**50** long-term, **30** short-term); when a
+**Capacity, not age.** There is no time-based expiry. Each tier has a cap (**50** long-term, **5** short-term); when a
 tier is over its cap, its **least recently used** items move to the memory archive with reason `capacity`. Items the
 model drops go there too (reason `dropped`). When a tier is nearly full the compaction model is told, so it can merge
 items.
@@ -192,7 +199,7 @@ Secrets are masked before text reaches either model. README: [Data and history](
   `settings` tables live there, along with Wiki note versions, file publication intents and owner-only chat display
   text. History is kept with lossless compression only.
 - **Settings records**: key/value JSON rows in `settings` (for example `chat_compaction`, `model_choice`, `machines`,
-  harness choices, `chat_compaction_notice:<chat>` and `chat_autocompact:<conversation>` state, and in office mode
+  harness choices, `chat_compaction_notice:<chat>`, `chat_autocompact:<conversation>` and `wiki_update:<id>` state, and in office mode
   `office_chat:<conversation>` with a chat's title, pin and memory mark).
 - **Chat memory**: the `memory` table, two rows per chat scope: `chat_memory` (active items, sent to the manager) and
   `chat_memory_archive` (archived and dropped items).

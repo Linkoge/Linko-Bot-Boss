@@ -10,11 +10,12 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 
-from . import browser_agent, harness, taint, wiki_index, wiki_secrets, wiki_source
+from . import browser_agent, fence, harness, taint, wiki_index, wiki_secrets, wiki_source
 from .config import CODE_ROOT
 from .db import new_id
 from .sensitive import MachineActions
-from .wiki_files import SAVE_RECEIPT, FileNotes, protect_from_git
+from .wiki_errors import explain
+from .wiki_files import CONFLICT, SAVE_RECEIPT, FileNotes, protect_from_git
 from .wiki_migration import STATE, Migration
 
 # Approval cards written by releases that asked before updates, archives and restores.
@@ -64,6 +65,11 @@ NOTE_TOOL = {
 }
 MASKED = ("Values that look like secrets are shown as [masked secret ...]. The file still has them. In an update, repeat "
           "each marker exactly where its value belongs. Append and insert leave them alone.")
+# Scope of the background update (wiki_update.py) and of the owner's clicks on its result line. They belong to a project
+# rather than to its current chat, and they never come from a manager turn.
+UPDATE = object()
+UNCHANGED = "already has this content."
+FENCE_WAIT = 30  # seconds a background step waits for a merge or deploy to release the checkout
 POLITE = r"(?:please[ ,]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?"
 SAVE = re.compile(POLITE + r"(?:add|save|record|capture|put|append|write|document)\b"
                   r"[^.!?;`“”\"]{1,280}?\b(?:to|in|into) (?:the |this |our |this project's )?"
@@ -171,14 +177,16 @@ class Wiki:
 
     @contextmanager
     def scope(self, conn, project_id, conversation_id, *, prepare=True, deadline=None):
+        background = conversation_id is UPDATE
         record = conn.execute(
-            """SELECT p.path FROM projects p JOIN conversations c ON c.project_id=p.id
-               WHERE p.id=? AND p.status IN ('active','paused') AND c.id=? AND c.context=p.id""",
-            (project_id, conversation_id),
+            """SELECT p.path FROM projects p WHERE p.id=? AND p.status IN ('active','paused') AND (? OR EXISTS(
+               SELECT 1 FROM conversations c WHERE c.project_id=p.id AND c.id=? AND c.context=p.id))""",
+            (project_id, background, None if background else conversation_id),
         ).fetchone()
         if not record:
-            raise ValueError("Wiki needs the current chat of an active or paused project")
-        if harness.manager_turn(self.db, project_id)[0].id == browser_agent.HARNESS:
+            raise ValueError("Wiki needs an active or paused project" if background else
+                             "Wiki needs the current chat of an active or paused project")
+        if not background and harness.manager_turn(self.db, project_id)[0].id == browser_agent.HARNESS:
             raise ValueError("Wiki is not available to the Browser harness")
         project = Path(record["path"])
         registry = self.chat.registry
@@ -297,6 +305,8 @@ class Wiki:
             for row in rows:
                 if row["id"] in rendered:
                     row["content"] = rendered[row["id"]]
+                if row["role"] == "wiki" and (update := self.chat.wiki_updates.shown(row["id"])):
+                    row["wiki_update"] = update
         return data
 
     def chat_call(self, execution_id, turn_id, selected, raw):
@@ -532,7 +542,7 @@ class Wiki:
         return self.files.publish(conn, key, seed, operation, content, authorize, receipt=receipt)
 
     def perform(self, conn, scope, seed, conversation_id, operation, args, body,
-                *, project, protected, anchor="", execution_id=None, receipt=None):
+                *, project, protected, anchor="", execution_id=None, receipt=None, from_model=False):
         if operation == "help":
             return HELP
         if operation == "search":
@@ -578,7 +588,7 @@ class Wiki:
                 raise ValueError("Wiki insertion needs an anchor found exactly once in the current note: this one "
                                  + ("occurs more than once" if found else "was not found"))
             body = wiki_source.markdown(before + found + body + after)
-        if execution_id and operation in {"insert", "update"} and wiki_secrets.exposes(body, current["content"]):
+        if (execution_id or from_model) and operation in {"insert", "update"} and wiki_secrets.exposes(body, current["content"]):
             raise ValueError("Wiki edit separates a masked secret from its setting name, which would reveal it. Keep "
                              "the name and the value together, or remove both")
         if operation == "archive":
@@ -587,7 +597,7 @@ class Wiki:
             saved = self.saved(conn, key, versions[1], current)
             body = saved["content"]
         if operation == "update" and body == current["content"]:
-            return f"Wiki version `{current['version']}` already has this content."
+            return f"Wiki version `{current['version']}` {UNCHANGED}"
         result, error = self.publish_file(conn, key, seed, conversation_id, operation, body,
                                           execution_id=execution_id, receipt=receipt)
         if error:
@@ -595,3 +605,87 @@ class Wiki:
                 error += f" The displaced file is in `{result['recovery_entry']}`."
             return error
         return f"Wiki saved version `{result['version']}`."
+
+    # The background update from a saved chat copy (wiki_update.py). It reaches the Wiki only through these four methods.
+
+    @contextmanager
+    def background(self, project_id):
+        with fence.hold(self.db.path.parent, exclusive=False, wait=FENCE_WAIT), self.operation_lock, \
+                self.db.transaction() as conn, self.scope(conn, project_id, UPDATE) as (project, root, seed, protected):
+            yield conn, (project_id, root), seed, project, protected
+
+    def update_topics(self, project_id):
+        """Every note's path and description, and whether the list is partial. Refuses first when a save would fail."""
+        with self.background(project_id) as (conn, _, seed, project, _):
+            try:
+                seed.check_writable()
+            except OSError as error:
+                raise ValueError(explain(error)) from None
+            protect_from_git(project, seed, "wiki-update.md")
+            conn.commit()  # scan files outside SQLite's writer lock
+            entries, limited, _ = wiki_index.scan(seed, seconds=2)
+        return entries, limited
+
+    def update_pages(self, project_id, paths, budget):
+        """The current text of these notes with secrets masked, in order, while they fit the budget (characters)."""
+        pages, omitted = {}, []
+        with self.background(project_id) as (conn, scope, seed, _, _):
+            for path in paths:
+                note = self.files.current(conn, (*scope, path), seed)
+                if not note or note["archived"]:
+                    continue
+                if pages and len(note["content"]) > budget:
+                    omitted.append(path)
+                    continue
+                budget -= len(note["content"])
+                pages[path] = {"version": note["version"], "content": wiki_secrets.mask(note["content"], note["version"])}
+        return pages, omitted
+
+    def update_note(self, project_id, operation, path, *, receipt, version="", content="", anchor="", target=""):
+        """One versioned change, applied at most once per receipt. Returns the saved version and the one before it (None
+        for a new note), None when nothing changed, or {"raced": True} when a direct file edit collided with it and was
+        put back."""
+        failure = saved = None
+        with self.background(project_id) as (conn, scope, seed, project, protected):
+            def change(operation, versions, receipt):
+                return self.perform(conn, scope, seed, UPDATE, operation, [path, *versions], content, project=project,
+                                    protected=protected, anchor=anchor, receipt=receipt, from_model=True)
+
+            key = (*scope, path)
+            if operation in {"create", "append", "insert", "update"}:
+                wiki_source.markdown(content)
+            if not self.save_receipt(conn, scope, seed, receipt, operation):
+                result = change(operation, {"create": []}.get(operation, [version, *([target] if target else [])]), receipt)
+                if not self.save_receipt(conn, scope, seed, receipt, operation) and not result.endswith(UNCHANGED):
+                    failure = result  # raised after the commit, so the settled publication state is kept
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (receipt,)).fetchone()
+            if row:
+                saved = json.loads(row["value"])
+                before = conn.execute(
+                    """SELECT version FROM wiki_versions WHERE project_id=? AND root=? AND path=? AND generation<(
+                       SELECT generation FROM wiki_versions WHERE project_id=? AND root=? AND path=? AND version=?)
+                       ORDER BY generation DESC LIMIT 1""", (*key, *key, saved["version"])).fetchone()
+                before = before["version"] if before else None
+                if saved["error"] == CONFLICT:
+                    current = self.files.current(conn, key, seed)
+                    if current["version"] == saved["version"] and before:
+                        restored = change("restore", [current["version"], before], None)
+                        failure = None if restored.startswith("Wiki saved") else restored
+                    saved = {"raced": True}
+                else:
+                    saved = {"path": path, "version": saved["version"], "before": before}
+        if failure:
+            raise ValueError(failure)
+        return saved
+
+    def owner_page(self, project_id, path):
+        """One note for the owner's read-only window. Only called by the authenticated HTTP handler."""
+        if not project_id:
+            raise ValueError("Wiki needs a project")
+        wiki_source.parts(path, note=True)
+        with self.background(project_id) as (conn, scope, seed, _, _):
+            note = self.files.current(conn, (*scope, path), seed)
+            if note is None:
+                raise ValueError(f"Wiki has no note `{path}`")
+            self.db.event(conn, "wiki.read", {"path": path, "version": note["version"]}, project_id)
+            return {"path": path, "version": note["version"], "archived": bool(note["archived"]), "content": note["content"]}

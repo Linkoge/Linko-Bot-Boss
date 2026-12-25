@@ -40,8 +40,10 @@ async function startCompaction(){
   if(!state.history?.messages.length)return;
   const project=state.project,selection=state.selection;
   try{
+    await wikiUpdates.saving;  // a tick changed just before this click counts
     const started=await api('/api/chat/compact',{method:'POST',body:JSON.stringify({project_id:project})});
     showCompactionNotice(project,{text:started.message,state:'running'});
+    if(started.wiki&&started.wiki.status!=='running')wikiNotice(started.wiki.message);
     watchCompaction(project,selection);
   }catch(error){showCompactionNotice(project,{text:`Chat compaction did not start: ${error.message}`,state:'failed'});}
 }
@@ -61,13 +63,13 @@ $('compaction-notice-dismiss').onclick=action(async()=>{
 let chatMemorySettings=null;
 function renderChatMemorySettings(data){
   chatMemorySettings=data;const saved=data.settings,select=$('chat-memory-model');
-  const manager=document.createElement('option');manager.value='latest-haiku';manager.textContent='Latest Haiku (newest available)';select.replaceChildren(manager);
+  const manager=document.createElement('option');manager.value='latest-haiku';manager.textContent='Fastest model of the current provider (default)';select.replaceChildren(manager);
   for(const model of new Set([...data.models,...(saved.model&&saved.model!=='latest-haiku'?[saved.model]:[])])){const option=document.createElement('option');option.value=model;option.textContent=model;select.append(option);}
   select.value=saved.model||'latest-haiku';$('chat-memory-effort').value=saved.effort||'low';
   $('chat-memory-threshold').value=saved.threshold_tokens;
   // Office mode: memory on leaving a chat (hidden on Main, which has one chat per context).
   $('chat-memory-leave-messages').value=saved.leave_messages;$('chat-memory-leave-min').value=saved.leave_min_messages;$('chat-memory-leave-minutes').value=saved.leave_minutes;
-  $('chat-memory-effective').textContent=data.effective?`Used: ${data.effective.model} · ${data.effective.effort}${saved.model==='latest-haiku'?' (Latest Haiku)':''} · memory caps ${data.caps.long} long-term / ${data.caps.short} short-term (least recently used archived when over) · promoted to long-term after ${data.promote_after} reuses · timeout ${Math.round(data.timeout_seconds/60)} min`:`Compaction model unavailable: ${data.error}`;
+  $('chat-memory-effective').textContent=data.effective?`Used: ${data.effective.model} · ${data.effective.effort}${saved.model==='latest-haiku'?' (fastest of the current provider)':''} · memory caps ${data.caps.long} long-term / ${data.caps.short} short-term (least recently used archived when over) · promoted to long-term after ${data.promote_after} reuses · timeout ${Math.round(data.timeout_seconds/60)} min`:`Compaction model unavailable: ${data.error}`;
 }
 async function loadChatMemorySettings(){
   const project=state.project,data=await api(`/api/chat-memory/settings?${compactionQuery(project)}`);

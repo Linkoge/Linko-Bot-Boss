@@ -12,7 +12,10 @@
 - The compaction model sees memory as plain numbered lines (L1.., S1..) and answers with those refs; the server maps
   them back to the real ids. The chat model gets the item texts only.
 - One settings record `chat_compaction`: an optional model/effort override and the automatic threshold.
-  The default follows the scope's manager pair. The settings panel and compaction resolve it the same way.
+  The default is the smallest tier of the provider in use, at low effort. The settings panel and compaction resolve it
+  the same way.
+- The saved tick beside Compact (wiki_update.py) also starts a separate Wiki update from the same captured messages, for
+  a click and for the automatic threshold. Neither job waits for the other or fails because of it.
 """
 
 import asyncio
@@ -23,14 +26,13 @@ from datetime import datetime, timezone
 
 from .db import new_id
 from .model_settings import (
-    default_levels,
+    default_provider,
     global_choice,
-    inherited_route,
     manager_route,
     migrate_record,
-    nearest,
     resolve_pair,
     tier_id,
+    tier_route,
 )
 from .providers import provider_of, route_provider, start_for
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, USERINFO
@@ -40,7 +42,7 @@ NAMES = (ACTIVE, ARCHIVE)
 SETTINGS_KEY = "chat_compaction"
 NOTICE = "chat_compaction_notice:"  # + chat context: the latest automatic-compaction notice for that chat
 AUTO_STATE = "chat_autocompact:"  # + conversation id: {"next_at": chars} after an automatic attempt
-MANAGER_DEFAULT = "latest-haiku"  # existing settings wire value for an inherited route
+MANAGER_DEFAULT = "latest-haiku"  # settings wire value for the default: the smallest tier of the provider in use
 DEFAULTS = {"model": MANAGER_DEFAULT, "effort": "low", "threshold_tokens": 150000,
             # Office mode, memory on leaving a chat (ai_manager/office_chats.py): update when the chat has
             # leave_messages new messages, OR leave_min_messages and leave_minutes since its last memory update.
@@ -49,10 +51,10 @@ THRESHOLD_RANGE = (10000, 1000000)  # tokens, estimated as characters / CHARS_PE
 LEAVE_RANGES = {"leave_messages": (1, 1000), "leave_min_messages": (1, 1000), "leave_minutes": (0, 10080)}
 CHARS_PER_TOKEN = 4
 PROMOTE_AFTER = 3  # reuses (compactions that kept an item) before a short-term item becomes long-term
-MAX_SHORT_TERM = 30  # active short-term items; the least recently used beyond this are archived
+MAX_SHORT_TERM = 5  # active short-term items; the least recently used beyond this are archived
 MAX_LONG_TERM = 50  # active long-term items; the least recently used beyond this are archived
 CAPS = {"long": MAX_LONG_TERM, "short": MAX_SHORT_TERM}
-FULL_MARGIN = 3  # a tier within this many items of its cap counts as nearly full
+FULL_MARGINS = {"long": 3, "short": 1}  # a tier within this many items of its cap counts as nearly full
 LONG_HEADER = "Long-term memory (lasting facts: decisions, preferences, how things work):"
 SHORT_HEADER = "Short-term memory (current state, may become outdated):"
 MAX_OUTPUT_ITEMS = 60
@@ -79,11 +81,13 @@ existing_memory is plain text: numbered lines under a long-term and a short-term
 S1, S2... are short-term items; use these refs as "id" (never invent one).
 For each point in the chat decide: new item, update of an existing item, reuse of an existing item that is still
 relevant, or noise. Keep decisions together with their reasons, open items and what they wait for, owner preferences,
-how the project works, and recurring lessons. Keep one line per dead end ("tried X, failed because Y"). Drop
-chit-chat, greetings and finished step-by-step details. Never store secrets, credentials, tokens, passwords or keys:
-write [redacted] instead of any key-shaped value.
-Mark each item "short" (current state: a bug and its fix, something being waited for, a failed attempt) or "long"
-(decisions, preferences, how the project works, recurring lessons). One fact per item, at most {ITEM_CHARS} characters.
+how the project works, and recurring lessons. Mention a dead end ("tried X, failed because Y") in the summary when it
+matters for what comes next. Drop chit-chat, greetings and finished step-by-step details. Never store secrets,
+credentials, tokens, passwords or keys: write [redacted] instead of any key-shaped value.
+Mark each item "long" (decisions, preferences, how the project works, recurring lessons) or "short" (current state).
+Short-term memory is tiny: at most {MAX_SHORT_TERM} items in total, covering only what we are doing now, what waits on the
+owner and what is next. Update or drop an outdated short-term item instead of adding another one beside it, and list the most
+important new items first. One fact per item, at most {ITEM_CHARS} characters.
 Return exactly one JSON object:
 {{"summary": "<= {SUMMARY_CHARS} characters: where the conversation stands and what happens next",
  "items": [
@@ -96,15 +100,16 @@ Existing items you do not mention stay unchanged. At most {MAX_OUTPUT_ITEMS} ent
 """
 
 MERGE_NOTE = """
-MEMORY IS FULL: {tiers}. Before adding new items, merge similar or overlapping items: one "update" that carries the
-combined fact plus "drop" for the items it replaces. Add a "new" item only when nothing existing can be merged with it.
+MEMORY IS FULL: {tiers}. In that tier, make room before adding new items: "drop" what is finished or wrong, and
+merge similar or overlapping items into one "update" that carries the combined fact plus "drop" for the items it
+replaces. Add a "new" item only when nothing existing can be merged with it. Items over the cap leave active memory.
 """
 
 
 def instructions(items):
     """INSTRUCTIONS, plus the merge-first note when a tier is at or near its cap (same call, no extra model call)."""
     full = [f"{tier}-term {sum(1 for i in items if i['tier'] == tier)} of {cap} items"
-            for tier, cap in CAPS.items() if sum(1 for i in items if i["tier"] == tier) >= cap - FULL_MARGIN]
+            for tier, cap in CAPS.items() if sum(1 for i in items if i["tier"] == tier) >= cap - FULL_MARGINS[tier]]
     return INSTRUCTIONS + (MERGE_NOTE.format(tiers="; ".join(full)) if full else "")
 
 
@@ -153,13 +158,12 @@ def load_settings(db):
 
 
 def selection(db, saved, project_id):
+    """The saved pair, or without a model of its own the provider in use and the saved effort."""
     if saved["model"] == MANAGER_DEFAULT:
         choice = global_choice(db.setting)
-        if saved.get("inherit_instance"):
-            return inherited_route(choice, saved["effort"])
-        if "default_provider" in choice:
-            return inherited_route(choice)
-        return manager_route(db, project_id)
+        inherits = saved.get("inherit_instance") or "default_provider" in choice
+        return {"provider": default_provider(choice) if inherits else route_provider(manager_route(db, project_id)),
+                "effort": saved["effort"]}
     return {key: saved[key] for key in ("model", "effort")}
 
 
@@ -167,11 +171,11 @@ async def route(db, server, project_id=None, *, saved=None):
     """Resolve the same exact pair for display, validation and execution."""
     settings = saved if saved is not None else load_settings(db)
     pair = selection(db, settings, project_id)
-    backend = await start_for(server, route_provider(pair, None))
+    backend = await start_for(server, route_provider(pair))
     if not pair.get("model"):
-        pair = {"model": backend.route(None, None)["model"], "effort": nearest(pair.get("effort"), default_levels(backend))}
+        return tier_route(backend, pair["provider"], pair["effort"])
     result = backend.route(**resolve_pair(backend, pair))
-    if settings["model"] != MANAGER_DEFAULT and result["effort"] != pair["effort"] and "revision" in settings:
+    if result["effort"] != pair["effort"] and "revision" in settings:
         raw = db.setting(SETTINGS_KEY) or {}
         if (raw.get("revision", 0) == settings["revision"] and raw.get("model") == pair["model"]
                 and raw.get("effort") == pair["effort"]):
@@ -200,8 +204,7 @@ async def save_settings(db, server, body, project_id=None):
             raise ValueError(f"{key} must be a whole number from {low} to {high}")
     value["model"] = tier_id(value["model"])
     resolved = await route(db, server, project_id, saved=value)
-    if value["model"] != MANAGER_DEFAULT:
-        value["effort"] = resolved["effort"]
+    value["effort"] = resolved["effort"]
     return write_settings(db, current["revision"], value)
 
 
@@ -544,27 +547,31 @@ class Compactor:
             with self.db.transaction() as own:
                 own.execute(sql, (NOTICE + context_name(project_id), value))
 
-    def start(self, project_id):
+    def start(self, project_id, *, wiki=True):
         """Compact click: start the background job and return at once. The result is applied automatically."""
         conversation = self.chat.conversation(project_id)
         if self.key(project_id) in self.jobs:
             return {"status": "running", "already_running": True,
                     "message": "A compaction is already running for this chat"}
-        if not self.launch(project_id, conversation["id"], automatic=False):
+        started = self.launch(project_id, conversation["id"], automatic=False, wiki=wiki)
+        if not started:
             raise ValueError("This chat has nothing to compact yet")
-        return {"status": "running", "already_running": False, "message": RUNNING_TEXT}
+        return {"status": "running", "already_running": False, "message": RUNNING_TEXT, **started}
 
-    def launch(self, project_id, conversation_id, automatic):
-        """Capture the chat now (the summary covers it up to its last message) and compact it in the background."""
+    def launch(self, project_id, conversation_id, automatic, *, wiki=True):
+        """Capture the chat now (the summary covers it up to its last message) and compact it in the background. With
+        the saved tick on, a separate Wiki update starts from the same captured messages. Returns {"wiki": its receipt
+        or None}, or None when there is nothing to compact."""
         messages = self.transcript(conversation_id)
         if not messages:
-            return False
+            return None
         key = self.key(project_id)
         self.notice(project_id, RUNNING_TEXT, "running")
         task = asyncio.create_task(self.run(project_id, conversation_id, messages, automatic))
         self.jobs[key] = task
         task.add_done_callback(lambda _: self.jobs.pop(key, None))
-        return True
+        updates = self.chat.wiki_updates if wiki else None
+        return {"wiki": updates.with_compaction(project_id, conversation_id, messages) if updates else None}
 
     def current_notice(self, project_id):
         """The chat's compaction notice; a "running" one left by a restart (no live job) reads as interrupted."""
@@ -638,8 +645,10 @@ class Compactor:
             long_count = sum(1 for i in items if i["tier"] == "long")
             notice = (f"Chat compacted: {len(items)} items kept ({long_count} long-term, {len(items) - long_count} "
                       f"short-term). The full previous chat ({count} messages) is archived as “{title}”.")
-            if kept:
-                notice += f" {kept} newer messages sent during compaction stay in the chat."
+            newer = conn.execute("SELECT count(*) AS n FROM messages WHERE conversation_id=? AND role!='wiki'",
+                                 (conversation_id,)).fetchone()["n"]
+            if newer:
+                notice += f" {newer} newer messages sent during compaction stay in the chat."
             summary = notice + "\n\n**Summary:** " + result["summary"]
             message_id = new_id()
             # Readers order by rowid or by (created_at, rowid): the summary sorts before the newer messages in both.

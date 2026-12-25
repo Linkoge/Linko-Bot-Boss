@@ -370,6 +370,32 @@ send yourself, including under the Admin harness and with attachments. One turn 
 note several times. If the manager's identical call is retried within a turn, the first save is reported again.
 The Browser harness, worker results, handed-over jobs and turns marked untrusted have no Wiki access.
 
+**Update the Wiki from a chat.** The chat menu (▾) has two ways to start the same background job
+(`ai_manager/wiki_update.py`):
+
+- **Add to Wiki** updates the project's Wiki from the current chat and leaves the chat as it is.
+- The **Wiki** tick beside **Compact** does it together with a compaction, also an automatic one. The tick is one
+  saved setting, on by default. Tapping it only changes the setting. Office instances follow Main's tick, and a memory
+  update on leaving an office chat never starts a Wiki update.
+
+The job works from the messages captured at the click, so a compaction beside it changes nothing for it, and neither
+waits for or fails because of the other. Browser harness turns, earlier compaction summaries and replies that quoted the
+Wiki are left out. A long chat is read in parts, oldest first, for at most 45 minutes per run. The model has no tools:
+it returns proposed edits, and the application saves them only in that project's `Wiki/`, under the rules above for
+secrets, read-only notes, paths and history. If a page changed since the model read it, the edit is redone on the new
+text, up to three times. The job uses the newest top worker tier (Opus, or Sol on ChatGPT) of the provider in use for
+compaction, at the effort in `EFFORT`.
+
+One update runs per project at a time. Newer messages from a second request wait as one follow-up run. The result is one
+line in the chat, such as "Wiki: 2 pages updated: hiring, servers · Undo". A page name opens that page in a read-only
+window. **Undo** restores the previous versions and archives pages the job created, and leaves and names a page
+that was edited afterwards. A failed line gives the reason and **Retry**, which continues from the original chat copy
+without repeating saved edits. A restart shows an unfinished update as failed. All Projects has no Wiki, so the
+controls are unavailable there and under the Browser harness.
+
+API: `POST /api/wiki/updates`, `POST /api/wiki/updates/{id}/retry` or `/undo`, `PUT /api/chat/compact/wiki`,
+`GET /api/wiki/page`. Coverage: `tests/test_wiki_updates.py` and `tests/test_wiki_updates_browser.py`.
+
 Every edit, including replacement, archive and restore, applies immediately, both in chat and through `/wiki`. Earlier
 versions stay in history, so you can restore any of them. Each edit names the version it is based on. If the note
 changed since, the edit is refused until the note is read again.
@@ -1450,7 +1476,7 @@ use the global worker selection. Use `PATCH /api/model-settings` with the scope'
 `{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for All Projects
 or specify a locked project. When saving a pair that matches an inherited projection, clients can send
 `"override":["manager"]` (or `"worker"`) to make the selection explicit. Use `PATCH /api/chat-memory/settings`
-with `{"reset":"route","revision":0}` to inherit the instance default while keeping the compaction thresholds.
+with `{"reset":"route","revision":0}` to follow the instance default provider while keeping the compaction thresholds.
 
 After a local default is saved, Main's legacy publisher leaves that instance's model routing and compaction
 settings local. Selecting a default on Main also leaves other instances' routing records in place. Run a default
@@ -2088,7 +2114,8 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   starts a fresh thread from the summary and those messages. The notice then reads "Chat compacted: ..." (dismissible)
   and the chat reloads. On failure (invalid output, timeout, the chat cleared or archived meanwhile) the chat is
   unchanged and the notice says why. One compaction per chat at a time: a second click only says it is already
-  running. A "running" notice left by a restart reads as interrupted.
+  running. A "running" notice left by a restart reads as interrupted. With the **Wiki** tick beside it on, a manual or
+  automatic compaction also starts a separate [Wiki update](#wiki-knowledge-editing) from the same captured messages.
   **Automatic compaction** uses the same background job: the scheduler checks every 10 s between turns. When the
   characters of the owner messages and replies in the current chat (what the manager's thread carries) reach
   `threshold_tokens` (default 150 000 tokens, estimated as characters / 4; range 10 000–1 000 000), it starts the job. Never while a turn is queued, running, held or recovering;
@@ -2101,19 +2128,20 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
   `[redacted]`. Memory lives in the `memory` table, per project (All Projects: `project_id` NULL): `chat_memory`
   (active) and `chat_memory_archive`. Short-term items carry `last_used`; a compaction that keeps or updates an item
   refreshes it, and one reused in 3 compactions becomes long-term. Size is the only reason to archive: nothing is
-  archived for age or idleness. When a tier is over its cap (50 long-term, 30 short-term), its least recently used
+  archived for age or idleness. When a tier is over its cap (50 long-term, 5 short-term), its least recently used
   items (oldest `last_used`) move to the archive with `archive_reason` "capacity" (never deleted; `drop` also archives).
-  The old `short_term_days` setting is gone (a stored value is ignored). When a tier is at or within 3 items of its cap,
-  the same compaction call's instructions say memory is full and to merge similar items (one `update` + `drop`s) before
-  adding new ones. The compaction model gets memory as plain numbered lines under two headers (`L1 ...` long-term,
+  The old `short_term_days` setting is gone (a stored value is ignored). Short-term memory covers only
+  what we are doing now, what waits on the owner and what is next. When long-term is within 3 items of its cap, or
+  short-term within 1, the same compaction call's instructions say memory is full and to drop finished items and merge
+  similar ones (one `update` + `drop`s) before adding new ones. The compaction model gets memory as plain numbered lines under two headers (`L1 ...` long-term,
   `S1 ...` short-term; no ids, dates or counts) and answers with those refs; the server maps them back to the real item
   ids before validating (unknown refs are rejected). Only active items are sent
   to the manager as `chat_memory`, a plain-text string: the item texts as lines under the same two headers, the archived-item count and one retrieval hint (no ids, no dates), in the manager's context (outside the brief's `CONTEXT_MAXIMUM`); archived ones are searched on
   demand with `read_memory` (`path: chat_memory_archive`, `query`). Settings → **Chat memory** edits the one
-  `chat_compaction` record. Manual and automatic compaction inherit the configured instance default. Before a
-  default provider is saved or the compaction route is reset, the legacy inherited route follows the scoped
-  manager tier and effort. The API still accepts `latest-haiku`, the inherited-route value
-  carried by the existing **Latest Haiku** option. The panel's **Used** line shows the resolved pair. Choosing a
+  `chat_compaction` record. By default, manual and automatic compaction use the smallest tier of the
+  provider in use, at the saved effort (default `low`). That provider is the configured instance default, or before one
+  is saved or the compaction route is reset, the scoped manager's. The option is **Fastest model of the current
+  provider**; its stored value is still `latest-haiku` on both providers. The panel's **Used** line shows the resolved pair. Choosing a
   model saves its tier and compaction effort (default `low`). Older versioned choices migrate to tiers.
   Compaction uses the newest installed release and nearest supported effort. Only the resolved provider starts.
   Records with the old `threshold_chars` convert to tokens (150 000 or 60 000 become 150 000 tokens, other values

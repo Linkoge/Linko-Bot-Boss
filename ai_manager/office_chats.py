@@ -55,7 +55,8 @@ def clean_title(text):
     return " ".join(words[:TITLE_WORDS + 2])[:TITLE_CHARS].strip()
 
 
-async def ask(server, workspace, instructions, text, route, timeout, images=(), *, no_tools=False):
+async def ask(server, workspace, instructions, text, route, timeout, images=(), *, no_tools=False,
+              max_output=20000):
     """One model turn without application tool handlers. Explicitly disable built-in tools when requested."""
     thread = turn_id = None
     done = False
@@ -81,12 +82,13 @@ async def ask(server, workspace, instructions, text, route, timeout, images=(), 
                 continue
             if method == "item/agentMessage/delta":
                 output += params.get("delta", "")
-                if len(output) > 20000:
+                if len(output) > max_output:
                     raise ValueError("Output exceeds its safety limit")
             if method == "turn/completed":
                 done = True
                 if params["turn"]["status"] != "completed":
-                    raise ValueError("The model turn did not complete")
+                    detail = (params["turn"].get("error") or {}).get("message", "")
+                    raise ValueError("The model turn did not complete" + (": " + str(detail) if detail else ""))
                 return params.get("reconciled_output", output)
 
     try:

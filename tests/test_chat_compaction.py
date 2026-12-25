@@ -426,7 +426,7 @@ def test_compaction_model_setting_is_shown_saved_and_used(client):
     assert shown["settings"]["model"] == "latest-haiku" and shown["settings"]["effort"] == "low"
     assert shown["effective"] == {"model": "test-model", "effort": "low"}
     assert shown["settings"]["threshold_tokens"] == 150000 and "short_term_days" not in shown["settings"]
-    assert shown["caps"] == {"long": 50, "short": 30}
+    assert shown["caps"] == {"long": 50, "short": 5}
     body = {"revision": 0, "model": "unknown-model", "effort": None, "threshold_tokens": 20000}
     assert browser.put("/api/chat-memory/settings", json=body).status_code == 409
     assert browser.put("/api/chat-memory/settings", json={**body, "model": None, "threshold_tokens": 10}).status_code == 409
@@ -460,7 +460,7 @@ def test_legacy_settings_migrate_threshold_and_keep_concrete_overrides(system):
 
 @pytest.mark.parametrize("automatic", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
-async def test_openai_only_compaction_uses_project_pair_or_leaves_history_intact(system, monkeypatch, automatic, failed):
+async def test_openai_only_compaction_uses_the_project_provider_or_leaves_history_intact(system, monkeypatch, automatic, failed):
     db, registry, chat, settings = system
     monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "main")
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
@@ -479,8 +479,9 @@ async def test_openai_only_compaction_uses_project_pair_or_leaves_history_intact
     claude.catalog = []
     chat.server = ProviderServer(settings, backends={"codex": codex, "claude": claude})
     project = registry.list()[0]["id"]
-    expected = {"model": "test-model", "effort": "high"}
-    db.set_setting(model_settings.KEY + ":" + project, {"manager": expected, "worker": expected, "revision": 1})
+    pair = {"model": "test-model", "effort": "high"}
+    db.set_setting(model_settings.KEY + ":" + project, {"manager": pair, "worker": pair, "revision": 1})
+    expected = {"model": "test-model", "effort": "low"}  # the manager's provider, at compaction's own low effort
     conversation = chat.conversation(project)
     if automatic:
         db.set_setting(chat_memory.SETTINGS_KEY, {"model": "latest-haiku", "effort": "low", "threshold_tokens": 10000})

@@ -247,7 +247,7 @@ class Scheduler:
                     "next_offset": offset + 12000 if len(content) > offset + 12000 else None,
                 }
             rows = self.db.all(
-                """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND conversation_id=? AND status='completed'
+                """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND role!='wiki' AND conversation_id=? AND status='completed'
                 AND (?='' OR instr(lower(history_text(content)),lower(?))>0)""" + visible + " ORDER BY rowid DESC LIMIT 6 OFFSET ?",
                 (conversation["id"], args.get("query", ""), args.get("query", ""), cutoff, cutoff, offset),
             )

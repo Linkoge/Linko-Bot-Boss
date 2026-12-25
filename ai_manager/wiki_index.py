@@ -50,8 +50,8 @@ def article(path, content):
     return {"path": path, "description": cap(" ".join((summary or title).split()), 180), "lines": len(lines)}
 
 
-def scan(seed, *, query=None, after=""):
-    deadline = time.monotonic() + 0.14
+def scan(seed, *, query=None, after="", seconds=0.14):
+    deadline = time.monotonic() + seconds
     paths, limited = seed.paths(deadline=deadline)
     candidates = [path for path in sorted(paths) if path > after]
     entries = []
