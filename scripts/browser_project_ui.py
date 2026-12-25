@@ -92,8 +92,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.wait_for_function('() => state.portfolio.scope_project_id===state.project && state.portfolio.tasks.length===1')
                 assert page.locator('#task-list').inner_text().find('Beta scoped objective') == -1
                 assert page.locator('#task-list time').inner_text() == 'Created 15/11/2023, 02:13 · Tbilisi'
-                assert page.locator('#task-count').inner_text() == '1'
-                assert page.locator('#task-count').get_attribute('class') == 'count'  # nothing runs
+                assert page.locator('#task-count').is_hidden()  # held: listed, not counted
                 # Delay Alpha's portfolio response, then switch to Beta while it is in flight.
                 page.evaluate('''() => {
                   window.originalFetch=window.fetch;
@@ -120,6 +119,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     if(!String(args[0]).includes('/api/portfolio'))return originalFetch(...args);
                     const response=await originalFetch(...args), data=await response.json();
                     const ordinal=++calls;data.tasks=Array.from({length:ordinal},(_,i)=>({...data.tasks[0],id:'poll-'+i}));
+                    data.activity={count:ordinal,queued:ordinal,running:[],failed:[]};
                     if(ordinal===1)await new Promise(resolve=>release=resolve);
                     return new Response(JSON.stringify(data),{status:200});
                   };
@@ -130,13 +130,13 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 assert page.locator('#task-count').inner_text() == '2'
                 assert 'Beta' in page.locator('#task-count').get_attribute('title')
                 page.evaluate('refresh()')
-                assert page.locator('#task-count').inner_text() == '1'
+                assert page.locator('#task-count').is_hidden()
                 page.locator('#all-projects').click()
                 page.wait_for_function('() => state.portfolio.tasks.length===2')
                 assert page.locator('#task-list .panel').count() == 2
                 receipts.append({'scope':'Alpha/Beta/All Projects, delayed switch and reversed polls passed',
                                  'timestamps':'Tbilisi creation/confirmed-start differ by minute',
-                                 'indicator':'1→2→1; title identifies selected scope'})
+                                 'indicator':'none→2→none; title identifies selected scope'})
                 page.locator('[data-view=chat]').click()
                 page.locator('#message-input').fill('Retain draft during keyboard transitions')
                 for width,height in ((1440,1000),(393,851),(393,420),(320,350)):
@@ -188,7 +188,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 assert 'Alpha scoped objective' in page.locator('#task-list .panel').first.inner_text()
                 assert page.locator('#task-list .panel').count() == 2
                 assert page.locator('#task-list .task-time time').inner_text() == 'Started 15/11/2023, 02:14 · Tbilisi'
-                assert page.locator('#task-count').get_attribute('class') == 'count running'
+                assert page.locator('#activity-lines li').count() == 1
+                assert page.locator('#activity-lines li').inner_text().startswith('Alpha scoped objective')
                 receipts.append({'ordering':'Running task first with its confirmed start'})
                 # Reproduce long filenames/paths without relying on an unattached screenshot.
                 filename = 'photo_' + 'unbrokenfilename' * 60 + '.png'

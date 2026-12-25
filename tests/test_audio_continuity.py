@@ -98,15 +98,15 @@ def start(page):
     page.wait_for_function("()=>audioState.session?.phase==='recording' && audioState.session.bytes>0")
 
 
-def assert_progress_fits_beside_audio(page):
+def assert_no_progress_beside_audio(page):
+    """Only the recording's own status and buttons are in the composer, also while a deploy runs."""
     page.evaluate('''()=>{
-      state.portfolio.progress={active:true,phase:'deploy',label:'Deploying: running tests'};
-      renderProgress();
+      state.portfolio.activity={count:1,queued:0,failed:[],running:[
+        {key:'deploy',title:'Deploy',step:'Running tests',since:Date.now()/1000}]};
+      renderTasks();
     }''')
-    progress = page.locator('#progress-chip').bounding_box()
-    actions = page.locator('.audio-actions').bounding_box()
-    assert progress and actions
-    assert progress['x'] + progress['width'] <= actions['x']
+    assert 'Running tests' not in page.locator('.composer-area').inner_text()
+    assert page.locator('#audio-status').is_visible() and page.locator('.audio-actions').is_visible()
 
 
 def test_navigation_background_single_whole_upload(audio_page, audio_server):
@@ -293,7 +293,7 @@ def test_failure_shows_text_keeps_retry_and_microphone_starts_fresh(audio_page, 
     assert microphone.get_attribute('title') == 'Record microphone'
     assert microphone.evaluate('n=>getComputedStyle(n).color') == idle_color
     assert microphone.is_enabled()
-    assert_progress_fits_beside_audio(page)
+    assert_no_progress_beside_audio(page)
     upload_count = len(uploads)
     microphone.click()
     page.wait_for_function("()=>audioState.session?.phase==='recording'")
@@ -302,7 +302,7 @@ def test_failure_shows_text_keeps_retry_and_microphone_starts_fresh(audio_page, 
     assert page.locator('#audio-status').inner_text() == '00:00'
     assert page.locator('#audio-retry').is_hidden()
     assert len(uploads) == upload_count  # the microphone never retranscribes retained audio
-    assert_progress_fits_beside_audio(page)
+    assert_no_progress_beside_audio(page)
     page.locator('#audio-cancel').click()
 
 

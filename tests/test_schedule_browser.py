@@ -105,7 +105,7 @@ def test_todo_start_in_then_reschedule_start_now_and_cancel(device, browser_cont
     expect(card.locator('.task-reason')).to_have_text('The project is paused, so this waits until it is active again.')
     assert card.locator('.task-controls button').all_inner_texts() == ['Reschedule', 'Start now', 'Cancel', 'History']
     expect(page.locator('#task-count')).to_be_hidden()
-    assert page.locator('.tabs [data-view=tasks]').get_attribute('aria-label').startswith('Tasks · 0 running, 0 waiting, 1 scheduled')
+    assert page.locator('.tabs [data-view=tasks]').get_attribute('aria-label').startswith('Tasks · 0 ongoing, 0 in line, 1 scheduled')
     assert page.evaluate('parallelAvailable()') is False
     # Reschedule opens the same dialog at the current time.
     card.get_by_role('button', name='Reschedule', exact=True).click()
@@ -188,7 +188,8 @@ def test_order_a_task_that_starts_meanwhile_and_a_changed_one(device, browser_co
     assert cards(page) == [made['plain'], made['soon'], made['late']]
     expect(page.locator('.task-section')).to_have_text(['Up next', 'Scheduled'])
     expect(page.locator(f'[data-task-id="{made["late"]}"] .task-start')).to_contain_text('in 2 days 2 h')
-    expect(page.locator('#task-count')).to_have_text('1')
+    expect(page.locator('#task-count')).to_be_hidden()  # paused project: neither starts by itself
+    assert page.locator('#task-count').get_attribute('title').startswith('0 ongoing, 0 in line, 1 held or paused, 2 scheduled')
     dialog, error = page.locator('#schedule-dialog'), page.locator('#schedule-error')
     soon = page.locator(f'[data-task-id="{made["soon"]}"]')
     # Changed elsewhere: refused once with the reason, then the owner's second press applies to the new state.

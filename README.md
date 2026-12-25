@@ -315,22 +315,28 @@ If a finished task did not merge, use **Continue** to retry its merge. Project f
 tracked local edits are committed first, untracked files are left alone, and conflicting AI files are saved with an
 `(AI version)` suffix. The manager should not ask owners to clean, move or rename files or locate hidden workspaces.
 
-**Progress indicator.** The owner can always see that something is still in progress. `ai_manager/progress.py` derives
-one phase from existing state (task and execution rows, `task.check_started`/`task.check` events, the deploy
-`request.json`/`state.json`; no new state, gate or wait) and `/api/portfolio` returns it as `progress`
-(`active`, `phase`, `label`, `project_id`, `task_id`, `since`), scoped to the selected project or all projects. Phases, most advanced
-first: a running task (`agent` "Working"/"Starting", `checks` "Running checks", `repair` "Repair round N of 5",
-`merge` "Merging", `question` "Waiting for your answer"), a pending deploy (`deploy`: "Deploying: running tests / waiting
-for idle / backing up / restarting / updating", "Health check", "Rolling back"), an interactive manager turn
-("Responding"), a queued task ("Queued", "Queued to merge", "Waiting to retry"; held, paused and scheduled work is not progress), and
-the hand-off of a finished result to the chat ("Reporting result", at most 5 minutes). Done, failed, cancelled, deployed,
-rolled back and withdrawn all clear it, and the final result message appears as before. Bounds: lease reconciliation and
-the 30-minute deploy withdrawal end their phases; a deploy request older than 3.5 hours, or whose script process is gone and
-silent for 2 minutes, is not shown. The chat shows one small, muted text label (`#progress-chip`) at the composer's
-bottom-left, matching the recording timer with no border, dot or background and taking no layout space;
-it is replaced by the message badge and Stop button while the manager streams a reply,
-rides the existing portfolio polling (so it survives reload: shown = saved) and hides itself after 90 seconds
-without a successful poll. Permanent coverage: `tests/test_progress.py`, `tests/test_progress_browser.py`.
+**Progress indicator.** What is going on is shown in the Tasks tab, never in the chat composer. `activity()` in
+`ai_manager/progress.py` derives it from existing state (the tab's task cards, execution rows, `task.check_started`/
+`task.check` events, the deploy `request.json`/`state.json`/`result.json`, host agent receipts; no new state, gate or wait)
+and `/api/portfolio` returns it as `activity`, scoped to the selected project or all projects: `running` (one line per
+ongoing job: `title`, `step`, `since`), `queued` (jobs in line), `count` (their sum) and `failed` (host requests that
+just failed, not counted). The tab reads "Tasks 3", or just "Tasks" at zero, and the panel **Running now** at its top
+shows each line as title · step · elapsed time.
+- **One job is one line from start to finish**: "Starting", "Working", "Running checks", "Repair round N of 5", "Waiting for
+  your answer", "Merging", "Waiting to retry", then the deploy it caused ("Deploy requested", "Deploying: running tests /
+  waiting for idle / backing up / restarting / updating", "Health check", "Rolling back") and "Reporting result" until the
+  manager's reply has delivered it. A failed deploy keeps its line until the repair round is queued. A deploy requested
+  without a task is its own line ("Deploy NAME · Running tests").
+- **In line**: every queued job that starts by itself. Not counted: held tasks, tasks in a paused project, scheduled tasks
+  before their time, failed or finished work, and ordinary manager replies. They stay listed below.
+- **Host agent**: an active request is one line ("Host agent · Working · 2 min", "Possibly stuck") in the project of
+  its conversation and in All Projects, or everywhere when that conversation is unknown.
+- **Bounds**: lease reconciliation and the 30-minute deploy withdrawal end their steps; a deploy request older than 3.5 hours,
+  or whose script process is gone and silent for 2 minutes, is not shown; a result that is not picked up within 5 minutes of
+  the chat being free is no longer ongoing. After 90 seconds without a successful poll the page hides the number and the panel
+  and says that what it shows may be out of date.
+
+Permanent coverage: `tests/test_progress.py`, `tests/test_progress_browser.py`.
 
 Project manager chats receive the registered repository's real `project.path` and use that directory as their
 working directory, including projects other than Linko Bot Boss. All Projects includes each repository path and
@@ -1604,18 +1610,14 @@ After the steps above, the service user needs no other sudo right. Find the rule
 touch `/etc/sudoers.d/linko-worker`. Verify with `sudo -l` as that user: only the two `linko` rules may say NOPASSWD.
 Then confirm the agent still works with a small owner request. `doctor` reports any remaining `NOPASSWD: ALL`.
 
-**Progress in the UI.** The host agent runs outside the queue, so the portfolio response (`host_repair`, polled like
-everything else; no extra connection) reports each active request from its durable receipt
-(`DATA/repair/requests/*.json`) and current run log (`DATA/repair/runs/<id>/<attempt>.jsonl`), read-only and tolerant of
-missing or half-written files (`ai_manager/repair_progress.py`): state (queued, running, retrying, waiting, done,
-failed), start time, attempt and limit, turn deadline, provider, and a last step (latest tool/command and assistant
-text line, whitespace-collapsed, trimmed to 120 characters, with `KEY=value` strings, bearer tokens and key-shaped
-tokens redacted; never full logs). The composer chip (the same one queue phases use) shows
-`Host agent working · 12 min · attempt 1/5 · <last step>` in the chat that submitted the request, or in every chat if
-that conversation is unknown. A running request with no log activity for longer than the turn limit shows
-`Host agent possibly stuck`. A finished request shows its final state for 10 minutes. Restricted instances report and
-show nothing. `started_at` is written by the launcher, so re-run `install` to get exact start times (older receipts fall
-back to the deadline).
+**Progress in the UI.** The host agent runs outside the queue, so the portfolio response reads each request's durable
+receipt (`DATA/repair/requests/*.json`) and the age of its run log, read-only and tolerant of missing or half-written files
+(`ai_manager/repair_progress.py`), and adds it to `activity` (see Progress indicator). Only its state and elapsed time
+are shown, never commands, provider, attempts or log text. It reads "Possibly stuck" when a running request has no log
+activity for longer than the turn limit, or when the harness menu's host agent line says stuck. A failed request stays in
+the Tasks tab for 10 minutes, not counted, with a short plain reason when the receipt has one; a successful one disappears at
+once. Restricted instances report and show nothing. `started_at` is written by the launcher, so re-run `install` to get
+exact start times (older receipts fall back to the deadline).
 
 **Provider and model.** The emergency agent always uses the worker provider and has no settings of its own; the Worker
 line of the model picker reads "Workers and emergency agent: Automatic". Restricted instances have no emergency agent
@@ -2407,7 +2409,8 @@ late-response isolation.
 Task and worker history opens with the last **20 events** and up to **20 execution references** per page.
 **Tasks tab** (`ai_manager/task_board.py`, portfolio `tasks`): what runs now and what is lined up, for the selected
 project or for every project in All Projects. It has no page limit, so an unfinished task is never missing.
-- **Running now**: highlighted cards with a "Running" label, start and elapsed time, the phase (working, checks, repair
+- **Running now**: a panel with one line per ongoing job, deploys and the host agent included (see Progress indicator).
+- **Running tasks**: highlighted cards with a "Running" label, start and elapsed time, the phase (working, checks, repair
   round n of 5, merge), Cancel, and **What the agent is doing** with the worker's latest output (a tail of at most 1,200
   characters). Open expanders, scroll, selection and focus survive the polling refresh: cards are updated in place.
 - **Up next**: queued tasks in the queue's own start order (a parallel task goes ahead of its busy project's line), then
@@ -2416,7 +2419,8 @@ project or for every project in All Projects. It has no page limit, so an unfini
   **Reschedule**, **Start now** and Cancel.
 - The card shows the title; **Description** loads the full brief and acceptance criteria when opened. **History** opens
   the stored record with its executions, events and full output.
-- The tab badge counts running plus waiting tasks (scheduled ones only in its tooltip) and looks the same whether or not something runs.
+- The number beside "Tasks" is the panel's lines plus the queued jobs that start by themselves, in the word's own font and
+  color. Held, paused and scheduled tasks are only in its tooltip.
 - **Finished tasks are not listed**; the chat reports them, failures included. A failed task whose failure did not reach the
   chat stays for 14 days under "Failed, not reported in the chat" with **Continue**. That covers a queued task failed without
   a run (its project was removed or deleted), a lost run record, a result whose chat was deleted, and a manager reply that

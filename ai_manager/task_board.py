@@ -7,7 +7,7 @@ fails silently. Older tasks stay in the database and are read through the manage
 import time
 
 from .core import Tasks
-from .progress import REPORT_WINDOW, task_phase
+from .progress import REPORT_WINDOW, activity, task_phase
 
 UNREPORTED_DAYS = 14  # long enough to be noticed; also keeps failures from earlier releases out of the list
 
@@ -80,3 +80,13 @@ def board(db, project_id=None, now=None):
         for internal in ('stage', 'held', 'queued_at', 'position'):
             del row[internal]
     return rows
+
+
+def overview(db, pipeline, project_id=None, requests=(), agent=None, now=None):
+    """(cards, activity) of the tab from one reading, so its number, lines and cards agree."""
+    now = now or time.time()
+    cards = board(db, project_id, now)
+    current = activity(db, pipeline, cards, requests, agent, project_id, now)
+    ongoing = {line['task_id'] for line in current['running']}
+    # A failure still on its way into the chat is ongoing, not unreported.
+    return [c for c in cards if c['state'] != 'failed' or c['id'] not in ongoing], current

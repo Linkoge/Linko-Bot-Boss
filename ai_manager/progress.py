@@ -1,16 +1,15 @@
-"""One read-only answer to "is something still in progress?", derived from state that already exists.
+"""One read-only answer to "what is going on?", derived from state that already exists (README.md, "Progress indicator").
 
-The owner must never see empty space while work continues after a worker's turn: checks, repair rounds, merge, the
-deploy request and the hand-off of the result are all still running. This module only reads task rows, execution
-rows, events and the deploy request/state files (README.md, "Progress indicator"); it adds no state, gate or wait.
-Every phase ends by itself through the existing recovery paths (lease reconciliation, the 30 minute deploy
-withdrawal), plus the age bounds below for the two phases that have no row to expire.
+activity() is the single source of the number on the Tasks tab and of the tab's "Running now" lines. One job is one
+line from its start until its result is in the chat: work, checks, repair rounds, merge, deploy and hand-off are steps
+of the same line. This module only reads task cards, execution rows, events and the deploy request/state/result files;
+it adds no state, gate or wait. Every step ends by itself through the existing recovery paths (lease reconciliation, the
+30 minute deploy withdrawal), plus the age bounds below for the steps that have no row to expire.
 """
 import os
 import time
 
-from .core import REPAIR_ROUNDS
-from .execution_ui import ACTIVE
+from .core import REPAIR_ROUNDS, Tasks
 from .pipeline import DEPLOY_WAIT, read
 
 REPORT_WINDOW = 300  # a finished result normally reaches the chat within a minute; later it is not "in progress"
@@ -21,7 +20,8 @@ DEPLOY_LABELS = {None: 'Deploy requested', 'testing': 'Deploying: running tests'
                  'waiting_idle': 'Deploying: waiting for idle', 'backing_up': 'Deploying: backing up',
                  'emergency_backing_up': 'Deploying: backing up', 'restarting': 'Deploying: restarting',
                  'updating': 'Deploying: updating', 'verifying': 'Health check', 'rolling_back': 'Rolling back'}
-IDLE = {'active': False, 'phase': None, 'label': '', 'project_id': None, 'task_id': None, 'since': None}
+HOST_STEPS = {'queued': 'Queued', 'running': 'Working', 'retrying': 'Working', 'waiting': 'Waiting to retry'}
+REPORTING = 'Reporting result'
 
 
 def alive(pid):
@@ -32,10 +32,6 @@ def alive(pid):
     except (PermissionError, TypeError, ValueError, OverflowError):
         return True
     return True
-
-
-def phase(name, label, project_id=None, task_id=None, since=None):
-    return {'active': True, 'phase': name, 'label': label, 'project_id': project_id, 'task_id': task_id, 'since': since}
 
 
 def task_phase(db, task):
@@ -55,47 +51,117 @@ def task_phase(db, task):
     return 'agent', 'Working' if task['turn_id'] else 'Starting'
 
 
-def deploy_phase(pipeline, project_id, now):
-    request = read(pipeline.root / 'request.json')
-    if not request or (project_id and request.get('project_id') != project_id):
+def deploy_step(db, pipeline, now):
+    """(deploy request or its receipt, step) of the one deploy in progress, until its result is in the chat; else None."""
+    request, result = read(pipeline.root / 'request.json'), read(pipeline.root / 'result.json')
+    if request and not (result and result.get('id') == request.get('id')):
+        if now - request.get('requested_at', now) > DEPLOY_MAX_AGE:
+            return None
+        state = read(pipeline.root / 'state.json') or {}
+        if state.get('pid') and not alive(state['pid']) and now - state.get('at', now) > DEAD_SCRIPT_GRACE:
+            return None
+        return request, DEPLOY_LABELS.get(state.get('phase'), 'Deploying')
+    if not result or not result.get('id') or now - (result.get('finished_at') or 0) > REPORT_WINDOW:
         return None
-    if now - request.get('requested_at', now) > DEPLOY_MAX_AGE:
-        return None
-    state = read(pipeline.root / 'state.json') or {}
-    if state.get('pid') and not alive(state['pid']) and now - state.get('at', now) > DEAD_SCRIPT_GRACE:
-        return None
-    name = state.get('phase')
-    return phase('deploy', DEPLOY_LABELS.get(name, 'Deploying'), request.get('project_id'), request.get('task_id'),
-                 state.get('at') or request.get('requested_at'))
+    if not db.one('SELECT 1 FROM settings WHERE key=?', ('deploy_reported:' + result['id'],)):
+        return request or result, REPORTING
+    # Reported, and about to go back to its task as a repair round (the same tests as Core.repair_deploy).
+    if (result.get('repairable') and result.get('status') in {'failed', 'rolled_back'}
+            and result.get('source') in {'auto', 'owner'}
+            and db.one("SELECT 1 FROM tasks WHERE id=? AND state='done' AND workspace_branch!=''", (result.get('task_id'),))
+            and not db.one("SELECT 1 FROM events WHERE task_id=? AND kind='task.deploy_repair' AND payload LIKE ?",
+                           (result['task_id'], f'%"{result["id"]}"%'))):
+        return result, 'Starting repair round'
+    return None
 
 
-def progress(db, pipeline, project_id=None, now=None):
-    """The single phase to show for a project (or all projects): the most advanced work wins. Not in progress -> IDLE."""
+def handing_over(db, project_id, now, deploy_end=0):
+    """Tasks whose result is on its way into the chat: waiting for the manager's reply, or being answered now."""
+    def expected(row):
+        if row['delivery'] == 'running':  # the reply itself: running, or held while a deploy restarts the service
+            reply = row['delivery_execution']
+            return bool(db.one('SELECT 1 FROM executions WHERE id=? AND finished_at IS NULL', (reply,))
+                        or db.one('SELECT 1 FROM settings WHERE key=?', ('chat_held:' + str(reply),)))
+        if max(row['finished_at'], deploy_end) > now - REPORT_WINDOW:
+            return True
+        if (row['request_key'] or '').startswith('autopilot:'):
+            return False  # Autopilot takes its own steps' results; the chat never will
+        # The chat answers one thing at a time, so the window starts when it becomes free.
+        chat = row['origin_conversation'] or (db.one('SELECT id FROM conversations WHERE context=?', (row['project_id'],))
+                                              or {}).get('id')
+        free = db.one("""SELECT MAX(COALESCE(finished_at,?)) AS at FROM executions
+            WHERE agent_id='manager' AND conversation_id=?""", (now, chat))['at']
+        return bool(free and free > now - REPORT_WINDOW)
+
+    rows = db.all("""SELECT e.task_id,e.project_id,e.finished_at,e.delivery,e.delivery_execution,t.request_key,
+        t.origin_conversation FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery IN ('pending','running')
+        AND e.finished_at IS NOT NULL""" + (' AND e.project_id=?' if project_id else '') + ' ORDER BY e.finished_at',
+                  (project_id,) if project_id else ())
+    return [row for row in rows if expected(row)]
+
+
+def job(db, task_id):
+    """Title and start of a job whose card may already be gone: its latest run, timed like the running card."""
+    row = db.one("""SELECT substr(description,1,300) AS description,(SELECT COALESCE((SELECT MIN(v.created_at) FROM events v
+        WHERE v.execution_id=e.id AND v.kind IN ('worker.started','turn/started')),e.started_at) FROM executions e
+        WHERE e.task_id=tasks.id ORDER BY e.rowid DESC LIMIT 1) AS since FROM tasks WHERE id=?""", (task_id,))
+    return {'title': Tasks.card(row)['title'], 'since': row['since']} if row else None
+
+
+def host_lines(db, requests, agent, project_id):
+    """(ongoing, failed) lines of the host agent's requests. A request belongs to its conversation's project; with an
+    unknown conversation it is shown everywhere, so it is never lost."""
+    ongoing, failed = [], []
+    head = (agent or {}).get('job') or {}
+    for row in requests:
+        chat = db.one('SELECT project_id FROM conversations WHERE id=?', (row['conversation_id'],))
+        if project_id and chat and chat['project_id'] != project_id:
+            continue
+        line = {'key': 'host-' + row['id'], 'kind': 'host', 'title': 'Host agent', 'task_id': None,
+                'project_id': chat['project_id'] if chat else None}
+        if row['state'] == 'failed':
+            failed.append({**line, 'step': 'Failed', 'since': row['updated_at'], 'reason': row['reason']})
+            continue
+        stuck = row['stale'] or (head.get('id') == row['id'] and agent['state'] == 'stuck')
+        ongoing.append({**line, 'step': 'Possibly stuck' if stuck else HOST_STEPS[row['state']], 'since': row['started_at']})
+    return ongoing, failed
+
+
+def activity(db, pipeline, cards, requests=(), agent=None, project_id=None, now=None):
+    """{'count', 'queued', 'running', 'failed'} for one project or all of them, from the tab's own task cards.
+
+    `running` has one line per ongoing job, `queued` counts the jobs in line that start by themselves, and `count` is
+    their sum. A job is in one of the two, never both. `failed` lists host requests that just failed; they do not count.
+    """
     now = now or time.time()
-    scope = ' AND t.project_id=?' if project_id else ''
-    args = (project_id,) if project_id else ()
-    for task in db.all(f"""SELECT t.id,t.project_id,t.stage,t.rounds,t.lease_owner,e.turn_id,e.started_at FROM tasks t
-            JOIN executions e ON e.id=t.lease_owner AND e.finished_at IS NULL
-            WHERE t.state='running'{scope} ORDER BY t.queued_at,t.rowid""", args):
-        name, label = task_phase(db, task)
-        return phase(name, label, task['project_id'], task['id'], task['started_at'])
-    if found := deploy_phase(pipeline, project_id, now):
-        return found
-    # An interactive manager turn: the message already shows it, but this keeps one source of truth.
-    scope = ' AND e.project_id=?' if project_id else ''
-    if row := db.one(f'SELECT e.project_id,e.started_at FROM executions e WHERE {ACTIVE} AND e.task_id IS NULL{scope} '
-                     'ORDER BY e.started_at LIMIT 1', args):
-        return phase('agent', 'Responding', row['project_id'], None, row['started_at'])
-    scope = ' AND t.project_id=?' if project_id else ''
-    if row := db.one(f"""SELECT t.id,t.project_id,t.stage,t.retry_at,t.queued_at FROM tasks t
-            JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.held=0 AND p.status='active'
-            AND COALESCE(t.start_at,0)<=?{scope} ORDER BY t.queued_at,t.rowid LIMIT 1""", (now, *args)):
-        label = ('Waiting to retry' if row['retry_at'] and row['retry_at'] > now
-                 else 'Queued to merge' if row['stage'] == 'merge' else 'Queued')
-        return phase('queued', label, row['project_id'], row['id'], row['queued_at'])
-    scope = ' AND e.project_id=?' if project_id else ''
-    if row := db.one(f"""SELECT e.project_id,e.task_id,e.finished_at FROM executions e JOIN tasks t ON t.id=e.task_id
-            WHERE e.delivery='pending' AND e.finished_at>? AND t.lease_owner IS NULL{scope}
-            ORDER BY e.finished_at LIMIT 1""", (now - REPORT_WINDOW, *args)):
-        return phase('report', 'Reporting result', row['project_id'], row['task_id'], row['finished_at'])
-    return dict(IDLE)
+    lines = {}
+
+    def add(task_id, step, project):
+        if task_id not in lines and (found := job(db, task_id)):
+            lines[task_id] = {'key': task_id, 'kind': 'task', 'step': step, 'task_id': task_id, 'project_id': project, **found}
+
+    deploy, deploy_end = deploy_step(db, pipeline, now), 0
+    if deploy:
+        source, step = deploy
+        project = source.get('project_id')
+        if not project_id or project == project_id:
+            add(source.get('task_id'), step, project)
+            if source.get('task_id') not in lines:  # requested without a task
+                name = db.one('SELECT name,display_name FROM projects WHERE id=?', (project,)) or {}
+                plain = step.removeprefix('Deploying: ').removeprefix('Deploy ')
+                lines['deploy'] = {'key': 'deploy', 'kind': 'deploy', 'task_id': None, 'project_id': project,
+                                   'title': ' '.join(filter(None, ('Deploy', name.get('display_name') or name.get('name')))),
+                                   'step': plain[:1].upper() + plain[1:], 'since': source.get('requested_at')}
+    if (last := read(pipeline.root / 'result.json')):
+        deploy_end = last.get('finished_at') or 0
+    for card in cards:
+        if card['state'] == 'running':
+            add(card['id'], card['phase_label'], card['project_id'])
+        elif card['waiting'] == 'retry':
+            add(card['id'], 'Waiting to retry', card['project_id'])
+    for row in handing_over(db, project_id, now, deploy_end):
+        add(row['task_id'], REPORTING, row['project_id'])
+    ongoing, failed = host_lines(db, requests, agent, project_id)
+    running = sorted([*lines.values(), *ongoing], key=lambda line: (line['since'] or now, line['key']))
+    queued = sum(c['state'] == 'queued' and not c['waiting'] and c['id'] not in lines for c in cards)
+    return {'count': len(running) + queued, 'queued': queued, 'running': running, 'failed': failed}

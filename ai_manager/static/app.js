@@ -126,7 +126,7 @@ async function api(path, options={}){
 }
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
-function showAuth(){clearChatCache();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
+function showAuth(){clearChatCache();clearTimeout(state.activityTimer);$('activity').hidden=$('activity-failed').hidden=true;$('activity-lines').replaceChildren();$('activity-failed').replaceChildren();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
 async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const initial=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)].sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
 let refreshVersion=0;
@@ -134,7 +134,8 @@ async function refresh(loadChat=true){
   const selection=state.selection,project=state.project,version=++refreshVersion;
   const portfolio=await api('/api/portfolio'+(project?'?project_id='+encodeURIComponent(project):''));
   if(version!==refreshVersion||selection!==state.selection||project!==state.project||$('app').hidden)return false;
-  preserveChatPosition(()=>{state.portfolio=portfolio;renderProjects();renderTasks();renderQuestions();renderProgress();});
+  watchActivity();
+  preserveChatPosition(()=>{state.portfolio=portfolio;renderProjects();renderTasks();renderQuestions();renderHostAgent();});
   // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
   const current=portfolio.projects.find(p=>p.id===state.project);
   if(state.project&&(!current||current.visible===false)){await selectProject(null);return false;}
@@ -381,8 +382,8 @@ async function selectProject(id){
   state.execution=null;state.history=null;$('messages').replaceChildren();state.olderLoaded=false;state.olderHasMore=false;updateChatActions();
   $('message-input').value=state.drafts.get(id)||submissions.get(id)?.content||'';state.draftContextReady=true;
   $('stop-chat').hidden=true;$('send').disabled=state.pending.has(id);renderAttachments();renderAudio();
-  state.portfolio={...state.portfolio,tasks:[],questions:[],progress:null,host_repair:[]};
-  renderProjects();renderTasks();renderQuestions();renderProgress();
+  state.portfolio={...state.portfolio,tasks:[],questions:[],activity:null};
+  renderProjects();renderTasks();renderQuestions();
   restoreCachedChat(selection);
   // Chat sync starts immediately; portfolio and secondary tabs cannot delay it.
   const sync=loadHistory(selection),listing=refresh(false);
@@ -395,22 +396,6 @@ async function selectProject(id){
 
 function projectName(id){const p=state.portfolio?.projects.find(p=>p.id===id);return p?displayName(p):'All Projects';}
 async function loadMemory(selection=state.selection){if(!state.project){renderMemory();return;}const project=state.project;const data=await api(`/api/projects/${project}/memory-page`);if(selection!==state.selection||project!==state.project)return;state.memoryPage=data;renderMemory();}
-// One chip over the composer (no layout space), driven by the backend phase after the agent's turn: checks, repair, merge, deploy.
-// The manager's own streaming reply keeps its message badge and Stop button; a polling outage clears the chip after PROGRESS_STALE_MS.
-const PROGRESS_STALE_MS=90000;
-function hostRepairLabel(r){
-  const minutes=Math.max(0,Math.round((r.elapsed||0)/60)),step=r.last_step?' · '+r.last_step:'',attempt=` · attempt ${r.attempt}/${r.max_attempts}`;
-  const on=r.provider?` on ${r.provider}${r.model?' '+r.model:''}${r.effort?' '+r.effort:''}`:'';
-  if(r.stale)return `Host agent possibly stuck${on} · ${minutes} min · no activity for ${Math.round((r.idle||0)/60)} min${attempt}${step}`;
-  const head={queued:'Host agent queued',running:'Host agent working',retrying:'Host agent working (retry)',waiting:'Host agent waiting to retry',done:'Host agent finished',failed:'Host agent failed'}[r.state]||'Host agent';
-  return head+on+(r.state==='queued'?'':` · ${minutes} min${attempt}`)+step;
-}
-// Host repair requests run outside the queue; the portfolio carries them. Shown in the submitting chat (or everywhere when unknown).
-function hostRepairLabels(){
-  if(state.restricted)return [];
-  const current=state.history?.conversation?.id;
-  return (state.portfolio?.host_repair||[]).filter(r=>!r.conversation_known||r.conversation_id===current).map(hostRepairLabel);
-}
 // Compact host-agent line in the harness menu (idle / running / waiting / stuck / login expired); a red dot on the button when it needs the owner.
 function hostAgentText(a){
   const ago=t=>{if(!t)return 'never';const m=Math.max(0,Math.round((Date.now()/1000-t)/60));return m<1?'just now':m+' min ago';};
@@ -424,14 +409,36 @@ function renderHostAgent(){
   const bad=show&&['stuck','login_expired'].includes(a.state);
   if(bad)$('harness-button').dataset.hostAgent='bad';else delete $('harness-button').dataset.hostAgent;
 }
-function renderProgress(stale=false){
-  renderHostAgent();
-  const chip=$('progress-chip'),progress=stale?null:state.portfolio?.progress,queue=!!progress?.active,host=stale?[]:hostRepairLabels();
-  const labels=[...(queue?[progress.label]:[]),...host],show=labels.length>0&&!state.execution,label=labels.join('  |  ');
-  clearTimeout(state.progressTimer);
-  if(!show&&!chip.hidden&&!state.execution)$('status-label').textContent='Ready to help';
-  chip.hidden=!show;chip.textContent=show?label:'';chip.dataset.phase=show?(queue?progress.phase:'host'):'';
-  if(show){$('status-label').textContent=label;state.progressTimer=setTimeout(()=>renderProgress(true),PROGRESS_STALE_MS);}
+// The Tasks tab number and its "Running now" lines come from the server's one answer (progress.py). While updates fail
+// for longer than this, neither is shown as live.
+const ACTIVITY_STALE_MS=90000;
+function watchActivity(){
+  clearTimeout(state.activityTimer);state.activityStale=false;
+  state.activityTimer=setTimeout(()=>{state.activityStale=true;renderTasks();},ACTIVITY_STALE_MS);
+}
+function setLine(node,text){if(node.lineText!==text){node.lineText=text;node.textContent=text;}}
+function renderActivityLines(list,lines,time){
+  const existing=new Map([...list.children].map(row=>[row.dataset.key,row])),keys=new Set(lines.map(line=>line.key));
+  for(const [key,row] of existing)if(!keys.has(key))row.remove();
+  for(const [index,line] of lines.entries()){
+    let row=existing.get(line.key);
+    if(!row){row=element('li');row.dataset.key=line.key;row.append(element('strong'),' · ',element('span'),' · ',element('span'),element('small'));}
+    const [title,step,since,reason]=row.children;
+    setLine(title,line.title);setLine(step,line.step);setLine(since,time(line.since||Date.now()/1000));setLine(reason,line.reason||'');reason.hidden=!line.reason;
+    if(list.children[index]!==row)list.insertBefore(row,list.children[index]||null);
+  }
+}
+function renderActivity(tasks){
+  const stale=!!state.activityStale,now=stale?null:state.portfolio.activity,running=now?.running||[],failed=now?.failed||[];
+  const of=(...kinds)=>tasks.filter(t=>kinds.includes(t.waiting)).length,held=of('held','project'),scheduled=of('scheduled'),count=now?.count||0;
+  const parts=[`${running.length} ongoing`,`${now?.queued||0} in line`,held&&`${held} held or paused`,scheduled&&`${scheduled} scheduled`,failed.length&&'host agent failed'].filter(Boolean);
+  const label=stale?'not updated':parts.join(', ')+' · '+projectName(state.project);
+  const number=$('task-count');setLine(number,count?String(count):'');number.hidden=!count;number.title=label;
+  document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(stale||count||parts.length>2?' · '+label:''));
+  $('activity').hidden=!running.length;renderActivityLines($('activity-lines'),running,elapsed);
+  $('activity-failed').hidden=!failed.length;renderActivityLines($('activity-failed'),failed,at=>elapsed(at)+' ago');
+  $('activity-stale').hidden=!stale;
+  return running.length;
 }
 function recoveryLabel(record){const reasons={connection:'Waiting for connection',interrupted:'Recovering interrupted execution'};return (reasons[record.recovery_reason]||'Waiting')+(record.retry_at?' · Next attempt '+new Date(record.retry_at*1000).toLocaleString():'');}
 function taskControlButton(task,label,command){
@@ -451,7 +458,7 @@ function appendTaskControls(controls,t){
   else if(t.status==='held')controls.append(taskControlButton(t,'Release','release'),taskScheduleButton(t,'Schedule'),taskControlButton(t,'Cancel','cancel'));
   else if(t.status==='failed')controls.append(taskControlButton(t,'Continue','continue'));
 }
-const taskSections={running:'Running now',next:'Up next',scheduled:'Scheduled',failed:'Failed, not reported in the chat'};
+const taskSections={running:'Running tasks',next:'Up next',scheduled:'Scheduled',failed:'Failed, not reported in the chat'};
 const taskSection=t=>t.status==='running'?'running':t.status==='failed'?'failed':t.waiting==='scheduled'?'scheduled':'next';
 function taskChip(t){return t.status==='running'?'Running':t.status==='failed'?'Failed':({held:'Held',retry:'Waiting',project:'Paused',scheduled:'Scheduled'})[t.waiting]||(t.next?'Next':'Queued');}
 function taskReason(t){
@@ -514,18 +521,15 @@ function updateTaskCard(row,t){
 }
 function renderTasks(){
   const tasks=state.portfolio.tasks.filter(t=>!state.project||t.project_id===state.project);
-  const running=tasks.filter(t=>t.status==='running').length,scheduled=tasks.filter(t=>t.waiting==='scheduled').length,waiting=tasks.filter(t=>['queued','held'].includes(t.status)).length-scheduled;
-  const badge=$('task-count'),count=running+waiting,label=`${running} running, ${waiting} waiting${scheduled?`, ${scheduled} scheduled`:''} · ${projectName(state.project)}`;
-  badge.textContent=count;badge.hidden=count===0;badge.title=label;
-  document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(count||scheduled?' · '+label:''));
   const list=$('task-list'),top=window.scrollY,focused=document.activeElement;
   const selection=window.getSelection(),selected=selection?.rangeCount&&list.contains(selection.anchorNode)&&list.contains(selection.focusNode)?{anchor:selection.anchorNode,start:selection.anchorOffset,focus:selection.focusNode,end:selection.focusOffset}:null;
   const reading=[...list.querySelectorAll('details[open] pre')].find(node=>{const box=node.getBoundingClientRect();return box.bottom>0&&box.top<innerHeight;});
   const readingY=reading?.getBoundingClientRect().top;
+  const ongoing=renderActivity(tasks);
   // One keyed row per heading and card: a row that is still shown is updated in place, never rebuilt.
   const wanted=[];let section='';
   for(const t of tasks){if(taskSection(t)!==section){section=taskSection(t);wanted.push({key:'section-'+section,section});}wanted.push({key:t.id,task:t});}
-  if(!tasks.length)wanted.push({key:'empty'});
+  if(!tasks.length&&!ongoing&&!state.activityStale)wanted.push({key:'empty'});
   const existing=new Map([...list.children].map(row=>[row.dataset.key,row])),keys=new Set(wanted.map(item=>item.key));
   for(const [key,row] of existing)if(!keys.has(key))row.remove();
   const rows=wanted.map(({key,task,section})=>{
@@ -627,7 +631,6 @@ function renderHistory(history,selection,before=null,cached=false){
   $('status-label').textContent=active?(active.status==='waiting'?recoveryLabel(active):active.status==='queued'?'Queued':'Thinking / responding'):'Ready to help';
   if(!cached){state.source?.close();state.source=null;if(active)attachStream(active.execution_id,active.id,active.stream_cursor);}
   updateChatActions();
-  renderProgress();
 }
 function renderMessageActions(row,message,conversation){
   if(!['user','assistant'].includes(message.role))return;

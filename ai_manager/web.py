@@ -41,7 +41,6 @@ from .enrollment import in_tailnet
 from .onboarding import NeedsAuthKey, Onboarding, Unknown
 from .orchestration import Scheduler
 from .pipeline import RESTRICTED, Pipeline
-from .progress import progress
 from .repair_agent import agent_status
 from .repair_progress import host_requests
 from .project_delete import ProjectDeletion
@@ -1647,7 +1646,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         project_id = scope(project_id)
         if project_id:
             registry.get(project_id)
-        cards = task_board.board(db, project_id)
+        agent = None if restricted else agent_status(settings.data_dir)
+        requests = [] if restricted else host_requests(settings.data_dir)
+        cards, activity = task_board.overview(db, scheduler.pipeline, project_id, requests, agent)
         for card in cards:
             card['usage_line'] = usage_cost.task_line(db, card['id'])
             card['cost_line'] = usage_cost.task_cost(db, card['id'])
@@ -1657,12 +1658,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "global_last_used_at": db.setting("global_last_used_at", 0),
             "tasks": cards,
             "executions": [],  # a page opened before the Agents tab was removed reads it until it is reloaded
-            "progress": progress(db, scheduler.pipeline, project_id),
-            "host_agent": None if restricted else agent_status(settings.data_dir),
-            "host_repair": [] if restricted else [
-                {**r, "conversation_known": bool(r.get("conversation_id") and db.one(
-                    "SELECT 1 FROM conversations WHERE id=?", (r["conversation_id"],)))}
-                for r in host_requests(settings.data_dir)],
+            "activity": activity,
+            "host_agent": agent,
             "host_actions": [] if restricted else host_helper.HostHelper(db).list()[-20:],
             "machine_actions": [] if restricted else sensitive.MachineActions(db).list()[-20:],
             "host_helper": None if restricted else host_helper.status(),

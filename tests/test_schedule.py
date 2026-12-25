@@ -15,8 +15,7 @@ from ai_manager import resume, self_update
 from ai_manager.browser_driver import BROWSER_ORIGIN_HEADER
 from ai_manager.core import MAX_SCHEDULE_DAYS, Core, Tasks
 from ai_manager.db import Database
-from ai_manager.progress import IDLE, progress
-from ai_manager.task_board import board
+from ai_manager.task_board import board, overview
 from ai_manager.todos import Todos
 
 HOUR = 3600
@@ -176,13 +175,13 @@ def test_a_future_task_is_no_active_work_and_delays_no_deploy(world, clock):
     spec.loader.exec_module(deploy)
     assert all(world.db.one(sql.replace('count(*)', 'count(*) AS n'))['n'] == 0 for sql in deploy.IDLE.values())
     assert world.db.one(self_update.BUSY) is None
-    assert progress(world.db, world.pipeline) == IDLE
+    assert overview(world.db, world.pipeline)[1]['count'] == 0  # listed, not counted
     assert world.core.runner.starved() is None  # never reported as a stuck queue
     behind = add(world, 'behind')
-    assert progress(world.db, world.pipeline)['task_id'] == behind
+    assert overview(world.db, world.pipeline)[1]['queued'] == 1
     order(world, behind, 'cancel')
     clock.forward(HOUR)
-    assert progress(world.db, world.pipeline)['task_id'] == task and world.core.runner.starved()['id'] == task
+    assert overview(world.db, world.pipeline)[1]['queued'] == 1 and world.core.runner.starved()['id'] == task
 
 
 @pytest.mark.asyncio

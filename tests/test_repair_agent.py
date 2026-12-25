@@ -100,17 +100,17 @@ def test_launcher_writes_heartbeat_and_flags_expired_login(tmp_path):
 def test_menu_line_renders_states(page):
     agent = {'installed': True, 'state': 'running', 'job': {'title': 'Fix kaxa ACL'}, 'started_at': 1, 'heartbeat': 2,
              'last_error': ''}
-    page.evaluate('a=>{state.portfolio.host_agent=a;renderProgress();}', agent)
+    page.evaluate('a=>{state.portfolio.host_agent=a;renderHostAgent();}', agent)
     line = page.locator('#host-agent-line')
     page.click('#harness-button')
     line.wait_for(state='visible')
     assert 'Host agent running · Fix kaxa ACL' in line.text_content() and 'heartbeat' in line.text_content()
     assert page.evaluate("()=>$('harness-button').dataset.hostAgent") is None
     agent.update(state='login_expired', last_error=AUTH_MESSAGE)
-    page.evaluate('a=>{state.portfolio.host_agent=a;renderProgress();}', agent)
+    page.evaluate('a=>{state.portfolio.host_agent=a;renderHostAgent();}', agent)
     assert 'login expired' in line.text_content() and 'claude /login' in line.text_content()
     assert page.evaluate("()=>$('harness-button').dataset.hostAgent") == 'bad'
-    page.evaluate('()=>{state.restricted=true;renderProgress();}')
+    page.evaluate('()=>{state.restricted=true;renderHostAgent();}')
     page.wait_for_function("()=>$('host-agent-line').hidden")
 
 

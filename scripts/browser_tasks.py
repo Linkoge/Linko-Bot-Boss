@@ -84,15 +84,15 @@ uvicorn.run(app, host='127.0.0.1', port=PORT, log_level='error')
                         return [b.inner_text() for b in row(name).locator('.task-controls button').all() if b.inner_text() != 'History']
 
                     assert buttons('running') == ['Cancel']
-                    assert buttons('queued') == ['Hold', 'Cancel']
-                    assert buttons('held') == ['Release', 'Cancel'] and 'Held' in row('held').inner_text()
+                    assert buttons('queued') == ['Hold', 'Schedule', 'Cancel']
+                    assert buttons('held') == ['Release', 'Schedule', 'Cancel'] and 'Held' in row('held').inner_text()
                     assert row('done').count() == 0  # the chat reports finished work
                     assert row('running').locator('.task-chip').inner_text() == 'Running'
                     # This fixture's failure never reached the chat, so it stays with Continue.
                     assert buttons('failed') == ['Continue']
                     failed = row('failed').inner_text()
                     assert 'Stopped after 5 repair rounds' in failed and 'Repair rounds 5 of 5' in failed
-                    assert page.locator('#task-count').inner_text() == '3'  # running, queued, held
+                    assert page.locator('#task-count').inner_text() == '2'  # running and queued; the held one is only listed
                     if interact:
                         row('queued').get_by_role('button', name='Hold').click()
                         page.wait_for_function("() => [...document.querySelectorAll('#task-list article')].some(a=>a.innerText.includes('queued objective')&&a.innerText.includes('Held'))")

@@ -1,5 +1,6 @@
 """Real Chromium: the Tasks tab. Running card with live output, start order, controls, badge, failures and the empty state."""
 import json
+import os
 import time
 
 import pytest
@@ -78,7 +79,9 @@ def test_running_card_live_output_survives_refreshes_and_order_changes(  # noqa:
     open_tasks(page, project)
     assert [t.strip().split('\n')[0].rstrip('0123456789 ') for t in page.locator('.tabs button').all_inner_texts()] == TABS
     assert page.locator('[data-view=agents], #view-agents, #tasks-older, #execution-history').count() == 0
-    expect(page.locator('#task-list > .task-section')).to_have_text(['Running now', 'Up next'])
+    expect(page.locator('#task-list > .task-section')).to_have_text(['Running tasks', 'Up next'])
+    expect(page.locator('#activity-lines li')).to_have_text('Repair the gate · Working · 2 min')
+    expect(page.locator('#task-count')).to_have_text('1')  # the project is paused: its queued task waits
     card = page.locator(f'[data-task-id="{first["id"]}"]')
     expect(card.locator('.task-chip')).to_have_text('Running')
     expect(card.locator('.task-phase')).to_have_text('Working')
@@ -148,6 +151,29 @@ def test_running_card_live_output_survives_refreshes_and_order_changes(  # noqa:
     assert first['id'] not in cards(page) and db.one('SELECT 1 FROM tasks WHERE id=?', (first['id'],))
 
 
+@pytest.mark.parametrize('width,height', [(1200, 900), (390, 844)])
+def test_one_running_and_two_in_line_read_tasks_3(page, browser_context, database, width, height):  # noqa: F811
+    db, root = database, browser_context[2]
+    project, tasks = project_of(db, root, f'three-{width}'), Tasks(db)
+    first = tasks.add(project, 'Fix login page')
+    run(db, first, started=time.time() - 365)
+    later = [tasks.add(project, name)['id'] for name in ('Add dark icons', 'Update the docs')]
+    db.run("UPDATE projects SET status='active' WHERE id=?", (project,))  # one runs already, so nothing is dispatched
+    page.set_viewport_size({'width': width, 'height': height})
+    open_tasks(page, project)
+    try:
+        assert page.locator('.tabs [data-view=tasks]').evaluate('n=>n.innerText') == 'Tasks 3'
+        expect(page.locator('#activity-lines li')).to_have_text('Fix login page · Working · 6 min')
+        assert cards(page) == [first['id'], *later]
+        page.locator(f'[data-task-id="{first["id"]}"] .task-brief summary').click()  # the cards still open
+        expect(page.locator(f'[data-task-id="{first["id"]}"] .task-brief p')).to_be_visible()
+        page.locator(f'[data-task-id="{first["id"]}"] .task-brief summary').click()
+        if folder := os.environ.get('LINKO_VISUAL_OUTPUT'):
+            page.screenshot(path=f'{folder}/tasks-three-{width}.png')
+    finally:
+        db.run("UPDATE projects SET status='paused' WHERE id=?", (project,))
+
+
 def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state(page, browser_context, database):  # noqa: F811
     db, root = database, browser_context[2]
     one, two = project_of(db, root, 'one'), project_of(db, root, 'two')
@@ -163,14 +189,10 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     expected = ['one-active-2', 'one-active-0', *late, 'one-active-3', 'one-active-1']
     assert cards(page) == expected  # more than any page size, in start order, nothing finished
     badge = page.locator('#task-count')
-    expect(badge).to_have_text('19')
-    # The count is the plain gray label, running or not: no colour, dot or bold.
-    look = '''node=>{const s=getComputedStyle(node),p=getComputedStyle(node.parentElement);
-      return [s.backgroundColor,s.color===p.color,s.fontWeight===p.fontWeight,getComputedStyle(node,'::before').content]}'''
-    plain = ['rgb(40, 51, 67)', True, True, 'none']
-    expect(badge).to_have_class('count')
-    assert badge.evaluate(look) == plain
-    assert badge.get_attribute('title') == '1 running, 18 waiting · one'
+    # 15 late ones, the queued one, the running one and the one waiting for its retry; the held one is only listed.
+    expect(badge).to_have_text('18')
+    expect(page.locator('#activity-lines li')).to_have_count(2)
+    assert badge.get_attribute('title') == '2 ongoing, 16 in line, 1 held or paused · one'
     chip = lambda task: page.locator(f'[data-task-id="{task}"] .task-chip')  # noqa: E731
     expect(chip('one-active-0')).to_have_text('Next')
     expect(chip(late[0])).to_have_text('Queued')
@@ -182,6 +204,7 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     held.get_by_role('button', name='Release', exact=True).click()
     held.get_by_role('button', name='Hold', exact=True).wait_for()
     assert cards(page)[2] == 'one-active-1'  # back at its own place in the line
+    expect(badge).to_have_text('19')
     held.get_by_role('button', name='Hold', exact=True).click()
     held.get_by_role('button', name='Release', exact=True).wait_for()
     held.get_by_role('button', name='Cancel', exact=True).click()
@@ -197,12 +220,11 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     page.wait_for_function('()=>state.portfolio.tasks.length===1')
     assert cards(page) == [other]
     expect(page.locator(f'[data-task-id="{other}"] .task-reason')).to_contain_text('The project is paused')
-    expect(badge).to_have_class('count')  # nothing runs here
-    assert badge.evaluate(look) == plain
+    expect(badge).to_be_hidden()  # a paused project's task does not start by itself
     page.evaluate('()=>selectProject(null)')
     page.wait_for_function('()=>state.portfolio.tasks.length===19')
     assert set(cards(page)) == {*expected, other} - {'one-active-1'}
-    # A failure the chat never reported stays, with its reason and Continue, and is not counted as waiting.
+    # A failure the chat never reported stays, with its reason and Continue, and is not counted.
     db.run("UPDATE projects SET status='paused'")
     db.run("UPDATE tasks SET state='done',lease_owner=NULL")
     with db.transaction() as conn:
