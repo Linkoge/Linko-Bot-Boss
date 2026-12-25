@@ -578,3 +578,11 @@ body:not(.office) .office-only{display:none!important}
 #schedule-error{margin:4px 0 0;color:#f2a7a7}#schedule-error:empty{display:none}
 #schedule-dialog .dialog-actions{margin-top:12px}
 .task-start{font-weight:600}
+/* Stop: one dialog for the list of jobs, the confirmation and the state of a stop. */
+#stop-dialog{max-width:420px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:14px 16px}
+#stop-dialog h2{margin:0;font-size:18px}
+#stop-dialog p{margin:8px 0;overflow-wrap:anywhere}#stop-dialog p:empty{display:none}
+#stop-name{font-weight:600}#stop-note{color:var(--muted)}#stop-status{color:#e4c58b}#stop-error{color:#f2a7a7}#stop-warning{color:#ff6b6b;font-weight:600}
+#stop-list{list-style:none;margin:10px 0;padding:0}#stop-list li+li{margin-top:8px}
+#stop-list button{display:block;width:100%;min-height:44px;text-align:left;overflow-wrap:anywhere}#stop-list :is(strong,span){display:block}#stop-list span{color:var(--muted);font-size:13px}
+#stop-dialog .dialog-actions{margin-top:12px;flex-wrap:wrap}

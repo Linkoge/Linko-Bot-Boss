@@ -103,7 +103,7 @@ def test_todo_start_in_then_reschedule_start_now_and_cancel(device, browser_cont
     expect(card.locator('.task-chip')).to_have_text('Scheduled')
     expect(card.locator('.task-start')).to_have_text('Starts today at 16:02 · in 1 h 1 min')
     expect(card.locator('.task-reason')).to_have_text('The project is paused, so this waits until it is active again.')
-    assert card.locator('.task-controls button').all_inner_texts() == ['Reschedule', 'Start now', 'Cancel', 'History']
+    assert card.locator('.task-controls button').all_inner_texts() == ['Reschedule', 'Start now', 'Stop', 'History']
     expect(page.locator('#task-count')).to_be_hidden()
     assert page.locator('.tabs [data-view=tasks]').get_attribute('aria-label').startswith('Tasks · 0 ongoing, 0 in line, 1 scheduled')
     assert page.evaluate('parallelAvailable()') is False
@@ -128,8 +128,10 @@ def test_todo_start_in_then_reschedule_start_now_and_cancel(device, browser_cont
     page.get_by_role('button', name='5 h', exact=True).click()
     confirm(page)
     expect(card.locator('.task-chip')).to_have_text('Scheduled')
-    card.get_by_role('button', name='Cancel', exact=True).click()
-    expect(card).to_have_count(0)
+    card.get_by_role('button', name='Stop', exact=True).click()
+    page.locator('#stop-confirm').click()
+    expect(card.locator('.task-chip')).to_have_text('Stopped')
+    page.locator('#stop-keep').click()
     Todos(db).reconcile()
     page.locator('.tabs [data-view=todo]').click()
     refreshed(page, 'refresh(false)')
@@ -147,7 +149,7 @@ def test_start_at_uses_the_device_zone_and_a_time_past_today_means_tomorrow(devi
     page = device(zone, now.timestamp(), viewport)
     open_tasks(page, project)
     card, preview = page.locator(f'[data-task-id="{task["id"]}"]'), page.locator('#schedule-preview')
-    assert card.locator('.task-controls button').all_inner_texts() == ['Hold', 'Schedule', 'Cancel', 'History']
+    assert card.locator('.task-controls button').all_inner_texts() == ['Hold', 'Schedule', 'Stop', 'History']
     card.get_by_role('button', name='Schedule', exact=True).click()
     expect(page.locator('#schedule-zone')).to_contain_text(zone)
     clock, date = page.locator('#schedule-time'), page.locator('#schedule-date')

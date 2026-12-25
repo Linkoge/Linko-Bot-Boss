@@ -250,6 +250,14 @@ class Stops:
         request = read(self.core.pipeline.root / "request.json") if self.core.pipeline is not None else None
         return request if isinstance(request, dict) and request.get("task_id") == task_id and request.get("id") else None
 
+    def stopped_deploy(self, task_id):
+        """The deploy of this task's last run that the owner stopped: it is no longer pending, but it did not finish."""
+        row = self.db.one("""SELECT json_extract(value,'$.id') AS id FROM settings WHERE key GLOB 'stop:deploy:*'
+            AND json_extract(value,'$.task_id')=? AND json_extract(value,'$.requested_at')>=COALESCE(
+            (SELECT MAX(started_at) FROM executions WHERE task_id=?),0)
+            ORDER BY json_extract(value,'$.requested_at') DESC LIMIT 1""", (task_id, task_id))
+        return row and row["id"]
+
     async def stop_task(self, task_id, by, route, anyway, wait):
         task = self.core.tasks.get(task_id)
         if task["state"] == "done" and (request := self.pending_deploy(task_id)):
@@ -534,6 +542,8 @@ class Stops:
                 with self.db.transaction() as conn:
                     record = self.begin(conn, "deploy", request_id, by, route, request.get("project_id"),
                                         request.get("conversation_id"), "Deploy")
+                    record["task_id"] = request.get("task_id")  # the page knows this deploy by its task (view)
+                    self.write(conn, record)
             if record:
                 self.follow_deploy(record)
 
@@ -610,6 +620,9 @@ class Stops:
             task = self.core.tasks.get(job_id)
             if task["state"] == "done" and (request := self.pending_deploy(job_id)):
                 return {**self.view("deploy", request["id"]), "kind": kind, "id": job_id}
+            if task["state"] == "done" and not (record and record["state"] in ("stopped", "could_not_stop")) and (
+                    deploy := self.stopped_deploy(job_id)):
+                return {**self.view("deploy", deploy), "kind": kind, "id": job_id}
             if task["state"] == "failed" and not (record and record["state"] in SETTLED + OPEN):
                 return state
             if not record or record["state"] == "finished" and task["state"] in {"queued", "running"}:
@@ -639,7 +652,7 @@ class Stops:
             entry = {"kind": kind, "id": job_id, "project_id": line["project_id"], "title": trim(line["title"], 80),
                      "step": line["step"], "since": line["since"]}
             view = self.view(kind, job_id)
-            if view["state"] == "finished":
+            if view["state"] in ("finished", "stopped"):
                 continue  # only its report is still on the way
             if kind == "host":
                 row = self.repair.receipt(job_id)

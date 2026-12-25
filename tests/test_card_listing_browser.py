@@ -88,7 +88,7 @@ def test_running_card_live_output_survives_refreshes_and_order_changes(  # noqa:
     expect(card.locator('.task-time')).to_contain_text('Started')
     expect(card.locator('.task-elapsed')).to_have_text(' · 2 min')
     expect(card.locator('h3')).to_have_text('Repair the gate')
-    assert card.locator('.task-controls button').all_inner_texts() == ['Cancel', 'History']
+    assert card.locator('.task-controls button').all_inner_texts() == ['Stop', 'History']
     # Highlighted by more than colour, and different from a waiting card.
     look = 'n=>{const s=getComputedStyle(n);return [s.borderLeftWidth,s.backgroundColor]}'
     waiting = page.locator(f'[data-task-id="{second["id"]}"]')
@@ -105,7 +105,7 @@ def test_running_card_live_output_survives_refreshes_and_order_changes(  # noqa:
     card.locator('.task-agent summary').click()
     expect(output).to_contain_text('Line 119: live')
     page.evaluate("""id=>{window.card=document.querySelector(`[data-task-id="${id}"]`);window.output=card.querySelector('pre');
-      window.cancel=[...card.querySelectorAll('button')].find(b=>b.textContent==='Cancel');output.scrollTop=60;cancel.focus();}""", first['id'])
+      window.cancel=[...card.querySelectorAll('button')].find(b=>b.textContent==='Stop');output.scrollTop=60;cancel.focus();}""", first['id'])
     top = page.evaluate('output.scrollTop')
     assert top > 0
     db.run('UPDATE executions SET output=? WHERE id=?', (text + '\nUpdate one', 'run-' + first['id']))
@@ -207,7 +207,11 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     expect(badge).to_have_text('19')
     held.get_by_role('button', name='Hold', exact=True).click()
     held.get_by_role('button', name='Release', exact=True).wait_for()
-    held.get_by_role('button', name='Cancel', exact=True).click()
+    held.get_by_role('button', name='Stop', exact=True).click()
+    page.locator('#stop-confirm').click()
+    expect(held.locator('.task-chip')).to_have_text('Stopped')
+    page.locator('#stop-keep').click()
+    page.evaluate('()=>{stops.tracked.clear();renderTasks();}')  # its minute on the tab is over
     expect(held).to_have_count(0)
     expect(badge).to_have_text('18')
     assert tasks.get('one-active-1')['status'] == 'failed'  # the record stays
@@ -238,7 +242,11 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     page.get_by_role('button', name='Continue', exact=True).click()
     page.get_by_role('button', name='Hold', exact=True).wait_for()
     expect(page.locator('.task-section')).to_have_text('Up next')
-    page.get_by_role('button', name='Cancel', exact=True).click()
+    page.get_by_role('button', name='Stop', exact=True).click()
+    page.locator('#stop-confirm').click()
+    expect(page.locator('#stop-title')).to_have_text('Stopped')
+    page.locator('#stop-keep').click()
+    page.evaluate('()=>{stops.tracked.clear();renderTasks();}')
     expect(page.locator('#task-list')).to_have_text('Nothing running or scheduled.')
     expect(badge).to_be_hidden()
     assert db.one('SELECT count(*) AS n FROM tasks WHERE project_id=?', (one,))['n'] == 26 + 4 + 15

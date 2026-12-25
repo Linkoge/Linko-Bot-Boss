@@ -515,6 +515,16 @@ async def test_a_deploy_before_its_backup_is_withdrawn(world):
 
 
 @pytest.mark.asyncio
+async def test_a_withdrawn_deploy_is_stopped_in_the_line_of_its_task_too(world):
+    task = add(world)
+    await run_next(world)
+    assert [(e["kind"], e["id"]) for e in entries(world)] == [("task", task["id"])]  # the page knows only this name
+    for _ in range(2):
+        assert (await world.stops.stop("task", task["id"]))["state"] == "stopped"
+    assert not world.pipeline.pending() and world.tasks.get(task["id"])["state"] == "done"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["success", "rolled_back"])
 async def test_a_deploy_after_its_backup_started_always_reaches_its_own_end(world, status):
     task = add(world)

@@ -303,7 +303,7 @@ error output); injected instructions must not reach root, keys or the host agent
   Its opt-in probe `LINKO_ISOLATION_PROBE=1 python -m pytest tests/test_worker_isolation.py -k installed` checks a real
   installation.
 
-Owner controls on a task: **Hold / Release** (queued), **Schedule** (waiting; see Scheduling above), **Cancel** (queued or running; the branch is kept; see [Stopping a job](#stopping-a-job)),
+Owner controls on a task: **Hold / Release** (queued), **Schedule** (waiting; see Scheduling above), **Stop** (queued or running; the branch is kept; see [Stopping a job](#stopping-a-job)),
 **Continue** appends instructions to queued/held tasks and releases a hold; failed/done tasks re-queue at the end,
 with counters preserved. Manager `continue` accepts added instructions in `objective`, `details`, or both;
 distinct text from both fields is appended to the original objective and reaches the worker's execution input,
@@ -356,8 +356,8 @@ attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `
 
 ## Stopping a job
 
-One operation stops worker tasks, admin jobs (host agent) and deploys: `Stops.stop()` in `ai_manager/stops.py`. The task card's
-**Cancel**, `POST /api/stop` and the manager's `cancel` action all use it. The request is saved before anything is ended, so an
+One operation stops worker tasks, admin jobs (host agent) and deploys: `Stops.stop()` in `ai_manager/stops.py`. The page's
+**Stop**, `POST /api/stop` and the manager's `cancel` action all use it. The request is saved before anything is ended, so an
 app, launcher or computer restart in the middle still ends in stopped.
 
 | State | Meaning |
@@ -396,6 +396,19 @@ for the owner's page, valid for 10 minutes. Without an id the action means the j
 `candidates` and nothing stops until the owner names one. A job of another chat needs its id or a distinctive word of its title in the
 owner's message.
 
+**On the page** (`static/stop-jobs.js`). **Stop** in the ▾ chat menu lists the selected project's jobs, or every job in All
+Projects; with one job it goes straight to the confirmation. It is off when there is nothing to stop and does not depend on the
+manager. **Stop** on a task card opens the same dialog. (**Stop reply** in the composer only ends the manager's answer.)
+- The dialog names the job, its current step and the elapsed time, live. **Keep running** has the focus; Escape stops nothing. After
+  the press it shows the state until it is closed. An older launcher's `cannot_stop` reason replaces the Stop button.
+- The card, the Running now line and the list show "Stopping…", "Stopping after this step: …" and then "Stopped", "Finished before
+  the stop" or "Could not be stopped" with what still runs. The end is only ever the server's answer: when a job leaves
+  `stoppable`, the page repeats the stop, which just returns the state. A final state stays for a minute and is not counted in the
+  tab's number; the chat has the report.
+- **Stop anyway** appears in that dialog only while the server offers it, with a red warning and a second press; never for a deploy.
+- A `confirmation` opens the dialog once by itself, when nothing else is open. This also works on instances, which have no chat menu
+  or Tasks tab; there the dialog follows the chosen language.
+
 **API.** `GET /api/portfolio` (optional `project_id`) returns `stoppable`, built from the same lines as `activity`:
 
 | Field | Content |
@@ -421,7 +434,7 @@ minute. A running admin job can be stopped only when the installed launcher supp
 app says so and names the update command, a waiting admin job can be removed only while no other one runs, and starting admin
 jobs keeps working ([update](docs/INSTALL.md#root-host-agent-runtimes)).
 
-Permanent coverage: `tests/test_stops.py`, `tests/test_repair_stop.py`, `tests/test_deploy_script.py`.
+Permanent coverage: `tests/test_stops.py`, `tests/test_repair_stop.py`, `tests/test_deploy_script.py`, `tests/test_stop_jobs_browser.py`.
 
 ## Wiki knowledge editing
 
@@ -2485,12 +2498,12 @@ Task and worker history opens with the last **20 events** and up to **20 executi
 project or for every project in All Projects. It has no page limit, so an unfinished task is never missing.
 - **Running now**: a panel with one line per ongoing job, deploys and the host agent included (see Progress indicator).
 - **Running tasks**: highlighted cards with a "Running" label, start and elapsed time, the phase (working, checks, repair
-  round n of 5, merge), Cancel, and **What the agent is doing** with the worker's latest output (a tail of at most 1,200
+  round n of 5, merge), Stop, and **What the agent is doing** with the worker's latest output (a tail of at most 1,200
   characters). Open expanders, scroll, selection and focus survive the polling refresh: cards are updated in place.
 - **Up next**: queued tasks in the queue's own start order (a parallel task goes ahead of its busy project's line), then
-  tasks waiting for a retry, in a paused project, or held, each with the reason, and with Hold or Release, Schedule and Cancel.
+  tasks waiting for a retry, in a paused project, or held, each with the reason, and with Hold or Release, Schedule and Stop.
 - **Scheduled**: tasks waiting for their start time, earliest first, each with the time and how long until then, and with
-  **Reschedule**, **Start now** and Cancel.
+  **Reschedule**, **Start now** and Stop.
 - The card shows the title; **Description** loads the full brief and acceptance criteria when opened. **History** opens
   the stored record with its executions, events and full output.
 - The number beside "Tasks" is the panel's lines plus the queued jobs that start by themselves, in the word's own font and
@@ -2498,7 +2511,7 @@ project or for every project in All Projects. It has no page limit, so an unfini
 - **Finished tasks are not listed**; the chat reports them, failures included. A failed task whose failure did not reach the
   chat stays for 14 days under "Failed, not reported in the chat" with **Continue**. That covers a queued task failed without
   a run (its project was removed or deleted), a lost run record, a result whose chat was deleted, and a manager reply that
-  failed. The owner's own Cancel is not listed; the chat gets a short report ([Stopping a job](#stopping-a-job)).
+  failed. A task the owner stopped shows "Stopped" for a minute; the chat gets a short report ([Stopping a job](#stopping-a-job)).
 
 Nothing is deleted: task records, executions, usage, full reports, deployment receipts, report paths, attachments and
 delivery references remain permanent. The manager's `list_tasks` returns every unfinished match first, then finished
