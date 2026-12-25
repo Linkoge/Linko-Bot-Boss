@@ -515,6 +515,15 @@ Verify: `status` says `Service: active`. The installer needs `/usr/bin/openssl` 
 signature. It is safe to repeat and is also the upgrade: repeat it after an update that changes one of its files. It also installs the key tool from
 `scripts/linko_cloud.py`; every file it replaces is first copied to `/root/linko-cloud-approver-backup/TIME/`.
 
+**Required host rollout for grouped approvals.** Deploying the app leaves the privileged copies unchanged.
+After reviewing the merged checkout on Main, the owner must rerun `sudo python3 scripts/cloud_approver.py install`
+from that checkout, supplying `--origin` as above on first install or when correcting the address.
+This installs protocol 2 including `cloud_groups.py` and restarts the unit. Verify the active service and reload Bot Boss
+at that exact origin. Settings must show a matching running version. Existing passkeys remain usable at the same site.
+Use the trusted terminal and Settings steps below only if enrollment is needed. Never confirm a fingerprint offered
+by someone else. For a host rollback, use a reviewed matching previous app and installer together and inspect the audit
+log and saved state before requesting any more changes.
+
 Passkeys and VMs that may be joined to the tailnet (the list is empty at first; needs `python3-libvirt`, and in the VM the QEMU guest agent and Tailscale):
 
 ```bash
@@ -537,6 +546,12 @@ Then, in Bot Boss (reload the page after the update):
    Main's env file. The app ignores them; only `AI_MANAGER_GITHUB_ADMIN_TOKEN` is still read there.
 
 Verify: ask that project "Which devices are in my tailnet?". Settings and the chat name what is missing, with the next command.
+
+For **Connect Atlas to Tailscale**, the owner must first identify the correct guest and register it as
+`atlas` using `sudo linko-cloud-approver target-add atlas VM-NAME` on Main. Verify its pinned UUID with
+`sudo linko-cloud-approver targets`. The guest must be running with a working agent and signed-out Tailscale.
+Check that the saved Tailscale client can read devices, validate, read and write policy, and issue and revoke scoped
+keys. Review the [policy limits](../README.md#root-cloud-approver) before requesting a new plan. Never reuse an earlier link.
 
 A changed address (another host name) needs `install --origin ...` again and new passkeys: they belong to the host name.
 

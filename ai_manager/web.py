@@ -797,7 +797,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.post('/api/admin/undo/{undo_id}', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def admin_undo(undo_id: str, body: dict):
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).undo, undo_id, body.get('conversation_id'),
-                                       'owner')
+                                       'owner', (), body.get('step'))
 
     # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project and the passkeys.
     # These routes are the only way to either; a page the Browser harness opened is not the owner.
@@ -1860,6 +1860,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
             attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel,
+            cloud_origin=(request.headers.get('origin', '') if browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
+                          else '') if admin_api.available(restricted) else None,
             wiki_owner=(browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
                         and wiki.accept_chat_grant(body.project_id))
         )

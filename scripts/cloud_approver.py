@@ -41,12 +41,13 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 UNIT_NAME = 'linko-cloud-approver.service'
 PYTHON, SYSTEMCTL = '/usr/bin/python3', '/usr/bin/systemctl'
 COMMAND = 'sudo linko-cloud-approver'
-SOURCES = {'cloud_approver.py': 'scripts/cloud_approver.py', 'cloud_operations.py': 'scripts/cloud_operations.py',
+SOURCES = {'cloud_groups.py': 'scripts/cloud_groups.py', 'cloud_approver.py': 'scripts/cloud_approver.py', 'cloud_operations.py': 'scripts/cloud_operations.py',
            'cloud_webauthn.py': 'scripts/cloud_webauthn.py', 'risk.py': 'ai_manager/risk.py', 'dns_rules.py': 'ai_manager/dns_rules.py'}
 TOOL = {'linko_cloud.py': ('scripts/linko_cloud.py', 0o755), 'test_linko_cloud.py': ('tests/test_linko_cloud.py', 0o644)}
 PLAN_SECONDS, ENROL_SECONDS = 600, 300
@@ -70,6 +71,7 @@ def _load(name):
 if __name__ == '__main__':
     sys.dont_write_bytecode = True  # root must not leave files in the checkout
 cloud, operations, webauthn, risk, dns_rules = (_load(n) for n in ('linko_cloud', 'cloud_operations', 'cloud_webauthn', 'risk', 'dns_rules'))
+groups = _load('cloud_groups')
 Refused, Unknown, plain = operations.Refused, operations.Unknown, operations.plain
 
 
@@ -243,6 +245,13 @@ class Guests:
                                               'stopped': f'Tailscale does not run in the VM {name}. No key was created.',
                                               'joined': f'The VM {name} already belongs to a tailnet. No key was created.'}[state])
 
+    def identity(self, target):
+        code, output = bounded(lambda: self.run(target, self.PROBE), 45)
+        status = json.loads(output)
+        if code != 0 or status.get('BackendState') != 'Running':
+            raise Unknown()
+        return operations.DEVICE(status['Self']['ID'])
+
     def join(self, target, key):
         """True when the VM is in the tailnet afterwards."""
         try:
@@ -260,7 +269,7 @@ class Guests:
 
 ACTIONS = {  # action -> (needed, optional) arguments
     'status': ((), ()), 'operations': ((), ()), 'call': (('service', 'method', 'path'), ('body', 'body_base64', 'content_type')),
-    'propose': (('operation', 'args'), ()), 'undo': (('plan_id',), ()), 'card': (('plan_id',), ()), 'list': ((), ()),
+    'propose': (('operation', 'args'), ()), 'group': (('job_id', 'spec'), ()), 'undo': (('plan_id',), ('step',)), 'card': (('plan_id',), ()), 'list': ((), ()),
     'approve': (('plan_id', 'assertion'), ()), 'decline': (('plan_id',), ()), 'enrol_options': ((), ()), 'enrol_register': (('credential',), ())}
 # Reads that hand out secrets as their normal answer, on top of the ones the key tool refuses.
 SECRET_READS = re.compile(r'/(?:storage/kv/namespaces/[^/]+/(?:values|bulk)|stream/(?:live_inputs|keys)|images/v1/keys|logpush|secrets_store)(?:/|$)')
@@ -286,19 +295,23 @@ class Approver:
         cloud.record_call = lambda service, method, path, status: self.audit('call', service=service, method=method, path=path, status=status)
         self.applying, self.planning, self.logging, self.enrolling = (threading.Lock() for _ in range(4))
         self.running = set()
+        self.cloud, self.jobs = cloud, {}
+        self.version = read_json(paths.manifest, {})
         paths.plans.mkdir(parents=True, exist_ok=True, mode=0o700)
         paths.log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.recover()
 
-    def audit(self, event, **facts):
+    def audit(self, event, *, required=False, **facts):
         """One line per event: ids, names of operations and results; never bodies, keys or texts from a service."""
         line = json.dumps({'time': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'event': event, **facts}) + '\n'
-        with self.logging, contextlib.suppress(OSError):
+        with self.logging, (contextlib.nullcontext() if required else contextlib.suppress(OSError)):
             if self.paths.log.exists() and self.paths.log.stat().st_size + len(line) > MAX_LOG:
                 os.replace(self.paths.log, self.paths.log.with_name('audit.log.1'))
             handle = os.open(self.paths.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
             with os.fdopen(handle, 'a') as stream:
                 stream.write(line)
+                stream.flush()
+                os.fsync(handle)
 
     # plans on disk: ID.json (the plan), ID.claim (decided, written before anything is sent), ID.result, ID.undo
 
@@ -318,6 +331,11 @@ class Approver:
             if (read_json(self.file(plan['id'], 'claim')) or {}).get('decision') == 'declined':
                 return 'declined'
             return 'running' if plan['id'] in self.running else 'unknown'
+        if plan.get('kind') == 'group':
+            job = self.jobs.get(plan['id'])
+            if not plan['created_at'] <= self.now() < plan['expires_at'] or job and time.monotonic() >= job.deadline:
+                return 'expired'
+            return 'pending' if job and not job.closed else 'cancelled'
         return 'pending' if plan['created_at'] - 60 <= self.now() < plan['expires_at'] else 'expired'
 
     def plans(self):
@@ -337,9 +355,13 @@ class Approver:
     def recover(self):
         """After a stop in the middle of a change: say so, never repeat it."""
         for plan in self.plans():
+            if self.status_of(plan) == 'cancelled' and not self.file(plan['id'], 'result').exists():
+                self.finish(plan, 'cancelled', 'The job connection ended before approval.', 'cancelled')
             if self.status_of(plan) == 'unknown' and not self.file(plan['id'], 'result').exists():
-                key = ((read_json(self.file(plan['id'], 'undo')) or {}).get('progress') or {}).get('key_id')
-                self.finish(plan, 'unknown', self.UNKNOWN + (f' An auth key with id {key} was created; it expires within an hour.' if key else ''), 'interrupted')
+                record = read_json(self.file(plan['id'], 'undo')) or {}
+                key = (record.get('progress') or {}).get('key_id')
+                progress = f"Last recorded completed step: {record.get('completed', 0)}. " if plan['kind'] == 'group' else ''
+                self.finish(plan, 'unknown', progress + self.UNKNOWN + (f' An auth key with id {key} was created; it expires within an hour.' if key else ''), 'interrupted')
 
     def prune(self):
         plans = self.plans()
@@ -361,11 +383,11 @@ class Approver:
         return found
 
     def planner(self, api):
-        return operations.Planner(api, risk, dns_rules, self.guests, read_json(self.paths.targets, {}), self.config['rp_id'])
+        return operations.Planner(api, risk, dns_rules, self.guests, read_json(self.paths.targets, {}), urlsplit(self.config['origin']).hostname)
 
     # requests
 
-    def dispatch(self, request):
+    def dispatch(self, request, connection=None):
         """The reply to one parsed request. Errors never carry details of an unexpected failure."""
         action = request.get('action') if isinstance(request, dict) else None
         try:
@@ -375,6 +397,8 @@ class Approver:
             args = request['args']
             if not isinstance(args, dict) or not set(needed) <= set(args) or set(args) - {*needed, *optional}:
                 raise Refused('invalid', f'{action} takes {", ".join((*needed, *(f"[{o}]" for o in optional))) or "no arguments"}')
+            if action == 'group':
+                return {'ok': True, 'action': action, 'result': self.group(connection, **args)}
             return {'ok': True, 'action': action, 'result': getattr(self, action)(**args)}
         except Refused as reason:
             code, text = reason.code, str(reason)
@@ -395,7 +419,7 @@ class Approver:
         window = read_json(self.paths.window)
         passkeys = [{k: p[k] for k in ('fingerprint', 'label', 'created_at')} for p in self.passkeys()]
         candidate = read_json(self.paths.candidate) or {}
-        return {'version': read_json(self.paths.manifest, {}), 'origin': self.config['origin'], 'rp_id': self.config['rp_id'],
+        return {'protocol': 2, 'version': self.version, 'origin': self.config['origin'], 'rp_id': self.config['rp_id'],
                 'keys': {s: cloud.saved(s) is not None for s in cloud.SERVICES}, 'passkeys': passkeys,
                 'enrolment': {'open': bool(window and self.now() < window['expires_at']), 'offered': candidate.get('fingerprint')},
                 'targets': sorted(read_json(self.paths.targets, {})), 'pending': sum(self.status_of(p) == 'pending' for p in self.plans()),
@@ -432,10 +456,47 @@ class Approver:
         self.need_passkey()
         return self.plan(operation, args)
 
-    def undo(self, plan_id):
+    def group(self, connection, job_id, spec):
+        self.need_passkey()
+        if connection is None or not isinstance(job_id, str) or not PLAN_ID.fullmatch(job_id):
+            raise Refused('invalid', 'A live manager job is required.')
+        details = groups.build(self.planner(operations.Api(cloud)), spec, operations)
+        if sum(len(canonical(details[k])) for k in ('summary', 'steps', 'diff', 'warnings')) > MAX_SHOWN:
+            raise Refused('too_large', 'Cannot show this plan completely.')
+        now, plan_id = int(self.now()), secrets.token_hex(16)
+        plan = {'v': 2, 'purpose': 'linko cloud approver: approve all in order', 'kind': 'group', 'id': plan_id,
+                'origin': self.config['origin'], 'job_id': job_id, 'operation': 'group', 'spec': spec, **details,
+                'undoable': 'partly', 'undo_of': None, 'created_at': now, 'expires_at': now + groups.SECONDS}
+        with self.planning:
+            self.prune()
+            if len(self.jobs) >= 3 or sum(self.status_of(p) == 'pending' for p in self.plans()) >= MAX_PENDING:
+                raise Refused('busy', 'Too many pending approvals.')
+            write_file(self.file(plan_id, 'json'), canonical(plan))
+            self.jobs[plan_id] = groups.Job(connection)
+        self.audit('proposed', plan=plan_id, operation='group', job=job_id, digest=challenge(plan).hex())
+        return self.show(plan)
+
+    def watch(self, plan_id):
+        job, plan = self.jobs[plan_id], self.load(plan_id)
+        try:
+            while self.status_of(plan) in ('pending', 'running') and job.check():
+                time.sleep(0.5)
+        finally:
+            job.closed = True
+            self.jobs.pop(plan_id, None)
+            self.audit('job_end', plan=plan_id, status=self.status_of(plan))
+
+    def undo(self, plan_id, step=None):
         self.need_passkey()
         plan = self.load(plan_id)
         status, record = self.status_of(plan), read_json(self.file(plan_id, 'undo'))
+        if plan['kind'] == 'group':
+            if (status not in ('done', 'partial', 'unknown') or not record or type(step) is not int
+                    or str(step) not in record['inverses'] or step > record['completed']):
+                raise Refused('cannot_undo', 'Choose a completed reversible step.')
+            inverse = record['inverses'][str(step)]
+            return self.plan(inverse['operation'], inverse['args'], plan_id,
+                             f' Restore the backup for step {step}. Later changes to this target will also be replaced.', step)
         if status not in ('done', 'unknown') or not record:
             raise Refused('cannot_undo', 'This change was not made, so there is nothing to undo.')
         if record['status'] == 'undone':
@@ -449,7 +510,7 @@ class Approver:
         return self.plan(inverse['operation'], inverse['args'], plan_id, f' This undoes the change of {when}; anything changed in the same place since then is '
                                                                         'replaced too.')
 
-    def plan(self, operation, args, undo_of=None, more=''):
+    def plan(self, operation, args, undo_of=None, more='', undo_step=None):
         with self.planning:
             self.prune()
             if sum(self.status_of(p) == 'pending' for p in self.plans()) >= MAX_PENDING:
@@ -463,6 +524,8 @@ class Approver:
                 'previous': draft.previous, 'request': draft.send, 'summary': draft.summary + more, 'diff': draft.diff, 'warnings': draft.warnings,
                 'undoable': draft.undoable, 'undo_text': draft.undo_text, 'inverse': draft.inverse, 'undo_of': undo_of,
                 'created_at': now, 'expires_at': now + PLAN_SECONDS}
+        if undo_step:
+            plan['undo_step'] = undo_step
         plan = json.loads(canonical(plan))
         with self.planning:
             if sum(self.status_of(p) == 'pending' for p in self.plans()) >= MAX_PENDING:
@@ -477,6 +540,10 @@ class Approver:
         status, result = self.status_of(plan), read_json(self.file(plan['id'], 'result'))
         card = {**{k: plan[k] for k in names}, 'status': status, 'result': result,
                 'undo_status': (read_json(self.file(plan['id'], 'undo')) or {}).get('status', 'none')}
+        if plan['kind'] == 'group':
+            record = read_json(self.file(plan['id'], 'undo')) or {}
+            card['steps'] = plan['steps']
+            card['rollback'] = sorted(int(k) for k in record.get('inverses', {}) if int(k) <= record['completed'])
         if short:
             return card
         card['diff'] = plan['diff']
@@ -495,7 +562,7 @@ class Approver:
     def need_pending(self, plan):
         status = self.status_of(plan)
         if status == 'expired':
-            raise Refused('expired', f'This card is older than {PLAN_SECONDS // 60} minutes. Ask for a new one.')
+            raise Refused('expired', f'This card is older than {(plan["expires_at"] - plan["created_at"]) // 60} minutes. Ask for a new one.')
         if status != 'pending':
             raise Refused('used', f'This change was already decided ({status}). It is never run twice.' + (f' {self.UNKNOWN}' if status == 'unknown' else ''))
 
@@ -527,7 +594,10 @@ class Approver:
             self.running.add(plan['id'])
             try:
                 self.claim(plan, 'approved', passkey=passkey['fingerprint'])
-                self.execute(plan)
+                if plan['kind'] == 'group':
+                    groups.execute(self, plan, operations, write_file, canonical)
+                else:
+                    self.execute(plan)
             finally:
                 self.running.discard(plan['id'])
             return self.show(plan)
@@ -562,7 +632,11 @@ class Approver:
         with contextlib.suppress(OSError):
             write_file(undo_file, json.dumps(record))
             if plan['undo_of'] and (first := read_json(self.file(plan['undo_of'], 'undo'))):
-                write_file(self.file(plan['undo_of'], 'undo'), json.dumps(first | {'status': 'undone'}))
+                if plan.get('undo_step'):
+                    first['inverses'].pop(str(plan['undo_step']), None)
+                if not first.get('inverses'):
+                    first['status'] = 'undone'
+                write_file(self.file(plan['undo_of'], 'undo'), json.dumps(first))
         return self.finish(plan, 'done', 'Done.' + (f' New id: {created}.' if created else ''), created_id=created)
 
     @staticmethod
@@ -725,9 +799,14 @@ class Server:
                 if data is None or (len(data) > MAX_REQUEST and not (isinstance(request, dict) and request.get('action') == 'call')):
                     reply = {'ok': False, 'code': 'too_large', 'error': 'The request is too large.'}
                 else:
-                    reply = self.approver.dispatch(request)
+                    reply = self.approver.dispatch(request, connection)
                 connection.settimeout(SEND_SECONDS)
-                connection.sendall((json.dumps(reply) + '\n').encode())
+                watch = reply.get('ok') and reply['action'] == 'group'
+                try:
+                    connection.sendall((json.dumps(reply) + '\n').encode())
+                finally:
+                    if watch:
+                        self.approver.watch(reply['result']['id'])
         finally:
             self.slots.release()
 

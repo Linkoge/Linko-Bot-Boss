@@ -14,7 +14,7 @@ import threading
 import pytest
 from fake_codex import FakeServer
 from fastapi.testclient import TestClient
-from test_cloud_approver import ACCOUNT, ACL, OPEN_ACL, RECORD, RULE, ZONE, Box, approver
+from test_cloud_approver import ACCOUNT, ACL, OPEN_ACL, RECORD, RULE, ZONE, Box, approver, cloud_install  # noqa: F401
 from test_followups import World
 from test_harness import TOOL_BEFORE, Threads, digest, without_harness_field
 from test_web import sign_in
@@ -44,9 +44,9 @@ def nothing_installed(monkeypatch):
 
 
 @pytest.fixture
-def box(tmp_path, monkeypatch, nothing_installed):
+def box(tmp_path, monkeypatch, nothing_installed, cloud_install):  # noqa: F811
     """The service of tests/test_cloud_approver.py behind a socket, installed as far as the app can see."""
-    box, short = Box(tmp_path, monkeypatch), tempfile.mkdtemp(prefix='ca')
+    box, short = Box(tmp_path, monkeypatch, cloud_install), tempfile.mkdtemp(prefix='ca')
     path = os.path.join(short, 's')
 
     def listen():
@@ -615,3 +615,255 @@ def test_a_deleted_project_starts_switched_off_again():
     from ai_manager.project_delete import FOLDER_SETTINGS
     assert cloud_approvals.SWITCH in FOLDER_SETTINGS
     assert any(m['model'].startswith('claude-opus') for m in CATALOG)
+
+
+# Group proposals keep their own socket open through the decision. Use a different event loop for the waiting manager.
+GROUP = {'steps': [
+    {'operation': 'cloudflare_set_zone_setting', 'args': {'zone_id': ZONE, 'setting': 'ssl', 'value': 'full'}},
+    {'operation': 'cloudflare_update_dns_record', 'args': {**DELETE, 'content': '192.0.2.77'}}]}
+
+
+def atlas_fixture(box):
+    approver.add_target(box.paths, 'atlas', 'vm-one', box.vm, lambda _: None)
+    rows = [{'name': box.service.config['rp_id'], 'nodeId': 'n2CNTRL', 'addresses': ['100.70.0.1'], 'authorized': True}]
+    box.cloud.store['/tailnet/-/devices'] = {'devices': rows}
+    before = box.vm.agent
+
+    def agent(target, command, seconds):
+        answer = before(target, command, seconds)
+        if box.vm.state == 'Running' and len(rows) == 1:
+            rows.append({'name': 'atlas.example.ts.net', 'nodeId': 'n3CNTRL', 'tags': ['tag:atlas'],
+                         'addresses': ['100.70.0.2'], 'authorized': True})
+        return answer
+
+    box.vm.agent = agent
+    box.vm.self_id = 'n3CNTRL'
+    return rows
+
+
+def manager_job(db, box, conversation='c1'):
+    job = cloud_approvals.new_id()
+    db.run("INSERT INTO executions(id,agent_id,status,started_at) VALUES(?, 'manager','running',1)", (job,))
+    db.run("INSERT INTO messages VALUES(?,?,'user','Connect Atlas to Tailscale','completed',?,1)", (job, conversation, job))
+    db.set_setting(cloud_approvals.ORIGIN + job, box.service.config['origin'])
+    return job
+
+
+class Waiting:
+    def __init__(self, db, box, spec=GROUP, conversation='c1'):
+        import time
+        self.job = manager_job(db, box, conversation)
+        self.result = None
+        approvals = Approvals(db)
+        earlier = {c['id'] for c in approvals.list()}
+
+        def ask():
+            try:
+                self.result = asyncio.run(cloud_approvals.manager_action(
+                    db, {'cloud': {'op': 'group', **spec}}, None, conversation, 'admin', False, self.job))
+            except Exception as error:
+                self.result = error
+        self.thread = threading.Thread(target=ask, daemon=True)
+        self.thread.start()
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline and self.thread.is_alive():
+            for card in approvals.list():
+                if card['id'] not in earlier:
+                    self.card = one(approvals, card['id'])
+                    return
+            time.sleep(.02)
+        raise AssertionError(self.result)
+
+    def finish(self, status):
+        self.thread.join(8)
+        assert not self.thread.is_alive()
+        assert isinstance(self.result, dict) and self.result['status'] == status, self.result
+
+
+def test_atlas_plan_is_ordered_scoped_verified_and_backed_up(db, box):
+    atlas_fixture(box)
+    waiting = Waiting(db, box, {'recipe': 'atlas'})
+    approvals, card = Approvals(db), waiting.card
+    plan = box.service.load(card['plan_id'])
+    assert [s['after'] for s in plan['sequence']] == [0, 1, 2, 3]
+    assert 'tcp:8787' in card['diff'] and 'tag:atlas' in card['diff']
+    assert not box.cloud.writes and not box.cloud.auth_keys
+    signature = sign(box, approvals, card)
+    assert approvals.decide(card['id'], True, signature)['status'] == 'done'
+    waiting.finish('done')
+    assert [c[1] for c in box.cloud.writes] == ['/tailnet/-/acl', '/tailnet/-/keys']
+    calls = [(c[0], c[1]) for c in box.cloud.calls]
+    write, create = calls.index(('POST', '/tailnet/-/acl')), calls.index(('POST', '/tailnet/-/keys'))
+    assert ('GET', '/tailnet/-/acl') in calls[write + 1:create] and ('GET', '/tailnet/-/acl') in calls[create + 1:]
+    old = approver.operations.hujson(ACL)
+    old['tagOwners']['tag:atlas'] = ['autogroup:admin']
+    assert approver.operations.hujson(box.cloud.policy) == old | {'grants': [{'src': ['100.70.0.1'], 'dst': ['tag:atlas'], 'ip': ['tcp:8787']}]}
+    assert '/* only Alice */' in box.cloud.policy
+    assert json.loads(box.cloud.writes[1][2])['capabilities']['devices']['create'] == {
+        'tags': ['tag:atlas'], 'reusable': False, 'preauthorized': True, 'ephemeral': False}
+    assert not any(k in box.everything_written() + dump(db) for k in box.cloud.secrets())
+    box.refused('approve', 'used', plan_id=card['plan_id'], assertion=signature)
+    rollback = approvals.undo(card['id'], 'c1', step=1)
+    assert approve(box, approvals, rollback)['status'] == 'done' and box.cloud.policy == ACL
+
+
+@pytest.mark.parametrize('failure', ['policy', 'guest', 'target', 'expired', 'cancel', 'join', 'broader_key'])
+def test_atlas_stops_at_unverified_state(db, box, failure):
+    atlas_fixture(box)
+    waiting = Waiting(db, box, {'recipe': 'atlas'})
+    approvals, card = Approvals(db), waiting.card
+    original = box.cloud.tailscale
+
+    def change(method, path, headers, body):
+        reply = original(method, path, headers, body)
+        if failure == 'broader_key' and method == 'POST' and path == '/tailnet/-/keys':
+            key = json.loads(reply[2])
+            key['capabilities']['devices']['create']['tags'].append('tag:server')
+            return 200, {}, json.dumps(key).encode()
+        if method == 'POST' and path == '/tailnet/-/acl':
+            if failure == 'policy':
+                box.cloud.policy = OPEN_ACL
+            if failure == 'expired':
+                box.time += 481
+            if failure == 'cancel':
+                db.run('UPDATE executions SET stop_requested=1 WHERE id=?', (waiting.job,))
+        return reply
+    box.cloud.tailscale = change
+    if failure == 'target':
+        box.paths.targets.write_text('{}')
+    if failure == 'guest':
+        box.vm.self_id = 'other'
+    if failure == 'join':
+        box.vm.join = 1
+    result = approve(box, approvals, card)
+    expected = 'refused' if failure == 'target' else 'unknown' if failure in ('join', 'guest', 'broader_key') else 'partial'
+    assert result['status'] == expected, result
+    if failure != 'cancel':
+        waiting.finish(expected)
+    if failure == 'broader_key':
+        assert box.vm.state == 'NeedsLogin' and box.cloud.auth_keys[0] not in box.everything_written()
+    if expected == 'unknown':
+        assert box.cloud.writes[-1][0] == 'DELETE' and 'revoked' in result['error']
+    else:
+        assert not box.cloud.auth_keys
+    assert result['rollback'] == ([] if failure == 'target' else [1])
+
+
+def test_group_preflight_and_expansion_are_fail_closed(db, box):
+    atlas_fixture(box)
+    job = manager_job(db, box)
+
+    def propose(**spec):
+        return act(db, 'group', harness_id='admin', execution=job, **spec)
+    db.set_setting(cloud_approvals.ORIGIN + job, 'https://wrong.example')
+    with pytest.raises(admin_api.Refused, match='Open Bot Boss'):
+        propose(recipe='atlas')
+    db.set_setting(cloud_approvals.ORIGIN + job, box.service.config['origin'])
+    keys = box.paths.passkeys.read_text()
+    box.paths.passkeys.write_text('[]')
+    with pytest.raises(admin_api.Refused, match='Settings'):
+        propose(recipe='atlas')
+    box.paths.passkeys.write_text(keys)
+    assert box.cloud.calls == []
+    for bad in ({'recipe': 'atlas', 'port': 22}, {'steps': [GROUP['steps'][0]] * 2},
+                {'steps': [*GROUP['steps'], {'operation': 'shell', 'args': {}}]}):
+        with pytest.raises(admin_api.Refused):
+            propose(**bad)
+    for policy in (OPEN_ACL, '{}', '{"acls":[],"grants":[{"src":["*"],"dst":["*"],"ip":["*"]}]}'):
+        box.cloud.policy = policy
+        with pytest.raises(admin_api.Refused, match='isolation'):
+            propose(recipe='atlas')
+    assert not box.cloud.writes and not Approvals(db).list()
+
+
+@pytest.mark.parametrize('cause', ['expired', 'cancelled', 'declined', 'stale', 'tampered', 'concurrent'])
+def test_group_job_lifetime_signature_and_atomic_claim(db, box, cause):
+    waiting = Waiting(db, box)
+    card, approvals = waiting.card, Approvals(db)
+    signature = sign(box, approvals, card)
+    args = {'plan_id': card['plan_id'], 'assertion': signature}
+    if cause == 'expired':
+        box.time += 481
+    if cause == 'cancelled':
+        db.run('UPDATE executions SET finished_at=2 WHERE id=?', (waiting.job,))
+    if cause == 'declined':
+        approvals.decide(card['id'], False)
+    if cause == 'tampered':
+        file = box.service.file(card['plan_id'], 'json')
+        plan = json.loads(file.read_text())
+        plan['sequence'].reverse()
+        file.write_text(json.dumps(plan))
+        assert not box.ask('approve', **args)['ok']
+        approvals.decide(card['id'], False)
+        cause = 'declined'
+    if cause == 'stale':
+        box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = '192.0.2.201'
+        assert approvals.decide(card['id'], True, signature)['status'] == 'refused'
+        cause = 'refused'
+    if cause == 'concurrent':
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda _: box.ask('approve', **args), range(2)))
+        assert sum(reply['ok'] for reply in replies) == 1
+        cause = 'done'
+    waiting.finish(cause)
+    assert not box.ask('approve', **args)['ok']
+    assert len(box.cloud.writes) == (2 if cause == 'done' else 0)
+
+
+def test_group_incompatible_service_and_boundaries(db, box, monkeypatch):
+    job = manager_job(db, box)
+    with pytest.raises(admin_api.Refused, match="owner's own message"):
+        act(db, 'group', harness_id='admin', internal=True, execution=job, **GROUP)
+    for harness_id in ('browser', 'zero'):
+        with pytest.raises(admin_api.Refused, match='switched off'):
+            act(db, 'group', harness_id=harness_id, execution=job, **GROUP)
+    status = box.service.status
+    for incompatible in ({'protocol': 1}, {'version': {'files': {}}}, {'origin': ''}):
+        monkeypatch.setattr(box.service, 'status', lambda: status() | incompatible)
+        with pytest.raises(admin_api.Refused, match='Settings'):
+            act(db, 'group', harness_id='admin', execution=job, **GROUP)
+    assert not box.cloud.calls and not box.service.plans()
+
+
+def test_group_step_refusal_stops_and_keeps_the_backup(db, box):
+    waiting = Waiting(db, box)
+    approvals = Approvals(db)
+    box.cloud.answer['PATCH', f'/zones/{ZONE}/dns_records/{RECORD}'] = (403, {'success': False})
+    card = approve(box, approvals, waiting.card)
+    waiting.finish('partial')
+    assert card['rollback'] == [1] and 'Completed 1 of 2' in card['error']
+    with pytest.raises(admin_api.Refused, match='completed reversible'):
+        approvals.undo(card['id'], 'c1', step=2)
+    assert approve(box, approvals, approvals.undo(card['id'], 'c1', step=1))['status'] == 'done'
+    assert not one(approvals, card['id'])['rollback']
+    assert box.cloud.store[f'/zones/{ZONE}/settings/ssl']['value'] == 'strict'
+
+
+def test_group_service_restart_loses_liveness_and_never_resumes_claims(db, box):
+    waiting = Waiting(db, box)
+    card = waiting.card
+    plan = box.service.load(card['plan_id'])
+    signed = box.key.get(card['public_key'])
+    restarted = approver.Approver(box.paths, box.service.guests, now=lambda: box.time)
+    assert restarted.card(plan['id'])['status'] == 'cancelled'
+    with pytest.raises(approver.Refused):
+        restarted.approve(plan['id'], signed)
+    waiting.finish('cancelled')
+    assert not box.cloud.writes
+    # A separate interrupted group has already claimed its one use.
+    second = Waiting(db, box)
+    plan = box.service.load(second.card['plan_id'])
+    box.service.claim(plan, 'approved')
+    restarted = approver.Approver(box.paths, box.service.guests, now=lambda: box.time)
+    assert restarted.card(plan['id'])['result']['code'] == 'interrupted'
+    second.finish('unknown')
+    assert not box.cloud.writes
+
+
+def test_group_requires_a_writable_audit_before_execution(db, box):
+    waiting = Waiting(db, box)
+    box.paths.log = box.paths.log.parent  # a directory cannot be opened for append
+    result = approve(box, Approvals(db), waiting.card)
+    waiting.finish('refused')
+    assert result['code'] == 'audit' and not box.cloud.writes

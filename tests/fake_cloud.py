@@ -208,7 +208,7 @@ class FakeVm:
         assert given['path'] == '/bin/sh' and given['arg'][0] == '-c' and script in (self.guests.PROBE, self.guests.JOIN)
         code, out = self.join, ''
         if script == self.guests.PROBE:
-            code, out = (40, '') if self.state is None else (1, '') if self.state == 'down' else (0, json.dumps({'BackendState': self.state}))
+            code, out = (40, '') if self.state is None else (1, '') if self.state == 'down' else (0, json.dumps({'BackendState': self.state, 'Self': {'ID': getattr(self, 'self_id', None)}}))
         elif self.join == 0:
             self.state = 'Running'
         self.done[pid] = {'exited': True, 'exitcode': code, 'out-data': base64.b64encode(out.encode()).decode()}

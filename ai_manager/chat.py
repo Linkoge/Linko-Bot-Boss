@@ -559,10 +559,12 @@ class Chat:
         if admin_api.available(self.restricted) and admin:
             context['admin'] = admin_api.context(self.db)  # only under the Admin harness, on Main
         if self._cloud(conversation['project_id'], admin):
-            context['cloud'] = cloud_approvals.context()
+            context['cloud'] = cloud_approvals.context(self.db.setting(cloud_approvals.ORIGIN + str(execution_id)))
         elif admin_api.available(self.restricted) and admin:
             problem, command = cloud_approvals.next_step(cloud_approvals.state())
             context['admin']['tailscale_and_cloudflare'] = {'available': False, 'problem': problem, 'next_step_for_owner': command}
+        elif admin_api.available(self.restricted) and cloud_approvals.enabled(self.db, conversation['project_id']):
+            context['approval_setup'] = 'Cloud approvals unavailable. Stop dependent work and direct the owner to Settings → Tailscale and Cloudflare.'
         if repair_enabled:
             from scripts.emergency_repair import Repair
 
@@ -653,7 +655,7 @@ class Chat:
         yield False
 
     async def submit(self, project_id, content, conversation_id=None, delivery=None, request_id=None,
-                     attachment_ids=None, todos=None, parallel=False, handoff=None, wiki_owner=False):
+                     attachment_ids=None, todos=None, parallel=False, handoff=None, wiki_owner=False, cloud_origin=None):
         display_content = content
         if parallel and (self.restricted or delivery or not project_id):
             raise ValueError("Parallel send is available only in a project chat on Main")
@@ -752,6 +754,8 @@ class Chat:
                              (taint.TURN_KEY + execution_id, json.dumps("job handed over by Admin (Browser harness)")))
                 self.db.event(conn, "chat.handoff", {"to": browser_agent.HARNESS}, project_id,
                               execution_id=execution_id)
+            if cloud_origin is not None and not (delivery or handoff):
+                conn.execute("INSERT INTO settings VALUES(?,?)", (cloud_approvals.ORIGIN + execution_id, json.dumps(cloud_origin)))
             if wiki_owner and not (delivery or handoff):
                 conn.execute("INSERT INTO settings VALUES(?, 'true')", (OWNER_TURN + execution_id,))
             if fenced:

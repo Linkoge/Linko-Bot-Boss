@@ -207,14 +207,14 @@ def unified(old, new, name):
                                           lineterm='', n=3))
 
 
-def hujson(text):
+def hujson(text, openings=None):
     """The value of a HuJSON text (JSON with comments and trailing commas), or Refused. Repeated names are refused: they
     would let the text say two things."""
     def pairs(items):
         if len({k for k, _ in items}) != len(items):
             raise ValueError
         return dict(items)
-    out, at = [], 0
+    out, at, depth, name = [], 0, 0, None
     try:
         while at < len(text):
             char, two = text[at], text[at:at + 2]
@@ -228,10 +228,17 @@ def hujson(text):
                 end = at + 1
                 while text[end] != '"':
                     end += 2 if text[end] == '\\' else 1
+                if openings is not None and depth == 1:
+                    name = json.loads(text[at:end + 1])
                 out.append(text[at:end + 1])
                 at = end + 1
             else:
+                if char in '[{':
+                    if openings is not None and depth <= 1:
+                        openings[name] = at + 1  # insert inside the outer object or a named section, keeping comments
+                    depth += 1
                 if char in ']}':
+                    depth -= 1
                     last = next((i for i in range(len(out) - 1, -1, -1) if not out[i].isspace()), None)
                     if last is not None and out[last] == ',':
                         del out[last:]
@@ -719,6 +726,9 @@ class Planner:
         owners = hujson(policy).get('tagOwners')
         if not isinstance(owners, dict) or tag not in owners:
             raise Refused('invalid', f'The Tailscale policy does not define {tag}.')
+        return self.enrollment(target, found, tag, expiry_seconds)
+
+    def enrollment(self, target, found, tag, expiry_seconds):
         self.guests.ready(found)  # refuses before any key exists
         body = {'keyType': 'auth', 'description': f'linko {target}'[:50], 'expirySeconds': expiry_seconds, 'capabilities': {'devices': {'create': {
             'reusable': False, 'ephemeral': False, 'preauthorized': True, 'tags': [tag]}}}}

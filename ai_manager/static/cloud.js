@@ -32,7 +32,14 @@ function renderCloudPanel(){
   const panel=$('cloud-panel'),found=cloudPanel.state;
   panel.hidden=state.restricted||!state.portfolio?.cloud||!found;
   if(panel.hidden)return;
-  const problem=$('cloud-problem');problem.hidden=!found.problem;problem.replaceChildren(...(found.problem?commandLine(found.problem,found.next_step):[]));
+  const obstacle=passkeyObstacle(found.origin),setup=found.next_step===found.enrol_command;
+  const problem=$('cloud-problem'),note=$('cloud-passkey-note');
+  const issue=found.reachable&&!found.outdated&&obstacle||found.problem;
+  problem.hidden=!issue;
+  problem.replaceChildren(...(issue?commandLine(issue,setup||issue===obstacle?'':found.next_step):[]));
+  $('cloud-guide').hidden=!!obstacle||!!found.problem&&!setup||!!found.passkeys.length&&!found.enrolment.open;
+  if(setup&&!obstacle&&!found.enrolment.open)problem.append(note);
+  else $('cloud-add-passkey').after(note);
   const project=cloudPanel.project,box=$('cloud-switch');  // what is shown and what the switch changes are one project
   $('cloud-project').textContent=project?`This project: ${projectName(project)}`:'No project selected';
   // The saved value only, never a guess: it changes when the server has answered.
@@ -43,16 +50,20 @@ function renderCloudPanel(){
   const list=$('cloud-passkeys');list.replaceChildren();
   for(const key of found.passkeys){const row=element('li');row.append(element('strong',key.label),element('code',key.fingerprint));list.append(row);}
   if(!found.passkeys.length)list.append(element('li','None yet.','muted'));
-  const obstacle=passkeyObstacle(found.origin),open=found.reachable&&found.enrolment.open,offered=found.enrolment.offered;
+  const open=found.reachable&&!found.outdated&&found.enrolment.open,offered=open&&found.enrolment.offered;
   $('cloud-add-passkey').disabled=cloudPanel.busy||!open||!!offered||!!obstacle;
-  const note=$('cloud-passkey-note');note.classList.toggle('warning',cloudPanel.error);
+  note.classList.toggle('warning',cloudPanel.error);
   if(cloudPanel.offered&&found.passkeys.some(key=>key.fingerprint===cloudPanel.offered)){cloudPanel.message=`Enrolled: ${cloudPanel.offered}. It can approve changes now.`;cloudPanel.offered='';cloudPanel.error=false;}
-  if(!found.reachable)note.replaceChildren('Passkeys can be added once the service runs.');
+  if(!found.reachable||found.outdated||obstacle)note.replaceChildren('Complete the setup above before adding a passkey.');
+  else if(cloudPanel.offered&&!offered){
+    cloudPanel.offered='';cloudPanel.error=true;cloudPanel.message='Enrollment ended without confirmation. Start again in the terminal.';
+    note.replaceChildren(cloudPanel.message);
+  }
+  else if(offered&&cloudPanel.offered!==offered)note.replaceChildren('Another page offered a passkey. If you did not create it, answer no in the trusted terminal and start again.');
   else if(offered)note.replaceChildren('Compare this fingerprint with the one in the terminal, then answer there. Until you type yes it does not count.',element('code',offered,'cloud-fingerprint'));
   else if(cloudPanel.message)note.replaceChildren(cloudPanel.message);
-  else if(obstacle)note.replaceChildren(obstacle);
   else if(open)note.replaceChildren('The terminal is waiting: press Add passkey now.');
-  else note.replaceChildren('Adding one needs you at a terminal on Main. Run this, then come back here within 5 minutes: ',element('code',found.enrol_command),' A passkey can be removed only in that terminal.');
+  else note.replaceChildren(found.passkeys.length?'To add another, run this in a trusted terminal on Main.':'Run this command on Main.',element('code',found.enrol_command));
 }
 async function loadCloud(){
   if(state.restricted||!state.portfolio?.cloud){renderCloudPanel();return;}
