@@ -248,6 +248,31 @@ async def test_no_manager_turn_message_or_notice_can_approve(tmp_path, box):  # 
     assert log(box, 'approved') == []
 
 
+async def test_reading_our_own_state_blocks_nothing_and_outside_content_still_does(tmp_path, box):  # noqa: F811
+    world = World(tmp_path / 'app')
+    cloud_approvals.set_enabled(world.db, world.project, True)
+    world.db.run('INSERT INTO messages VALUES(?,?,?,?,?,?,?)', ('m1', world.conversation, 'user', 'Look and fix it', 'completed', 'owner-turn', 1))
+    read = await world.act('cloud', 'owner-turn', internal=False, cloud={'op': 'read', 'service': 'cloudflare', 'path': '/zones'})
+    assert read['trust'] == 'UNTRUSTED'
+    task = await world.act('delegate', 'owner-turn', internal=False, objective='Fix the build')
+    assert (await world.act('continue', 'owner-turn', internal=False, task_id=task['id'], objective='Also the docs'))['id'] == task['id']
+    moved = await world.act('cloud', 'owner-turn', internal=False, cloud={'op': 'propose', 'operation': 'cloudflare_update_dns_record', 'args': MOVED})
+    assert moved['status'] == 'done' and len(box.cloud.writes) == 1
+    with pytest.raises(ValueError, match='not installed'):  # reached: only this machine has none
+        await world.act('host_helper', 'owner-turn', internal=False, host={'op': 'check', 'name': 'disk'})
+    assert (await world.act('cancel', 'owner-turn', internal=False, task_id=task['id']))['state'] == 'stopped'
+    # A worker result that read outside content starts nothing, whatever the owner allowed before.
+    source = world.tasks.add(world.project, 'Read https://news.example.org/story', world.conversation)
+    notice = world.notice(source)
+    world.scheduler.followups.auto.set(True)
+    for action, arguments in (('delegate', {'objective': 'x'}), ('continue', {'task_id': source['id'], 'objective': 'x'}),
+                              ('cloud', {'cloud': {'op': 'read', 'service': 'cloudflare', 'path': '/zones'}}),
+                              ('host_helper', {'host': {'op': 'list'}}), ('cancel', {'task_id': source['id']})):
+        with pytest.raises(ValueError):
+            await world.act(action, notice, internal=True, **arguments)
+    assert len(box.cloud.writes) == 1
+
+
 def test_nothing_but_the_owners_routes_leads_to_an_approval():
     sources = {p.name: p.read_text() for p in (ROOT / 'ai_manager').glob('*.py')}
     assert [n for n, text in sources.items() if re.search(r'Approvals\(db\)\)?\.decide', text)] == ['web.py']

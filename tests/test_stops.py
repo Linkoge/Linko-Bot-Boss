@@ -638,11 +638,12 @@ async def test_notices_and_outside_content_never_stop_a_job(world):
         await say(world, "stop", internal=True)
     with pytest.raises(ValueError, match="typed message"):
         await say(world, None)
-    for number, key in enumerate((taint.HANDOFF_KEY, taint.WIKI_REFERENCE, taint.TURN_KEY)):
+    for number, key in enumerate((taint.HANDOFF_KEY, taint.TURN_KEY)):
         world.db.set_setting(key + f"m-taint-{number}", {"reason": "outside"})
         with pytest.raises(ValueError):
             await say(world, "stop", execution=f"m-taint-{number}")
     assert world.tasks.get(task["id"])["state"] == "queued" and world.stops.record("task", task["id"]) is None
+    world.db.set_setting(taint.WIKI_REFERENCE + "m-ok", True)  # our own notes are not outside content
     asked = await say(world, "stop", task_id=task["id"], execution="m-ok")
     assert asked["state"] == "stopped" and asked["status"] == "failed"
 

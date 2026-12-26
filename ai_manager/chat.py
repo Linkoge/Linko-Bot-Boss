@@ -1022,15 +1022,6 @@ class Chat:
                 if wiki_enabled and params.get("tool") == WIKI_TOOL:
                     return self.wiki.turn_call(execution_id, params.get("turnId"), harness,
                                               params.get("arguments"), conversation)
-                if self.db.setting(taint.WIKI_REFERENCE + execution_id):
-                    from .followups import NOTICE_READS
-
-                    args = params.get("arguments", {})
-                    if isinstance(args, str):
-                        args = json.loads(args)
-                    if (params.get("tool") != "manager_action" or not isinstance(args, dict)
-                            or args.get("action") not in NOTICE_READS):
-                        raise ValueError("Wiki reference turns need a separate owner action request for other changes.")
                 if self.autonomy and not admin and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],

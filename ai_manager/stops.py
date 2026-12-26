@@ -706,7 +706,7 @@ class Stops:
                               (execution_id, conversation))
         from . import taint
         if (params.get("internal") or not message or taint.turn_untrusted(self.db, execution_id)
-                or self.db.setting(taint.HANDOFF_KEY + str(execution_id)) or self.db.setting(taint.WIKI_REFERENCE + str(execution_id))):
+                or self.db.setting(taint.HANDOFF_KEY + str(execution_id))):
             raise ValueError("Only the owner's own typed message can stop a job")
         text = message["content"]
         own = self.candidates(conversation, restricted)
