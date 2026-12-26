@@ -1,9 +1,11 @@
-"""The fixed menu of the root cloud approver (scripts/cloud_approver.py): what may be changed at Tailscale and Cloudflare
-after the owner approved it, and the plain words that describe each change.
+"""The fixed menu of the root cloud approver (scripts/cloud_approver.py): what may be changed at Tailscale and Cloudflare,
+which of these changes the owner must approve first, and the plain words that describe each change.
 
 Every operation takes a few strictly checked arguments, reads the live state itself and returns a Draft: the state it
-saw, the ONE request that would be sent, a summary, the complete diff, what gets weaker and what undo can do. Nothing here
-writes. The approver stores the Draft, and after the owner's approval it drafts again from the live state and sends the
+saw, the ONE request that would be sent, a summary, the complete diff, what gets weaker and what undo can do. Draft.asks says
+why the owner must approve it: ACCESS (it changes who can get in, or that cannot be told) or DELETION (it cannot be
+restored). It is ACCESS unless the code below says otherwise; only an empty one runs without Approve. Nothing here
+writes. The approver stores the Draft, drafts again from the live state right before sending, and sends the
 request only if both drafts are equal. Operations not listed here do not exist: Cloudflare API tokens, members, billing,
 account settings and zone deletion, Tailscale OAuth clients, users and other account administration have no entry, and WRITES
 is a second fixed list of methods and paths checked at the way out.
@@ -48,6 +50,9 @@ NEVER = ('This is not on the menu, so it is refused, with or without approval. N
          'billing, account settings, deleting a zone; Tailscale OAuth clients, users and other account administration.')
 
 
+ACCESS, DELETION = 'access', 'deletion'
+
+
 class Refused(ValueError):
     """Not allowed or not possible; nothing was changed. `code` is stable for the app, the text is for the owner."""
 
@@ -71,6 +76,7 @@ class Draft:
     warnings: list = field(default_factory=list)
     inverse: dict | None = None  # {'operation', 'args', 'id_arg'?, 'id_from'?}: id_arg is filled from the service's answer
     kind: str = 'request'       # or 'auth_key': the approver creates, delivers and if needed revokes
+    asks: str = ACCESS          # why the owner must approve this; '' runs at once
 
 
 # -- the way out -------------------------------------------------------------------------------------------------------
@@ -418,6 +424,8 @@ SETTINGS = {
     'response_buffering': (ON_OFF, False), 'prefetch_preload': (ON_OFF, False), 'origin_error_page_pass_thru': (ON_OFF, False),
     'image_resizing': (('off', 'on', 'open'), False), 'origin_max_http_version': (('1', '2'), False),
 }
+# Lowering one of these lets in visitors or connections that are stopped now. The other settings change speed or content.
+GATES = ('ssl', 'min_tls_version', 'tls_client_auth', 'always_use_https', 'security_level', 'browser_check', 'waf', 'hotlink_protection')
 SPECIAL_SETTINGS = {
     'challenge_ttl': number(300, 31536000), 'max_upload': number(1, 1000), 'proxy_read_timeout': number(1, 6000),
     'ciphers': list_of(match('[A-Z0-9_-]{5,60}', 'a cipher name'), 0, 50),
@@ -521,7 +529,7 @@ def check(operation, args):
 # -- the operations ----------------------------------------------------------------------------------------------------
 
 NO_UNDO = 'Cannot be undone.'
-CAN_UNDO = 'Can be undone: the previous state is saved on Main first, and undoing is a new card.'
+CAN_UNDO = 'Can be undone: the previous state is saved on Main first.'
 DEVICE_FIELDS = ('id', 'nodeId', 'name', 'hostname', 'os', 'user', 'addresses', 'authorized', 'tags', 'keyExpiryDisabled', 'expires',
                  'isExternal', 'advertisedRoutes', 'enabledRoutes')
 DNS_RAW = ('type', 'name', 'content', 'data', 'ttl', 'proxied', 'priority', 'comment', 'tags', 'settings')
@@ -701,10 +709,12 @@ class Planner:
         self.changed(before, name)
         if warnings:
             warnings.append('The address of Bot Boss changes.')
+        new = f'{name}.{rest}' if rest else name
+        asks = ACCESS if warnings or new.rstrip('.').lower() == self.address else ''
         return Draft(old, request('POST', f'/device/{device_id}/name', {'name': name}),
-                     f'Rename the {label} to {quote(f"{name}.{rest}" if rest else name)}. Links and scripts that use the old name stop working.',
+                     f'Rename the {label} to {quote(new)}. Links and scripts that use the old name stop working.',
                      unified([before], [name], 'name'), 'yes', CAN_UNDO, warnings,
-                     {'operation': 'tailscale_rename_device', 'args': {'device_id': device_id, 'name': before}})
+                     {'operation': 'tailscale_rename_device', 'args': {'device_id': device_id, 'name': before}}, asks=asks)
 
     def tailscale_expire_device(self, device_id):
         old, label, warnings = self.device(device_id)
@@ -736,7 +746,7 @@ class Planner:
                      f'Join the VM {quote(found["domain"])} (target {target}) to the tailnet as {tag}. Main creates a key for one use that is valid for '
                      f'{expiry_seconds} seconds, gives it directly to the VM and shows it to nobody. If joining fails the key is revoked at once.',
                      self.difference(None, body, 'key'), 'no',
-                     'Undo is not automatic: to take the VM out again, delete its device (a separate card). The key itself is used up by joining.',
+                     'Undo is not automatic: to take the VM out again, delete its device. The key itself is used up by joining.',
                      [f'The VM gets everything the policy allows {tag}, without another confirmation.'], kind='auth_key')
 
     def tailscale_revoke_auth_key(self, key_id):
@@ -754,6 +764,19 @@ class Planner:
                      'already joined with it stay.', self.difference(old, None, 'key'), 'no', 'Cannot be undone: a revoked key never works again.')
 
     # Cloudflare DNS
+
+    @staticmethod
+    def dns_asks(old, new):
+        """Whether a record change (None: no record) can open access: it leads to a tunnel, shows the server's own address, hands
+        over mail, or is of a type that decides who controls a name (NS, CAA and every type not named here)."""
+        if {r['type'] for r in (old, new) if r} - {'A', 'AAAA', 'CNAME', 'TXT', 'MX'} or new and new['type'] == 'MX':
+            return ACCESS
+        if not new:
+            return ''
+        tunnel = str(new.get('content')).lower().rstrip('.').endswith('.cfargotunnel.com')
+        if tunnel and any((old or {}).get(k) != new.get(k) for k in ('name', 'content', 'proxied')):
+            return ACCESS
+        return ACCESS if old and old.get('proxied') and not new.get('proxied') else ''
 
     def record(self, zone_id, record_id):
         found = self.object(f'/zones/{zone_id}/dns_records/{record_id}', 'DNS record')
@@ -795,8 +818,8 @@ class Planner:
         previous, warnings, others = self.add_record(zone_id, zone, body, record['content'], [])
         return Draft(previous, request('POST', f'/zones/{zone_id}/dns_records', body),
                      f'Add to zone {quote(zone)}: {plain(self.dns.dns_line(record))}. Records this name has now: {"; ".join(others) or "none"}.',
-                     self.difference(None, body, 'record'), 'yes', 'Can be undone: undo deletes the new record (a new card).', warnings,
-                     {'operation': 'cloudflare_delete_dns_record', 'args': {'zone_id': zone_id}, 'id_arg': 'record_id'})
+                     self.difference(None, body, 'record'), 'yes', 'Can be undone: undo deletes the new record.', warnings,
+                     {'operation': 'cloudflare_delete_dns_record', 'args': {'zone_id': zone_id}, 'id_arg': 'record_id'}, asks=self.dns_asks(None, record))
 
     def cloudflare_update_dns_record(self, zone_id, record_id, comment=None, **fields):
         zone, old = self.zone(zone_id), self.record(zone_id, record_id)
@@ -818,7 +841,7 @@ class Planner:
                      f'Change a DNS record in zone {quote(zone)} from {plain(self.dns.dns_line(before))} to {plain(self.dns.dns_line(record))}.',
                      self.difference(before | {'comment': old_comment}, record | {'comment': comment}, 'record'), 'yes', CAN_UNDO, warnings,
                      {'operation': 'cloudflare_update_dns_record', 'args': {'zone_id': zone_id, 'record_id': record_id, 'comment': old_comment, **{
-                         k: v for k, v in before.items() if k != 'type'}}})
+                         k: v for k, v in before.items() if k != 'type'}}}, asks=self.dns_asks(before, record))
 
     def cloudflare_delete_dns_record(self, zone_id, record_id):
         zone, old = self.zone(zone_id), self.record(zone_id, record_id)
@@ -834,16 +857,16 @@ class Planner:
                     if old['type'] == 'CAA' else 'Whatever uses this name stops working.']
         return Draft({'zone': zone, 'record': old}, request('DELETE', f'/zones/{zone_id}/dns_records/{record_id}'),
                      f'Delete a DNS record from zone {quote(zone)}: {plain(self.api.clean(line))}.', self.difference(keep(old, DNS_RAW), None, 'record'), 'yes',
-                     'Can be undone: undo creates the same record again, with a new id (a new card).', warnings,
-                     {'operation': 'restore_dns_record', 'args': {'zone_id': zone_id, 'body': body}})
+                     'Can be undone: undo creates the same record again, with a new id.', warnings,
+                     {'operation': 'restore_dns_record', 'args': {'zone_id': zone_id, 'body': body}}, asks=self.dns_asks(old, None))
 
     def restore_dns_record(self, zone_id, body):
         zone = self.zone(zone_id)
         previous, warnings, others = self.add_record(zone_id, zone, body, '', [])
         return Draft(previous, request('POST', f'/zones/{zone_id}/dns_records', body),
                      f'Undo: create the deleted DNS record {plain(body["type"])} {quote(body["name"])} in zone {quote(zone)} again. Records this name has now: '
-                     f'{"; ".join(others) or "none"}.', self.difference(None, body, 'record'), 'yes', 'Can be undone: undo deletes the record (a new card).',
-                     warnings, {'operation': 'cloudflare_delete_dns_record', 'args': {'zone_id': zone_id}, 'id_arg': 'record_id'})
+                     f'{"; ".join(others) or "none"}.', self.difference(None, body, 'record'), 'yes', 'Can be undone: undo deletes the record.',
+                     warnings, {'operation': 'cloudflare_delete_dns_record', 'args': {'zone_id': zone_id}, 'id_arg': 'record_id'}, asks=self.dns_asks(None, body))
 
     # Cloudflare zone settings
 
@@ -864,7 +887,9 @@ class Planner:
         self.changed(old['value'], value)
         order, ranked = SETTINGS.get(setting, ((), False))
         warnings, undo = [], CAN_UNDO
-        if ranked and (old['value'] not in order or value not in order or order.index(value) < order.index(old['value'])):
+        weaker = ranked and (old['value'] not in order or value not in order or order.index(value) < order.index(old['value']))
+        asks = ACCESS if weaker and setting in GATES or setting == 'ciphers' or setting == '0rtt' and value == 'on' else ''
+        if weaker:
             warnings.append('Weakens the protection of every visitor of this zone.' + (
                 ' Traffic between Cloudflare and your server is no longer encrypted or checked.' if setting == 'ssl' else ''))
         elif ranked and setting in ('ssl', 'min_tls_version', 'tls_client_auth'):
@@ -878,6 +903,9 @@ class Planner:
                 warnings.append('Visitors can no longer reach the site without working HTTPS' + (', nor any subdomain.' if inner.get('include_subdomains') else '.'))
             else:
                 warnings.append('Weakens the protection of every visitor of this zone.')
+            before = old['value'].get('strict_transport_security') or {} if isinstance(old['value'], dict) else {}
+            if any((inner.get(k) or 0) < (before.get(k) or 0) for k in HSTS):
+                asks = ACCESS
         if setting == 'ciphers':
             warnings.append('Decides which encryption is accepted: weak entries lower security, missing ones lock visitors out.')
         shown = [json.dumps(self.api.cloud.mask(v, self.api.secrets), sort_keys=True) for v in (old['value'], value)]
@@ -885,7 +913,7 @@ class Planner:
                      request('PATCH', f'/zones/{zone_id}/settings/{setting}', {'value': value}),
                      f'{verb} the setting {quote(setting)} of zone {quote(zone)} from {plain(shown[0])} to {plain(shown[1])}.',
                      self.difference({setting: old['value']}, {setting: value}, 'setting'), 'partly' if undo != CAN_UNDO else 'yes', undo, warnings,
-                     {'operation': 'restore_zone_setting', 'args': {'zone_id': zone_id, 'setting': setting, 'value': old['value']}})
+                     {'operation': 'restore_zone_setting', 'args': {'zone_id': zone_id, 'setting': setting, 'value': old['value']}}, asks=asks)
 
     # Cloudflare firewall
 
@@ -929,7 +957,7 @@ class Planner:
             send = request('PUT', f'/zones/{zone_id}/{FIREWALL}', {'rules': [body]})
         return Draft(rules, send, f'{verb} the firewall rule {quote(body.get("description") or "")} in zone {quote(rules["zone"])}: {body.get("action")} every request that '
                      f'matches its expression ({"on" if body.get("enabled") else "off"}).', self.difference(None, body, 'rule'), 'yes',
-                     'Can be undone: undo deletes the rule (a new card).',
+                     'Can be undone: undo deletes the rule.',
                      ['It can also stop visitors you want: check the expression.'] if body.get('enabled') and body.get('action') != 'log' else [], inverse)
 
     def cloudflare_update_firewall_rule(self, zone_id, rule_id, **fields):
@@ -951,7 +979,7 @@ class Planner:
         rules, at, old = self.rule(zone_id, rule_id)
         return Draft(rules, request('DELETE', f'/zones/{zone_id}/rulesets/{rules["id"]}/rules/{rule_id}'),
                      f'Delete the firewall rule {quote(old.get("description") or rule_id)} ({plain(old.get("action"))}) from zone {quote(rules["zone"])}.',
-                     self.difference(old, None, 'rule'), 'yes', 'Can be undone: undo creates the same rule again in the same place, with a new id (a new card).',
+                     self.difference(old, None, 'rule'), 'yes', 'Can be undone: undo creates the same rule again in the same place, with a new id.',
                      self.weaker_rule(old, None), {'operation': 'restore_firewall_rule', 'args': {'zone_id': zone_id, 'body': old, 'index': at + 1}})
 
     def access_rule(self, zone_id, rule_id):
@@ -985,7 +1013,7 @@ class Planner:
         body = {'mode': mode, 'configuration': {'target': target, 'value': ok}, 'notes': notes}
         return Draft({'zone': zone, 'same': same}, request('POST', f'/zones/{zone_id}/firewall/access_rules/rules', body),
                      f'New IP access rule in zone {quote(zone)}: {self.MODE[mode]} everyone from {target} {ok}.', self.difference(None, body, 'rule'), 'yes',
-                     'Can be undone: undo deletes the rule (a new card).', self.weaker_access(None, mode),
+                     'Can be undone: undo deletes the rule.', self.weaker_access(None, mode),
                      {'operation': 'cloudflare_delete_access_rule', 'args': {'zone_id': zone_id}, 'id_arg': 'rule_id'})
 
     def cloudflare_update_access_rule(self, zone_id, rule_id, **fields):
@@ -1003,7 +1031,7 @@ class Planner:
         old = self.access_rule(zone_id, rule_id)
         return Draft(old, request('DELETE', f'/zones/{zone_id}/firewall/access_rules/rules/{rule_id}'),
                      f'Delete the IP access rule for {plain(old["target"])} {plain(old["value"])} ({self.MODE.get(old["mode"], plain(old["mode"]))}) from zone {quote(old["zone"])}.',
-                     self.difference(old, None, 'rule'), 'yes', 'Can be undone: undo creates the same rule again, with a new id (a new card).',
+                     self.difference(old, None, 'rule'), 'yes', 'Can be undone: undo creates the same rule again, with a new id.',
                      self.weaker_access(old['mode'], None), {'operation': 'cloudflare_add_access_rule', 'args': {
                          'zone_id': zone_id, **{k: old[k] for k in ('mode', 'target', 'value', 'notes')}}})
 
@@ -1023,7 +1051,7 @@ class Planner:
         body = {'name': name, 'config_src': 'cloudflare'}
         return Draft({'account': account, 'same': same}, request('POST', f'/accounts/{account_id}/cfd_tunnel', body),
                      f'Create the tunnel {quote(name)} in the {account}. It publishes nothing yet. Its secret token is not shown: get it in the Cloudflare website.',
-                     self.difference(None, body, 'tunnel'), 'yes', 'Can be undone: undo deletes the tunnel (a new card).', [],
+                     self.difference(None, body, 'tunnel'), 'yes', 'Can be undone: undo deletes the tunnel.', [],
                      {'operation': 'cloudflare_delete_tunnel', 'args': {'account_id': account_id}, 'id_arg': 'tunnel_id'})
 
     def cloudflare_rename_tunnel(self, account_id, tunnel_id, name):
@@ -1105,7 +1133,7 @@ class Planner:
     def new_app(self, account_id, account, body, verb, more):
         return Draft({'account': account, 'domain': body['domain']}, request('POST', f'/accounts/{account_id}/access/apps', body),
                      f'{verb} the Access app {quote(body["name"])}, which puts a sign-in in front of {plain(body["domain"])}, in the {account}.{more}',
-                     self.difference(None, body, 'app'), 'yes', 'Can be undone: undo deletes the app (a new card).', [],
+                     self.difference(None, body, 'app'), 'yes', 'Can be undone: undo deletes the app.', [],
                      {'operation': 'cloudflare_delete_access_app', 'args': {'account_id': account_id}, 'id_arg': 'app_id'})
 
     def restore_access_app(self, account_id, body):
@@ -1203,7 +1231,7 @@ class Planner:
             raise Refused('nothing_to_do', 'There already is a policy with this name; change that one.')
         return Draft({'place': place, 'domain': domain, 'same': same}, request('POST', self.policies_path(account_id, app_id), body),
                      f'{verb} the policy {quote(body["name"])} ({body["decision"]}) in {place}.', self.difference(None, body, 'policy'), 'yes',
-                     'Can be undone: undo deletes the policy (a new card).', self.weaker_policy({}, body),
+                     'Can be undone: undo deletes the policy.', self.weaker_policy({}, body),
                      {'operation': 'cloudflare_delete_access_policy', 'args': {'account_id': account_id, **({'app_id': app_id} if app_id else {})}, 'id_arg': 'policy_id'})
 
     def cloudflare_update_access_policy(self, account_id, policy_id, app_id=None, **fields):
@@ -1232,7 +1260,7 @@ class Planner:
         body = dict(old) if app_id else {k: v for k, v in old.items() if k != 'precedence'}
         return Draft({'place': place, 'policy': found}, request('DELETE', f'{self.policies_path(account_id, app_id)}/{policy_id}'),
                      f'Delete the policy {quote(found.get("name"))} ({plain(old.get("decision"))}) from {place}.', self.difference(old, None, 'policy'), 'yes',
-                     'Can be undone: undo creates the same policy again, with a new id (a new card).', self.weaker_policy(old, {}) or
+                     'Can be undone: undo creates the same policy again, with a new id.', self.weaker_policy(old, {}) or
                      ['People who get in only through this policy can no longer sign in.'],
                      {'operation': 'restore_access_policy', 'args': {'account_id': account_id, 'app_id': app_id, 'body': body}})
 
@@ -1247,7 +1275,7 @@ class Planner:
         return Draft(old, request('DELETE', f'/accounts/{account_id}/workers/scripts/{name}'),
                      f'Delete the Worker {quote(name)} (last changed {plain(old["modified_on"])}) from the {account}. Everything it serves stops.',
                      self.difference(old, None, 'worker'), 'no',
-                     'Cannot be undone: its code and secrets are not saved here. To bring it back, deploy it again from its repository and enter its secrets again.')
+                     'Cannot be undone: its code and secrets are not saved here. To bring it back, deploy it again from its repository and enter its secrets again.', asks=DELETION)
 
     def cloudflare_delete_pages_project(self, account_id, name):
         account, found = self.account(account_id), self.object(f'/accounts/{account_id}/pages/projects/{name}', 'Pages project')
@@ -1256,4 +1284,4 @@ class Planner:
         return Draft(old, request('DELETE', f'/accounts/{account_id}/pages/projects/{name}'),
                      f'Delete the Pages project {quote(name)} with all its deployments from the {account}. These addresses go offline: '
                      f'{plain(", ".join(map(str, old["domains"] or [old["subdomain"]])))}.', self.difference(old, None, 'project'), 'no',
-                     'Cannot be undone: the project, its deployments, settings and secrets are gone. To bring it back, create and deploy it again.')
+                     'Cannot be undone: the project, its deployments, settings and secrets are gone. To bring it back, create and deploy it again.', asks=DELETION)

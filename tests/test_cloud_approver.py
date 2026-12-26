@@ -477,19 +477,107 @@ CHANGES = [  # operation, arguments, (method, path) that is sent, a part of the 
 
 
 @pytest.mark.parametrize('operation, args, sent, summary, warning, undoable, undone', CHANGES, ids=[f'{i}-{c[0]}' for i, c in enumerate(CHANGES)])
-def test_every_operation_sends_one_listed_request_and_its_undo_is_a_new_card(box, operation, args, sent, summary, warning, undoable, undone):
+def test_every_operation_sends_one_listed_request_and_its_undo_follows_the_same_rule(box, operation, args, sent, summary, warning, undoable, undone):
     card = box.propose(operation, **args)
     assert summary in card['summary'], card['summary']
     assert warning in ' '.join(card['warnings']), card['warnings']
-    assert card['undoable'] == undoable and card['diff'] and box.cloud.writes == []
-    done = box.approve(card)
+    assert card['undoable'] == undoable and card['diff']
+    dns = operation.endswith('_dns_record')  # here only the changes away from a safe state wait
+    if operation == 'cloudflare_delete_dns_record':
+        done = card
+        assert 'digest' not in card
+    else:
+        assert card['status'] == 'pending' and box.cloud.writes == []
+        done = box.approve(card)
     assert done['status'] == 'done', done
     assert [c[:2] for c in box.cloud.writes] == [sent]
     if undoable == 'no':
         assert box.refused('undo', 'cannot_undo', plan_id=card['id']) == card['undo_text']
     elif undone:
         undo = box.undo(card)
-        assert undo['undo_of'] == card['id'] and undo['status'] == 'pending' and len(box.cloud.writes) == 1  # needs its own approval
+        assert undo['undo_of'] == card['id'] and (undo['status'], len(box.cloud.writes)) == (('done', 2) if dns else ('pending', 1))
+
+
+ADDRESS = {**Z, 'type': 'A', 'name': 'new.example.com', 'content': '192.0.2.5'}
+RECORD_ARGS, TUNNEL_NAME = {**Z, 'record_id': RECORD}, f'{TUNNEL}.cfargotunnel.com'
+SORTED = [  # operation, arguments, what the live object has before, why it asks ('' runs at once)
+    ('tailscale_rename_device', {'device_id': 'n1CNTRL', 'name': 'other'}, {}, ''),
+    ('tailscale_rename_device', {'device_id': 'n1CNTRL', 'name': ORIGIN.split('//')[1].partition('.')[0]}, {}, 'access'),
+    ('cloudflare_add_dns_record', ADDRESS, {}, ''),
+    ('cloudflare_add_dns_record', {**Z, 'type': 'TXT', 'name': 'x.example.com', 'content': 'v=1'}, {}, ''),
+    ('cloudflare_add_dns_record', {**ADDRESS, 'type': 'CNAME', 'content': TUNNEL_NAME.upper() + '.', 'proxied': True}, {}, 'access'),
+    ('cloudflare_add_dns_record', {**Z, 'type': 'MX', 'name': 'example.com', 'content': 'mail.example.net', 'priority': 5}, {}, 'access'),
+    ('cloudflare_add_dns_record', {**Z, 'type': 'CAA', 'name': 'example.com', 'content': '0 issue "ca.example"'}, {}, 'access'),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'content': '192.0.2.7'}, {}, ''),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'proxied': True}, {'proxied': False}, ''),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'proxied': False}, {}, 'access'),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'comment': 'new'}, {'type': 'CNAME', 'content': TUNNEL_NAME}, ''),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'name': 'b.example.com'}, {'type': 'CNAME', 'content': TUNNEL_NAME}, 'access'),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'content': TUNNEL_NAME}, {'type': 'CNAME', 'content': 'a.example.net'}, 'access'),
+    ('cloudflare_delete_dns_record', RECORD_ARGS, {'type': 'CNAME', 'content': TUNNEL_NAME}, ''),
+    ('cloudflare_delete_dns_record', RECORD_ARGS, {'type': 'CAA', 'content': '0 issue "ca.example"', 'proxied': None}, 'access'),
+    ('cloudflare_delete_dns_record', RECORD_ARGS, {'type': 'NS', 'content': 'ns.example.net', 'proxied': None}, 'access'),
+    ('cloudflare_set_zone_setting', {**SSL, 'value': 'origin_pull'}, {}, ''),
+    ('cloudflare_set_zone_setting', SSL, {}, 'access'),
+    ('cloudflare_set_zone_setting', {**SSL, 'value': 'strict'}, {'value': 'something new'}, 'access'),
+    ('cloudflare_delete_worker', {**A, 'name': 'worker'}, {}, 'deletion'),
+    ('cloudflare_delete_pages_project', {**A, 'name': 'site'}, {}, 'deletion'),
+]
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize('operation, args, before, asks', SORTED, ids=[f'{i}-{c[0]}' for i, c in enumerate(SORTED)])
+def test_the_service_itself_sorts_what_waits_for_approval(box, operation, args, before, asks):
+    path = f'/zones/{ZONE}/dns_records/{RECORD}' if 'dns' in operation else f'/zones/{ZONE}/settings/ssl'
+    box.cloud.store[path] |= before
+    card = box.propose(operation, **args)
+    assert box.service.load(card['id'])['asks'] == asks
+    assert (card['status'], len(box.cloud.writes)) == (('pending', 0) if asks else ('done', 1)), card
+    if not asks:  # it is used up like an approved one
+        box.refused('approve', 'used', plan_id=card['id'], digest='0' * 64)
+        assert not box.service.applying.locked() and not box.service.running
+
+
+def test_only_named_changes_run_without_approval(box):
+    """A new operation asks until its code says otherwise."""
+    assert ops.Draft({}, {}, '', '', 'yes', '').asks == ops.ACCESS
+    for setting, (order, ranked) in ops.SETTINGS.items():
+        box.cloud.store[f'/zones/{ZONE}/settings/{setting}'] = {'id': setting, 'value': order[-1]}
+        card = box.propose('cloudflare_set_zone_setting', zone_id=ZONE, setting=setting, value=order[0])
+        assert (card['status'] == 'pending') == (setting in ops.GATES), setting
+        if card['status'] == 'pending':
+            box.ask('decline', plan_id=card['id'])
+    hsts = {'enabled': True, 'max_age': 100, 'include_subdomains': False, 'preload': False, 'nosniff': True}
+    for name, old, new, status in (('0rtt', 'off', 'on', 'pending'), ('ciphers', [], ['ECDHE-RSA-AES128-GCM-SHA256'], 'pending'), ('max_upload', 100, 200, 'done'),
+                                   ('security_header', {'strict_transport_security': hsts}, {'strict_transport_security': {**hsts, 'max_age': 5}}, 'pending'),
+                                   ('security_header', {'strict_transport_security': hsts}, {'strict_transport_security': {**hsts, 'max_age': 500}}, 'done')):
+        box.cloud.store[f'/zones/{ZONE}/settings/{name}'] = {'id': name, 'value': old}
+        assert box.propose('cloudflare_set_zone_setting', zone_id=ZONE, setting=name, value=new)['status'] == status, name
+
+
+def test_a_direct_change_never_waits_or_overtakes(box, monkeypatch):
+    args = {'operation': 'cloudflare_update_dns_record', 'args': {**RECORD_ARGS, 'content': '192.0.2.7'}}
+    with box.service.applying:
+        box.refused('propose', 'busy', **args)
+    assert box.service.plans() == [] and box.cloud.writes == []
+    path = f'/zones/{ZONE}/dns_records/{RECORD}'
+    box.cloud.answer[('PATCH', path)] = approver.cloud.Offline()
+    lost = box.propose(args['operation'], **args['args'])
+    assert lost['status'] == 'unknown' and 'may or may not' in lost['result']['text']
+    # the state changes between planning and sending, so that it would open access now: nothing is sent
+    box.cloud.answer.clear()
+    box.cloud.calls.clear()
+    fetch, seen = box.cloud.fetch, []
+
+    def switching(method, host, target, *rest):
+        if method == 'GET' and target.endswith(path):
+            seen.append(target)
+            if len(seen) == 2:
+                box.cloud.store[path] |= {'type': 'CNAME', 'content': TUNNEL_NAME}
+        return fetch(method, host, target, *rest)
+    monkeypatch.setattr(approver.cloud, 'fetch_all', switching)
+    late = box.propose(args['operation'], **args['args'])
+    assert late['status'] == 'refused' and box.cloud.writes == []
 
 
 def test_every_operation_is_covered_above():
@@ -523,8 +611,9 @@ def test_policy_undo_restores_the_exact_text_with_comments(box):
 def test_undo_restores_deleted_and_changed_objects(box):
     def round_trip(operation, **args):
         card = box.propose(operation, **args)
-        assert box.approve(card)['status'] == 'done'
-        assert box.approve(box.undo(card))['status'] == 'done'
+        for one in (card, None):
+            one = one or box.undo(card)
+            assert one['status'] == 'done' or box.approve(one)['status'] == 'done'
         return json.loads(box.cloud.writes[-1][2] or 'null'), box.cloud.writes[-1][:2]
     body, _ = round_trip('cloudflare_update_dns_record', zone_id=ZONE, record_id=RECORD, content='192.0.2.2', comment='new')
     assert body == {'type': 'A', 'name': 'www.example.com', 'content': '192.0.2.1', 'ttl': 1, 'proxied': True, 'comment': 'web'}
@@ -682,12 +771,13 @@ def test_no_error_detail_of_a_crash_and_no_process_argument_leaks(box, monkeypat
 
 
 def test_the_log_is_bounded_and_has_no_bodies(box, monkeypatch):
-    card = box.propose('cloudflare_add_dns_record', zone_id=ZONE, type='TXT', name='t.example.com', content='a very special text')
+    card = box.propose('cloudflare_add_dns_record', zone_id=ZONE, type='MX', name='t.example.com', content='special.example.net', priority=1)
     box.approve(card)
-    box.approve(box.undo(card))
+    box.undo(card)
     lines = [json.loads(line) for line in box.paths.log.read_text().splitlines()]
-    assert [e['event'] for e in lines if e['event'] != 'call'] == ['proposed', 'approved', 'result', 'proposed', 'approved', 'result']
-    assert 'special text' not in box.paths.log.read_text() and lines[-1]['status'] == 'done'
+    assert [e['event'] for e in lines if e['event'] != 'call'] == ['proposed', 'approved', 'result', 'proposed', 'started', 'result']
+    assert [e['asks'] for e in lines if e['event'] == 'proposed'] == ['access', '']
+    assert 'special.example' not in box.paths.log.read_text() and lines[-1]['status'] == 'done'
     monkeypatch.setattr(approver, 'MAX_LOG', 2000)
     for _ in range(60):
         box.ask('card', plan_id='x')
@@ -750,7 +840,7 @@ def test_an_upgrade_removes_the_passkey_files_and_keeps_everything_else(box, was
     paths = box.paths
     done = box.propose('cloudflare_set_zone_setting', **SSL)
     box.approve(done)
-    waiting = box.propose('cloudflare_delete_dns_record', zone_id=ZONE, record_id=RECORD)
+    waiting = box.propose('cloudflare_delete_access_rule', zone_id=ZONE, rule_id=RULE)
     claim = paths.plans / f'{done["id"]}.claim'
     paths.targets.write_text(json.dumps({'vm': {'domain': 'vm-one', 'uuid': 'u'}}))
     config = json.loads(paths.config.read_text())
@@ -775,7 +865,7 @@ def test_an_upgrade_removes_the_passkey_files_and_keeps_everything_else(box, was
     assert {p: p.read_bytes() for p in kept} == before and json.loads(paths.config.read_text()) == config
     box.start()
     assert box.ask('card', plan_id=done['id'])['result']['status'] == 'done' and box.approve(waiting)['status'] == 'done'
-    assert box.approve(box.undo(done))['status'] == 'done'
+    assert box.undo(done)['status'] == 'done'
     assert approver.install(paths, output=lambda *_: None) == []
 
 

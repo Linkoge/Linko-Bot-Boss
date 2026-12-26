@@ -1,6 +1,6 @@
 // Approval cards. One wrapper draws every kind: open, or minimized to one line with its title and status. The kinds are root
 // host helper repairs (ai_manager/host_helper.py), access changes (admin_api.py, cloud_approvals.py) and machine access
-// (sensitive.py). Nothing runs before the owner opens the card and presses its Approve. Which finished cards still come is
+// (sensitive.py). A waiting card runs only when the owner presses its Approve. Which finished cards still come is
 // decided by ai_manager/cards.py. Re-rendered with the questions panel.
 const HOST_STATUS={pending:'Waiting for your approval',running:'Running…',done:'Done',failed:'Failed',refused:'Refused by the helper (nothing changed)',declined:'Declined',unknown:'Outcome unknown'};
 const HOST_RECENT_SECONDS=3600;
@@ -107,7 +107,7 @@ function cloudCard(c){
   const status=expired?'expired':c.status;
   const changed=c.code==='changed';
   const text=status==='pending'?(c.unreachable?'Waiting. The approval service does not answer right now.':`Waiting for your approval until ${clock(c.expires_at)}`):
-    {partial:'Partly applied',cancelled:'Job ended without approval',running:'Applying…',done:c.undo_status==='undone'?'Done, and undone later':'Done',failed:'Failed',refused:changed?'Not applied: it changed since this card was shown':'Not applied (nothing changed)',
+    {partial:'Partly applied',cancelled:'Job ended without approval',running:'Applying…',done:c.undo_status==='undone'?'Done, and undone later':'Done',failed:'Failed',refused:changed?'Not applied: it changed in the meantime':'Not applied (nothing changed)',
       declined:'Declined (nothing changed)',expired:'Expired (nothing changed)',unknown:'Outcome unknown'}[status]||status;
   return drawCard(c,{kind:'admin-action cloud-action',status,text,line:c.undo_status==='undone'&&status==='done'?'Undone':'',fill:(card,status)=>fillCloudCard(card,c,status)});
 }

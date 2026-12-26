@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Root cloud approver: the only user of the owner's Tailscale and Cloudflare keys for changes asked for in the chat.
 
-The app (and so its AI) can only ask over a unix socket. This service writes each change down itself from the live state,
-and runs exactly that change once, after the owner approved it: the app reports the press of Approve on the card, bound to
-the digest of the shown plan. This service cannot tell the app from other code of the same user, so the app never runs such
+The app (and so its AI) can only ask over a unix socket. This service writes each change down itself from the live state and
+runs exactly that change once. A change to who can get in, or one that cannot be restored, first waits for the owner: the
+app reports the press of Approve on the card, bound to the digest of the shown plan. Which changes those are is decided here
+(Draft.asks in cloud_operations.py), never by the app; every other change on the list runs when it is asked for. This service cannot tell the app from other code of the same user, so the app never runs such
 code as its own user (README "Root cloud approver": protocol, operations, limits). Standard library only, and for joining
 VMs the system's python3-libvirt.
 
@@ -45,7 +46,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = '2026.12.26.3'  # the installed copy runs outside the repository: bump on every change
+VERSION = '2026.12.26.4'  # the installed copy runs outside the repository: bump on every change
 HERE = Path(__file__).resolve().parent
 UNIT_NAME = 'linko-cloud-approver.service'
 UPDATE_NAME = 'linko-cloud-update'  # .socket and @.service
@@ -339,7 +340,7 @@ class Approver:
     def load(self, plan_id):
         plan = read_json(self.file(plan_id, 'json')) if isinstance(plan_id, str) and PLAN_ID.fullmatch(plan_id) else None
         if not isinstance(plan, dict) or plan.get('id') != plan_id:
-            raise Refused('unknown_plan', 'There is no such change (it may be long past). Ask for a new card.')
+            raise Refused('unknown_plan', 'There is no such change (it may be long past). Ask for it again.')
         return plan
 
     def status_of(self, plan):
@@ -430,7 +431,7 @@ class Approver:
         return operations.describe()
 
     def call(self, service, method, path, body=None, body_base64=None, content_type=None):
-        """What needs no approval: reads, testing a policy, and exactly the ordinary changes of the key tool, by its own code."""
+        """Without a plan: reads, testing a policy, and exactly the ordinary changes of the key tool, by its own code."""
         if service not in ('cloudflare', 'tailscale') or method not in ('GET', 'POST', 'PUT', 'PATCH') or not isinstance(path, str) \
                 or not isinstance(content_type, (str, type(None))) or (body is not None and body_base64 is not None):
             raise Refused('invalid', 'call needs service (cloudflare or tailscale), method (GET, POST, PUT, PATCH), path, and at most one body')
@@ -509,10 +510,9 @@ class Approver:
                                                                         'replaced too.')
 
     def plan(self, operation, args, undo_of=None, more='', undo_step=None):
+        """Writes the change down. One that needs no approval runs at once and its result is returned."""
         with self.planning:
             self.prune()
-            if sum(self.status_of(p) == 'pending' for p in self.plans()) >= MAX_PENDING:
-                raise Refused('too_many', f'{MAX_PENDING} changes already wait for a decision. Decide those first; they expire after {PLAN_SECONDS // 60} minutes.')
         draft = self.planner(operations.Api(cloud)).draft(operation, args, undo=undo_of is not None)
         if len(draft.summary) + len(draft.diff) + sum(map(len, draft.warnings)) > MAX_SHOWN:
             raise Refused('too_large', 'This change is too large to show completely, so it is refused. Make it in smaller steps or on the website.')
@@ -520,16 +520,20 @@ class Approver:
         plan = {'v': 1, 'purpose': 'linko cloud approver: approve this change', 'id': secrets.token_hex(16), 'origin': self.config['origin'],
                 'service': 'tailscale' if operation.startswith('tailscale_') else 'cloudflare', 'operation': operation, 'args': args, 'kind': draft.kind,
                 'previous': draft.previous, 'request': draft.send, 'summary': draft.summary + more, 'diff': draft.diff, 'warnings': draft.warnings,
-                'undoable': draft.undoable, 'undo_text': draft.undo_text, 'inverse': draft.inverse, 'undo_of': undo_of,
+                'undoable': draft.undoable, 'undo_text': draft.undo_text, 'inverse': draft.inverse, 'undo_of': undo_of, 'asks': draft.asks,
                 'created_at': now, 'expires_at': now + PLAN_SECONDS}
         if undo_step:
             plan['undo_step'] = undo_step
         plan = json.loads(canonical(plan))
-        with self.planning:
-            if sum(self.status_of(p) == 'pending' for p in self.plans()) >= MAX_PENDING:
-                raise Refused('too_many', f'{MAX_PENDING} changes already wait for a decision. Decide those first.')
-            write_file(self.file(plan['id'], 'json'), canonical(plan))
-        self.audit('proposed', plan=plan['id'], operation=operation, undo_of=undo_of)
+        busy = 'Another change is running, so this one was not started. Ask for it again in a moment.'
+        with contextlib.nullcontext() if draft.asks else self.turn(busy):
+            with self.planning:
+                if draft.asks and sum(self.status_of(p) == 'pending' for p in self.plans()) >= MAX_PENDING:
+                    raise Refused('too_many', f'{MAX_PENDING} changes already wait for a decision. Decide those first; they expire after {PLAN_SECONDS // 60} minutes.')
+                write_file(self.file(plan['id'], 'json'), canonical(plan))
+            self.audit('proposed', plan=plan['id'], operation=operation, undo_of=undo_of, asks=draft.asks)
+            if not draft.asks:
+                self.run(plan, 'started', 'request')
         return self.show(plan)
 
     def show(self, plan, short=False):
@@ -577,37 +581,44 @@ class Approver:
 
     def approve(self, plan_id, digest):
         """Checks that the owner approved the stored plan, marks the plan as used, then runs exactly that plan."""
-        if not self.applying.acquire(timeout=1):
-            raise Refused('busy', 'Another change is running. This card still waits: approve it again in a moment.')
-        try:
+        with self.turn('Another change is running. This card still waits: approve it again in a moment.'):
             plan = self.load(plan_id)
             self.need_pending(plan)
             if digest != digest_of(plan):
                 raise Refused('not_shown', 'This is not the change that was shown. Nothing was run. Reload the page and look at the card again.')
-            self.running.add(plan['id'])
-            try:
-                self.claim(plan, 'approved', method='button')
-            except BaseException:
-                self.running.discard(plan['id'])
-                raise
-            try:
-                if plan['kind'] == 'group':
-                    groups.execute(self, plan, operations, write_file, canonical)
-                else:
-                    self.execute(plan)
-            finally:
-                self.running.discard(plan['id'])
+            self.run(plan, 'approved', 'button')
             return self.show(plan)
+
+    @contextlib.contextmanager
+    def turn(self, busy):
+        """One change at a time."""
+        if not self.applying.acquire(timeout=1):
+            raise Refused('busy', busy)
+        try:
+            yield
         finally:
             self.applying.release()
+
+    def run(self, plan, decision, method):
+        """Marks the plan as used, then runs exactly that plan. The caller holds the turn."""
+        self.running.add(plan['id'])
+        try:
+            self.claim(plan, decision, method=method)
+            if plan['kind'] == 'group':
+                groups.execute(self, plan, operations, write_file, canonical)
+            else:
+                self.execute(plan)
+        finally:
+            self.running.discard(plan['id'])
 
     def execute(self, plan):
         """Re-reads the live state, saves the way back, sends the one stored request."""
         api, undo_file = operations.Api(cloud), self.file(plan['id'], 'undo')
         try:
             now = self.planner(api).draft(plan['operation'], plan['args'], undo=plan['undo_of'] is not None, recheck=True)
-            if canonical(now.previous) != canonical(plan['previous']) or canonical(now.send) != canonical(plan['request']):
-                raise Refused('changed', 'It changed since this card was made. Ask for a new card.')
+            if canonical(now.previous) != canonical(plan['previous']) or canonical(now.send) != canonical(plan['request']) \
+                    or now.asks != plan.get('asks', now.asks):
+                raise Refused('changed', 'It changed in the meantime. Ask for it again.')
             record = {'status': 'unknown', 'inverse': plan['inverse'], 'progress': {}}
             write_file(undo_file, json.dumps(record))
         except Refused as reason:

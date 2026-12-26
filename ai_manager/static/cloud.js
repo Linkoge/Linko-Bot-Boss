@@ -20,7 +20,7 @@ function renderCloudPanel(){
   if(!cloudPanel.busy)box.checked=!!found.enabled;
   box.disabled=cloudPanel.busy||!project||(!found.installed&&!found.enabled);
   $('cloud-switch-note').textContent=!project?'Select a project to switch it on or off.':
-    'Off by default. On: this chat may read both services, make the ordinary Cloudflare changes, and prepare every other change as a card that waits for your approval. The keys never reach the chat.';
+    'Off by default. On: this chat may read both services and make changes there. A change to who can get in, or one that cannot be restored, waits on a card for your approval. The keys never reach the chat.';
 }
 async function loadCloud(){
   if(state.restricted||!state.portfolio?.cloud){renderCloudPanel();return;}

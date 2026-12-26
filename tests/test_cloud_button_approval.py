@@ -13,14 +13,14 @@ from test_autonomy import CTX, FakeLocks
 from test_cloud_approvals import (  # noqa: F401 -- fixtures
     ACL,
     DELETE,
-    GROUP,
     OPEN_ACL,
-    RECORD,
+    MOVED,
     ZONE,
     Threads,
     Waiting,
     World,
     act,
+    atlas_fixture,
     box,
     db,
     dump,
@@ -75,9 +75,10 @@ def test_the_button_approves_exactly_the_shown_plan_once(plain):
     done = press(plain, card)
     assert done['status'] == 'done' and len(plain.cloud.writes) == 1
     assert 'digest' not in done and press(plain, card)['code'] == 'used'
-    back = plain.undo(card)
-    assert press(plain, back)['status'] == 'done' and plain.cloud.store[f'/zones/{ZONE}/settings/ssl']['value'] == 'strict'
-    assert [(e['plan'], e['method']) for e in log(plain, 'approved')] == [(card['id'], 'button'), (back['id'], 'button')]
+    back = plain.undo(card)  # stricter again: it opens nothing, so nothing is asked
+    assert back['status'] == 'done' and plain.cloud.store[f'/zones/{ZONE}/settings/ssl']['value'] == 'strict'
+    assert [(e['event'], e['plan'], e['method']) for e in log(plain, 'approved', 'started')] == [
+        ('approved', card['id'], 'button'), ('started', back['id'], 'request')]
 
 
 def test_an_expired_altered_or_outdated_plan_is_refused(plain):
@@ -125,16 +126,18 @@ def test_a_press_in_the_chat_runs_a_card_and_its_undo(db, box):  # noqa: F811
 
 
 def test_a_group_and_the_undo_of_a_step_run_on_the_button(db, box):  # noqa: F811
+    atlas_fixture(box)
     waiting, approvals = Waiting(db, box), Approvals(db)
     assert click(approvals, waiting.card)['status'] == 'done'
     waiting.finish('done')
     assert len(box.cloud.writes) == 2 and not set(cloud_approvals.PAGE_ONLY) & set(waiting.result)
-    back = approvals.undo(waiting.card['id'], 'c1', step=2)
-    assert click(approvals, back)['status'] == 'done' and box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == '192.0.2.1'
+    back = approvals.undo(waiting.card['id'], 'c1', step=1)
+    assert back['status'] == 'pending' and click(approvals, back)['status'] == 'done' and box.cloud.policy == ACL
 
 
 @pytest.mark.parametrize('cause', ['expired', 'cancelled', 'stale'])
 def test_a_group_on_the_button_keeps_its_limits(db, box, cause):  # noqa: F811
+    atlas_fixture(box)
     waiting, approvals = Waiting(db, box), Approvals(db)
     digest = waiting.card['digest']
     if cause == 'expired':
@@ -143,20 +146,24 @@ def test_a_group_on_the_button_keeps_its_limits(db, box, cause):  # noqa: F811
         db.run('UPDATE executions SET stop_requested=1 WHERE id=?', (waiting.job,))
         waiting.thread.join(8)
     if cause == 'stale':
-        box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = '192.0.2.201'
+        box.cloud.policy = box.cloud.policy.replace('alice@example.com', 'bob@example.org')
         assert approvals.decide(waiting.card['id'], True, digest=digest)['status'] == 'refused'
     assert not box.ask('approve', plan_id=waiting.card['plan_id'], digest=digest)['ok'] and box.cloud.writes == []
 
 
 def test_a_message_from_a_browser_harness_page_is_never_the_owner(db, box):  # noqa: F811
+    ordinary = {'operation': 'cloudflare_update_dns_record', 'args': MOVED}
     for origin, fine in ((ORIGIN, True), ('https://other.example', True), ('', False)):
         db.set_setting(cloud_approvals.ORIGIN + 'e1', origin)
         if fine:
-            card = act(db, 'propose', harness_id='admin', execution='e1', operation='cloudflare_delete_dns_record', args=DELETE)
+            card = act(db, 'propose', harness_id='admin', execution='e1', operation='cloudflare_delete_access_rule', args=DELETE)
             Approvals(db).decide(card['id'], False)
         else:
             with pytest.raises(admin_api.Refused, match="owner's own page"):
-                act(db, 'propose', harness_id='admin', execution='e1', operation='cloudflare_delete_dns_record', args=DELETE)
+                act(db, 'propose', harness_id='admin', execution='e1', operation='cloudflare_delete_access_rule', args=DELETE)
+            with pytest.raises(admin_api.Refused, match="owner's own page"):  # also what needs no approval
+                act(db, 'propose', harness_id='admin', execution='e1', **ordinary)
+    assert box.cloud.writes == []
 
 
 def test_an_older_service_is_reported_as_outdated(db, box, monkeypatch):  # noqa: F811
@@ -209,8 +216,8 @@ async def test_no_manager_turn_message_or_notice_can_approve(tmp_path, box):  # 
     world.chat.action_handler = world.scheduler.manager_action
     cloud_approvals.set_enabled(world.db, world.project, True)
     approvals = Approvals(world.db)
-    world.db.run('INSERT INTO messages VALUES(?,?,?,?,?,?,?)', ('m1', world.conversation, 'user', 'Delete the www record', 'completed', 'owner-turn', 1))
-    card = await world.act('cloud', 'owner-turn', internal=False, cloud={'op': 'propose', 'operation': 'cloudflare_delete_dns_record', 'args': DELETE})
+    world.db.run('INSERT INTO messages VALUES(?,?,?,?,?,?,?)', ('m1', world.conversation, 'user', 'Delete the block rule', 'completed', 'owner-turn', 1))
+    card = await world.act('cloud', 'owner-turn', internal=False, cloud={'op': 'propose', 'operation': 'cloudflare_delete_access_rule', 'args': DELETE})
     listed = await world.act('cloud', 'owner-turn', internal=False, cloud={'op': 'list'})
     page = one(approvals, card['id'])
     for seen in (card, listed):  # nothing to approve with

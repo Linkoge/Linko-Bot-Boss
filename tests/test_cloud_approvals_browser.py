@@ -14,7 +14,7 @@ import uvicorn
 from fake_codex import FakeServer
 from playwright.sync_api import expect, sync_playwright
 from test_cloud_approvals import box, cloud_install, nothing_installed  # noqa: F401 -- fixtures
-from test_cloud_approver import ACL, RECORD, ZONE, approver
+from test_cloud_approver import ACL, RECORD, RULE, ZONE, approver
 
 from ai_manager import cloud_approvals
 from ai_manager.cloud_approvals import Approvals
@@ -171,60 +171,61 @@ def test_the_settings_block_has_the_switch_and_nothing_else(owner):
 
 def test_approve_expiry_prepare_again_and_undo(owner):
     page, cloud = owner.page, owner.box.cloud
-    ssl = f'/zones/{ZONE}/settings/ssl'
+    rule = f'/zones/{ZONE}/firewall/access_rules/rules/{RULE}'
 
-    card = owner.propose('cloudflare_set_zone_setting', SSL, warnings=['The message has <b>markup</b>'])
+    card = owner.propose('cloudflare_update_access_rule', {'zone_id': ZONE, 'rule_id': RULE, 'mode': 'challenge'}, warnings=['The message has <b>markup</b>'])
     expect(card).to_contain_text('Waiting for your approval until')
     expect(card.locator('.card-warning')).to_have_text('The message has <b>markup</b>')  # text, never markup
     expect(card).to_contain_text('Can be undone')
-    assert '"strict" to "full"' in card.inner_text() and '+  "ssl": "full"' in card.locator('pre').inner_text()
+    assert 'block -> challenge' in card.inner_text() and '+  "mode": "challenge"' in card.locator('pre').inner_text()
     assert cloud.writes == []
 
-    # made once, then Undo is a card of its own
+    # made once; taking it back also changes who can get in, so it is a card of its own
     card.get_by_role('button', name=APPROVE).click()
     expect(card).to_have_attribute('data-status', 'done')
-    assert cloud.store[ssl]['value'] == 'full' and len(cloud.writes) == 1
+    assert cloud.store[rule]['mode'] == 'challenge' and len(cloud.writes) == 1
     expect(card).to_have_class(re.compile('card-line'))  # it shrank by itself
     owner.opened(card).get_by_role('button', name='Undo').click()
     back = page.locator('#host-actions .host-action[data-status=pending]')
-    expect(back).to_contain_text('"full" to "strict"')
-    assert cloud.store[ssl]['value'] == 'full'
+    expect(back).to_contain_text('challenge -> block')
+    assert cloud.store[rule]['mode'] == 'challenge'
     back.get_by_role('button', name=APPROVE).click()
     expect(page.locator('#host-actions .host-action[data-status=pending]')).to_have_count(0)
     expect(card).to_contain_text('undone later')  # still open, as the owner left it
-    assert cloud.store[ssl]['value'] == 'strict' and len(cloud.writes) == 2
+    assert cloud.store[rule]['mode'] == 'block' and len(cloud.writes) == 2
 
     # expired: no Approve, and "Prepare it again" reads the live state into a new card
     record = f'/zones/{ZONE}/dns_records/{RECORD}'
-    old = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'})
+    cloud.store[record] |= {'type': 'MX', 'content': 'mail1.example.net', 'priority': 10, 'proxied': None}
+    old = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': 'mail7.example.net'})
     expect(old).to_have_attribute('data-status', 'pending')
     owner.box.time += 601
     page.evaluate('()=>refresh()')
     expect(old).to_have_attribute('data-status', 'expired')
     assert owner.opened(old).get_by_role('button').all_inner_texts() == ['–', 'Prepare it again']
-    cloud.store[record]['content'] = '192.0.2.50'
+    cloud.store[record]['content'] = 'mail5.example.net'
     old.get_by_role('button', name='Prepare it again').click()
     fresh = page.locator('#host-actions .host-action[data-status=pending]')
-    expect(fresh.locator('pre')).to_contain_text('192.0.2.50')
+    expect(fresh.locator('pre')).to_contain_text('mail5.example.net')
     expect(old.get_by_role('button')).to_have_count(1)  # only the minimize button
 
     # changed since it was shown: nothing is applied, prepare again
-    cloud.store[record]['content'] = '192.0.2.51'
+    cloud.store[record]['content'] = 'mail6.example.net'
     fresh_id = fresh.get_attribute('data-id')
     fresh.get_by_role('button', name=APPROVE).click()
     expect(owner.card(fresh_id).locator('.card-state')).to_have_text('Not applied')
-    expect(owner.opened(owner.card(fresh_id))).to_contain_text('it changed since this card was shown')
+    expect(owner.opened(owner.card(fresh_id))).to_contain_text('it changed in the meantime')
     owner.card(fresh_id).get_by_role('button', name='Prepare it again').click()
     last = page.locator('#host-actions .host-action[data-status=pending]')
-    expect(last.locator('pre')).to_contain_text('192.0.2.51')
+    expect(last.locator('pre')).to_contain_text('mail6.example.net')
     last_id = last.get_attribute('data-id')
     last.get_by_role('button', name='No', exact=True).click()
     expect(owner.card(last_id)).to_contain_text('Declined')
     assert len(cloud.writes) == 2
 
     # an unknown outcome never offers to try again
-    cloud.answer[('DELETE', record)] = approver.cloud.Offline()
-    lost = owner.propose('cloudflare_delete_dns_record', {'zone_id': ZONE, 'record_id': RECORD})
+    cloud.answer[('DELETE', rule)] = approver.cloud.Offline()
+    lost = owner.propose('cloudflare_delete_access_rule', {'zone_id': ZONE, 'rule_id': RULE})
     lost.get_by_role('button', name=APPROVE).click()
     expect(lost).to_have_attribute('data-status', 'unknown')
     expect(lost).to_contain_text('Outcome unknown')
@@ -323,9 +324,17 @@ def test_a_press_approves_without_any_setup(owner, width):
     card.get_by_role('button', name=APPROVE).click()
     expect(card).to_have_attribute('data-status', 'done')
     owner.opened(card).get_by_role('button', name='Undo').click()
-    page.locator('#host-actions .host-action[data-status=pending]').get_by_role('button', name=APPROVE).click()
-    expect(card).to_contain_text('undone later')
+    expect(card).to_contain_text('undone later')  # stricter again: it opens nothing, so it ran at once
+    expect(page.locator('#host-actions .host-action[data-status=pending]')).to_have_count(0)
     assert len(cloud.writes) == 2
+
+    # an ordinary change never waits: its line shows the result, and it can be taken back
+    done = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'})
+    expect(done).to_have_attribute('data-status', 'done')
+    assert owner.opened(done).get_by_role('button').all_inner_texts() == ['–', 'Undo'] and owner.fits()
+    done.get_by_role('button', name='Undo').click()
+    expect(done).to_contain_text('undone later')
+    assert len(cloud.writes) == 4 and cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == '192.0.2.1'
 
     # what is pressed is the plan on the card: another one behind the same card is refused
     card = owner.propose('cloudflare_set_zone_setting', SSL)
@@ -335,7 +344,7 @@ def test_a_press_approves_without_any_setup(owner, width):
     expect(card).to_have_attribute('data-status', 'pending')
     card.get_by_role('button', name='No', exact=True).click()
     expect(card).to_have_attribute('data-status', 'declined')
-    assert len(cloud.writes) == 2
+    assert len(cloud.writes) == 4
 
     page.evaluate("""()=>api('/api/chat',{method:'POST',body:JSON.stringify({
         project_id:state.project,conversation_id:state.history.conversation.id,content:'Connect Atlas to Tailscale'})})""")
@@ -393,7 +402,7 @@ def test_cards_leave_half_of_the_chat_and_stay_as_the_owner_put_them(owner, widt
     second.locator('.card-minimize').click()
     first.locator('pre').evaluate('d=>{d.scrollTop=120}')
     page.evaluate("()=>{document.getElementById('host-actions').scrollTop=30}")
-    third = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'})
+    third = owner.propose('cloudflare_delete_access_rule', {'zone_id': ZONE, 'rule_id': RULE})
     expect(third).to_have_count(1)
     third.locator('.card-minimize').click()
     page.evaluate("()=>{document.getElementById('host-actions').scrollTop=30;return refresh();}")
