@@ -65,7 +65,7 @@ Other components worth knowing:
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
 | Admin harness: GitHub access and the approval cards | `admin_api.py` |
-| Tailscale and Cloudflare in the chat (project switch, approval cards) through the root service | `cloud_approvals.py`, `scripts/cloud_approver.py`, `scripts/cloud_groups.py` (job-bound plans), `scripts/root_update.py` (a deploy updates the installed service) |
+| Tailscale and Cloudflare in the chat (project switch, approval cards) through the root service | `cloud_approvals.py`, `scripts/cloud_approver.py`, `scripts/cloud_groups.py` (the Atlas plan), `scripts/root_update.py` (a deploy updates the installed service) |
 | Which finished approval cards the chat shows, and closing them | `cards.py`, `static/host-helper.js` |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
@@ -119,7 +119,7 @@ autonomy). Built-ins live in `harnesses/`; the owner can add more in `AI_MANAGER
 - **Manager harness**: **Zero** (`zero`, the only built-in manager and the default): natural tone, a short essential
   prompt on top of RULES.md, and every manager action. Feature brainstorming, comparison and design decisions stay
   discussion until implementation is clearly requested; authorized work proceeds within scope without redundant permission
-  requests, subject to mandatory approvals and the safety, visual and autonomy rules. Safety is the autonomy level plus
+  requests, subject to the four approvals (who can get in, money, sending as the owner, deleting for good) and the safety, visual and autonomy rules. Safety is the autonomy level plus
   the code-level guards. The
   old Linko manager is archived in `harnesses/archive/linko-manager` and a saved `linko` selection falls back to Zero.
 - **Worker harness**: **Coding** (the only one so far): worktree, permanent checks, repair rounds, then merge and deploy
@@ -219,8 +219,8 @@ Office mode only (every instance but Main; Main keeps one chat per context). Cod
 - **Layout.** A round ☰ button (top left) opens a **left sidebar** with the chat list; **+ New** next to it starts a
   fresh empty chat in one click. On a wide screen the list can stay open beside the chat; on a phone it slides in over
   the chat and closes after you pick one. Both buttons stay on top.
-- **List.** Flat, most recently active first, **pinned** chats at the top; per chat pin/unpin, rename and delete (with
-  a confirm; delete moves the chat to the chat **archive**, nothing is hard-deleted). The search box filters by title and
+- **List.** Flat, most recently active first, **pinned** chats at the top; per chat pin/unpin, rename and delete (it
+  moves the chat to the chat **archive**, nothing is hard-deleted). The search box filters by title and
   message text on the server. The current chat is highlighted.
 - **How it is stored.** Exactly one chat is *open*: its conversation keeps the usual context (the project id), so
   sending, history, attachments, compaction and Clear work unchanged. Other chats are *parked* (`chat:<id>`); opening

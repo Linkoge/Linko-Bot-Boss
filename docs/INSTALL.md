@@ -487,7 +487,7 @@ be controlled by the app and keep using the provider it was installed with, so d
 
 ### 5.1 Optional: root host helper
 
-Lets the chat run fixed host checks and owner-approved repairs (leaked instance overlays on `.git`/`.data`, `.git`
+Lets the chat run fixed host checks and repairs on the owner's request (leaked instance overlays on `.git`/`.data`, `.git`
 ownership, instance restarts, re-applying an instance adapter) instead of pasting shell commands. Run once, as root,
 from the checkout; re-run it whenever the chat says "Host helper outdated":
 
@@ -500,7 +500,7 @@ uninstall` removes it. Details: [Root host helper](../README.md#root-host-helper
 
 ### 5.2 Optional: root cloud approver
 
-Main only. Lets the owner approve Tailscale and Cloudflare changes on cards in the chat, without any AI process getting the keys
+Main only. Makes Tailscale and Cloudflare changes from the chat, those to who can get in after Approve on a card, without any AI process getting the keys
 ([Root cloud approver](../README.md#root-cloud-approver)). The keys themselves are entered once with `cloud-keys`, before or after this.
 **HUMAN STEP**, or the owner's host agent on the owner's request: these are root commands, and the first one runs the checkout's code as root.
 
