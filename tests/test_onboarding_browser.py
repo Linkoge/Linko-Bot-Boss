@@ -1,4 +1,4 @@
-"""Real Chromium: the Add User dialog (form, plan preview, enrollment command, Apply gate) on the main instance only."""
+"""Real Chromium: the Add User dialog (form, plan preview, join command, Apply gate) on the main instance only."""
 import json
 import os
 import secrets
@@ -59,7 +59,7 @@ def sign_in(page, url, tmp_path):
     page.wait_for_function('()=>state.ready')
 
 
-def test_add_user_dialog_walks_form_plan_and_enrollment(tmp_path):
+def test_add_user_dialog_walks_form_plan_and_command(tmp_path):
     process, url = serve(tmp_path, restricted=False)
     try:
         with sync_playwright() as playwright:

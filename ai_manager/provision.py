@@ -259,7 +259,7 @@ class Plan:
     service_user: str = ""  # the Linux user the manager runs as: gets scoped access to the new instance's data
     syncthing_user: str = ""  # the Linux user the Syncthing daemon runs as: gets scoped access to the new folder
     manager_default_port: int = 0  # settings.port of the manager app (request "manager_port"): used when LINKO_MANAGER_URL has no port
-    client_ip: str = ""  # the enrolled PC's Tailscale IP (its report); "" until it has reported in
+    client_ip: str = ""  # the joined PC's Tailscale IP (its report); "" until it has reported in
 
     @property
     def home(self):
@@ -441,7 +441,7 @@ class EnvFile(Step):
 
 
 class AllowedClients(Step):
-    """App-level isolation: the instance answers only the enrolled PC's Tailscale IP (and loopback health checks).
+    """App-level isolation: the instance answers only the joined PC's Tailscale IP (and loopback health checks).
     Idempotent; a different existing value is refused, never overwritten. Network-level layer: ai_manager/tailnet_policy.py."""
     title = "client allow-list"
 

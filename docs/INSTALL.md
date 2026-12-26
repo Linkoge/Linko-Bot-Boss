@@ -507,44 +507,34 @@ Main only. Lets the owner approve Tailscale and Cloudflare changes on cards in t
 ```bash
 # the exact address of Bot Boss in the browser; later installs keep it
 sudo python3 scripts/cloud_approver.py install --origin https://HOSTNAME.TAILNET.ts.net:8787
-sudo linko-cloud-approver status                       # service, versions, Require passkey, passkeys, targets
+sudo linko-cloud-approver status                       # service, versions, targets
 ```
 
-Verify: `status` says `Service: active`, no file is marked `CHANGED`, and `Require passkey is off` (or `on`, see below). Reload Bot Boss: Settings →
+Verify: `status` says `Service: active` and no file is marked `CHANGED`. Reload Bot Boss: Settings →
 Tailscale and Cloudflare names no problem. Nothing else is needed to approve: pressing Approve in the signed-in chat is enough.
 
-The installer needs `/usr/bin/openssl` 3 and stops before changing anything if that cannot check a
-signature. It is safe to repeat and is also the upgrade: deploying the app leaves the privileged copies unchanged, so repeat it (without `--origin`) from
-the merged checkout after an update that changes one of its files; until then the chat and Settings say the service is outdated. It keeps passkeys, targets and
-**Require passkey**; an installation from before that setting that has enrolled passkeys keeps requiring them. It also installs the key tool from
+`install` is safe to repeat and is also the upgrade: deploying the app leaves the privileged copies unchanged, so repeat it (without `--origin`) from
+the merged checkout after an update that changes one of its files; until then the chat and Settings say the service is outdated. It keeps the keys, the address,
+targets, saved plans, undo states and the log. It also installs the key tool from
 `scripts/linko_cloud.py`; every file it replaces is first copied to `/root/linko-cloud-approver-backup/TIME/`.
 
-Rollback: `sudo linko-cloud-approver uninstall` stops and removes the service (keys, key tool, passkeys, the setting, undo states and the log stay). To go back
-to an earlier version, run `install` from a checkout of that version, together with the matching app; a version without the setting requires a passkey for every
-approval. Look at the audit log and the saved state before asking for more changes.
+Rollback: `sudo linko-cloud-approver uninstall` stops and removes the service (keys, key tool, targets, undo states and the log stay). To go back
+to an earlier version, run `install` from a checkout of that version, together with the matching app. Look at the audit log and the saved state before asking for more changes.
 
-Optional passkeys, and VMs that may be joined to the tailnet (the list is empty at first; needs `python3-libvirt`, and in the VM the QEMU guest agent and Tailscale):
+VMs that may be joined to the tailnet (the list is empty at first; needs `python3-libvirt`, and in the VM the QEMU guest agent and Tailscale):
 
 ```bash
-sudo linko-cloud-approver enrol --label "my phone"     # in a real terminal; compare the fingerprint, then type yes
-sudo linko-cloud-approver passkeys
-sudo linko-cloud-approver passkey-remove FINGERPRINT
-sudo linko-cloud-approver passkey-off                  # switch Require passkey off when all passkeys are lost or the saved value is damaged
 sudo linko-cloud-approver targets
 sudo linko-cloud-approver target-add NAME VM           # VM: its name in `virsh list --all`
 sudo linko-cloud-approver target-remove NAME
-sudo linko-cloud-approver uninstall                    # keeps the keys and the key tool; --purge also removes passkeys, the setting, undo states and the log
+sudo linko-cloud-approver uninstall                    # keeps the keys and the key tool; --purge also removes targets, undo states and the log
 ```
 
 Then, in Bot Boss (reload the page after the update):
 
 1. **Switch**: open the project that looks after your machines, Settings → **Tailscale and Cloudflare** → on. It is off everywhere by default.
    The Admin harness needs no switch.
-2. **Passkey** (optional, for every approval in every project): while `enrol` waits in the terminal, open Settings → Tailscale and Cloudflare, switch on
-   **Require passkey** to see the steps, and press **Add passkey**, on the phone or the computer that should hold it. Never confirm a fingerprint offered by someone else. Compare the fingerprint shown there with the terminal, then type `yes`. A passkey on the phone can also approve on the
-   computer: choose the phone when the browser asks. In the installed phone app this works too, because it is the same address.
-   Then switch **Require passkey** on. Switching it off again needs a passkey.
-3. **Old keys**: remove `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID`, `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET` and `AI_MANAGER_CLOUDFLARE_API_TOKEN` from
+2. **Old keys**: remove `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID`, `AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET` and `AI_MANAGER_CLOUDFLARE_API_TOKEN` from
    Main's env file. The app ignores them; only `AI_MANAGER_GITHUB_ADMIN_TOKEN` is still read there.
 
 Verify: ask that project "Which devices are in my tailnet?". Settings and the chat name what is missing, with the next command.
@@ -558,7 +548,7 @@ TCP 8787. It lists existing rules that already include Atlas. If it is refused o
 value that differs; see the [accepted policies](../README.md#root-cloud-approver). If it stopped after saving the policy, ask for
 a new card without editing the policy: the card goes straight to joining Atlas. Never reuse an earlier link.
 
-A changed address (another host name) needs `install --origin ...` again and, if passkeys are used, new ones: they belong to the host name.
+A changed address (another host name) needs `install --origin ...` again.
 
 ## 6. Optional extra instances
 

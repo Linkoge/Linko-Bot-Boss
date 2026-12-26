@@ -331,7 +331,7 @@ def build(planner, spec, ops):
         old, etag = api.policy()
         policy, notes = atlas_policy(old, main['login'], used, ops, api.clean)
         placed = policy == old
-        join = planner.enrollment('atlas', target, TAG, 300)
+        join = planner.joining('atlas', target, TAG, 300)
         scope = (f"Every device signed in to Tailscale as {main['login']}, the owner of Main ({main['host']}), may open Atlas (tag:atlas) on TCP 8787. "
                  'The grant includes nobody else, also not people you share devices with. '
                  + ('Existing rules also include Atlas: see the warnings. ' if notes else 'No other rule includes Atlas. ')
@@ -352,9 +352,9 @@ def build(planner, spec, ops):
         steps += [
             {'operation': 'tailscale_create_auth_key', 'draft': dataclasses.asdict(join),
              'delivery': planner.guests.JOIN, 'failure': 'DELETE /tailnet/-/keys/{created_id}',
-             'text': f"Enroll {ops.quote(target['domain'])} ({target['uuid']}) with a fresh, preauthorized, single-use tag:atlas key (5 minutes). Revoke on failure."},
+             'text': f"Join {ops.quote(target['domain'])} ({target['uuid']}) to the tailnet with a fresh, preauthorized, single-use tag:atlas key (5 minutes). Revoke on failure."},
             {'operation': 'verify_device', 'text': 'Match the running guest to the only device with tag:atlas, and check the policy, Main and its owner again.'}]
-        warnings += notes + ['Atlas stays enrolled until removed. Tailnet admins can assign this tag.']
+        warnings += notes + ['Atlas stays in the tailnet until removed. Tailnet admins can assign this tag.']
         # What execute() checks again, wherever the steps stand.
         facts = {'undoable': 'no' if placed else 'partly', 'atlas': {'main': main, 'target': target, 'policy': policy}}
     else:

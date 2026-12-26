@@ -42,7 +42,7 @@ def test_own_pc_through_serve_is_allowed_and_another_tailnet_ip_gets_403(app):
         response = get(app, "127.0.0.1", {"x-forwarded-for": OTHER}, path)
         assert response.status_code == 403 and response.json() == {"detail": "Forbidden"}
     assert get(app, "127.0.0.1", {"x-forwarded-for": OTHER}, "/api/login", "POST").status_code == 403
-    assert get(app, "127.0.0.1", {"x-forwarded-for": OTHER}, "/api/enroll/report", "POST").status_code == 403
+    assert get(app, "127.0.0.1", {"x-forwarded-for": OTHER}, "/api/join/report", "POST").status_code == 403
 
 
 def test_the_check_runs_before_the_host_check(app):

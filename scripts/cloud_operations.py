@@ -700,7 +700,7 @@ class Planner:
         before, _, rest = str(old['name']).partition('.')
         self.changed(before, name)
         if warnings:
-            warnings.append('The address of Bot Boss changes, and any passkeys for approvals stop working.')
+            warnings.append('The address of Bot Boss changes.')
         return Draft(old, request('POST', f'/device/{device_id}/name', {'name': name}),
                      f'Rename the {label} to {quote(f"{name}.{rest}" if rest else name)}. Links and scripts that use the old name stop working.',
                      unified([before], [name], 'name'), 'yes', CAN_UNDO, warnings,
@@ -726,9 +726,9 @@ class Planner:
         owners = hujson(policy).get('tagOwners')
         if not isinstance(owners, dict) or tag not in owners:
             raise Refused('invalid', f'The Tailscale policy does not define {tag}.')
-        return self.enrollment(target, found, tag, expiry_seconds)
+        return self.joining(target, found, tag, expiry_seconds)
 
-    def enrollment(self, target, found, tag, expiry_seconds):
+    def joining(self, target, found, tag, expiry_seconds):
         self.guests.ready(found)  # refuses before any key exists
         body = {'keyType': 'auth', 'description': f'linko {target}'[:50], 'expirySeconds': expiry_seconds, 'capabilities': {'devices': {'create': {
             'reusable': False, 'ephemeral': False, 'preauthorized': True, 'tags': [tag]}}}}

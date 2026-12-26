@@ -1,4 +1,4 @@
-"""Add User over Tailscale only: the tailnet serve step, instance hosts, the manager URL, the enrollment report behind Tailscale
+"""Add User over Tailscale only: the tailnet serve step, instance hosts, the manager URL, the join report behind Tailscale
 Serve and the guard that keeps Cloudflare steps off the production tunnel. Every external system is mocked."""
 import json
 import sqlite3
@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from test_onboarding import ENV, PC_DEVICE, Host
 from test_provision import World, status, world  # noqa: F401  (the fixture)
 
-from ai_manager import enrollment
+from ai_manager import pc_join
 from ai_manager import provision as pv
 
 SELF = "manager.example.ts.net"
@@ -178,19 +178,19 @@ def web(key, target):
 
 def test_manager_url_honours_an_explicit_port():
     run = Tailscale({})
-    assert enrollment.manager_url({"LINKO_MANAGER_URL": "https://coding.tail5ebb9d.ts.net:31847/"}, run) \
+    assert pc_join.manager_url({"LINKO_MANAGER_URL": "https://coding.tail5ebb9d.ts.net:31847/"}, run) \
         == "https://coding.tail5ebb9d.ts.net:31847"
-    assert enrollment.manager_url({"LINKO_MANAGER_URL": "https://m.ts.net"}, run) == "https://m.ts.net"
+    assert pc_join.manager_url({"LINKO_MANAGER_URL": "https://m.ts.net"}, run) == "https://m.ts.net"
     assert run.calls == []  # an explicit URL never asks Tailscale
     with pytest.raises(pv.ProvisionError):
-        enrollment.manager_url({"LINKO_MANAGER_URL": "https://m.ts.net:31847/path"}, run)
+        pc_join.manager_url({"LINKO_MANAGER_URL": "https://m.ts.net:31847/path"}, run)
 
 
 def test_manager_url_fallback_detects_the_served_port_and_never_assumes_443():
     name = "coding.tail5ebb9d.ts.net"
-    assert enrollment.manager_url({}, Tailscale(web(f"{name}:31847", "http://127.0.0.1:31847")), 31847) == f"https://{name}:31847"
-    assert enrollment.manager_url({}, Tailscale(web(f"{name}:443", "http://127.0.0.1:31847")), 31847) == f"https://{name}"
-    assert enrollment.manager_url({}, Tailscale(web(f"{name}:8443", "http://localhost:9000")), 9000) == f"https://{name}:8443"
+    assert pc_join.manager_url({}, Tailscale(web(f"{name}:31847", "http://127.0.0.1:31847")), 31847) == f"https://{name}:31847"
+    assert pc_join.manager_url({}, Tailscale(web(f"{name}:443", "http://127.0.0.1:31847")), 31847) == f"https://{name}"
+    assert pc_join.manager_url({}, Tailscale(web(f"{name}:8443", "http://localhost:9000")), 9000) == f"https://{name}:8443"
 
 
 @pytest.mark.parametrize("served", [
@@ -202,17 +202,17 @@ def test_manager_url_fallback_detects_the_served_port_and_never_assumes_443():
 ])
 def test_manager_url_fallback_fails_clearly_instead_of_guessing(served):
     with pytest.raises(pv.ProvisionError, match="LINKO_MANAGER_URL"):
-        enrollment.manager_url({}, Tailscale(served))
+        pc_join.manager_url({}, Tailscale(served))
 
 
 def test_manager_url_fails_clearly_when_tailscale_is_unavailable():
     def broken(argv, **kwargs):
         raise FileNotFoundError("tailscale")
     with pytest.raises(pv.ProvisionError, match="LINKO_MANAGER_URL"):
-        enrollment.manager_url({}, broken)
+        pc_join.manager_url({}, broken)
 
 
-# ---- /api/enroll/report behind Tailscale Serve -------------------------------------------------------------------------
+# ---- /api/join/report behind Tailscale Serve -------------------------------------------------------------------------
 LOOPBACK = ("127.0.0.1", "::1")
 
 
@@ -226,13 +226,13 @@ def serve_host(tmp_path, monkeypatch):
 
 
 def via(host, peer, headers=None):
-    """The enrolled PC's report arriving from `peer` (the direct TCP peer of the manager)."""
+    """The joined PC's report arriving from `peer` (the direct TCP peer of the manager)."""
     record = host.create()
     host.tick()
     token = host.token_of(host.command(record["id"])["command"])
     client = TestClient(host.app, base_url="http://localhost", client=(peer, 50000))
     body = {"token": token, "hostname": "ANNA-PC", "tailscale_ip": "100.101.102.103", "device_id": PC_DEVICE}
-    return client.post("/api/enroll/report", json=body, headers=headers or {}), record
+    return client.post("/api/join/report", json=body, headers=headers or {}), record
 
 
 def test_loopback_serve_with_a_tailnet_forwarded_address_is_accepted(serve_host):
@@ -289,14 +289,14 @@ def test_the_report_must_arrive_on_the_managers_own_listener(tmp_path, monkeypat
         assert response.status_code == 403 and h.get(record["id"])["device_id"] == ""
 
 
-def test_the_enrollment_token_stays_the_only_credential(serve_host):
+def test_the_join_token_stays_the_only_credential(serve_host):
     record = serve_host.create()
     serve_host.tick()
     serve_host.command(record["id"])
     client = TestClient(serve_host.app, base_url="http://localhost", client=("127.0.0.1", 1))
     body = {"token": "x" * 40, "hostname": "ANNA-PC", "tailscale_ip": "100.101.102.103", "device_id": PC_DEVICE}
     headers = {"x-forwarded-for": "100.64.7.9", "tailscale-user-login": "owner@example.com", "tailscale-user-name": "Owner"}
-    assert client.post("/api/enroll/report", json=body, headers=headers).status_code == 403  # a tailnet identity is no token
+    assert client.post("/api/join/report", json=body, headers=headers).status_code == 403  # a tailnet identity is no token
     assert serve_host.get(record["id"])["device_id"] == ""
 
 

@@ -135,10 +135,10 @@ or clear stale `tailscale serve` entries, then Retry. If a record's policy snipp
 
 Each instance gets its own HTTPS port on the manager's tailnet name: **`https://<manager tailnet name>:<port>`**, e.g.
 `https://coding.tail5ebb9d.ts.net:23417` (the port is picked at random from 20000-29999 and written in the receipt's
-**tailnet serve** step and on the record). It only works from a device on the tailnet (the new PC joined it during
-enrollment), signed in with the email and generated password. Nothing is reachable from the public internet.
+**tailnet serve** step and on the record). It only works from a device on the tailnet (the new PC joined it with
+its command), signed in with the email and generated password. Nothing is reachable from the public internet.
 
-States of a record: `pending` → `enrolling` (command generated) → `provisioning` → `done` or `failed` (Retry →
+States of a record: `pending` → `joining` (command generated) → `provisioning` → `done` or `failed` (Retry →
 `provisioning`). The record, its latest plan or receipt and the PC's report survive reloads and restarts.
 
 ### What Apply does (each step checks first, then reconciles; existing things are never overwritten)
@@ -163,7 +163,7 @@ whole run** with no change.
 - The web app never runs as root and never starts a process for onboarding. The root part is a root-owned file; its
   request files are re-validated (name, email, folder, domain, memory, device ID) before anything runs, symlinks are not
   followed, and the sudoers rule names three exact commands.
-- The only route reachable without a session is `POST /api/enroll/report`. It accepts one JSON object of four fields, only
+- The only route reachable without a session is `POST /api/join/report`. It accepts one JSON object of four fields, only
   from tailnet addresses (never through the Cloudflare tunnel; it is `404` on restricted instances; see section 3.1), only with a valid
   token, and only once. The token is random, single-use, valid two hours, stored as a hash, and replaced when you generate a
   new command. Wrong, expired and reused tokens look identical and are rate limited per source.
@@ -177,10 +177,10 @@ whole run** with no change.
 
 Tailscale Serve connects to the manager from loopback and sets `X-Forwarded-For` to the tailnet address it saw (plus
 `Tailscale-User-*` identity headers). The manager (`ai_manager/proxy.py`, `Settings.trusted_proxies`) believes forwarded
-headers **only** when the direct TCP peer is a configured trusted proxy, and `/api/enroll/report` additionally requires
+headers **only** when the direct TCP peer is a configured trusted proxy, and `/api/join/report` additionally requires
 that the connection arrived on the manager's own listener port. The client address is the **right-most untrusted**
 `X-Forwarded-For` hop, so a client that sends its own header cannot choose it. `CF-Connecting-IP`/`CF-Ray` are never
-believed on that route and `Tailscale-User-*` headers are never read: the enrollment token stays the only credential.
+believed on that route and `Tailscale-User-*` headers are never read: the join token stays the only credential.
 
 | Request | Result |
 | --- | --- |
@@ -195,11 +195,11 @@ the live configuration.
 
 ### 3.2 Isolation
 
-A user's PC must reach **only its own instance port**, plus the manager's `:<manager port>` for `/api/enroll/report`: not other users'
+A user's PC must reach **only its own instance port**, plus the manager's `:<manager port>` for `/api/join/report`: not other users'
 instances and not unrelated tailnet services. Two independent layers enforce it. The first works today with no Tailscale
 credentials; the second needs the policy change below, applied once by the owner.
 
-**Layer 1: app-level allow-list (automatic).** When the PC's enrollment report arrives, Apply writes
+**Layer 1: app-level allow-list (automatic).** When the PC's join report arrives, Apply writes
 `AI_MANAGER_ALLOWED_CLIENTS=<the PC's Tailscale IP>` into the instance's env file (step **client allow-list**; idempotent;
 an existing different value is refused, not overwritten; an existing running instance is restarted with `systemctl try-restart`).
 An instance with the setting rejects every request whose client address is not in the list with `403`, before the host check,
@@ -212,7 +212,7 @@ known (the device ID was typed by hand), the step does not exist and the screen 
 client; Apply again after the PC has reported in.
 
 **Layer 2: Tailscale policy (generated, applied by you).** Every record gets the tag `tag:linko-<name>`; the PC's auth key is
-minted with it. The Add User receipt (and the screen while enrolling) shows the matching policy snippet for that user, e.g. for
+minted with it. The Add User receipt (and the screen while joining) shows the matching policy snippet for that user, e.g. for
 `anna` on port 23417 (manager at `100.100.0.1`):
 
 ```json
@@ -256,14 +256,14 @@ Either way the credential is only the mint of single-use keys; it is never in th
 **Verify.** From the user's PC the instance opens (`curl -sI https://<manager tailnet name>:<port>/` returns `200` or a login
 redirect). From **another tailnet device** (not that PC): `curl -m 10 -sI https://<manager tailnet name>:<port>/` returns
 `403` (layer 1) or times out / is refused (layer 2 in force, usually the stronger result), and the same for another user's port and
-for `:<manager port>/api/enroll/report` (`403` or timeout). On the manager, `curl -sI http://127.0.0.1:<port>/api/auth-status` stays `200`
+for `:<manager port>/api/join/report` (`403` or timeout). On the manager, `curl -sI http://127.0.0.1:<port>/api/auth-status` stays `200`
 (health checks). In the admin console, *Machines* shows the PC with only its `tag:linko-<name>` tag.
 
 **Rollback.** Layer 1: remove the `AI_MANAGER_ALLOWED_CLIENTS=` line from the instance's env file and
 `systemctl restart linko-bot-manager-<name>`; the instance is open to the tailnet again as before. Layer 2: delete that user's
 `grants`, `tagOwners` and (when no user remains) the `linko-manager` host from the policy file, and restore your previous
 rule (for example the default allow-all) if you removed it; Tailscale keeps the policy history in the admin console. Devices
-already enrolled keep their tag until you change it (*Machines → Edit ACL tags*). Reverting the code (`git revert`, then
+already joined keep their tag until you change it (*Machines → Edit ACL tags*). Reverting the code (`git revert`, then
 `sudo python3 scripts/install_onboarding.py install`) returns to the shared `tag:linko-pc`, which no longer matches your
 policy: keep or restore the old `tag:linko-pc` entries before doing so.
 

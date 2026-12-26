@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -111,7 +112,7 @@ CREATE TABLE IF NOT EXISTS chat_archives(
 CREATE TABLE IF NOT EXISTS onboarding(
  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, email TEXT NOT NULL, windows_folder TEXT NOT NULL,
  domain TEXT NOT NULL DEFAULT '', memory_max TEXT NOT NULL DEFAULT '1G',
- state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','enrolling','provisioning','done','failed')),
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','joining','provisioning','done','failed')),
  auto_apply INTEGER NOT NULL DEFAULT 0, device_id TEXT NOT NULL DEFAULT '', pc_hostname TEXT NOT NULL DEFAULT '',
  tailscale_ip TEXT NOT NULL DEFAULT '', token_hash TEXT, token_expires_at REAL,
  pending_action TEXT CHECK(pending_action IN ('plan','apply')), requested_at REAL,
@@ -147,6 +148,7 @@ class Database:
             conn.executescript(HISTORY_SCHEMA)
             if "port" not in {r[1] for r in conn.execute("PRAGMA table_info(onboarding)")}:
                 conn.execute("ALTER TABLE onboarding ADD COLUMN port INTEGER")
+            self.rename_joining(conn)
             columns = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
             for name, definition in (("display_name", "TEXT"), ("last_used_at", "REAL NOT NULL DEFAULT 0")):
                 if name not in columns:
@@ -292,6 +294,28 @@ class Database:
         for prefix, scope in (('', ''), ('project_', 'project_id,')):
             conn.execute(f"CREATE INDEX IF NOT EXISTS tasks_{prefix}finished ON tasks({scope}updated_at DESC) WHERE state IN ('done','failed')")
             conn.execute(f"CREATE INDEX IF NOT EXISTS executions_{prefix}finished ON executions({scope}finished_at DESC) WHERE finished_at IS NOT NULL")
+
+    @staticmethod
+    def rename_joining(conn):
+        """An older table has another name for the state 'joining'; its CHECK changes only by copying the table."""
+        def old():
+            return "'joining'" not in conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='onboarding'").fetchone()[0]
+        if not old():
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if old():  # not done by another process meanwhile
+                conn.execute("ALTER TABLE onboarding RENAME TO onboarding_old")
+                conn.execute(re.search(r"CREATE TABLE IF NOT EXISTS onboarding\(.*?\);", SCHEMA, re.S)[0])
+                names = [r[1] for r in conn.execute("PRAGMA table_info(onboarding)")]
+                values = ["CASE WHEN state IN ('pending','provisioning','done','failed') THEN state ELSE 'joining' END"
+                          if n == "state" else n for n in names]
+                conn.execute(f"INSERT INTO onboarding({','.join(names)}) SELECT {','.join(values)} FROM onboarding_old")
+                conn.execute("DROP TABLE onboarding_old")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
     def connect(self):
         conn = sqlite3.connect(self.path, timeout=10)

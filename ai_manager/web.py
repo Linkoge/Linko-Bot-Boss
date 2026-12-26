@@ -37,7 +37,7 @@ from .db import Database
 from .execution_ui import event_page, execution_page
 from .humanize_files import HumanizedFiles
 from .github_projects import GitHubError, GitHubProjects
-from .enrollment import in_tailnet
+from .pc_join import in_tailnet
 from .onboarding import NeedsAuthKey, Onboarding, Unknown
 from .orchestration import Scheduler
 from .pipeline import RESTRICTED, Pipeline
@@ -48,7 +48,7 @@ from .project_delete import ProjectDeletion
 from .project_ideas import ProjectIdeas
 from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
-from .proxy import client_allowed, client_ip, enrollment_address, is_https, parse_clients, parse_trusted
+from .proxy import client_allowed, client_ip, report_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
@@ -71,13 +71,6 @@ class SetupBody(LoginBody):
 class CloudSwitch(BaseModel):
     model_config = {"extra": "forbid"}
     enabled: bool = Field(strict=True)
-
-
-class CloudRequirement(BaseModel):
-    model_config = {"extra": "forbid"}
-    required: bool = Field(strict=True)
-    id: str | None = Field(default=None, max_length=100)
-    assertion: dict | None = None
 
 
 class ProjectBody(BaseModel):
@@ -149,13 +142,13 @@ class OnboardingUpdate(BaseModel):
     auto_apply: bool | None = Field(default=None, strict=True)
 
 
-class EnrollmentBody(BaseModel):
+class JoinBody(BaseModel):
     model_config = {"extra": "forbid"}
     auth_key: str | None = Field(default=None, max_length=300, repr=False)
 
 
-class EnrollReport(BaseModel):
-    """The only thing the enrolled PC may send; nothing else is read."""
+class JoinReport(BaseModel):
+    """The only thing the joined PC may send; nothing else is read."""
     model_config = {"extra": "forbid"}
     token: str = Field(min_length=20, max_length=100, pattern=r"^[A-Za-z0-9_-]+$", repr=False)
     hostname: str = Field(min_length=1, max_length=63, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
@@ -492,16 +485,16 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         # A disabled instance answers every request, the login page and static files included, with only "Error 69".
         if gate and await asyncio.to_thread(gate.disabled):
             return access.blocked()
-        # Outermost check, before the host check, the session and every route: only the enrolled PC (and local health checks).
+        # Outermost check, before the host check, the session and every route: only the joined PC (and local health checks).
         if allowed_clients and not client_allowed(request, trusted_proxies, allowed_clients):
             return JSONResponse({"detail": "Forbidden"}, status_code=403, headers={"Cache-Control": "no-store"})
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc != request.headers.get("host"):
                 return JSONResponse({"detail": "Origin rejected"}, status_code=403)
-            # /api/enroll/report authenticates with its own single-use token (see enroll_report) instead of a session.
+            # /api/join/report authenticates with its own single-use token (see join_report) instead of a session.
             # The deploy health routes authenticate with their own secret and loopback-only rule (deploy_health.py).
-            if request.url.path not in {"/api/login", "/api/setup", "/api/enroll/report",
+            if request.url.path not in {"/api/login", "/api/setup", "/api/join/report",
                                         deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH}:
                 session = auth.session(request.cookies.get("ai_manager_session"))
                 if not session:
@@ -522,9 +515,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        response.headers["Permissions-Policy"] = (  # passkeys: ai_manager/cloud_approvals.py
-            "microphone=(self), camera=(), geolocation=(), payment=(), usb=(), "
-            "publickey-credentials-get=(self), publickey-credentials-create=(self)")
+        response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=(), payment=(), usb=()"
         if is_https(request, trusted_proxies):
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -592,8 +583,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if request.url.path == '/api/github/token' or request.url.path.startswith('/api/github/tokens/'):
             # FastAPI's default 422 response includes the submitted input, including credentials.
             return JSONResponse({'detail': 'Invalid GitHub token request'}, status_code=422)
-        if request.url.path == '/api/enroll/report' or request.url.path.endswith('/enrollment'):
-            return JSONResponse({'detail': 'Invalid enrollment request'}, status_code=422)
+        if request.url.path == '/api/join/report' or request.url.path.endswith('/join'):
+            return JSONResponse({'detail': 'Invalid join request'}, status_code=422)
         from fastapi.exception_handlers import request_validation_exception_handler
         return await request_validation_exception_handler(request, error)
 
@@ -813,7 +804,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if body.get('narrower') is True:
             return await asyncio.to_thread(admin_call, admin_api.Admin(db).narrow, card_id)
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).decide, card_id, body.get('approve'),
-                                       body.get('assertion'), body.get('digest'))
+                                       body.get('digest'))
 
     @app.post('/api/admin/actions/{card_id}/again', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     async def admin_again(card_id: str):
@@ -824,8 +815,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).undo, undo_id, body.get('conversation_id'),
                                        'owner', (), body.get('step'))
 
-    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project, "Require passkey" and
-    # the passkeys. These routes are the only way to them.
+    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project. This
+    # route is the only way to it.
     def cloud_harness(project_id):
         from .harness import manager_turn
         try:
@@ -844,25 +835,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if registry.get(project_id)['status'] == 'removed':
             raise ValueError('This project was removed')
         return {'enabled': admin_call(cloud_approvals.set_enabled, db, project_id, body.enabled)}
-
-    @app.post('/api/cloud/requirement/options', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_requirement_options():
-        admin_call(admin_api.require_main)
-        return admin_call(cloud_approvals.call, 'requirement_options')
-
-    @app.put('/api/cloud/requirement', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_requirement(body: CloudRequirement):
-        return admin_call(cloud_approvals.set_requirement, body.required, body.id, body.assertion)
-
-    @app.post('/api/cloud/passkeys/options', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_passkey_options():
-        admin_call(admin_api.require_main)
-        return admin_call(cloud_approvals.call, 'enrol_options')
-
-    @app.post('/api/cloud/passkeys', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_passkey_offer(body: dict):
-        admin_call(admin_api.require_main)
-        return admin_call(lambda: cloud_approvals.call('enrol_register', credential=body))
 
     @app.get('/api/repair', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def repair_status():
@@ -979,10 +951,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def onboarding_apply(record_id: str):
         return onboarding.apply(record_id)
 
-    @app.post("/api/onboarding/{record_id}/enrollment", dependencies=owner_only)
-    async def onboarding_enrollment(record_id: str, body: EnrollmentBody):
+    @app.post("/api/onboarding/{record_id}/join", dependencies=owner_only)
+    async def onboarding_join(record_id: str, body: JoinBody):
         try:
-            return await asyncio.to_thread(onboarding.enrollment_command, record_id, body.auth_key)
+            return await asyncio.to_thread(onboarding.join_command, record_id, body.auth_key)
         except NeedsAuthKey as error:
             return JSONResponse({"result": "rejected", "detail": str(error), "message": str(error), "needs_auth_key": True},
                                 status_code=409)
@@ -991,17 +963,17 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def onboarding_login(record_id: str):
         return onboarding.reveal_login(record_id)
 
-    @app.post("/api/enroll/report")
-    async def enroll_report(body: EnrollReport, request: Request):
-        """The enrolled PC's single report. Not reachable through the public tunnel or from outside the tailnet; the
-        enrollment token (random, single use, two hours, stored hashed) is the credential. It records nothing else."""
+    @app.post("/api/join/report")
+    async def join_report(body: JoinReport, request: Request):
+        """The joined PC's single report. Not reachable through the public tunnel or from outside the tailnet; the
+        join token (random, single use, two hours, stored hashed) is the credential. It records nothing else."""
         if restricted:
             raise HTTPException(404, "Not found")
-        address = enrollment_address(request, trusted_proxies, settings.port)
+        address = report_address(request, trusted_proxies, settings.port)
         if address is None or not in_tailnet(address):
             raise HTTPException(403, "Only reachable from the tailnet")
         if not in_tailnet(body.tailscale_ip):
-            raise HTTPException(422, "Invalid enrollment request")
+            raise HTTPException(422, "Invalid join request")
         try:
             auth.throttle(address)
             return await asyncio.to_thread(onboarding.report, body.token, body.hostname, body.tailscale_ip, body.device_id)

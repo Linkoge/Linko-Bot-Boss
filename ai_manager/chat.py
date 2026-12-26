@@ -578,7 +578,7 @@ class Chat:
         if admin_api.available(self.restricted) and admin:
             context['admin'] = admin_api.context(self.db)  # only under the Admin harness, on Main
         if self._cloud(conversation['project_id'], admin):
-            context['cloud'] = cloud_approvals.context(self.db.setting(cloud_approvals.ORIGIN + str(execution_id)))
+            context['cloud'] = cloud_approvals.context()
         elif admin_api.available(self.restricted) and admin:
             problem, command = cloud_approvals.next_step(cloud_approvals.state())
             context['admin']['tailscale_and_cloudflare'] = {'available': False, 'problem': problem, 'next_step_for_owner': command}
