@@ -50,7 +50,9 @@ class UsageTransport:
             if not model or route == model:
                 model = reported or model
         previous = self.active.pop(thread, None)
-        observation = self.active[thread] = Observation(helper_project.get(), model)
+        # Standalone transport consumers can observe usage without an installation counter store.
+        project = helper_project.get() if self.data_dir is not None else False
+        observation = self.active[thread] = Observation(project, model)
         if previous:
             self.finalize(previous)
         return observation

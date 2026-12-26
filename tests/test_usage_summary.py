@@ -120,6 +120,28 @@ def test_fallback_review_and_emergency_receipts(tmp_path):
     assert daily_summary(tmp_path, start="2026-12-27")["rows"] == [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]]
 
 
+def test_transport_without_a_data_directory_still_annotates_usage(monkeypatch):
+    from ai_manager import usage_transport
+
+    def unexpected_write(*args):
+        pytest.fail("A standalone transport must not write counters")
+
+    monkeypatch.setattr(usage_transport, "change_helper", unexpected_write)
+    transport = UsageTransport(None, "codex")
+    project = helper_project.set("project")
+    try:
+        transport.start({"threadId": "thread", "model": "gpt-next"})
+    finally:
+        helper_project.reset(project)
+    ids = {"threadId": "thread", "turnId": "active"}
+    report = {"total": native_usage(10, 6, 3), "last": native_usage(4, 2, 2)}
+    transport.observe("turn/started", ids)
+    transport.observe("thread/tokenUsage/updated", {**ids, "tokenUsage": report})
+    transport.observe("turn/completed", ids)
+    assert report["accountingProvider"] == "openai"
+    assert report["accountingModel"] == "gpt-next"
+
+
 def test_transport_keeps_partial_usage_across_restart_and_ignores_replayed_updates(tmp_path):
     Database(tmp_path / "manager.sqlite3")
     transport = UsageTransport(tmp_path, "codex")

@@ -125,7 +125,7 @@ class AppServer:
         self.process_identity = None
         self.pending = {}
         self.queues = {}
-        self.usage_transport = UsageTransport(settings.data_dir, self.provider)
+        self.usage_transport = UsageTransport(getattr(settings, "data_dir", None), self.provider)
         self.usage_requests = {}
         self.serial = 0
         self.reader = None
