@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import shutil
 import time
 from contextlib import asynccontextmanager
@@ -23,7 +24,7 @@ from .account_usage import AccountUsage
 from .attachments import Attachments
 from .audio import Audio
 from .auth import Auth
-from . import task_board, usage_cost
+from . import task_board, usage_cli, usage_cost, usage_sync
 from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
@@ -428,7 +429,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @asynccontextmanager
     async def lifespan(app):
         lock_file, watcher = (settings.data_dir / "manager.lock").open("a"), None
-        incident_watcher = None
+        incident_watcher = usage_watcher = None
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             auth.bootstrap()
@@ -449,8 +450,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             watcher = asyncio.create_task(watch_access()) if gate else None
             if incidents:
                 incident_watcher = asyncio.create_task(incidents.run())
+            if not restricted and admin_api.on_main():
+                usage_watcher = asyncio.create_task(usage_cli.schedule(settings.data_dir, os.getenv(usage_sync.CONFIG_ENV)))
             yield
         finally:
+            if usage_watcher:
+                usage_watcher.cancel()
+                await asyncio.gather(usage_watcher, return_exceptions=True)
             if watcher:
                 watcher.cancel()
             if incident_watcher:
@@ -660,6 +666,35 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(404, "Not found")
         await asyncio.to_thread(deploy_health.close_session, db, request.headers.get(deploy_health.TOKEN_HEADER, ""))
         return {"closed": True}
+
+    local_usage_lock = asyncio.Lock()
+
+    @app.get("/api/usage/local", dependencies=[Depends(require_owner)])
+    async def local_usage(start: str | None = None, end: str | None = None):
+        try:
+            usage_sync.selected_days(start, end)
+        except ValueError:
+            raise HTTPException(422, "Invalid usage date range") from None
+        try:
+            config = usage_sync.read_config(os.getenv(usage_sync.CONFIG_ENV))
+            async with local_usage_lock:
+                return await asyncio.to_thread(usage_sync.local_view, settings.data_dir, config, start, end)
+        except usage_sync.ERRORS:
+            raise HTTPException(503, "Local usage unavailable") from None
+
+    @app.get("/api/usage/combined", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def combined_usage(start: str | None = None, end: str | None = None):
+        if not admin_api.on_main():
+            raise HTTPException(403, "Combined usage is available on Main")
+        try:
+            usage_sync.selected_days(start, end)
+        except ValueError:
+            raise HTTPException(422, "Invalid usage date range") from None
+        try:
+            config = usage_sync.read_config(os.getenv(usage_sync.CONFIG_ENV))
+            return await asyncio.to_thread(usage_sync.combined_view, settings.data_dir, config, start, end)
+        except usage_sync.ERRORS:
+            raise HTTPException(503, "Combined usage unavailable") from None
 
     @app.get("/api/flaky", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def flaky_tests():

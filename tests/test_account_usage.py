@@ -116,9 +116,9 @@ async def test_coalesced_metadata_only_read_cooldown_stale_failure_and_recovery(
 
 
 @pytest.mark.asyncio
-async def test_real_transport_notification_and_account_change():
+async def test_real_transport_notification_and_account_change(tmp_path):
     usage = cache()
-    server = AppServer(SimpleNamespace())
+    server = AppServer(SimpleNamespace(data_dir=tmp_path))
     server.usage_listener, server.usage_invalidate = usage.update, usage.invalidate
     stream = asyncio.StreamReader()
     import json

@@ -2247,6 +2247,8 @@ class Repair:
                 if not remains:
                     process.wait(timeout=5)
                 adopt_orphans(False)
+        if process.returncode is not None:
+            self.execution_status(row, finished_at=time.time())
         row['returncode'] = process.returncode
         job.known.pop(process.pid, None)
         job.main = None

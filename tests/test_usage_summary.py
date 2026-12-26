@@ -1,8 +1,10 @@
 import json
 import sys
+from collections import defaultdict
 from datetime import datetime, timezone
 
 import pytest
+from test_usage_accounting import STEPS
 
 from ai_manager.config import Settings
 from ai_manager.db import Database
@@ -11,7 +13,6 @@ from ai_manager.office_chats import ask
 from ai_manager.providers import ClaudeServer
 from ai_manager.usage_summary import daily_summary, identity, local_model_catalog, model_id
 from ai_manager.usage_transport import UsageTransport, helper_project
-from test_usage_accounting import STEPS
 
 
 def utc(hour):
@@ -19,7 +20,12 @@ def utc(hour):
 
 
 def by_dimension(summary):
-    return {tuple(row[:3]): tuple(row[3:]) for row in summary["rows"]}
+    # Compare the original accounting totals, summed across the new worker dimension.
+    totals = defaultdict(lambda: [0] * 8)
+    for row in summary["rows"]:
+        for index, value in enumerate(row[3:11]):
+            totals[tuple(row[:3])][index] += value
+    return {key: tuple(values) for key, values in totals.items() if any(values)}
 
 
 def event(conn, kind, at, payload, *, project=None, task=None, execution=None, archived=False):
@@ -84,7 +90,7 @@ def test_backfill_uses_retained_turns_and_counts_jobs_and_rounds_once(tmp_path):
         (20261226, project, 0): (0, 0, 0, 0, 0, 1, 0, 0),
     }
     filtered = daily_summary(tmp_path, start="2026-12-26", end="2026-12-26")
-    assert filtered["machine_id"] == snapshot["machine_id"]
+    assert filtered["instance_id"] == snapshot["instance_id"]
     assert all(row[0] == 20261226 for row in filtered["rows"])
     assert local_model_catalog(tmp_path)[worker] == ("openai", "gpt-rerouted-2026-12-25")
 
@@ -117,7 +123,7 @@ def test_fallback_review_and_emergency_receipts(tmp_path):
         (20261226, 0, model_id("openai", "gpt-legacy")): (10, 15, 0, 3, 0, 0, 0, 0),
     }
     assert "PRIVATE RECEIPT" not in json.dumps(summary)
-    assert daily_summary(tmp_path, start="2026-12-27")["rows"] == [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]]
+    assert daily_summary(tmp_path, start="2026-12-27")["rows"] == [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 8, 0, 1]]
 
 
 def test_transport_keeps_partial_usage_across_restart_and_ignores_replayed_updates(tmp_path):
@@ -139,7 +145,7 @@ def test_transport_keeps_partial_usage_across_restart_and_ignores_replayed_updat
     transport.observe("thread/tokenUsage/updated", {**ids, "tokenUsage": report})
     transport.observe("turn/completed", ids)
     row, = daily_summary(tmp_path)["rows"]
-    assert row[1:] == [identity("project", "project")[0], model_id("openai", "gpt-next"), 2, 2, 0, 2, 0, 0, 0, 0]
+    assert row[1:] == [identity("project", "project")[0], model_id("openai", "gpt-next"), 2, 2, 0, 2, 0, 0, 0, 0, 7, 0, 0]
     state = (tmp_path / "usage" / "daily-v1.json").read_text()
     assert '"thread"' not in state and '"active"' not in state
 
@@ -164,13 +170,13 @@ async def test_helper_through_claude_transport_uses_authoritative_per_model_tota
         await server.close()
     summary = daily_summary(settings.data_dir)
     assert {row[2]: row[3:] for row in summary["rows"]} == {
-        model_id("anthropic", "claude-opus-5-5"): [15, 600, 40, 3000, 0, 0, 0, 0],
-        model_id("anthropic", "claude-haiku-5-5"): [1, 0, 0, 1000, 0, 0, 0, 0],
+        model_id("anthropic", "claude-opus-5-5"): [15, 600, 40, 3000, 0, 0, 0, 0, 7, 0, 0],
+        model_id("anthropic", "claude-haiku-5-5"): [1, 0, 0, 1000, 0, 0, 0, 0, 7, 0, 0],
     }
     assert "PRIVATE" not in (settings.data_dir / "usage" / "daily-v1.json").read_text()
     other = tmp_path / "another-installation"
     Database(other / "manager.sqlite3")
-    assert daily_summary(other)["machine_id"] != summary["machine_id"]
+    assert daily_summary(other)["instance_id"] != summary["instance_id"]
 
 
 def test_identity_collision_is_reported(tmp_path, monkeypatch):
@@ -229,3 +235,62 @@ def test_concurrent_helpers_and_cli_share_the_same_daily_counters(tmp_path, monk
     assert summary == daily_summary(tmp_path)
     assert summary["rows"][0][3:7] == [24, 36, 48, 60]
     assert "claude-new" not in output and "stored-project" not in output
+
+
+def test_migrates_legacy_identity_and_helpers_without_recounting(tmp_path):
+    from ai_manager.usage_protocol import encode
+    from ai_manager.usage_protocol import snapshot as validate
+    from ai_manager.usage_summary import INSTANCE_KEY, change_helper
+    db = Database(tmp_path / "manager.sqlite3")
+    change_helper(tmp_path, "project", (0, {}, 0), (20261225, {("openai", "gpt-next"): (12, 3, 4, 5)}, 0))
+    counter = tmp_path / "usage" / "daily-v1.json"
+    raw = counter.read_bytes()
+    installation = json.loads(raw)["installation"]
+    db.run("DELETE FROM settings WHERE key=?", (INSTANCE_KEY,))
+    Database(db.path)
+    summary = daily_summary(tmp_path)
+    assert summary["instance_id"] == identity("machine", installation)[0]
+    assert counter.read_bytes() == raw
+    assert summary["rows"][0][3:] == [12, 3, 4, 5, 0, 0, 0, 0, 7, 0, 0]
+    validate(json.loads(encode(summary)))
+
+
+def test_backfill_pairs_execution_boundaries_and_keeps_time_off_model_rows(tmp_path):
+    db = Database(tmp_path / "manager.sqlite3")
+    start = utc(18)
+    with db.transaction() as conn:
+        conn.execute("""INSERT INTO projects(id,name,path,agent_id,created_at,updated_at)
+            VALUES('p','Name','/some/path','random-id',?,?)""", (start, start))
+        conn.execute("""INSERT INTO tasks(id,project_id,description,state,rounds,harness,created_at,updated_at)
+            VALUES('t','p','Task','done',1,'{"id":"visual","name":"Visual"}',?,?)""", (start, start))
+        for eid, task, project, agent, thread, turn in [
+            ("work", "t", "p", "other-random-id", "worker", "b"),
+            ("replay", "t", "p", "other-random-id", "worker", "a"),
+            ("checks", "t", "p", "other-random-id", None, None),
+            ("manager", None, "p", "manager", "manager", "c"),
+            ("unknown", None, "p", "unknown-agent", "old", "d"),
+        ]:
+            conn.execute("""INSERT INTO executions(id,task_id,project_id,agent_id,thread_id,turn_id,model,status,
+                started_at,finished_at,latency_ms) VALUES(?,?,?,?,?,?,?,'completed',?,?,?)""",
+                         (eid, task, project, agent, thread, turn, "gpt-next", start, start + 3000, 3000000))
+
+        for eid, attempt, begin, finish in (("work", "a", 10, 20), ("replay", "a", 10, 20), ("work", "b", 700, 730)):
+            ids = {"threadId": "worker", "turnId": attempt}
+            event(conn, "worker.started", start + begin, ids, project="p", execution=eid)
+            event(conn, "turn/completed", start + finish, ids, project="p", execution=eid)
+        event(conn, "task.round", start + 400, {"rounds": 1}, project="p", task="t")
+        event(conn, "worker.finished", start + 1500, {"status": "done"}, project="p", task="t", execution="work")
+        ids = {"threadId": "manager", "turnId": "c"}
+        event(conn, "turn/started", start + 30, {**ids, "usageAttempt": 1}, project="p", execution="manager")
+        event(conn, "usage/attemptFinished", start + 35, {**ids, "usageAttempt": 1}, project="p", execution="manager")
+        event(conn, "turn/started", start + 40, {**ids, "usageAttempt": 2}, project="p", execution="manager")
+        event(conn, "thread/tokenUsage/updated", start + 43, {**ids, "tokenUsage": {
+            "usageAttempt": 2, "accountingProvider": "anthropic", "final": True,
+            "modelUsage": {"claude-first": native_usage(8, 0, 7), "claude-second": native_usage(12, 0, 5)}}},
+              execution="manager")
+        event(conn, "turn/completed", start + 45, ids, project="p", execution="manager")
+    rows = daily_summary(tmp_path)["rows"]
+    assert {row[11]: row[12:] for row in rows if row[2] == 0} == {0: [0, 1], 1: [10000, 0], 3: [40000, 0]}
+    assert sorted((row[3], row[11:]) for row in rows if row[2]) == [(8, [1, 0, 0]), (12, [1, 0, 0])]
+    visual, = (row for row in rows if row[11] == 3)
+    assert visual[7:9] == [1, 1]

@@ -1121,7 +1121,8 @@ class Chat:
             turn_id = turn["turn"]["id"]
             with self.db.transaction() as conn:
                 conn.execute("UPDATE executions SET turn_id=?,status='running' WHERE id=?", (turn_id, execution_id))
-                self.db.event(conn, "chat.started", {"status": "running"}, execution_id=execution_id)
+                self.db.event(conn, "chat.started", {"status": "running", "thread_id": thread_id, "turn_id": turn_id},
+                              execution_id=execution_id)
             while True:
                 event = await queue.get()
                 method, params = event["method"], event.get("params", {})

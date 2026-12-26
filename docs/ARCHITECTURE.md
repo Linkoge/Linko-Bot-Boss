@@ -69,7 +69,7 @@ Other components worth knowing:
 | Which finished approval cards the chat shows, and closing them | `cards.py`, `static/host-helper.js` |
 | Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
-| Local daily usage accounting | `usage_summary.py`, `usage_transport.py`, [Usage summary](USAGE_SUMMARY.md) |
+| Daily usage and Main archive | `usage_summary.py`, `usage_sync.py`, `usage_archive.py`, `usage_prices.py`, [Usage summary](USAGE_SUMMARY.md) |
 | Health, doctor, emergency repair | `doctor.py`, `recovery.py`, `scripts/emergency_repair.py` |
 
 ## 2. Environments

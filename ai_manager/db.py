@@ -228,6 +228,8 @@ class Database:
             migrate_lifecycle(conn)
             if not conn.execute("SELECT 1 FROM schema_version WHERE version=19").fetchone():
                 conn.execute("INSERT INTO schema_version VALUES(19)")
+            from .usage_summary import initialize_identity
+            initialize_identity(conn, self.path.parent)
             conn.commit()
         private(self.path, 0o600)  # keeps Main's named ACL entry on an instance database (fsmode.py)
 
