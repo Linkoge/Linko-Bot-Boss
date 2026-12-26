@@ -128,7 +128,7 @@ function action(fn){return async event=>{const button=event?.currentTarget;if(bu
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
 function showAuth(){clearChatCache();clearTimeout(state.activityTimer);$('activity').hidden=$('activity-failed').hidden=true;$('activity-lines').replaceChildren();$('activity-failed').replaceChildren();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();resetStops();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
-async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const initial=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)].sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
+async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const contexts=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)],saved=savedContext();let initial=contexts.find(p=>(p?.id||'all')===saved);if(initial===undefined)initial=contexts.sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);rememberContext(state.project);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
 let refreshVersion=0;
 async function refresh(loadChat=true){
   const selection=state.selection,project=state.project,version=++refreshVersion;
@@ -139,7 +139,7 @@ async function refresh(loadChat=true){
   offerStop();
   // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
   const current=portfolio.projects.find(p=>p.id===state.project);
-  if(state.project&&(!current||current.visible===false)){await selectProject(null);return false;}
+  if(state.project&&(!current||current.visible===false)){await selectProject(null,state.project);return false;}
   if(portfolio.queue_error)notice(portfolio.queue_error);
   if(todoViews[state.view])await loadTodos(selection);
   if(loadChat&&!state.source&&!state.pending.has(project))await loadHistory(selection);
@@ -154,6 +154,10 @@ function timestamp(label,value){const time=element('time',label+' '+localTime(va
 const displayName = p => p ? p.display_name || p.name : 'All Projects';
 const compareContexts = (a,b) => displayName(a).localeCompare(displayName(b),undefined,{sensitivity:'base'})||(a?.id||'').localeCompare(b?.id||'');
 const contextRecency = p => p ? p.last_used_at||0 : state.portfolio.global_last_used_at||0;
+// The project open on this device, saved as it is selected. 'all' is All Projects; nothing saved is null.
+const openContextKey='linko-open-project';
+function savedContext(){try{return localStorage.getItem(openContextKey);}catch{return null;}}
+function rememberContext(id){try{localStorage.setItem(openContextKey,id||'all');}catch{}}
 function projectLabel(p){
   const duplicates=state.portfolio.projects.filter(other=>displayName(other).toLocaleLowerCase()===displayName(p).toLocaleLowerCase());
   return displayName(p)+(duplicates.length>1?` · ${p.name} (${p.id.slice(0,6)})`:'');
@@ -367,8 +371,9 @@ $('chat-menu').addEventListener('focusout',event=>{if(!$('chat-menu').contains(e
 document.addEventListener('pointerdown',event=>{if(!event.target.closest('#chat-menu')&&!event.target.closest('#chat-menu-button'))closeChatMenu();});
 // The owner's own tap on a project, or a project they just created or imported, always lands in its Conversation.
 // selectProject() alone keeps the current view, for refreshes and other internal reselection.
-function openProject(id){showView('chat');return selectProject(id);}
-async function selectProject(id){
+function openProject(id){showView('chat');const selected=selectProject(id);rememberContext(state.project);return selected;}
+// `gone` is the project an automatic fallback leaves: it must not replace a later choice made in another window.
+async function selectProject(id,gone){
   if(id&&state.portfolio?.projects.find(p=>p.id===id)?.visible===false)id=null;
   closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
   if(id!==state.project)audioChanged();
@@ -379,6 +384,7 @@ async function selectProject(id){
   cancelInitialChat();initialChatPosition=true;
   clearTodoSelection();state.todos=[];renderTodos(true);
   state.olderLoading=false;
+  if(id!==state.project&&(!gone||savedContext()===gone))rememberContext(id);
   state.project=id;if(typeof setUsageProvider==='function')setUsageProvider(null,true);state.detail=null;state.memoryPage=null;clearTimeout(state.memoryTimer);renderMemory();state.source?.close();state.source=null;
   state.execution=null;state.history=null;$('messages').replaceChildren();state.olderLoaded=false;state.olderHasMore=false;updateChatActions();
   $('message-input').value=state.drafts.get(id)||submissions.get(id)?.content||'';state.draftContextReady=true;

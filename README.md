@@ -951,6 +951,10 @@ instance only) holds the project list, the project actions and
 creating one or importing one always opens its **Conversation** view; refreshes and other internal reselection keep the view
 you are on.
 
+Each browser remembers the open project (All Projects included) in `localStorage`, and reopening, reloading or signing in
+again opens it. Open windows keep their own project; a new window opens the one selected last. With nothing saved, or a
+project that is hidden or gone, the most recently used one opens.
+
 **Change display name** only edits the label; its editor also offers copy buttons for the repository's SSH and HTTPS links.
 **Import from GitHub** opens a small sheet: a search box over your repositories
 (`GET /api/github/repos`, from the saved Personal token; without one the list says so and points to Settings → GitHub) and an
