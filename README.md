@@ -1922,17 +1922,29 @@ Two group forms are available.
 * **Cloudflare** accepts two to five distinct targets using `cloudflare_set_zone_setting` and
   `cloudflare_update_dns_record`. Each write is read back before proceeding. Other operations keep their single cards.
 * **Connect Atlas to Tailscale** uses the root-registered VM target `atlas`. Main must match the configured origin host
-  uniquely in the authorized tailnet inventory. The service preserves the existing HuJSON and adds a dedicated
-  `tag:atlas` owned by tailnet admins and a single grant from Main's Tailscale IPv4 to that tag on TCP 8787.
-  Atlas has no rule to initiate to Main or peers. The recipe accepts only explicit allow lists with known identity
-  selectors and no previous Atlas tag. Wildcards, unsupported sections or ambiguous selectors require separate review.
+  uniquely in the authorized tailnet inventory, and it must be untagged with a clear owner. The service adds a dedicated
+  `tag:atlas` owned by tailnet admins and one grant: the login that owns Main (read from Tailscale's device list, never
+  from the request) may reach that tag on TCP 8787, from every device signed in with it. All other policy text stays as
+  it is, comments included. People the owner shares devices with are not in the grant.
+  * *Accepted*: the sections `tagOwners`, `groups`, `hosts`, `nodeAttrs`, `acls`, `grants`, `tests` and `ssh` with logins,
+    groups, other tags, `autogroup:member`, addresses, ranges and host names, `autogroup:shared` as a source and
+    `autogroup:self` as a destination. A tagged device has no user, so member and login rules never include Atlas.
+  * *Refused, naming the rule*: a source that could be Atlas (`*`, or an address or range, also behind a host name or
+    group, that overlaps `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unless it is one address that another device of the
+    tailnet holds), a node attribute whose target could be Atlas, a tag Atlas could take, an earlier mention of
+    `tag:atlas`, and every other section, field or selector.
+  * *Said on the card*: every existing rule whose destination includes Atlas, with its people and ports. For
+    `autogroup:shared` it says that Tailscale limits those people to devices
+    [shared with them](https://tailscale.com/kb/1084/sharing): Atlas joins unshared, but sharing it later would let them in.
+
   The service validates the new policy, backs up the old one, writes conditionally and checks the exact live text,
-  Main, guest and inventory before issuing and delivering a fresh five-minute, one-use, preauthorized tagged key.
+  Main, its owner, guest and inventory before issuing and delivering a fresh five-minute, one-use, preauthorized
+  tagged key.
   No old enrollment link is used. The final check matches the running guest's node ID to the sole authorized Atlas
-  device and rechecks policy and inventory. This checks control-plane state, not application reachability. A failed
-  enrollment triggers attempted key revocation. A joined device must be removed separately. If the policy was already
-  applied, inspect or undo that change before another attempt. External administrators can still change policy between
-  reads or reassign an address or tag later.
+  device, checks that its address is a Tailscale address no other device holds, and rechecks policy and inventory.
+  This checks control-plane state, not application reachability. A failed enrollment triggers attempted key revocation.
+  A joined device must be removed separately. If the policy was already applied, inspect or undo that change before
+  another attempt. External administrators can still change policy between reads or reassign an address or tag later.
 
 **Undo** is a new plan with its own approval, made from the root-only saved state (the last 100 plans are kept). The
 Tailscale policy is handled as its original HuJSON text, comments included, and written with `If-Match`. Cloudflare has no

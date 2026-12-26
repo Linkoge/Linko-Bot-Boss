@@ -553,7 +553,9 @@ For **Connect Atlas to Tailscale**, the owner must first identify the correct gu
 `atlas` using `sudo linko-cloud-approver target-add atlas VM-NAME` on Main. Verify its pinned UUID with
 `sudo linko-cloud-approver targets`. The guest must be running with a working agent and signed-out Tailscale.
 Check that the saved Tailscale client can read devices, validate, read and write policy, and issue and revoke scoped
-keys. Review the [policy limits](../README.md#root-cloud-approver) before requesting a new plan. Never reuse an earlier link.
+keys. Main must be signed in as the owner, not tagged: the card lets every device signed in with that login open Atlas on
+TCP 8787. It lists existing rules that already include Atlas. If it is refused, the message names the rule or section; see the
+[accepted policies](../README.md#root-cloud-approver). Never reuse an earlier link.
 
 A changed address (another host name) needs `install --origin ...` again and, if passkeys are used, new ones: they belong to the host name.
 

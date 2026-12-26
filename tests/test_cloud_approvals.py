@@ -625,13 +625,14 @@ GROUP = {'steps': [
 
 def atlas_fixture(box):
     approver.add_target(box.paths, 'atlas', 'vm-one', box.vm, lambda _: None)
-    rows = [{'name': box.service.config['rp_id'], 'nodeId': 'n2CNTRL', 'addresses': ['100.70.0.1'], 'authorized': True}]
+    rows = [{'name': box.service.config['rp_id'], 'nodeId': 'n2CNTRL', 'addresses': ['100.70.0.1'], 'authorized': True,
+             'user': 'alice@example.com'}]
     box.cloud.store['/tailnet/-/devices'] = {'devices': rows}
     before = box.vm.agent
 
     def agent(target, command, seconds):
         answer = before(target, command, seconds)
-        if box.vm.state == 'Running' and len(rows) == 1:
+        if box.vm.state == 'Running' and not any(r['nodeId'] == 'n3CNTRL' for r in rows):
             rows.append({'name': 'atlas.example.ts.net', 'nodeId': 'n3CNTRL', 'tags': ['tag:atlas'],
                          'addresses': ['100.70.0.2'], 'authorized': True})
         return answer
@@ -697,7 +698,7 @@ def test_atlas_plan_is_ordered_scoped_verified_and_backed_up(db, box):
     assert ('GET', '/tailnet/-/acl') in calls[write + 1:create] and ('GET', '/tailnet/-/acl') in calls[create + 1:]
     old = approver.operations.hujson(ACL)
     old['tagOwners']['tag:atlas'] = ['autogroup:admin']
-    assert approver.operations.hujson(box.cloud.policy) == old | {'grants': [{'src': ['100.70.0.1'], 'dst': ['tag:atlas'], 'ip': ['tcp:8787']}]}
+    assert approver.operations.hujson(box.cloud.policy) == old | {'grants': [{'src': ['alice@example.com'], 'dst': ['tag:atlas'], 'ip': ['tcp:8787']}]}
     assert '/* only Alice */' in box.cloud.policy
     assert json.loads(box.cloud.writes[1][2])['capabilities']['devices']['create'] == {
         'tags': ['tag:atlas'], 'reusable': False, 'preauthorized': True, 'ephemeral': False}
@@ -707,9 +708,9 @@ def test_atlas_plan_is_ordered_scoped_verified_and_backed_up(db, box):
     assert approve(box, approvals, rollback)['status'] == 'done' and box.cloud.policy == ACL
 
 
-@pytest.mark.parametrize('failure', ['policy', 'guest', 'target', 'expired', 'cancel', 'join', 'broader_key'])
+@pytest.mark.parametrize('failure', ['policy', 'guest', 'target', 'expired', 'cancel', 'join', 'broader_key', 'owner', 'address'])
 def test_atlas_stops_at_unverified_state(db, box, failure):
-    atlas_fixture(box)
+    rows = atlas_fixture(box)
     waiting = Waiting(db, box, {'recipe': 'atlas'})
     approvals, card = Approvals(db), waiting.card
     original = box.cloud.tailscale
@@ -723,6 +724,8 @@ def test_atlas_stops_at_unverified_state(db, box, failure):
         if method == 'POST' and path == '/tailnet/-/acl':
             if failure == 'policy':
                 box.cloud.policy = OPEN_ACL
+            if failure == 'owner':
+                rows[0]['user'] = 'mallory@example.net'
             if failure == 'expired':
                 box.time += 481
             if failure == 'cancel':
@@ -735,8 +738,17 @@ def test_atlas_stops_at_unverified_state(db, box, failure):
         box.vm.self_id = 'other'
     if failure == 'join':
         box.vm.join = 1
+    if failure == 'address':  # the guest joined at an address that is not its own
+        agent = box.vm.agent
+
+        def moved(*args):
+            answer = agent(*args)
+            if len(rows) == 2:
+                rows[1]['addresses'] = ['100.70.0.1', 'fd7a:115c:a1e0::2']
+            return answer
+        box.vm.agent = moved
     result = approve(box, approvals, card)
-    expected = 'refused' if failure == 'target' else 'unknown' if failure in ('join', 'guest', 'broader_key') else 'partial'
+    expected = 'refused' if failure == 'target' else 'unknown' if failure in ('join', 'guest', 'broader_key', 'address') else 'partial'
     assert result['status'] == expected, result
     if failure != 'cancel':
         waiting.finish(expected)
@@ -773,6 +785,137 @@ def test_group_preflight_and_expansion_are_fail_closed(db, box):
         box.cloud.policy = policy
         with pytest.raises(admin_api.Refused, match='isolation'):
             propose(recipe='atlas')
+    assert not box.cloud.writes and not Approvals(db).list()
+
+
+# The shape of a grown policy; every name, login and address is invented.
+GROWN = """// Tailnet of Alice
+{
+  "groups": {"group:family": ["bob@example.org", "carol@example.org",],},
+  "hosts": {
+    "printer": "192.0.2.40", // not a tailnet address
+    "alice-pc": "100.70.0.9",
+    "office": "10.20.0.0/16",
+  },
+  "tagOwners": {"tag:server": ["autogroup:admin"], "tag:panel": [],},
+  /* Funnel: members may publish */
+  "nodeAttrs": [
+    {"target": ["autogroup:member"], "attr": ["funnel"],},
+  ],
+  "acls": [
+    {"action": "accept", "src": ["alice@example.com"], "dst": ["*:*"]}, // the owner everywhere
+    {"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"]},
+    {"action": "accept", "src": ["autogroup:shared"], "dst": ["100.70.0.9:443", "tag:panel:8443"]}, // the shared panel
+    {"action": "accept", "src": ["alice-pc", "100.70.0.1", "office"], "proto": "tcp", "dst": ["printer:9100,631", "192.0.2.0/24:80-90"]},
+    {"action": "accept", "src": ["group:family", "tag:server"], "dst": ["[fd7a:115c:a1e0::9]:22"]},
+  ],
+  "grants": [
+    // an older grant
+    {"src": ["alice@example.com"], "dst": ["tag:panel"], "ip": ["tcp:443"], "app": {"example.com/cap/panel": [{"role": "admin"}]}},
+  ],
+  "ssh": [{"action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"], "checkPeriod": "12h",}],
+  "tests": [{"src": "alice@example.com", "accept": ["tag:panel:443"],}],
+}
+"""
+PEER = {'name': 'alice-pc.example.ts.net', 'nodeId': 'n9CNTRL', 'addresses': ['100.70.0.9', 'fd7a:115c:a1e0::9'], 'authorized': True,
+        'user': 'alice@example.com'}
+MAIN = {'login': 'alice@example.com', 'peers': {'n2CNTRL': ['100.70.0.1'], 'n9CNTRL': PEER['addresses']}}
+
+
+def extended(text):
+    return approver.groups.atlas_policy(text, MAIN, approver.operations)
+
+
+def test_atlas_keeps_a_grown_policy_exactly_and_the_card_tells_the_truth(db, box):
+    atlas_fixture(box).append(PEER)
+    box.cloud.policy = GROWN
+    waiting = Waiting(db, box, {'recipe': 'atlas'})
+    approvals, card = Approvals(db), waiting.card
+    steps, warnings = ' '.join(card['steps']), ' '.join(card['drawbacks'])
+    assert 'signed in to Tailscale as alice@example.com' in steps and 'see the warnings' in steps and 'Only Main' not in steps
+    assert 'Rule 1 in "acls" already lets alice@example.com reach Atlas: all ports' in warnings and 'more than the TCP 8787' in warnings
+    assert 'autogroup:shared' not in warnings  # that rule names two other devices
+    assert approve(box, approvals, card)['status'] == 'done'
+    waiting.finish('done')
+
+    kept = box.cloud.policy
+    for added in ('\n    "tag:atlas": ["autogroup:admin"],',
+                  '\n    {"src": ["alice@example.com"], "dst": ["tag:atlas"], "ip": ["tcp:8787"]},'):
+        assert kept.count(added) == 1
+        kept = kept.replace(added, '')
+    assert kept == GROWN  # comments, commas, order and every rule
+    rollback = approvals.undo(card['id'], 'c1', step=1)
+    assert approve(box, approvals, rollback)['status'] == 'done' and box.cloud.policy == GROWN
+
+
+def with_rule(section, rule):
+    text = GROWN.replace(f'"{section}": [', f'"{section}": [{json.dumps(rule)},', 1)
+    assert text != GROWN
+    return text
+
+
+def rule(src, dst='tag:panel:22'):
+    return {'action': 'accept', 'src': [src], 'dst': [dst]}
+
+
+@pytest.mark.parametrize('src,dst,said', [
+    ('autogroup:shared', '*:*', ['share devices with (autogroup:shared)', '"*"', 'sharing Atlas later would let them in']),
+    ('group:family', '100.64.0.0/10:22', ['group:family (bob@example.org, carol@example.org)', 'ports 22', 'more than']),
+    ('tag:server', '100.70.0.77:8787', ['tag:server', '100.70.0.77']),
+    ('bob@example.org', 'fd7a:115c:a1e0::/48:*', ['bob@example.org', 'all ports']),
+])
+def test_atlas_card_names_every_existing_way_in(src, dst, said):
+    notes = extended(with_rule('acls', rule(src, dst)))[1]
+    assert len(notes) == 2 and all(part in notes[0] for part in said), notes
+
+
+def test_atlas_card_reads_grants_too_and_is_quiet_without_a_way_in():
+    grant = {'src': ['bob@example.org', 'autogroup:shared'], 'dst': ['*'], 'ip': ['tcp:8787'], 'app': {'example.com/cap/x': [{}]}}
+    notes = extended(with_rule('grants', grant))[1]
+    assert len(notes) == 3 and 'TCP 8787, app permission example.com/cap/x' in notes[1] and 'autogroup:shared' in notes[2]
+    assert extended(GROWN.replace('"*:*"', '"tag:server:*"'))[1] == []
+
+
+@pytest.mark.parametrize('policy,said', [
+    *[(with_rule('acls', rule(src)), ['rule 1 in "acls"', src, 'could include Atlas']) for src in
+      ('*', '100.64.0.0/10', '100.70.0.0/24', '100.70.0.77', '0.0.0.0/0', '::/0', 'fd7a:115c:a1e0::/48', '::ffff:100.70.0.0/120')],
+    (with_rule('acls', rule('wide')).replace('"hosts": {', '"hosts": {"wide": "100.70.0.0/16",'), ['rule 1 in "acls"', '"wide"']),
+    (with_rule('acls', rule('group:mixed')).replace('"groups": {', '"groups": {"group:mixed": ["bob@example.org", "100.64.0.0/11"],'),
+     ['rule 1 in "acls"', '"group:mixed"', 'could include Atlas']),
+    (with_rule('acls', rule('group:mixed')).replace('"groups": {', '"groups": {"group:mixed": ["wide"],')
+     .replace('"hosts": {', '"hosts": {"wide": "100.70.0.0/16",'), ['"group:mixed"', 'could include Atlas']),
+    (with_rule('grants', {'src': ['*'], 'dst': ['tag:panel'], 'ip': ['*']}), ['rule 1 in "grants"', '"*"']),
+    (with_rule('ssh', {**rule('100.64.0.0/10', 'tag:panel'), 'users': ['root']}), ['rule 1 in "ssh"', '100.64.0.0/10']),
+    (with_rule('nodeAttrs', {'target': ['*'], 'attr': ['funnel']}), ['rule 1 in "nodeAttrs"', '"*"', 'funnel']),
+    (with_rule('nodeAttrs', {'target': ['100.70.0.0/16'], 'attr': ['funnel']}), ['rule 1 in "nodeAttrs"', '100.70.0.0/16']),
+    # not understood
+    *[(with_rule('acls', rule(src)), ['rule 1 in "acls"', src, 'does not understand']) for src in
+      ('autogroup:tagged', 'autogroup:danger-all', 'autogroup:self', 'group:nobody', 'ipset:lab', 'user:*@example.com', 'unknown-host')],
+    *[(with_rule('acls', rule('bob@example.org', dst)), ['rule 1 in "acls"']) for dst in
+      ('autogroup:shared:*', 'autogroup:tagged:*', 'svc:web:443', 'printer', 'tag:panel:ssh')],
+    (with_rule('acls', {**rule('bob@example.org'), 'srcPosture': ['posture:x']}), ['rule 1 in "acls"', '"srcPosture"']),
+    (with_rule('acls', {'action': 'accept', 'users': ['*'], 'ports': ['*:*']}), ['rule 1 in "acls"', '"users"']),
+    (with_rule('grants', {'src': ['bob@example.org'], 'dst': ['tag:panel']}), ['rule 1 in "grants"']),
+    (with_rule('nodeAttrs', {'target': ['tag:panel'], 'app': {}}), ['rule 1 in "nodeAttrs"', '"app"']),
+    (GROWN.replace('"tag:panel": []', '"tag:panel": ["autogroup:tagged"]'), ['"tag:panel" in "tagOwners"', 'autogroup:tagged']),
+    (GROWN.replace('"tag:panel": []', '"tag:atlas": []'), ['already mentions tag:atlas']),
+    (GROWN.replace('"192.0.2.40"', '"printer.example.com"'), ['"printer" in "hosts"']),
+    (GROWN.replace('"carol@example.org"', '"group:other"'), ['"group:family" in "groups"', 'group:other']),
+    *[(GROWN.replace('"tests"', f'"{name}"'), [f'section "{name}"', 'understands']) for name in ('autoApprovers', 'ipsets', 'postures', 'ACLs')],
+])
+def test_atlas_refuses_what_could_let_it_out_and_names_the_rule(policy, said):
+    with pytest.raises(approver.Refused) as refused:
+        extended(policy)
+    assert all(part in str(refused.value) for part in ['Cannot prove Atlas isolation', *said]), refused.value
+
+
+@pytest.mark.parametrize('change,said', [
+    ({'tags': ['tag:server']}, 'Main is tagged'), ({'user': ''}, 'clear owner'), ({'user': None}, 'clear owner'),
+    ({'isExternal': True}, 'clear owner')])
+def test_atlas_needs_a_person_who_owns_main(db, box, change, said):
+    atlas_fixture(box)[0].update(change)
+    with pytest.raises(admin_api.Refused, match=said):
+        act(db, 'group', harness_id='admin', execution=manager_job(db, box), recipe='atlas')
     assert not box.cloud.writes and not Approvals(db).list()
 
 
