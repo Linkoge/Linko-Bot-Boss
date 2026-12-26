@@ -1,0 +1,109 @@
+"""Observe usage while app-server notifications still have routing and turn context."""
+
+import logging
+import time
+from contextvars import ContextVar
+
+from .usage_summary import Turn, change_helper, count, day, model_key, model_name, obj
+
+# Only one-shot helpers use the file. Manager/worker turns and project memory reviews already have durable records.
+helper_project = ContextVar("usage_helper_project", default=False)
+EMPTY = (0, {}, 0)
+log = logging.getLogger(__name__)
+
+
+async def start_helper(server, params, project_id):
+    """Mark a fresh helper thread without adding application fields to the provider request."""
+    marker = helper_project.set(project_id)
+    try:
+        return await server.request("turn/start", params)
+    finally:
+        helper_project.reset(marker)
+
+
+class Observation:
+    def __init__(self, project, model):
+        self.project, self.model = project, model
+        self.turn_id = None
+        self.attempts = {}
+        self.started = {}
+        self.saved = {}
+        self.when = day(time.time())
+
+    def save(self, data_dir, attempt, snapshot):
+        change_helper(data_dir, self.project, self.saved.get(attempt, EMPTY), snapshot)
+        self.saved[attempt] = snapshot
+
+
+class UsageTransport:
+    def __init__(self, data_dir, provider):
+        self.data_dir = data_dir
+        self.provider, _ = model_key(provider, "")
+        self.routes = {}
+        self.active = {}
+
+    def start(self, params):
+        thread = params.get("threadId")
+        model = model_name(params.get("model"))
+        if self.provider == "openai":
+            route, reported = self.routes.get(thread, ("", ""))
+            if not model or route == model:
+                model = reported or model
+        previous = self.active.pop(thread, None)
+        observation = self.active[thread] = Observation(helper_project.get(), model)
+        if previous:
+            self.finalize(previous)
+        return observation
+
+    def finish(self, observation):
+        if observation.project is False or not observation.turn_id:
+            return
+        for attempt in observation.started.keys() | observation.attempts.keys() or {0}:
+            meter = observation.attempts.get(attempt)
+            if meter and meter.models:
+                observation.save(self.data_dir, attempt, (meter.when, meter.models.copy(), 0))
+            else:
+                observation.save(self.data_dir, attempt, (observation.started.get(attempt, observation.when), {}, 1))
+
+    def reset(self):
+        active, self.active = self.active, {}
+        self.routes.clear()
+        for observation in active.values():
+            self.finalize(observation)
+
+    def finalize(self, observation):
+        try:
+            self.finish(observation)
+        except (OSError, ValueError, KeyError, TypeError):
+            log.warning("Local usage counter could not be finalized")
+
+    def observe(self, method, params):
+        thread = params.get("threadId")
+        if not isinstance(thread, str) or not (observation := self.active.get(thread)):
+            return
+        turn = obj(params.get("turn"))
+        turn_id = params.get("turnId") or turn.get("id")
+        if not isinstance(turn_id, str):
+            return
+        # Bind from turn/started or the turn/start reply. An old replay may use the same thread.
+        if method == "turn/started" and not observation.turn_id:
+            observation.turn_id = turn_id
+        if turn_id != observation.turn_id:
+            return
+        if method == "turn/started" and (attempt := count(params.get("usageAttempt"))):
+            observation.started.setdefault(attempt, day(time.time()))
+        if method == "model/rerouted":
+            observation.model = model_name(params.get("toModel") or params.get("to")) or observation.model
+        if method == "thread/tokenUsage/updated" and isinstance(usage := params.get("tokenUsage"), dict):
+            reported = model_name(usage.get("model")) or observation.model
+            usage.update(accountingProvider=self.provider, accountingModel=reported)
+            if observation.project is not False:
+                attempt = count(usage.get("usageAttempt"))
+                meter = observation.attempts.setdefault(attempt, Turn())
+                meter.update(usage, model_key(self.provider, reported), day(time.time()))
+                observation.save(self.data_dir, attempt, (meter.when, meter.models.copy(), 0))
+        if method == "turn/completed":
+            self.active.pop(thread, None)
+            self.finalize(observation)
+            if observation.project is not False:
+                self.routes.pop(thread, None)

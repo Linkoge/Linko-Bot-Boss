@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = '''
@@ -59,8 +59,20 @@ def test_restricted_ui_selects_the_one_project_and_hides_rejected_controls(tmp_p
             assert page.locator('#projects button.selected').count() == 1
             # Office mode (every instance but Main): one clean chat screen; chat, voice and attachments stay.
             assert page.evaluate("()=>document.body.classList.contains('office')") is True
-            for hidden in ('.project-row', '.tabs', '#harness-button', '#harness-menu', '#usage-button'):
+            for hidden in ('.project-row', '.tabs', '#harness-button', '#harness-menu'):
                 assert not page.locator(hidden).is_visible(), hidden
+            page.locator('#usage-button').click()
+            with page.expect_popup() as popup:
+                page.get_by_role('link', name='Usage dashboard').click()
+            dashboard = popup.value
+            expect(dashboard.locator('#scope')).to_have_text('This installation')
+            expect(dashboard.locator('#empty')).to_have_text('No recorded activity in this date range.')
+            expect(dashboard.locator('#chart-period')).to_have_text('No dated token activity in this range')
+            dashboard.locator('#group').select_option('machine')
+            expect(dashboard.locator('#rows')).to_contain_text('1 installation')
+            assert dashboard.evaluate('document.documentElement.scrollWidth === innerWidth')
+            dashboard.close()
+            page.keyboard.press('Escape')
             for visible in ('#message-input', '#microphone', '#attach', '#humanizer-button'):
                 assert page.locator(visible).is_visible(), visible
             # No chat menu at all on an instance: the round H button replaces it.

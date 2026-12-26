@@ -754,6 +754,10 @@ def test_claude_attempt_usage_prefers_run_total_and_deduplicates_fallback(repair
     assert attempt['usage_source'] == 'run_total'
     assert attempt['usage'] == {'uncached_input_tokens': 8, 'cached_input_tokens': 20,
                                 'cache_creation_input_tokens': 4, 'output_tokens': 18}
+    assert attempt['model_usage'] == {
+        'one': {'uncached_input_tokens': 3, 'cached_input_tokens': 20, 'output_tokens': 12},
+        'two': {'uncached_input_tokens': 5, 'cache_creation_input_tokens': 4, 'output_tokens': 6},
+    }
     log.write_text('\n'.join(map(json.dumps, [message, message])))
     with pytest.raises(TimeoutError):
         repair.outcome(row, log, tmp_path / 'unused', -9, timed_out=True)

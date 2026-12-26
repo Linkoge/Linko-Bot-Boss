@@ -5,14 +5,14 @@ from pathlib import Path
 
 from fake_codex import FakeServer
 from fastapi.testclient import TestClient
-from test_web import client  # noqa: F401, F811
+from test_web import client, sign_in  # noqa: F401, F811
 
 from ai_manager import web
 from ai_manager.config import Settings
 
 
 def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
-    browser, _, _ = client
+    browser, app, settings = client
     html = browser.get('/')
     assert html.headers['cache-control'] == 'no-store'
     assert 'href="/manifest.webmanifest"' in html.text
@@ -31,7 +31,12 @@ def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
         width = int.from_bytes(response.content[16:20], 'big')
         height = int.from_bytes(response.content[20:24], 'big')
         assert icon['sizes'] == f'{width}x{height}'
-    urls = re.findall(r'(?:src|href)="(/static/assets/[^\"]+)"', html.text)
+    assert browser.get('/usage', follow_redirects=False).status_code == 303
+    assert browser.get('/api/portfolio').status_code == 401
+    sign_in(browser, app, settings)
+    dashboard = browser.get('/usage')
+    assert dashboard.headers['cache-control'] == 'no-store'
+    urls = re.findall(r'(?:src|href)="(/static/assets/[^\"]+)"', html.text + dashboard.text)
     # Every script and stylesheet we ship is loaded exactly once, through a versioned address.
     static = Path(web.__file__).parent / 'static'
     shipped = [path.relative_to(static).as_posix() for path in static.rglob('*') if path.suffix in {'.js', '.css'}]
@@ -46,7 +51,6 @@ def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
         assert browser.get(url.replace(digest, '0' * 64)).status_code == 404
     assert browser.get('/static/index.html').headers['cache-control'] == 'no-store'
     assert browser.get('/api/auth-status').headers['cache-control'] == 'no-store'
-    assert browser.get('/api/portfolio').status_code == 401
     assert browser.get('/static/assets/' + '0' * 64 + '/../web.py').status_code == 404
 
 

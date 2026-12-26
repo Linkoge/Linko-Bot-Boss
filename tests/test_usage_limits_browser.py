@@ -5,7 +5,7 @@ import time
 
 import pytest
 from test_chat_switch_browser import make_project
-from test_model_picker_browser import browser_context, choose, open_panel, page, server  # noqa: F401
+from test_model_picker_browser import SONNET, browser_context, choose, open_panel, page, server  # noqa: F401
 
 
 def test_limits_switch_with_repo_lock_manager_and_unavailable_provider(page, browser_context):
@@ -34,12 +34,12 @@ def test_limits_switch_with_repo_lock_manager_and_unavailable_provider(page, bro
     page.evaluate("()=>setUsageProvider(null,true)")
     page.wait_for_function("()=>$('usage-five').textContent==='20%'")
     project, _ = make_project(browser_context, count=2)
-    page.evaluate("""async project=>{
+    page.evaluate("""async ([project, model])=>{
       let panel=await api('/api/model-settings?project_id='+project);
       panel=await api('/api/projects/'+project+'/model-lock',{method:'PUT',body:JSON.stringify({revision:panel.settings.revision,locked:true})});
-      await api('/api/model-settings?project_id='+project+'&locked=true',{method:'PUT',body:JSON.stringify({...panel.settings,manager:{model:'claude-sonnet-5-5',effort:'high'}})});
+      await api('/api/model-settings?project_id='+project+'&locked=true',{method:'PUT',body:JSON.stringify({...panel.settings,manager:{model,effort:'high'}})});
       await refresh(false);
-    }""", project)
+    }""", [project, SONNET])
     mode['hold'] = True
     page.evaluate('project=>selectProject(project)', project)
     assert page.locator('#usage-five').inner_text() == 'unavailable'
@@ -126,7 +126,7 @@ def test_expanded_limits_show_both_provider_cards_for_either_manager(page, width
 
     page.route('**/api/account-usage*', usage)
     original = page.evaluate("()=>api('/api/model-settings')")['settings']
-    for manager, provider, compact in [('gpt-6.1-sol', 'codex', '20%'), ('claude-sonnet-5-5', 'claude', '75%')]:
+    for manager, provider, compact in [('gpt-6.1-sol', 'codex', '20%'), (SONNET, 'claude', '75%')]:
         page.evaluate("""async model=>{
           const panel=await api('/api/model-settings');
           await api('/api/model-settings',{method:'PUT',body:JSON.stringify({...panel.settings,manager:{model,effort:'low'}})});
@@ -152,6 +152,7 @@ def test_expanded_limits_show_both_provider_cards_for_either_manager(page, width
             assert card.evaluate("n=>getComputedStyle(n).borderRadius") == '12px'
             assert card.evaluate("n=>getComputedStyle(n).backgroundColor") == 'rgb(32, 39, 52)'
         dialog = page.locator('#usage-dialog')
+        assert dialog.get_by_role('link', name='Usage dashboard').is_visible()
         assert dialog.evaluate('n=>n.scrollWidth<=n.clientWidth')
         box = dialog.bounding_box()
         assert box['x'] >= 0 and box['x'] + box['width'] <= width and box['height'] <= height

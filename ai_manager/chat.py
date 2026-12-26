@@ -880,7 +880,8 @@ class Chat:
                 "now": datetime.now(timezone.utc).isoformat(),
                 "earlier": [{**m, "content": m["content"][:4000]} for m in earlier[-10:]],
                 "owner_message": content}, ensure_ascii=False)
-            answer = (await ask(self.server, self.workspace, ASIDE, text, route, ASIDE_SECONDS, no_tools=True)).strip()
+            answer = (await ask(self.server, self.workspace, ASIDE, text, route, ASIDE_SECONDS, no_tools=True,
+                                project_id=conversation["project_id"])).strip()
         except Exception as error:  # the message simply keeps its place in the queue
             logging.getLogger(__name__).info("Question about a waiting card not answered (%s)", type(error).__name__)
             return
@@ -1111,7 +1112,8 @@ class Chat:
             turn_id = turn["turn"]["id"]
             with self.db.transaction() as conn:
                 conn.execute("UPDATE executions SET turn_id=?,status='running' WHERE id=?", (turn_id, execution_id))
-                self.db.event(conn, "chat.started", {"status": "running"}, execution_id=execution_id)
+                self.db.event(conn, "chat.started", {"status": "running", "thread_id": thread_id, "turn_id": turn_id},
+                              execution_id=execution_id)
             while True:
                 event = await queue.get()
                 method, params = event["method"], event.get("params", {})

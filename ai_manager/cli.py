@@ -1,6 +1,7 @@
 import argparse
 import getpass
 import json
+import sqlite3
 from pathlib import Path
 
 from .config import Settings
@@ -30,12 +31,24 @@ def main():
     )
     commands.add_parser("revoke-sessions")
     commands.add_parser("serve")
+    usage = commands.add_parser("usage-summary", help="Export local daily usage")
+    usage.add_argument("--start", metavar="YYYY-MM-DD")
+    usage.add_argument("--end", metavar="YYYY-MM-DD")
     args = parser.parse_args()
     if args.command == "doctor":
         from .doctor import main as doctor
 
         raise SystemExit(doctor())
     settings = Settings()
+    if args.command == "usage-summary":
+        from .usage_summary import daily_summary
+
+        try:
+            summary = daily_summary(settings.data_dir, start=args.start, end=args.end)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            parser.exit(1, f"Usage summary unavailable: {error}\n")
+        print(json.dumps(summary, separators=(",", ":")))
+        return
     settings.prepare()
     if args.command == "restore":
         Database.restore(args.source, args.destination)
