@@ -723,7 +723,7 @@ def test_install_upgrade_and_uninstall_in_a_temporary_root(tmp_path):
         assert hashlib.sha256((ROOT / source).read_bytes()).hexdigest() == digest
     assert (paths.lib.stat().st_mode & 0o777, paths.manifest.stat().st_mode & 0o777) == (0o755, 0o644)  # the app compares it for "outdated"
     assert {p.stat().st_mode & 0o777 for p in (paths.config_dir, paths.state, paths.store)} == {0o700} and paths.config.stat().st_mode & 0o777 == 0o600
-    assert json.loads(paths.config.read_text()) | {'user': '', 'uid': 0} == {'user': '', 'uid': 0, 'origin': ORIGIN}
+    assert json.loads(paths.config.read_text()) | {'user': '', 'uid': 0} == {'user': '', 'uid': 0, 'origin': ORIGIN, 'checkout': str(ROOT)}
     assert (old / 'linko_cloud.py').read_bytes() == (ROOT / 'scripts/linko_cloud.py').read_bytes() and (old / 'test_linko_cloud.py').is_file()
     backup = [p for p in paths.backup.rglob('linko_cloud.py')]
     assert [p.read_text() for p in backup] == ['# the installed key tool\n']
@@ -754,7 +754,10 @@ def test_an_upgrade_removes_the_passkey_files_and_keeps_everything_else(box, was
     claim = paths.plans / f'{done["id"]}.claim'
     paths.targets.write_text(json.dumps({'vm': {'domain': 'vm-one', 'uuid': 'u'}}))
     config = json.loads(paths.config.read_text())
-    paths.config.write_text(json.dumps(config | {'rp_id': HOST}))
+    paths.config.write_text(json.dumps({k: v for k, v in config.items() if k != 'checkout'} | {'rp_id': HOST}))
+    manifest = json.loads(paths.manifest.read_text())
+    paths.manifest.write_text(json.dumps(manifest | {'files': manifest['files'] | {'scripts/cloud_webauthn.py': '0' * 64}}))
+    [unit.unlink() for unit in paths.update_units]
     left = {paths.lib / 'cloud_webauthn.py': '# old'}
     if was != 'absent':
         claim.write_text(json.dumps(json.loads(claim.read_text()) | {'method': 'passkey', 'passkey': 'ab cd'}))
@@ -765,8 +768,9 @@ def test_an_upgrade_removes_the_passkey_files_and_keeps_everything_else(box, was
     kept = [paths.targets, paths.log, *paths.store.iterdir(), *paths.plans.iterdir()]
     before = {p: p.read_bytes() for p in kept}
     approver.install(paths, output=lambda *_: None)
-    assert not [p for p in left if p.exists()] and set(left) == {p for p in paths.old if p in left}
-    saved, = paths.backup.iterdir()
+    assert not [p for p in left if p.exists()] and {p.name for p in paths.lib.iterdir()} == {*approver.SOURCES, 'manifest.json'}
+    assert all(unit.exists() for unit in paths.update_units)
+    saved = max(paths.backup.iterdir())
     assert {p: (saved / str(p).lstrip('/')).read_text() for p in left} == left
     assert {p: p.read_bytes() for p in kept} == before and json.loads(paths.config.read_text()) == config
     box.start()

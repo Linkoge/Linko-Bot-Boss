@@ -171,13 +171,16 @@ def state(fresh=False):
 
 
 def next_step(found):
-    """(what is wrong in plain words, the one command that helps) or two empty texts."""
+    """(what is wrong in plain words, the one command that helps if there is one) or two empty texts."""
     if not found['installed']:
         return 'The cloud approval service is not installed on Main.', INSTALL
     if not found['reachable']:
         return 'The cloud approval service does not answer.', START
     if found['outdated']:
-        return 'The cloud approval service is outdated: the installed copy differs from this version.', UPDATE
+        from scripts import root_update
+        if root_update.available():
+            return 'The cloud approval service is at another version than the app. The next deploy with full tests updates it by itself.', ''
+        return 'The cloud approval service is outdated. The host agent has to run this once; later deploys then update it.', UPDATE
     if not re.fullmatch(r'https://[a-z0-9.-]+(?::[0-9]+)?|http://localhost:[0-9]+', found['origin'] or ''):
         return 'The approval service needs the exact HTTPS origin of Bot Boss.', INSTALL
     if not any(found['keys'].values()):
@@ -550,7 +553,7 @@ async def manager_action(db, args, project_id, conversation_id, harness_id, inte
         raise Refused(OFF)
     if not available():
         problem, command = next_step(state(fresh=True))
-        raise Refused(f'{problem} Next step for the owner, in a terminal on Main: {command}' if problem else
+        raise Refused(problem + (f' Next step for the owner, in a terminal on Main: {command}' if command else '') if problem else
                       'The cloud approval service is not available to this user')
     request = args.get('cloud') or {}
     if not isinstance(request, dict):
@@ -571,7 +574,7 @@ async def manager_action(db, args, project_id, conversation_id, harness_id, inte
             raise Refused(f"cloud {op} needs the owner's own page")
         found = await asyncio.to_thread(state, True)
         if found['problem']:
-            raise Refused(found['problem'] + ' Open Settings → Tailscale and Cloudflare. ' + found['next_step'])
+            raise Refused(f"{found['problem']} Open Settings → Tailscale and Cloudflare. {found['next_step']}".strip())
     if op == 'group':
         return await grouped(approvals, {k: v for k, v in request.items() if k != 'op'}, project_id, conversation_id, harness_id, execution_id)
     if op == 'propose':

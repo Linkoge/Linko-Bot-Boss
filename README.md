@@ -1099,7 +1099,8 @@ Tests: `tests/test_project_delete.py`, `tests/test_project_delete_browser.py`.
 
 `scripts/deploy.py` is the only deploy mechanism for every project with a saved setup: wait for idle under the checkout
 fence, back up, deploy `main`, check health, and automatically roll back on failure after changes begin. The installed manager runtime adapter also runs its full backend suite once, backs up SQLite,
-restarts its service and checks scheduler/authentication health; failures restore code and database. The suite is
+restarts its service and checks scheduler/authentication health; failures restore code and database. When the commit changes a file of the
+installed cloud approval service, that root copy is updated in the same deploy and goes back with the app ([Root cloud approver](#root-cloud-approver)). The suite is
 `scripts/full_suite.py` from the commit being deployed (`test_cmd`; see [Run and develop](#run-and-develop)).
 **The deploy gate does not run browser tests** (they flake under load and only a UI change can
 break them; the worker checks cover them, see [How work runs](#how-work-runs)). Rollback, database, deploy and safety unit tests stay in the gate.
@@ -2000,7 +2001,7 @@ fails it is revoked at once, and the result says whether that worked.
 
 | Action | Arguments | Result |
 | --- | --- | --- |
-| `status` | | `protocol` (4), `version` (running file manifest, to tell "outdated"), `origin`, `keys`, `targets`, `pending` |
+| `status` | | `protocol` (4), `version` (running file manifest), `origin`, `keys`, `applying`, `targets`, `pending` |
 | `operations` | | name → `args`, `optional`, `does` |
 | `call` | `service`, `method`, `path`, and `body` or `body_base64`, `content_type` | `success`, `data`, `note` |
 | `propose` | `operation`, `args` | a card |
@@ -2042,7 +2043,18 @@ An expired single card, or a single card whose live state changed, offers **Prep
 An unknown outcome says so and offers no retry. A joined VM's card shows the key's id, tag, VM, expiry and outcome, never the key. There is no "Narrower" here. Switching the project off stops
 the chat at once. Single cards already waiting can still be decided by the owner or expire within 10 minutes. Groups tied to that switch stop.
 
-The Settings block and the chat name what is wrong (not installed, not running, outdated) with the next command.
+The Settings block and the chat name what is wrong (not installed, not running, at another version) with the next command where one is needed.
+
+**Updates come with a deploy.** `cloud_approver.py install` also sets up the *updater*: `linko-cloud-update.socket` (mode 0600, the app user
+only), which starts the installed copy once per connection as root. It takes two words and nothing else: `update` and `restore`. After the full
+tests passed and while the app is stopped, `scripts/deploy.py` (through `scripts/root_update.py`) compares the installed manifest with the commit it
+deploys and, only when a file of the service differs, sends `update`. The updater reads the fixed list of files that this commit's
+`cloud_approver.py` declares (`SOURCES`, `TOOL`) from Git's objects at the checkout's `HEAD` (Git runs as the app user), stops the service, which first
+lets a running change finish, and runs that version's own `install`: backup, files, units. Healthy means: the unit is active, the running manifest is
+the deployed one, the protocol matches, and address, targets, saved plans and keys are the same as before. If not, or if the app is unhealthy
+afterwards, `restore` puts every file back as it was, also removed ones, and the app goes back with it. `restore` works once, within an hour.
+While a change is being applied, the deploy waits as for any other work. Every wait has a limit (one update: 20 minutes). A deploy that ran no full tests (fast lane) leaves the service as it is and
+says so; so does one on a machine whose installation has no updater yet. Without the service nothing happens.
 
 Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, proposal, decision and result is one line without bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
 
@@ -2057,7 +2069,7 @@ waiting places, and read what the keys may read. The masking of reads knows usua
 
 Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent (`tests/fake_cloud.py`);
 `tests/test_cloud_approvals.py` (the app against that service: switch, action, cards, keys, web routes);
-`tests/test_cloud_button_approval.py` (approval by the button and every path that must not approve) and
+`tests/test_cloud_button_approval.py` (approval by the button and every path that must not approve), `tests/test_cloud_update.py` (updates in a deploy) and
 `tests/test_cloud_approvals_browser.py` (Chromium, desktop and phone: the Settings block, approve, expiry,
 prepare again, undo and the Atlas manager flow).
 

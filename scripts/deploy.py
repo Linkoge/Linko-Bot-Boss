@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_manager import code_view, deploy_health, fence, flaky, session_env  # noqa: E402
 from ai_manager.deploy_setup import validate_setup  # noqa: E402
+from scripts import root_update  # noqa: E402
 
 IDLE = {
     'unfinished_executions': 'SELECT count(*) FROM executions WHERE finished_at IS NULL',
@@ -270,6 +271,7 @@ class Deploy:
         self.id = None
         self.damaged = {}  # live database path -> integrity lines, when only `sessions` is damaged (heal_sessions)
         self.flaky_note = ''
+        self.root_files = None  # what the installed cloud approval service becomes with this deploy; None: it stays as it is
         self.setup = None  # installed runtime adapter until a project request selects its saved setup
 
     def select_setup(self, request):
@@ -413,6 +415,8 @@ class Deploy:
             with sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10) as conn:
                 conn.execute('BEGIN')
                 busy.update({label + name: n for name, sql in IDLE.items() if (n := conn.execute(sql).fetchone()[0])})
+        if self.root_files and root_update.status().get('applying'):
+            busy['cloud_change'] = 1  # an approved Tailscale or Cloudflare change is being applied
         return busy
 
     def blockers(self):
@@ -651,6 +655,21 @@ class Deploy:
         if self.config.get('uv'):
             run([self.config['uv'], 'sync', '--locked'], cwd=self.repo, timeout=900)
 
+    def root_service(self, tested):
+        """Decides whether this deploy updates the installed cloud approval service (scripts/root_update.py). Returns a line for
+        the receipt when it should but cannot."""
+        before = None if self.setup else root_update.installed()
+        files = root_update.wanted(self.repo) if before else None
+        if not files or files == before:
+            return ''
+        if not tested:
+            return '; the cloud approval service stays at its version, because this deploy ran no full tests: the next one that does updates it'
+        if not root_update.available():
+            return ('; the cloud approval service was not updated: the host agent has to run this once, later deploys then do it: '
+                    f'sudo python3 {self.repo}/scripts/cloud_approver.py install')
+        self.root_before, self.root_files = before, files
+        return ''
+
     def import_check(self, python):
         """Light gate: the checked-out code must at least import with the deploy venv (no tests run)."""
         result = run([python, '-c', IMPORT_CHECK], cwd=self.repo, timeout=120, check=False)
@@ -687,7 +706,7 @@ class Deploy:
 
     # ---- the deploy ----------------------------------------------------------------------------------------------
     def execute(self, request):
-        stopped = changed = synced = False
+        stopped = changed = synced = tested = root_changed = False
         previous = target = None
         backups = self.root / 'backups' / self.id
         self.backup_dir, self.previous, self.target = backups, None, None
@@ -764,8 +783,10 @@ class Deploy:
                 report = suite_report(result.stdout + result.stderr)
                 if result.returncode:
                     raise Stop('failed', 'full backend suite failed: ' + report, repairable=True)
+                tested = True
                 if 'Full suite passed with' in report:
                     self.flaky_note = report  # deployed anyway; the receipt records the flaky tests that passed on rerun
+            root_note = self.root_service(tested)
             if request.get('emergency'):
                 emergency_stop()
             self.state('waiting_idle', commit=target)
@@ -819,13 +840,21 @@ class Deploy:
             if previous and self.deps_changed(previous, target):
                 self.sync()
                 synced = True
+            if self.root_files:
+                root_changed = True
+                try:
+                    root_update.update(self.root_files)
+                except RuntimeError as error:
+                    raise HealthFailed(str(error)) from error
             self.service('start')
             self.state('verifying')
             self.wait_health(target)
+            if self.root_files and (root_update.status().get('version') or {}).get('files') != self.root_files:
+                raise HealthFailed('the updated cloud approval service does not answer as the deployed version')
             atomic(self.last_good, {'commit': target, 'at': time.time()})
             self.prune()
             note = ('; ' + self.flaky_note.replace('\n', ' | ')) if self.flaky_note else ''
-            return self.finish(request, 'success', f'deployed {target[:10]}; health check passed{note}',
+            return self.finish(request, 'success', f'deployed {target[:10]}; health check passed{note}{root_note}',
                                commit=target, previous=previous, backup=str(backups))
         except Stop as stop:
             if stopped:
@@ -843,7 +872,8 @@ class Deploy:
             problems = []
             for step, action in (('stop', lambda: self.service('stop')),
                                  ('code', lambda: (changed or self.setup) and self.rollback(previous, target, synced)),
-                                 ('data', lambda: (changed or self.setup) and self.restore(backups / 'stopped.sqlite3'))):
+                                 ('data', lambda: (changed or self.setup) and self.restore(backups / 'stopped.sqlite3')),
+                                 ('cloud approval service', lambda: root_changed and root_update.restore(self.root_before))):
                 try:
                     action()
                 except Exception as rollback_error:  # keep going: the service must still be started

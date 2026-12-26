@@ -513,8 +513,9 @@ sudo linko-cloud-approver status                       # service, versions, targ
 Verify: `status` says `Service: active` and no file is marked `CHANGED`. Reload Bot Boss: Settings →
 Tailscale and Cloudflare names no problem. Nothing else is needed to approve: pressing Approve in the signed-in chat is enough.
 
-`install` is safe to repeat and is also the upgrade: deploying the app leaves the privileged copies unchanged, so repeat it (without `--origin`) from
-the merged checkout after an update that changes one of its files; until then the chat and Settings say the service is outdated. It keeps the keys, the address,
+**Run it once.** From then on a deploy that changes one of the service's files updates the installed copy itself, after the full tests and with the
+app's own rollback ([details](../README.md#root-cloud-approver)). An installation from before this needs the same command one last time (without
+`--origin`); until then a deploy still succeeds and says so in its result. Repeating it is safe. It keeps the keys, the address,
 targets, saved plans, undo states and the log. It also installs the key tool from
 `scripts/linko_cloud.py`; every file it replaces is first copied to `/root/linko-cloud-approver-backup/TIME/`.
 

@@ -11,16 +11,20 @@ VMs the system's python3-libvirt.
   sudo linko-cloud-approver status | targets | target-add NAME VM | target-remove NAME | uninstall [--purge]
 
   install    copy the program into /usr/local/lib/linko-cloud-approver (root-owned; replaced files are backed up), install the
-             key tool (scripts/linko_cloud.py) in /usr/local/lib/linko-cloud, write the unit and start it. Safe to repeat;
-             merged repository changes reach the installed copy only this way.
-  serve      (the unit) answer requests.
+             key tool (scripts/linko_cloud.py) in /usr/local/lib/linko-cloud, write the units and start them. Safe to repeat.
+             Needed once: from then on a deploy that changes one of these files updates the installed copy itself.
+  serve      (the service's unit) answer requests.
+  update     (the updater's unit, one per connection of scripts/deploy.py) install the same fixed list of files from the
+             commit the checkout is at, or put the version before that back.
 
 The keys stay where the key tool keeps them (/root/linko-cloud-keys); they are never copied, logged, printed or passed on.
 """
 import argparse
+import ast
 import base64
 import contextlib
 import ctypes
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -41,9 +45,10 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = '2026.12.26.2'  # the installed copy runs outside the repository: bump on every change
+VERSION = '2026.12.26.3'  # the installed copy runs outside the repository: bump on every change
 HERE = Path(__file__).resolve().parent
 UNIT_NAME = 'linko-cloud-approver.service'
+UPDATE_NAME = 'linko-cloud-update'  # .socket and @.service
 PYTHON, SYSTEMCTL = '/usr/bin/python3', '/usr/bin/systemctl'
 COMMAND = 'sudo linko-cloud-approver'
 SOURCES = {'cloud_groups.py': 'scripts/cloud_groups.py', 'cloud_approver.py': 'scripts/cloud_approver.py', 'cloud_operations.py': 'scripts/cloud_operations.py',
@@ -53,6 +58,8 @@ PLAN_SECONDS = 600
 MAX_PENDING, MAX_KEPT, MAX_TARGETS, MAX_CONNECTIONS = 20, 100, 50, 8
 MAX_REQUEST, MAX_CALL_REQUEST, MAX_SHOWN, MAX_LOG = 2_000_000, 12_000_000, 150_000, 1_000_000
 READ_SECONDS, SEND_SECONDS = 30, 30
+FINISH_SECONDS = 580  # a stop waits this long for a change that is running: longer than any change takes
+UPDATE_SECONDS, RESTORE_SECONDS = 1200, 3600  # one update altogether; how long afterwards it can be taken back
 PLAN_ID = re.compile('[0-9a-f]{32}')
 PROTOCOL = 4
 
@@ -91,13 +98,16 @@ class Paths:
         self.log = at('/var/log/linko-cloud-approver/audit.log')
         self.unit = at(f'/etc/systemd/system/{UNIT_NAME}')
         self.socket = at('/run/linko-cloud-approver/approver.sock')
+        self.update_socket = at('/run/linko-cloud-update/update.sock')  # its own folder: the other one goes when the service stops
+        self.update_units = tuple(at(f'/etc/systemd/system/{UPDATE_NAME}{kind}') for kind in ('.socket', '@.service'))
         self.command = at('/usr/local/sbin/linko-cloud-approver')
         self.wrappers = {at('/usr/local/bin/cloud-keys'): ('', 0o755), at('/usr/local/sbin/linko-cloudflare'): ('api cloudflare ', 0o750),
                          at('/usr/local/sbin/linko-tailscale'): ('api tailscale ', 0o750)}
         self.backup = at('/root/linko-cloud-approver-backup')
+        self.last_update = self.backup / 'update.json'
         self.store = at('/root/linko-cloud-keys')
         # What versions with passkeys left behind; install removes it after the backup.
-        self.old = (self.lib / 'cloud_webauthn.py', self.config_dir / 'passkeys.json',
+        self.old = (self.config_dir / 'passkeys.json',
                     *(self.state / n for n in ('require-passkey.json', 'counters.json', 'enrol.json', 'enrol-candidate.json')))
 
 
@@ -414,7 +424,7 @@ class Approver:
     def status(self):
         return {'protocol': PROTOCOL, 'version': self.version, 'origin': self.config['origin'],
                 'keys': {s: cloud.saved(s) is not None for s in cloud.SERVICES},
-                'targets': sorted(read_json(self.paths.targets, {})), 'pending': sum(self.status_of(p) == 'pending' for p in self.plans())}
+                'applying': self.applying.locked(), 'targets': sorted(read_json(self.paths.targets, {})), 'pending': sum(self.status_of(p) == 'pending' for p in self.plans())}
 
     def operations(self):
         return operations.describe()
@@ -744,7 +754,7 @@ class Server:
     def handle(self, connection):
         try:
             with connection, contextlib.suppress(OSError):
-                if self.peer(connection) != self.uid:  # never parsed
+                if self.peer(connection) not in (self.uid, 0):  # never parsed; root asks after an update
                     self.receive(connection, 4096)
                     connection.sendall(b'{"ok": false, "code": "not_the_app", "error": "not the app user"}\n')
                     return
@@ -783,7 +793,7 @@ def serve(paths):
     signal.signal(signal.SIGTERM, lambda *_: server.close())
     print('cloud approver: ready', file=sys.stderr, flush=True)
     server.serve_forever()
-    approver.applying.acquire(timeout=200)  # let a running change finish and be written down
+    approver.applying.acquire(timeout=FINISH_SECONDS)  # let a running change finish and be written down
 
 
 # -- root commands -----------------------------------------------------------------------------------------------------
@@ -798,7 +808,7 @@ Type=simple
 ExecStart={PYTHON} -I /usr/local/lib/linko-cloud-approver/cloud_approver.py serve
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=240
+TimeoutStopSec={FINISH_SECONDS + 20}
 UMask=0077
 RuntimeDirectory=linko-cloud-approver
 RuntimeDirectoryMode=0755
@@ -835,6 +845,35 @@ MemoryMax=512M
 [Install]
 WantedBy=multi-user.target
 """
+UPDATE_SOCKET = f"""[Unit]
+Description=Linko Bot Boss cloud approver: updates that belong to a deploy
+
+[Socket]
+ListenStream=/run/{UPDATE_NAME}/update.sock
+Accept=yes
+SocketUser=@USER@
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target
+"""
+UPDATE_UNIT = f"""[Unit]
+Description=Linko Bot Boss cloud approver: one update or its withdrawal
+
+[Service]
+ExecStart={PYTHON} -I /usr/local/lib/linko-cloud-approver/cloud_approver.py update
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec={UPDATE_SECONDS}
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+LimitCORE=0
+"""
 
 
 def check_origin(text):
@@ -847,11 +886,12 @@ def check_origin(text):
 
 
 class Installer:
-    """Writes only what differs; every replaced file is first copied to the backup folder."""
+    """Writes only what differs. Every replaced or removed file is first copied to the backup folder, and `journal.jsonl`
+    there names each change before it is made ({"path", "copy" or null}), so `put_back` can take all of it back."""
 
-    def __init__(self, paths, output=print):
-        self.paths, self.output, self.changed = paths, output, []
-        self.saved = paths.backup / time.strftime('%Y%m%d-%H%M%S')
+    def __init__(self, paths, output=print, saved=None):
+        self.paths, self.output, self.changed, self.copied = paths, output, [], False
+        self.saved = saved or paths.backup / time.strftime('%Y%m%d-%H%M%S')
 
     def folder(self, path, mode=0o755):
         if not path.is_dir():
@@ -861,11 +901,18 @@ class Installer:
             raise SystemExit(f'{path} is a link: refusing')
 
     def keep(self, path):
-        """A copy of what is about to be replaced or removed."""
-        self.paths.backup.mkdir(parents=True, exist_ok=True, mode=0o700)
-        copy = self.saved / str(path).lstrip('/')
-        copy.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        shutil.copy2(path, copy, follow_symlinks=False)
+        """A copy of what is about to be replaced or removed, and the line about it."""
+        self.saved.mkdir(parents=True, exist_ok=True, mode=0o700)
+        copy = None
+        if os.path.lexists(path):
+            copy = self.saved / str(path).lstrip('/')
+            copy.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.copy2(path, copy, follow_symlinks=False)
+            self.copied = True
+        with open(self.saved / 'journal.jsonl', 'a') as stream:
+            stream.write(json.dumps({'path': str(path), 'copy': copy and str(copy)}) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
 
     def remove(self, path):
         if os.path.lexists(path):
@@ -878,17 +925,29 @@ class Installer:
         data = data if isinstance(data, bytes) else data.encode()
         if path.is_symlink():
             raise SystemExit(f'{path} is a link: refusing')
-        if path.exists():
-            if path.read_bytes() == data and path.stat().st_mode & 0o7777 == mode:
-                return
-            self.keep(path)
+        if path.exists() and path.read_bytes() == data and path.stat().st_mode & 0o7777 == mode:
+            return
+        self.keep(path)
         write_file(path, data, mode)
         if os.geteuid() == 0:
             os.chown(path, 0, 0)
         self.changed.append(path)
 
 
-def install(paths, origin=None, user=None, checkout=None, run=subprocess.run, output=print):
+def put_back(folder):
+    """Everything an Installer changed, back as it was, the last change first."""
+    lines = [json.loads(line) for line in (folder / 'journal.jsonl').read_text().splitlines()] if (folder / 'journal.jsonl').exists() else []
+    for entry in reversed(lines):
+        path = Path(entry['path'])
+        if entry['copy'] is None:
+            path.unlink(missing_ok=True)
+        else:
+            write_file(path, Path(entry['copy']).read_bytes(), Path(entry['copy']).stat().st_mode & 0o7777)
+
+
+def install(paths, origin=None, user=None, checkout=None, run=subprocess.run, output=print, saved=None):
+    """`saved` (the updater only): the backup folder of this update; the files then come from a copy of a commit, not from the
+    checkout, whose address stays the known one."""
     repo = HERE.parent
     if any(not (repo / source).is_file() for source in SOURCES.values()):
         raise SystemExit('run install from the Bot Boss checkout: sudo python3 scripts/cloud_approver.py install')
@@ -905,7 +964,7 @@ def install(paths, origin=None, user=None, checkout=None, run=subprocess.run, ou
         raise SystemExit('unknown app user: pass --user') from None
     if account.pw_uid == 0:
         raise SystemExit('the app user must not be root; pass --user')
-    installer = Installer(paths, output)
+    installer = Installer(paths, output, saved)
     installer.folder(paths.config_dir.parent)
     for folder in (paths.config_dir, paths.state, paths.log.parent, paths.store):
         installer.folder(folder, 0o700)  # an empty key folder changes nothing for the key tool; the unit needs it to exist
@@ -922,25 +981,33 @@ def install(paths, origin=None, user=None, checkout=None, run=subprocess.run, ou
         if not path.exists():  # existing ones already start the installed tool and stay as they are
             installer.put(path, f'#!/bin/sh\nexec {PYTHON} -I /usr/local/lib/linko-cloud/linko_cloud.py {words}"$@"\n', mode)
     installer.put(paths.command, f'#!/bin/sh\nexec {PYTHON} -I /usr/local/lib/linko-cloud-approver/cloud_approver.py "$@"\n', 0o750)
-    installer.put(paths.config, json.dumps({'user': account.pw_name, 'uid': account.pw_uid, 'origin': origin}, indent=1), 0o600)
-    installer.put(paths.unit, UNIT_TEXT, 0o644)
-    if (read_json(paths.manifest) or {}).get('files') != hashes:
+    installer.put(paths.config, json.dumps({'user': account.pw_name, 'uid': account.pw_uid, 'origin': origin,
+                                             'checkout': str(before['checkout'] if saved else checkout or repo)}, indent=1), 0o600)
+    for path, text in ((paths.unit, UNIT_TEXT), *zip(paths.update_units, (UPDATE_SOCKET.replace('@USER@', account.pw_name), UPDATE_UNIT))):
+        installer.put(path, text, 0o644)
+    earlier = (read_json(paths.manifest) or {}).get('files') or {}
+    for source in set(earlier) - set(hashes):  # no longer part of it
+        installer.remove(paths.lib / Path(source).name)
+        installer.remove(paths.tool / Path(source).name)
+    if earlier != hashes:
         installer.put(paths.manifest, json.dumps({'installed_at': int(time.time()), 'files': hashes}, indent=1), 0o644)
     for path in paths.old:
         installer.remove(path)
     if paths.real:
-        for argv in (['daemon-reload'], ['enable', UNIT_NAME], ['restart' if installer.changed else 'start', UNIT_NAME]):
-            run([SYSTEMCTL, *argv], check=True, timeout=300)
+        socket_unit = f'{UPDATE_NAME}.socket'
+        for argv in (['daemon-reload'], ['enable', UNIT_NAME, socket_unit], ['restart' if installer.changed else 'start', UNIT_NAME],
+                     ['restart' if paths.update_units[0] in installer.changed and not saved else 'start', socket_unit]):
+            run([SYSTEMCTL, *argv], check=True, timeout=FINISH_SECONDS + 60)
     output(f'{"Installed" if installer.changed else "Already up to date"}: {paths.lib}, app user {account.pw_name}, address {origin}.')
-    if installer.saved.exists():
+    if installer.copied:
         output(f'Replaced and removed files were saved in {installer.saved}')
     return installer.changed
 
 
 def uninstall(paths, purge=False, run=subprocess.run, output=print):
     if paths.real:
-        run([SYSTEMCTL, 'disable', '--now', UNIT_NAME], timeout=300)
-    for path in (paths.unit, paths.command, paths.socket):
+        run([SYSTEMCTL, 'disable', '--now', f'{UPDATE_NAME}.socket', UNIT_NAME], timeout=FINISH_SECONDS + 60)
+    for path in (paths.unit, *paths.update_units, paths.command, paths.socket, paths.update_socket):
         path.unlink(missing_ok=True)
     for folder in (paths.lib, *((paths.config_dir, paths.state, paths.log.parent) if purge else ())):
         shutil.rmtree(folder, ignore_errors=True)
@@ -950,6 +1017,176 @@ def uninstall(paths, purge=False, run=subprocess.run, output=print):
         '.' if purge else f'; so do the VM list, saved undo states and the log (add --purge to remove {paths.config_dir}, {paths.state}, {paths.log.parent}).'))
     if paths.backup.is_dir():
         output(f'Files replaced by install, including an earlier key tool: {paths.backup}')
+
+
+# -- the updater -------------------------------------------------------------------------------------------------------
+
+class Systemd:
+    """The service as the updater handles it; tests start the installed copy themselves."""
+
+    def __init__(self, run=subprocess.run):
+        self.run = run
+
+    def stop(self):
+        self.run([SYSTEMCTL, 'stop', UNIT_NAME], check=True, timeout=FINISH_SECONDS + 60)
+
+    def start(self):
+        for argv in (['daemon-reload'], ['reset-failed', UNIT_NAME], ['start', UNIT_NAME]):
+            self.run([SYSTEMCTL, *argv], check=argv[0] == 'start', timeout=60)
+
+    def active(self):
+        return self.run([SYSTEMCTL, 'is-active', '--quiet', UNIT_NAME], timeout=30).returncode == 0
+
+
+class Updater:
+    """The part of a deploy that needs root (scripts/deploy.py asks, scripts/root_update.py is its side). Two requests and
+    nothing else in them: `update` installs the fixed list of files from the commit the checkout is at, read from Git's
+    objects; `restore` puts back what the last update replaced, once and only soon after it. Every wait is bounded."""
+    LISTED = re.compile(r'(?:scripts|ai_manager|tests)/[a-z][a-z0-9_]*\.py')
+
+    def __init__(self, paths, units=None, seconds=30, now=time.time):
+        self.paths, self.units, self.seconds, self.now = paths, units or Systemd(), seconds, now
+        self.config = read_json(paths.config)
+        if not self.config or not self.config.get('checkout'):
+            raise SystemExit('install it from the checkout first')
+
+    def answer(self, data):
+        try:
+            request = json.loads(data)
+            if not isinstance(request, dict) or list(request) != ['action'] or request['action'] not in ('update', 'restore'):
+                raise Refused('invalid', 'a request is exactly {"action": "update"} or {"action": "restore"}')
+            self.paths.backup.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with open(self.paths.backup / 'update.lock', 'w') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return {'ok': True, 'result': getattr(self, request['action'])()}
+        except Refused as reason:
+            return {'ok': False, 'code': reason.code, 'error': str(reason)}
+        except RuntimeError as reason:
+            return {'ok': False, 'error': str(reason)}
+        except Exception as error:
+            return {'ok': False, 'error': f'internal error ({type(error).__name__})'}
+
+    # reading the commit: Git runs as the app user, so nothing in its repository runs as root
+
+    def git(self, *args):
+        drop = {'user': self.config['uid'], 'group': pwd.getpwuid(self.config['uid']).pw_gid, 'extra_groups': []} if os.geteuid() == 0 else {}
+        done = subprocess.run(['/usr/bin/git', '-C', self.config['checkout'], *args], capture_output=True, timeout=60, stdin=subprocess.DEVNULL, **drop,
+                              env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
+                                   'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1', 'GIT_TERMINAL_PROMPT': '0'})
+        if done.returncode:
+            raise RuntimeError(f'git {args[0]} failed')
+        return done.stdout
+
+    def blob(self, commit, source):
+        found = re.fullmatch(rb'100(?:644|755) blob ([0-9a-f]{40})\t.*\0', self.git('ls-tree', '-z', commit, '--', source))
+        data = self.git('cat-file', 'blob', found[1].decode()) if found else b''
+        if not found or len(data) > MAX_REQUEST or hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest().encode() != found[1]:
+            raise RuntimeError(f'{source} is not a plain file in the commit')
+        return data
+
+    def files(self, commit):
+        """{path in the repository: content}. The list is the one this very commit declares; its code is not run for that."""
+        listed = {}
+        for node in ast.parse(self.blob(commit, 'scripts/cloud_approver.py')).body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '') in ('SOURCES', 'TOOL'):
+                listed[node.targets[0].id] = ast.literal_eval(node.value)
+        names = [*listed['SOURCES'].values(), *(source for source, _ in listed['TOOL'].values())]
+        if len(names) > 30 or not all(self.LISTED.fullmatch(name) for name in names):
+            raise RuntimeError('the list of files in the commit is not a plain list')
+        return {name: self.blob(commit, name) for name in names}
+
+    # what has to stay as it is, and whether the service answers
+
+    def kept(self):
+        """Digests of the address, targets, saved plans and keys."""
+        config = read_json(self.paths.config, {})
+        files = [self.paths.targets, *sorted(self.paths.plans.glob('*.json')), *sorted(self.paths.store.glob('*.json'))]
+        return {'config': {k: config.get(k) for k in ('user', 'uid', 'origin', 'checkout')},
+                **{str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()}}
+
+    def status(self):
+        """The service's answer to `status`; {} when it says no in another way (an earlier version does not talk to root)."""
+        with socket.socket(socket.AF_UNIX) as link, contextlib.suppress(ConnectionResetError, BrokenPipeError):
+            link.settimeout(5)
+            link.connect(str(self.paths.socket))
+            link.sendall(b'{"action": "status", "args": {}}\n')
+            with link.makefile('rb') as stream:
+                return json.loads(stream.readline(MAX_REQUEST)).get('result') or {}
+        return {}
+
+    def wait(self, check):
+        """The first reason `check` gives, once it has given one for the whole time; '' as soon as all is well."""
+        end = time.monotonic() + self.seconds
+        while True:
+            try:
+                problem = check(self.status()) if self.units.active() else 'the service is not running'
+            except (OSError, ValueError):
+                problem = 'the service does not answer'
+            if not problem or time.monotonic() > end:
+                return problem
+            time.sleep(0.2)
+
+    def update(self):
+        commit = self.git('rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
+        files = self.files(commit)
+        hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        protocol = next(ast.literal_eval(n.value) for n in ast.parse(files['scripts/cloud_approver.py']).body
+                        if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'PROTOCOL')
+        saved = self.paths.backup / f'{time.strftime("%Y%m%d-%H%M%S")}-{commit[:10]}-{secrets.token_hex(2)}'
+        copy = saved / 'commit'
+        for name, data in files.items():
+            (copy / name).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            write_file(copy / name, data)
+        self.close_last()  # from here on there is only this update to take back
+        self.units.stop()  # a change that is running finishes first
+        try:
+            before = self.kept()
+            write_file(self.paths.last_update, json.dumps({'folder': str(saved), 'commit': commit, 'at': int(self.now()), 'open': True}))
+            root = [] if self.paths.real else ['--root', str(self.paths.lib.parents[3])]
+            done = subprocess.run([PYTHON, '-I', str(copy / 'scripts/cloud_approver.py'), *root, 'install', '--saved', str(saved)],
+                                  capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL, cwd='/')
+            problem = 'its installation failed: ' + plain(done.stderr.strip()[-300:]) if done.returncode else ''
+            if not problem:
+                self.units.start()
+                problem = self.wait(lambda now: 'the running version is not the deployed one' if (now.get('version') or {}).get('files') != hashes
+                                    else 'its protocol does not match' if now.get('protocol') != protocol else '')
+            if not problem and self.kept() != before:
+                problem = 'its address, targets, saved plans or keys changed'
+        except Exception as error:
+            problem = f'internal error ({type(error).__name__})'
+        shutil.rmtree(copy, ignore_errors=True)
+        if problem:
+            raise RuntimeError(f'The new cloud approval service is not healthy: {problem}. ' + self.restore()['text'])
+        return {'commit': commit}
+
+    def close_last(self):
+        if last := read_json(self.paths.last_update):
+            write_file(self.paths.last_update, json.dumps(last | {'open': False}))
+
+    def restore(self):
+        last = read_json(self.paths.last_update) or {}
+        if not last.get('open') or not 0 <= self.now() - last['at'] < RESTORE_SECONDS:
+            raise Refused('nothing', 'There is no update to take back.')
+        self.units.stop()
+        put_back(Path(last['folder']))
+        self.close_last()
+        self.units.start()
+        if problem := self.wait(lambda _: ''):
+            raise RuntimeError(f'The previous cloud approval service was put back, but {problem}.')
+        return {'text': 'The previous version of it was put back.'}
+
+
+def update(paths, connection=None, units=None, **options):
+    """One request of the socket unit, on standard input."""
+    connection = connection or socket.socket(fileno=os.dup(0))
+    with connection:
+        updater = Updater(paths, units, **options)
+        if peer_uid(connection) not in (updater.config['uid'], 0):
+            raise SystemExit('not the app user')
+        connection.settimeout(READ_SECONDS)
+        with connection.makefile('rb') as stream:
+            reply = updater.answer(stream.readline(200))
+        connection.sendall((json.dumps(reply) + '\n').encode())
 
 
 def list_targets(paths, output=print):
@@ -1014,22 +1251,23 @@ def main(argv=None):
     add = commands.add_parser('install')
     add.add_argument('--origin', help='exact https address of Bot Boss in the browser (kept on later installs)')
     add.add_argument('--user', help="the app user (default: the checkout's owner)")
+    add.add_argument('--saved', type=Path, help=argparse.SUPPRESS)  # the updater
     commands.add_parser('uninstall').add_argument('--purge', action='store_true', help='also remove the VM list, saved undo states and the log')
     target = commands.add_parser('target-add')
     target.add_argument('name')
     target.add_argument('vm')
     commands.add_parser('target-remove').add_argument('name')
-    for name in ('status', 'targets', 'serve'):
+    for name in ('status', 'targets', 'serve', 'update'):
         commands.add_parser(name)
     args = parser.parse_args(argv)
     paths = Paths(args.root)
     if paths.real and os.geteuid() != 0:
         raise SystemExit('Only root may use this: put sudo in front.')
     os.umask(0o077)
-    {'install': lambda: install(paths, args.origin, args.user), 'uninstall': lambda: uninstall(paths, args.purge),
+    {'install': lambda: install(paths, args.origin, args.user, saved=args.saved), 'uninstall': lambda: uninstall(paths, args.purge),
      'targets': lambda: list_targets(paths),
      'target-add': lambda: add_target(paths, args.name, args.vm), 'target-remove': lambda: remove_target(paths, args.name),
-     'status': lambda: show_status(paths), 'serve': lambda: serve(paths)}[args.command]()
+     'status': lambda: show_status(paths), 'serve': lambda: serve(paths), 'update': lambda: update(paths)}[args.command]()
     return 0
 
 

@@ -163,7 +163,7 @@ function fillCloudCard(card,c,status){
   if(box&&cloud?.here){
     if(!cloud.problem)return;
     const p=element('p',cloud.problem+' ','host-helper-outdated cloud-outdated'),setup=element('button','Open cloud settings');
-    p.append(element('code',cloud.next_step),' ');
+    if(cloud.next_step)p.append(element('code',cloud.next_step),' ');
     setup.type='button';
     setup.onclick=action(async()=>{showView('settings');await loadCloud();$('cloud-panel').scrollIntoView({block:'start'});});
     p.append(setup);box.prepend(p);
