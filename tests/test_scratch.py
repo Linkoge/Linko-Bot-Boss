@@ -55,7 +55,7 @@ def test_gate_runs_children_with_scratch_env(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(core, 'secret_check', lambda *a: None)
     monkeypatch.setattr(core, 'changed_tests', lambda *a: ['tests/x.py'])
-    monkeypatch.setattr(core, 'suite', lambda name, argv, root, env, seconds: seen.append(env) or None)
+    monkeypatch.setattr(core, 'suite', lambda name, argv, root, env, *_: seen.append(env) or None)
     (tmp_path / 'tests').mkdir()
     assert core.run_gate(tmp_path, 'base')['ok']
     assert seen and all(env[k].startswith(str(tmp_path / 'scratch')) for env in seen for k in KEYS)
