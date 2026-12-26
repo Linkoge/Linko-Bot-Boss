@@ -1560,8 +1560,9 @@ shown and effective only while Autonomy is Full (choosing Full turns it on, leav
 shells); on Main it is a read-only switch. Off is exactly the normal manager: only `manager_action`. What on grants
 is fixed at server startup from env and host (`ai_manager/autonomy.py`) and shown next to the switch:
 
-- **Full control** only when all three hold: `AI_MANAGER_MACHINE_ROLE` is set and not `main`, the Autopilot env line
-  `AI_MANAGER_AUTOPILOT=full` is present and its sudo rule works (the same Autopilot locks). The manager gets
+- **Full control** only when all four hold: `AI_MANAGER_MACHINE_ROLE` is set and not `main`, the Autopilot env line
+  `AI_MANAGER_AUTOPILOT=full` is present, its sudo rule works (the same Autopilot locks) and the
+  [root cloud approver](#root-cloud-approver) is not installed there (a shell would have the app's rights on its socket). The manager gets
   `machine_shell` (bash as the Bot Boss service user, i.e. the owner's own account, `~` is its home; default 120 s, at
   most 600 s, output capped) and file tools (list, find newest first, read, write, view image natively) that run as
   that same user, so no ACL or sudo step is needed for the owner's files. Every call, with command, exit code and
@@ -1845,9 +1846,10 @@ Permanent coverage: `tests/test_host_helper.py`, `tests/test_host_incidents.py` 
 
 ## Root cloud approver
 
-Tailscale and Cloudflare changes that the owner approves with a **passkey**, run by a small root service that is the only
-user of the keys for chat work. The app user, its database, its session and the manager AI are all the same Linux user, so
-none of them can prove an approval; a fingerprint, face or PIN on the owner's own device can. Code:
+Tailscale and Cloudflare changes that the owner approves on a card in the chat, run by a small root service that is the only
+user of the keys for chat work. By default the signed-in owner's press on **Approve** is enough. The setting **Require passkey**
+(one value for the whole instance, off by default) makes the service also demand a fingerprint, face or PIN on the owner's own
+device; "Limits" below says what that protects against. Code:
 `scripts/cloud_approver.py` (service, socket, installer, root commands), `scripts/cloud_operations.py` (the fixed menu and
 the texts), `scripts/cloud_groups.py` (ordered changes and checks), `scripts/cloud_webauthn.py` (passkey checks), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
 root-owned copies. The app's side is `ai_manager/cloud_approvals.py` ("In the chat" below). Until the owner installs the service,
@@ -1863,27 +1865,30 @@ HTTPS code exist once. Answers of the services are masked: the keys, the bearer 
 1. `propose`: the service checks the arguments, reads the live state itself, writes the summary, the complete diff, the
    warnings (`risk.py`) and what undo can do, and stores everything root-only as one *plan* with a random id. It lasts 10
    minutes. A change too large to show whole is refused, never cut.
-2. The browser signs the plan's `challenge`: SHA-256 over the canonical JSON of the whole plan (id, exact request, previous state, texts).
-3. `approve` carries only the plan id and the signature. Checked: type, challenge, exact origin, site (RP ID), someone present
-   **and** verified, an enrolled passkey, the ES256 signature (`/usr/bin/openssl`), and the counter where the passkey has one.
+2. The card carries the plan's `digest`: SHA-256 over the canonical JSON of the whole plan (id, exact request, previous state, texts).
+   The page sends back the digest of the card on which the owner pressed Approve, so the press counts for that plan only.
+3. `approve` carries the plan id and that digest and, while a passkey is required, a passkey signature over the same digest.
+   A missing or different digest is refused. Without a signature the approval is accepted only while the setting is off. Checked in a
+   signature: type, challenge, exact origin, site (RP ID), someone present **and** verified, an enrolled passkey, the ES256 signature
+   (`/usr/bin/openssl`), and the counter where the passkey has one.
 4. The plan is marked as used on disk **before** anything is sent. Then the live state is read again; if it or the request would
    differ, nothing is sent. The way back is saved, and the one stored request is sent once.
 5. No clear answer, or a stop in between, gives `unknown` ("look before repeating"). It is never repeated by itself.
 
 **Approve all** covers a single ordered job. The root service builds the steps and dependencies from a closed menu.
 It signs nothing itself. The owner reviews the targets, scope, warnings and expandable diffs in chat and confirms once.
-The challenge includes the job id, random plan id, deadline, origin, account binding, all requests and checks, live
+The digest covers the job id, random plan id, deadline, origin, account binding, all requests and checks, live
 snapshots, backups and display text. A different target, order or permission needs a new card. Reject ends the group.
 Single cards still last 10 minutes. Groups last up to **8 minutes** from preparation or until job end, whichever comes
 first, to fit the manager tool timeout. There is no continuing grant.
 
 The manager waits on the original proposal socket. The root service challenges that connection periodically and before
 each write or key delivery. The app answers only for the running owner turn while access remains enabled. A stop,
-disconnect or restart cuts off further steps. A request already sent may still complete. A separate signature is always
+disconnect or restart cuts off further steps. A request already sent may still complete. A separate approval is always
 required even if an app process keeps a connection open. The service claims a plan once before execution, re-derives the
 entire plan, rechecks targets and records progress on disk. It stops at the first mismatch or failure. Check the card for
 the last completed step and inspect the provider after an unknown result. Never retry a group blindly. **Undo step**
-uses the saved inverse of a completed change and needs a new passkey approval. There is no automatic rollback.
+uses the saved inverse of a completed change and needs a new approval. There is no automatic rollback.
 
 Two group forms are available.
 
@@ -1902,7 +1907,7 @@ Two group forms are available.
   applied, inspect or undo that change before another attempt. External administrators can still change policy between
   reads or reassign an address or tag later.
 
-**Undo** is a new plan with its own passkey approval, made from the root-only saved state (the last 100 plans are kept). The
+**Undo** is a new plan with its own approval, made from the root-only saved state (the last 100 plans are kept). The
 Tailscale policy is handled as its original HuJSON text, comments included, and written with `If-Match`. Cloudflare has no
 such condition: between the second read and the write a small gap (well under a second as a rule) remains in which someone else's change
 could be overwritten. What cannot come back (a deleted device, revoked key, tunnel, Worker or Pages project) is said on the card.
@@ -1912,7 +1917,7 @@ could be overwritten. What cannot come back (a deleted device, revoked key, tunn
 | | |
 | --- | --- |
 | No approval (`call`) | Reads, except addresses that hand out secrets; Tailscale policy validate and preview; and exactly what `linko-cloudflare --change` allows, by the same code: cache purge, speed settings (the old value is returned), a DNS record at a new name, a new Worker, Worker versions and deployments, Pages deployments. |
-| Passkey (`propose`) | Tailscale: the policy; devices (authorize, tags, routes, key expiry, rename, expire, delete); auth keys (join a VM, revoke). Cloudflare: DNS records (add, change, delete); SSL, security and other zone settings; custom firewall rules; IP access rules; tunnels and their configuration; self-hosted Access apps and policies; deleting Workers and Pages projects. The action `operations` lists names and arguments. |
+| Approval (`propose`) | Tailscale: the policy; devices (authorize, tags, routes, key expiry, rename, expire, delete); auth keys (join a VM, revoke). Cloudflare: DNS records (add, change, delete); SSL, security and other zone settings; custom firewall rules; IP access rules; tunnels and their configuration; self-hosted Access apps and policies; deleting Workers and Pages projects. The action `operations` lists names and arguments. |
 | Never | Cloudflare API tokens, members, billing, account settings, deleting a zone; Tailscale OAuth clients, users and other account administration; anything not listed. A second fixed list of methods and paths (`WRITES`) guards the way out. |
 
 **Joining a VM** (`tailscale_create_auth_key`): the target must be on a root-only list (empty at first). The service first asks the VM's QEMU guest
@@ -1925,28 +1930,42 @@ fails it is revoked at once, and the result says whether that worked.
 
 | Action | Arguments | Result |
 | --- | --- | --- |
-| `status` | | `protocol` (2), `version` (running file manifest, to tell "outdated"), `origin`, `rp_id`, `keys`, `passkeys`, `enrolment {open, offered}`, `targets`, `pending`, `next_step` |
+| `status` | | `protocol` (3), `version` (running file manifest, to tell "outdated"), `origin`, `rp_id`, `keys`, `passkey_setting` (`on`, `off`, `damaged`), `passkeys`, `enrolment {open, offered}`, `targets`, `pending`, `next_step` |
 | `operations` | | name → `args`, `optional`, `does` |
 | `call` | `service`, `method`, `path`, and `body` or `body_base64`, `content_type` | `success`, `data`, `note` |
 | `propose` | `operation`, `args` | a card |
 | `group` | `job_id`, `spec` | a card followed by nonce lines the same job must echo within three seconds. Up to three waiting group sockets |
 | `undo` | `plan_id`, `step` for a group | a new card |
 | `card`, `list` | `plan_id` / none | a card / the last 30 without `diff` |
-| `approve` | `plan_id`, `assertion {id, clientDataJSON, authenticatorData, signature}` | the card with its result; waits until the change is finished |
+| `approve` | `plan_id`, `digest`, and while a passkey is required `assertion {id, clientDataJSON, authenticatorData, signature}` | the card with its result; waits until the change is finished |
 | `decline` | `plan_id` | the card (no passkey needed) |
+| `requirement_options` | | `id` and `public_key` for the one signature that switches Require passkey off |
+| `requirement` | `required`, and to switch it off `id`, `assertion` | `required` as saved |
 | `enrol_options` | | `public_key` for `navigator.credentials.create()` |
 | `enrol_register` | `credential {id, clientDataJSON, attestationObject}` | `fingerprint` to show in the browser |
 
 A card has `id`, `service`, `operation`, `summary`, `diff`, `warnings`, `undoable` (`yes`, `partly`, `no`), `undo_text`, `undo_of`,
 `undo_status`, `created_at`, `expires_at`, `status` (`pending`, `running`, `done`, `failed`, `refused`, `unknown`, `declined`, `expired`, `partial`, `cancelled`),
-`result {status, text, code, ...}` and, while pending, `public_key` for `navigator.credentials.get()`. All binary values, `challenge` and
+`approved_by {method, passkey}` (`button`, or `passkey` with its fingerprint), `result {status, text, code, ...}` and, while pending, `digest` and,
+while a passkey is required, `public_key` for `navigator.credentials.get()`. All binary values, `challenge` and
 credential ids included, are base64url text: the page turns them into bytes and back. Limits: 20 waiting plans, 8 connections, 2 MB per request
 (12 MB for `call`). Joining a VM can take about 4 minutes, everything else seconds.
+
+**Require passkey** is one value in the service's root-only state (`/var/lib/linko-cloud-approver/require-passkey.json`). The app has no copy: it asks
+the service. No value means off. A value that cannot be read refuses every proposal and approval until root resets it; it never counts as off.
+
+- Switching it **on** needs an enrolled passkey. It counts at once, also for cards already waiting; an approval is decided wholly before or
+  wholly after the change.
+- Switching it **off** needs a passkey signature over a challenge made for exactly that: random, valid for 2 minutes, usable once, forgotten at a
+  restart. A signature for a plan does not fit it, nor the other way round.
+- `sudo linko-cloud-approver passkey-off` is root's way out when all passkeys are lost or the value is damaged. Removing the last passkey does not
+  switch the setting off: approvals are refused until another one is enrolled or root resets it.
+- `install` keeps the value. An installation from before the setting that has enrolled passkeys gets it switched on, so its approvals keep needing one.
 
 **Enrolling a passkey** needs a person at a root terminal: `sudo linko-cloud-approver enrol` opens one 5-minute window, the
 browser registers through the app, the terminal and the browser show the same fingerprint, and the passkey counts only after `yes` in the
 terminal. The service itself cannot write the list of passkeys (its unit has `/etc` read-only). Several are allowed;
-`passkeys` lists them, `passkey-remove FINGERPRINT` takes effect at once. Without one, `propose` answers `no_passkey` with the command to run.
+`passkeys` lists them, `passkey-remove FINGERPRINT` takes effect at once. While one is required and none is enrolled, `propose` answers `no_passkey` with the command to run.
 Only ES256 passkeys work (phones, security keys, macOS, password managers; a Windows Hello that offers only RS256 does not).
 
 **In the chat.** Offered only on Main, never in a restricted instance or to the Browser harness, and only while the service is installed: to
@@ -1965,26 +1984,41 @@ value (`cloud_access:PROJECT`) that is shown, offered and checked again at every
 A worker result, an automatic turn or an untrusted turn cannot run, propose, group or undo. Cards are the Admin harness's cards (settings rows
 `admin_action:ID`, the same routes and the same place in the chat), but such a card is only a pointer to the service's plan: the summary, diff, warnings, expiry and undo note are read from
 the service, so editing the app's database changes neither what is shown for a waiting card nor what runs. **Approve** (or **Do it** when the service names a drawback)
-asks for the passkey and forwards the signature; an app-side `approve: true` without one runs nothing. A cancelled prompt leaves the card waiting. **No** needs no passkey.
+runs the change; while a passkey is required it first asks for it, and a cancelled prompt leaves the card waiting. **No** never needs one.
+
+Only that press approves. It reaches the service through one route (`POST /api/admin/actions/ID/decision`) that needs the owner's signed-in session, its
+CSRF token and our own origin, and refuses pages the Browser harness opened and the deploy check's session; the routes of the setting
+(`PUT /api/cloud/requirement`, `POST /api/cloud/requirement/options`) check the same. No manager action, chat message (a typed "yes" included), notice,
+worker result, auto mode or autonomy level leads there, and the manager is never given a card's digest or plan id. Where the service is installed, Machine
+access never gets full control, and while no passkey is required a worker does not start without the separate worker user: either would have the app's own rights on the socket.
+
 An expired single card, or a single card whose live state changed, offers **Prepare it again**: a new plan from the live state on a new card. **Undo** is a new card too.
 An unknown outcome says so and offers no retry. A joined VM's card shows the key's id, tag, VM, expiry and outcome, never the key. There is no "Narrower" here. Switching the project off stops
 the chat at once. Single cards already waiting can still be decided by the owner or expire within 10 minutes. Groups tied to that switch stop.
 
-The same Settings block lists the passkeys by name and fingerprint. **Add passkey** works only while `enrol` waits in the terminal and
+The same Settings block has the switch **Require passkey** and lists the passkeys by name and fingerprint; while none is required, enrolled or being
+enrolled, it shows nothing about setting one up. **Add passkey** works only while `enrol` waits in the terminal and
 shows the fingerprint to compare there; nothing on the web removes one. The block and the chat name what is wrong (not installed, not running, outdated,
-no passkey) with the next command. Passkeys need the exact https address the service was installed with; the installed phone app uses the same address, so they work there too.
+damaged setting, a required passkey missing) with the next command. Passkeys, when required, need the exact https address the service was installed with; the installed phone app uses the same address, so they work there too.
 
-Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, proposal, decision and result is one line without
-bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
+Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, proposal, decision (with `method`: `button` or `passkey` and its
+fingerprint), change of the setting and result is one line without bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
 
-**Limits.** Root can bypass all of this, and so can the emergency host agent. On Main the app user is in the `docker` group, which amounts
-to root for a process that can run code. The app serves the page: tampered app code could show a misleading text (or fingerprint) while it asks for a
+**Limits.** While no passkey is required, the service cannot tell the app from any other code that runs as the app user. Compromised app code, or anything that
+gets code execution as that user, could approve a change (or its own proposal) without the owner. That includes test code: the application runs a
+branch's tests, written by a worker, as the app user. Require passkey is what protects against this: with it on, neither the app user, its database nor its session can
+approve. Anyone on the socket can switch it on, only a passkey or root switches it off.
+
+Root can bypass all of this, and so can the emergency host agent. On Main the app user is in the `docker` group, which amounts
+to root for a process that can run code. The app serves the page: even with a passkey required, tampered app code could show a misleading text (or fingerprint) while it asks for a
 signature, though the signed plan itself cannot be altered. Anything running as the app user can make the changes that need no approval, fill the 20
 waiting places, and read what the keys may read. The masking of reads knows usual secret fields, not every one a service may add.
 
 Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent and real signatures (`tests/fake_cloud.py`);
-`tests/test_cloud_approvals.py` (the app against that service: switch, action, cards, keys, web routes) and `tests/test_cloud_approvals_browser.py`
-(Chromium with a virtual authenticator: enrolment, approve, cancel, expiry, prepare again, undo and the Atlas manager flow).
+`tests/test_cloud_approvals.py` (the app against that service: switch, action, cards, keys, web routes), both with a passkey required;
+`tests/test_cloud_button_approval.py` (approval by the button, the setting, updates, and every path that must not approve) and
+`tests/test_cloud_approvals_browser.py` (Chromium with a virtual authenticator, desktop and phone: approve with and without a passkey, the setting, enrolment,
+cancel, expiry, prepare again, undo and the Atlas manager flow).
 
 
 ## Admin harness

@@ -1,4 +1,5 @@
-"""Real Chromium with its virtual authenticator: Tailscale and Cloudflare cards, the switch and the passkeys as the owner sees them.
+"""Real Chromium with its virtual authenticator: Tailscale and Cloudflare cards, the switch, "Require passkey" and the passkeys as
+the owner sees them. The service requires a passkey here unless a test switches that off.
 
 The app and the root service (tests/test_cloud_approvals.py) run in this process with disposable data and fake APIs. The page is
 opened at http://localhost, where browsers allow passkeys without https.
@@ -79,6 +80,14 @@ class Owner:
     def settings(self):
         self.page.evaluate("()=>showView('settings')")
         expect(self.page.locator('#cloud-panel')).to_be_visible()
+
+    def count_prompts(self):
+        """window.prompts: how often the page asked for a passkey."""
+        self.page.evaluate("""()=>{const get=navigator.credentials.get.bind(navigator.credentials);window.prompts=0;
+            navigator.credentials.get=options=>{window.prompts++;return get(options);};}""")
+
+    def prompts(self):
+        return self.page.evaluate('()=>window.prompts')
 
     def fits(self):
         """Nothing is cut off or pushes the page sideways."""
@@ -313,6 +322,7 @@ def test_group_in_chat_guides_setup_rejects_and_approves_exact_atlas_plan(owner)
     page.evaluate('()=>refresh()')
     page.get_by_role('button', name='Open cloud settings').click()
     panel = page.locator('#cloud-panel')
+    expect(panel).to_be_visible()  # drawn once the state has been read
     expect(panel.locator('#cloud-guide')).to_contain_text('Compare the entire fingerprint')
     expect(panel.locator('#cloud-add-passkey')).to_be_disabled()
     assert panel.bounding_box()['y'] >= page.locator('.navigation').bounding_box()['height']
@@ -353,3 +363,99 @@ def test_group_in_chat_guides_setup_rejects_and_approves_exact_atlas_plan(owner)
         expect(card).to_contain_text('Undo step 1')
         expect(page.get_by_text('Group result done', exact=True)).to_be_visible(timeout=10000)
         assert len(owner.box.cloud.auth_keys) == 1
+
+
+@pytest.mark.parametrize('width', [1280, 393])
+def test_by_default_a_press_approves_without_passkey_or_setup(owner, width):
+    from test_cloud_approvals import atlas_fixture
+    page, cloud = owner.page, owner.box.cloud
+    owner.box.require(False)
+    page.set_viewport_size({'width': width, 'height': 851})
+    atlas_fixture(owner.box)
+    cloud_approvals.set_enabled(owner.db, page.evaluate('()=>state.project'), True)
+    page.evaluate('()=>refresh()')
+    owner.count_prompts()
+    owner.settings()
+    panel = page.locator('#cloud-panel')
+    expect(panel.locator('#cloud-require')).not_to_be_checked()
+    for name in ('problem', 'guide', 'passkeys', 'add-passkey', 'passkey-note'):  # nothing asks for a passkey
+        expect(panel.locator(f'#cloud-{name}')).to_be_hidden()
+    page.evaluate("()=>showView('chat')")
+    expect(page.locator('#host-actions .cloud-outdated')).to_have_count(0)
+
+    card = owner.propose('cloudflare_set_zone_setting', SSL)
+    assert 'passkey' not in card.inner_text().lower() and owner.fits()
+    card.get_by_role('button', name=APPROVE).click()
+    expect(card).to_have_attribute('data-status', 'done')
+    card.get_by_role('button', name='Undo').click()
+    page.locator('#host-actions .host-action[data-status=pending]').get_by_role('button', name=APPROVE).click()
+    expect(card).to_contain_text('undone later')
+    assert len(cloud.writes) == 2
+
+    # what is pressed is the plan on the card: another one behind the same card is refused
+    card = owner.propose('cloudflare_set_zone_setting', SSL)
+    page.evaluate('()=>{state.portfolio.admin_actions.at(-1).digest="0".repeat(64);renderHostActions();}')
+    card.get_by_role('button', name=APPROVE).click()
+    expect(page.locator('#notice')).to_contain_text('not the change that was shown')
+    expect(card).to_have_attribute('data-status', 'pending')
+    card.get_by_role('button', name='No', exact=True).click()
+    expect(card).to_have_attribute('data-status', 'declined')
+    assert len(cloud.writes) == 2
+
+    page.evaluate("""()=>api('/api/chat',{method:'POST',body:JSON.stringify({
+        project_id:state.project,conversation_id:state.history.conversation.id,content:'Connect Atlas to Tailscale'})})""")
+    group = page.locator('#host-actions .cloud-action[data-status=pending]')
+    expect(group).to_be_visible(timeout=10000)
+    group.get_by_role('button', name='Approve all').click()
+    expect(page.get_by_text('Group result done', exact=True)).to_be_visible(timeout=10000)
+    assert len(cloud.auth_keys) == 1 and owner.prompts() == 0
+
+
+@pytest.mark.parametrize('width', [1280, 393])
+def test_require_passkey_is_switched_on_after_enrolment_and_off_only_with_the_passkey(owner, width):
+    page, box = owner.page, owner.box  # noqa: F811
+    box.require(False)
+    page.set_viewport_size({'width': width, 'height': 851})
+    owner.count_prompts()
+    owner.settings()
+    switch, problem = page.locator('#cloud-require'), page.locator('#cloud-problem')
+    expect(switch).to_be_enabled()
+    expect(switch).not_to_be_checked()
+    switch.click()  # no passkey yet: it stays off and says what to do first
+    expect(problem).to_contain_text('stays off until a passkey is enrolled')
+    expect(problem).to_contain_text('sudo linko-cloud-approver enrol')
+    expect(page.locator('#cloud-guide')).to_be_visible()
+    expect(switch).not_to_be_checked()
+    assert approver.passkey_required(box.paths) is False and owner.fits()
+    owner.enrol()
+    expect(problem).to_be_hidden()
+    expect(page.locator('#cloud-passkey-note')).to_contain_text('Switch on Require passkey')
+    expect(switch).not_to_be_checked()
+    switch.click()
+    expect(switch).to_be_checked()
+    page.wait_for_function("()=>!cloudPanel.busy&&cloudPanel.state.passkey_setting==='on'")
+    assert approver.passkey_required(box.paths) is True and owner.prompts() == 0
+
+    page.evaluate("()=>showView('chat')")
+    card = owner.propose('cloudflare_set_zone_setting', SSL)
+    card.get_by_role('button', name=APPROVE).click()
+    expect(card).to_have_attribute('data-status', 'done')
+    assert owner.prompts() == 1 and len(box.cloud.writes) == 1
+
+    owner.settings()
+    owner.verified(False)
+    switch.click()
+    expect(page.locator('#notice')).to_contain_text('A passkey is still required')
+    expect(switch).to_be_checked()
+    assert approver.passkey_required(box.paths) is True
+    owner.verified(True)
+    switch.click()
+    expect(switch).not_to_be_checked()
+    page.wait_for_function("()=>!cloudPanel.busy&&cloudPanel.state.passkey_setting==='off'")
+    assert approver.passkey_required(box.paths) is False and owner.prompts() == 3 and owner.fits()
+    expect(page.locator('#cloud-passkeys')).to_contain_text('phone')  # still there for the next time
+
+    box.paths.requirement.write_text('damaged')
+    page.evaluate('()=>loadCloud()')
+    expect(problem).to_contain_text('sudo linko-cloud-approver passkey-off')
+    expect(switch).to_be_disabled()

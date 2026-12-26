@@ -13,7 +13,8 @@ On, the grant depends on this machine, decided once at server startup from env a
 In the harness menu it is a sub-option of the one Autonomy select: on a full-grant machine it shows (and works) only
 while Autonomy is Full (autonomy_level.py; choosing Full turns it on, leaving Full turns it off); on Main it stays the
 same read-only switch as before. Turning it off kills every running shell command at once; the tools disappear from the next turn and every call
-re-checks the switch, so a call made mid-turn is refused. Tools are separate dynamic tools: MANAGER_TOOL is unchanged.
+re-checks the switch, so a call made mid-turn is refused. Full control is never on where the root cloud approver is
+installed (a shell with this user's rights could approve a change there). Tools are separate dynamic tools: MANAGER_TOOL is unchanged.
 """
 import asyncio
 import fnmatch
@@ -26,7 +27,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import autonomy_fs, sensitive
+from . import autonomy_fs, cloud_approvals, sensitive
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, redact
 from .safe_env import without_admin_keys
 from .tool_content import ImageResult
@@ -311,9 +312,13 @@ class Autonomy:
     def for_machine(cls, db, settings, locks):
         return cls(db, settings, machine_grant(settings, locks))
 
+    def possible(self):
+        """Never full control beside the root cloud approver: a shell with this user's rights could approve a change there."""
+        return self.grant != FULL or not cloud_approvals.present()
+
     def on(self):
         return (bool(self.grant) and bool((self.db.setting(SETTING) or {}).get("on"))
-                and (self.grant != FULL or self.full_level()))
+                and (self.grant != FULL or self.full_level() and self.possible()))
 
     def full(self):
         return self.grant == FULL and self.on()
@@ -328,6 +333,9 @@ class Autonomy:
             raise ValueError("Autonomy is not available on an instance")
         if on and self.grant == FULL and not self.full_level():
             raise ValueError("Machine access with full control is part of Autonomy: Full; choose Full first")
+        if on and not self.possible():
+            raise ValueError("Machine access with full control is not possible beside the root cloud approver: a shell with "
+                             "your user's rights could approve Tailscale and Cloudflare changes itself")
         with self.db.transaction() as conn:
             conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (SETTING, json.dumps({"on": on, "changed_at": time.time()})))

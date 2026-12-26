@@ -73,6 +73,13 @@ class CloudSwitch(BaseModel):
     enabled: bool = Field(strict=True)
 
 
+class CloudRequirement(BaseModel):
+    model_config = {"extra": "forbid"}
+    required: bool = Field(strict=True)
+    id: str | None = Field(default=None, max_length=100)
+    assertion: dict | None = None
+
+
 class ProjectBody(BaseModel):
     path: str = Field(max_length=4096)
     name: str | None = Field(default=None, max_length=200)
@@ -759,7 +766,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def browser_signin_done():
         return await browser_call(chat.browser.signin_done)
 
+    def owner_cloud(request: Request):
+        """The owner's own login only: not a page the Browser harness opened, nor the deploy check's short session."""
+        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers or require_owner(request)["csrf"].startswith(deploy_health.CSRF_PREFIX):
+            raise HTTPException(403, 'Only the owner can change this')
+
     # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change is only a card until Approve.
+    # The decision route is the only way to approve a card, GitHub or cloud.
     def admin_call(function, *args):
         try:
             return function(*args)
@@ -776,35 +789,31 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def admin_read(name: str, body: dict | None = None):
         return await asyncio.to_thread(admin_call, admin_api.Admin(db).read, name, (body or {}).get('args'), 'owner')
 
-    @app.post('/api/admin/actions', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    @app.post('/api/admin/actions', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     async def admin_propose(body: dict):
         if body.get('op') in admin_api.UNDO_ONLY:
             raise HTTPException(400, 'That change is only proposed by undo')
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).propose, body.get('op', ''), body.get('args'),
                                        body.get('conversation_id'), 'owner')
 
-    @app.post('/api/admin/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    @app.post('/api/admin/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     async def admin_decide(card_id: str, body: dict):
         if body.get('narrower') is True:
             return await asyncio.to_thread(admin_call, admin_api.Admin(db).narrow, card_id)
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).decide, card_id, body.get('approve'),
-                                       body.get('assertion'))
+                                       body.get('assertion'), body.get('digest'))
 
-    @app.post('/api/admin/actions/{card_id}/again', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    @app.post('/api/admin/actions/{card_id}/again', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     async def admin_again(card_id: str):
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).again, card_id)
 
-    @app.post('/api/admin/undo/{undo_id}', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    @app.post('/api/admin/undo/{undo_id}', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     async def admin_undo(undo_id: str, body: dict):
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).undo, undo_id, body.get('conversation_id'),
                                        'owner', (), body.get('step'))
 
-    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project and the passkeys.
-    # These routes are the only way to either; a page the Browser harness opened is not the owner.
-    def owner_cloud(request: Request):
-        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
-            raise HTTPException(403, 'Only the owner can change this')
-
+    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project, "Require passkey" and
+    # the passkeys. These routes are the only way to them.
     def cloud_harness(project_id):
         from .harness import manager_turn
         try:
@@ -823,6 +832,15 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if registry.get(project_id)['status'] == 'removed':
             raise ValueError('This project was removed')
         return {'enabled': admin_call(cloud_approvals.set_enabled, db, project_id, body.enabled)}
+
+    @app.post('/api/cloud/requirement/options', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
+    def cloud_requirement_options():
+        admin_call(admin_api.require_main)
+        return admin_call(cloud_approvals.call, 'requirement_options')
+
+    @app.put('/api/cloud/requirement', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
+    def cloud_requirement(body: CloudRequirement):
+        return admin_call(cloud_approvals.set_requirement, body.required, body.id, body.assertion)
 
     @app.post('/api/cloud/passkeys/options', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     def cloud_passkey_options():

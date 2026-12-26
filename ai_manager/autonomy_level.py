@@ -120,7 +120,7 @@ class Level:
             if before != on:
                 self.db.event(conn, "autonomy.level_changed", {"full": on})
         if self.access and self.access.grant == "full" and before != on:
-            self.access.set(on)  # Machine access is Full's sub-option: on with it, off (killing shells) without it
+            self.access.set(on and self.access.possible())  # Machine access is Full's sub-option: on with it, off (killing shells) without it
         return on
 
     def active(self):

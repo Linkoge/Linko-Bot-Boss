@@ -48,9 +48,9 @@ def cloud_install(tmp_path_factory):
 
 
 class Box:
-    """An installed service with one enrolled passkey, saved fake keys and fake services."""
+    """An installed service that requires a passkey, with one enrolled, saved fake keys and fake services."""
 
-    def __init__(self, tmp_path, monkeypatch, cloud_install, enrolled=True):
+    def __init__(self, tmp_path, monkeypatch, cloud_install, enrolled=True, required=True):
         self.time = 1_800_000_000
         # A private copy for each test, including files that tests replace in place.
         self.paths = approver.Paths(shutil.copytree(cloud_install, tmp_path / 'root'))
@@ -65,6 +65,7 @@ class Box:
         self.key = Authenticator(tmp_path, ORIGIN, RP)
         if enrolled:
             self.enrol(self.key)
+        self.require(required)
         self.fill()
         self.replies = []
 
@@ -72,6 +73,10 @@ class Box:
         """What a restart of the service does."""
         self.service = approver.Approver(self.paths, approver.Guests(self.vm, wait=lambda _: None), now=lambda: self.time)
         return self.service
+
+    def require(self, required):
+        """"Require passkey" as root saved it."""
+        approver.save_requirement(self.paths, required)
 
     def enrol(self, key, answer='yes'):
         out = []

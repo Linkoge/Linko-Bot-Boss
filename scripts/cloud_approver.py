@@ -2,19 +2,25 @@
 """Root cloud approver: the only user of the owner's Tailscale and Cloudflare keys for changes asked for in the chat.
 
 The app (and so its AI) can only ask over a unix socket. This service writes each change down itself from the live state,
-and runs exactly that change once, after checking the owner's passkey signature over it. The app user, its database, its
-session or an "approve": true prove nothing here. README "Root cloud approver" has the protocol, the operations and the
-limits. Standard library, /usr/bin/openssl and (only for joining VMs) the system's python3-libvirt.
+and runs exactly that change once, after the owner approved it. What counts as an approval is one setting that only this
+service and root can write, "Require passkey":
+  off (default)  the app reports the owner's press of Approve on the card, bound to the digest of the shown plan. This
+                 service cannot tell the app from other code of the same user, so such code could approve too.
+  on             only a passkey signature over the stored plan counts. The app user, its database or its session prove nothing.
+README "Root cloud approver" has the protocol, the operations and the limits. Standard library, /usr/bin/openssl and (only
+for joining VMs) the system's python3-libvirt.
 
   sudo python3 scripts/cloud_approver.py install --origin https://HOSTNAME.TAILNET.ts.net:8787     from the checkout
-  sudo linko-cloud-approver status | enrol [--label TEXT] | passkeys | passkey-remove FINGERPRINT
+  sudo linko-cloud-approver status | enrol [--label TEXT] | passkeys | passkey-remove FINGERPRINT | passkey-off
   sudo linko-cloud-approver targets | target-add NAME VM | target-remove NAME | uninstall [--purge]
 
   install    copy the program into /usr/local/lib/linko-cloud-approver (root-owned; replaced files are backed up), install the
              key tool (scripts/linko_cloud.py) in /usr/local/lib/linko-cloud, write the unit and start it. Safe to repeat;
-             merged repository changes reach the installed copy only this way. It never enrols a passkey.
+             merged repository changes reach the installed copy only this way. It never enrols a passkey and keeps "Require
+             passkey" as it is; an installation from before that setting that has passkeys keeps requiring them.
   enrol      open one short window in which the browser may offer a new passkey; it counts only after the owner has compared
              the fingerprint and confirmed here, in the terminal.
+  passkey-off  switch "Require passkey" off without a passkey: when all passkeys are lost, or the saved setting is damaged.
   serve      (the unit) answer requests.
 
 The keys stay where the key tool keeps them (/root/linko-cloud-keys); they are never copied, logged, printed or passed on.
@@ -50,11 +56,13 @@ COMMAND = 'sudo linko-cloud-approver'
 SOURCES = {'cloud_groups.py': 'scripts/cloud_groups.py', 'cloud_approver.py': 'scripts/cloud_approver.py', 'cloud_operations.py': 'scripts/cloud_operations.py',
            'cloud_webauthn.py': 'scripts/cloud_webauthn.py', 'risk.py': 'ai_manager/risk.py', 'dns_rules.py': 'ai_manager/dns_rules.py'}
 TOOL = {'linko_cloud.py': ('scripts/linko_cloud.py', 0o755), 'test_linko_cloud.py': ('tests/test_linko_cloud.py', 0o644)}
-PLAN_SECONDS, ENROL_SECONDS = 600, 300
+PLAN_SECONDS, ENROL_SECONDS, SETTING_SECONDS = 600, 300, 120
 MAX_PENDING, MAX_KEPT, MAX_PASSKEYS, MAX_TARGETS, MAX_CONNECTIONS = 20, 100, 20, 50, 8
 MAX_REQUEST, MAX_CALL_REQUEST, MAX_SHOWN, MAX_LOG = 2_000_000, 12_000_000, 150_000, 1_000_000
 READ_SECONDS, SEND_SECONDS = 30, 30
 PLAN_ID = re.compile('[0-9a-f]{32}')
+PROTOCOL = 3
+NOT_GIVEN = object()  # an argument that was left out, unlike an explicit null
 
 
 def _load(name):
@@ -88,6 +96,7 @@ class Paths:
         self.config, self.passkeys, self.targets = (self.config_dir / n for n in ('config.json', 'passkeys.json', 'targets.json'))
         self.state = at('/var/lib/linko-cloud-approver')
         self.plans, self.counters = self.state / 'plans', self.state / 'counters.json'
+        self.requirement = self.state / 'require-passkey.json'  # the one saved value of "Require passkey"
         self.window, self.candidate = self.state / 'enrol.json', self.state / 'enrol-candidate.json'
         self.log = at('/var/log/linko-cloud-approver/audit.log')
         self.unit = at(f'/etc/systemd/system/{UNIT_NAME}')
@@ -144,12 +153,43 @@ def read_json(path, default=None):
         return default
 
 
+def passkey_required(paths):
+    """The saved "Require passkey". No file means off; anything that cannot be read as on or off is refused, never taken as off."""
+    try:
+        with open(paths.requirement, opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as stream:
+            value = json.loads(stream.read(1000))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict) or set(value) != {'require_passkey'} or type(value['require_passkey']) is not bool:
+        raise Refused('setting_damaged', f'The saved "Require passkey" setting is damaged, so nothing can be approved. Next step, in a terminal on Main: {COMMAND} passkey-off')
+    return value['require_passkey']
+
+
+def save_requirement(paths, required):
+    write_file(paths.requirement, json.dumps({'require_passkey': required}))
+
+
+def write_log(path, event, facts):
+    """One durable line. Raises OSError."""
+    line = json.dumps({'time': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'event': event, **facts}) + '\n'
+    if path.exists() and path.stat().st_size + len(line) > MAX_LOG:
+        os.replace(path, path.with_name('audit.log.1'))
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(handle, 'a') as stream:
+        stream.write(line)
+        stream.flush()
+        os.fsync(handle)
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False)
 
 
 def challenge(plan):
-    """What the passkey signs: SHA-256 over the whole plan (its random id, request, previous state and texts included)."""
+    """What an approval is bound to: SHA-256 over the whole plan (its random id, request, previous state and texts included).
+    A passkey signs it; without one the page returns it as the card's `digest`."""
     return hashlib.sha256(canonical(plan).encode()).digest()
 
 
@@ -270,7 +310,7 @@ class Guests:
 ACTIONS = {  # action -> (needed, optional) arguments
     'status': ((), ()), 'operations': ((), ()), 'call': (('service', 'method', 'path'), ('body', 'body_base64', 'content_type')),
     'propose': (('operation', 'args'), ()), 'group': (('job_id', 'spec'), ()), 'undo': (('plan_id',), ('step',)), 'card': (('plan_id',), ()), 'list': ((), ()),
-    'approve': (('plan_id', 'assertion'), ()), 'decline': (('plan_id',), ()), 'enrol_options': ((), ()), 'enrol_register': (('credential',), ())}
+    'approve': (('plan_id',), ('assertion', 'digest')), 'requirement_options': ((), ()), 'requirement': (('required',), ('id', 'assertion')), 'decline': (('plan_id',), ()), 'enrol_options': ((), ()), 'enrol_register': (('credential',), ())}
 # Reads that hand out secrets as their normal answer, on top of the ones the key tool refuses.
 SECRET_READS = re.compile(r'/(?:storage/kv/namespaces/[^/]+/(?:values|bulk)|stream/(?:live_inputs|keys)|images/v1/keys|logpush|secrets_store)(?:/|$)')
 SECRET_FIELD = re.compile(r'(?i)(secret|passw|passphrase|private_?key|api_?key|credential|psk|stream_?key|destination_conf)')
@@ -293,8 +333,9 @@ class Approver:
             raise SystemExit(f'{paths.config} is missing or damaged: install again')
         cloud.STORE = str(paths.store)
         cloud.record_call = lambda service, method, path, status: self.audit('call', service=service, method=method, path=path, status=status)
-        self.applying, self.planning, self.logging, self.enrolling = (threading.Lock() for _ in range(4))
+        self.applying, self.planning, self.logging, self.enrolling, self.deciding = (threading.Lock() for _ in range(5))
         self.running = set()
+        self.offer = None  # the one open challenge for switching "Require passkey" off; a restart forgets it
         self.cloud, self.jobs = cloud, {}
         self.version = read_json(paths.manifest, {})
         paths.plans.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -303,15 +344,8 @@ class Approver:
 
     def audit(self, event, *, required=False, **facts):
         """One line per event: ids, names of operations and results; never bodies, keys or texts from a service."""
-        line = json.dumps({'time': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'event': event, **facts}) + '\n'
         with self.logging, (contextlib.nullcontext() if required else contextlib.suppress(OSError)):
-            if self.paths.log.exists() and self.paths.log.stat().st_size + len(line) > MAX_LOG:
-                os.replace(self.paths.log, self.paths.log.with_name('audit.log.1'))
-            handle = os.open(self.paths.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(handle, 'a') as stream:
-                stream.write(line)
-                stream.flush()
-                os.fsync(handle)
+            write_log(self.paths.log, event, facts)
 
     # plans on disk: ID.json (the plan), ID.claim (decided, written before anything is sent), ID.result, ID.undo
 
@@ -379,8 +413,71 @@ class Approver:
 
     def need_passkey(self):
         if not (found := self.passkeys()):
-            raise Refused('no_passkey', f'No passkey is enrolled, so nothing can be approved. Next step, in a terminal on Main: {COMMAND} enrol')
+            raise Refused('no_passkey', f'A passkey is required but none is enrolled, so nothing can be approved. Next step, in a terminal on Main: {COMMAND} enrol '
+                                        f'(or, if all passkeys are lost, {COMMAND} passkey-off)')
         return found
+
+    def need_way(self):
+        """A card is only worth making when it can be approved."""
+        if passkey_required(self.paths):
+            self.need_passkey()
+
+    def signed_by(self, assertion, wanted):
+        """The enrolled passkey that signed exactly `wanted`."""
+        counters = read_json(self.paths.counters, {})
+        passkey, count = webauthn.assertion(assertion, wanted, self.config['origin'], self.config['rp_id'], self.need_passkey(), counters)
+        if count:
+            write_file(self.paths.counters, json.dumps(counters | {passkey['id']: count}))
+        return passkey
+
+    def consent(self, plan, assertion, digest):
+        """How the owner approved exactly this plan. Without a signature only while no passkey is required."""
+        required, wanted = passkey_required(self.paths), challenge(plan)
+        if digest is not NOT_GIVEN and digest != wanted.hex():
+            raise Refused('not_shown', 'This is not the change that was shown. Nothing was run. Reload the page and look at the card again.')
+        if assertion is not NOT_GIVEN:
+            return {'method': 'passkey', 'passkey': self.signed_by(assertion, wanted)['fingerprint']}
+        if required:
+            raise Refused('passkey_needed', 'Approving needs your passkey. Nothing was run and the card still waits.')
+        if digest is NOT_GIVEN:
+            raise Refused('not_shown', 'The approval does not say which change was shown. Nothing was run. Reload the page.')
+        return {'method': 'button'}
+
+    # the setting "Require passkey": anyone on the socket may switch it on, only an enrolled passkey switches it off
+
+    def requirement_options(self):
+        """A fresh challenge for one thing only: no longer requiring a passkey. A newer one replaces it."""
+        with self.deciding:
+            if not passkey_required(self.paths):
+                raise Refused('already', 'No passkey is required now.')
+            now, passkeys = int(self.now()), self.need_passkey()
+            self.offer = {'v': 1, 'purpose': 'linko cloud approver: stop requiring a passkey for approvals', 'id': secrets.token_hex(16),
+                          'origin': self.config['origin'], 'require_passkey': False, 'created_at': now, 'expires_at': now + SETTING_SECONDS}
+            return {'id': self.offer['id'], 'public_key': self.signing(self.offer, passkeys)}
+
+    def requirement(self, required, id=None, assertion=None):
+        if type(required) is not bool:
+            raise Refused('invalid', 'required is true or false')
+        with self.deciding:  # an approval is decided wholly before or wholly after the change
+            facts = {'method': 'button'}
+            if required == passkey_required(self.paths):
+                return {'required': required}
+            if required:
+                if not self.passkeys():
+                    raise Refused('no_passkey', f'Enrol a passkey first; it stays off until then. Next step, in a terminal on Main: {COMMAND} enrol')
+            else:
+                offer, self.offer = self.offer, None  # used up, whatever comes of it
+                if assertion is None:
+                    raise Refused('passkey_needed', 'Switching this off needs your passkey. Nothing was changed.')
+                if not offer or offer['id'] != id or not offer['created_at'] <= self.now() < offer['expires_at']:
+                    raise Refused('expired', 'This confirmation is used up or too old. Nothing was changed; try again.')
+                facts = {'method': 'passkey', 'passkey': self.signed_by(assertion, challenge(offer))['fingerprint']}
+            try:
+                self.audit('require_passkey', required=True, on=required, **facts)
+            except OSError:
+                raise Refused('audit', 'The root audit log could not be written, so nothing was changed.') from None
+            save_requirement(self.paths, required)
+        return {'required': required}
 
     def planner(self, api):
         return operations.Planner(api, risk, dns_rules, self.guests, read_json(self.paths.targets, {}), urlsplit(self.config['origin']).hostname)
@@ -419,11 +516,15 @@ class Approver:
         window = read_json(self.paths.window)
         passkeys = [{k: p[k] for k in ('fingerprint', 'label', 'created_at')} for p in self.passkeys()]
         candidate = read_json(self.paths.candidate) or {}
-        return {'protocol': 2, 'version': self.version, 'origin': self.config['origin'], 'rp_id': self.config['rp_id'],
-                'keys': {s: cloud.saved(s) is not None for s in cloud.SERVICES}, 'passkeys': passkeys,
+        try:
+            setting = 'on' if passkey_required(self.paths) else 'off'
+        except Refused:
+            setting = 'damaged'
+        return {'protocol': PROTOCOL, 'version': self.version, 'origin': self.config['origin'], 'rp_id': self.config['rp_id'],
+                'keys': {s: cloud.saved(s) is not None for s in cloud.SERVICES}, 'passkey_setting': setting, 'passkeys': passkeys,
                 'enrolment': {'open': bool(window and self.now() < window['expires_at']), 'offered': candidate.get('fingerprint')},
                 'targets': sorted(read_json(self.paths.targets, {})), 'pending': sum(self.status_of(p) == 'pending' for p in self.plans()),
-                'next_step': '' if passkeys else f'{COMMAND} enrol'}
+                'next_step': f'{COMMAND} passkey-off' if setting == 'damaged' else f'{COMMAND} enrol' if setting == 'on' and not passkeys else ''}
 
     def operations(self):
         return operations.describe()
@@ -453,11 +554,11 @@ class Approver:
         return {'success': code == 0, 'data': hide(json.loads(text)), 'note': note}
 
     def propose(self, operation, args):
-        self.need_passkey()
+        self.need_way()
         return self.plan(operation, args)
 
     def group(self, connection, job_id, spec):
-        self.need_passkey()
+        self.need_way()
         if connection is None or not isinstance(job_id, str) or not PLAN_ID.fullmatch(job_id):
             raise Refused('invalid', 'A live manager job is required.')
         details = groups.build(self.planner(operations.Api(cloud)), spec, operations)
@@ -487,7 +588,7 @@ class Approver:
             self.audit('job_end', plan=plan_id, status=self.status_of(plan))
 
     def undo(self, plan_id, step=None):
-        self.need_passkey()
+        self.need_way()
         plan = self.load(plan_id)
         status, record = self.status_of(plan), read_json(self.file(plan_id, 'undo'))
         if plan['kind'] == 'group':
@@ -538,8 +639,10 @@ class Approver:
         """What the app may see: the texts, never the arguments, the previous state or the request."""
         names = ('id', 'service', 'operation', 'summary', 'warnings', 'undoable', 'undo_text', 'undo_of', 'created_at', 'expires_at')
         status, result = self.status_of(plan), read_json(self.file(plan['id'], 'result'))
+        claim = read_json(self.file(plan['id'], 'claim')) or {}
         card = {**{k: plan[k] for k in names}, 'status': status, 'result': result,
-                'undo_status': (read_json(self.file(plan['id'], 'undo')) or {}).get('status', 'none')}
+                'undo_status': (read_json(self.file(plan['id'], 'undo')) or {}).get('status', 'none'),
+                'approved_by': {k: claim[k] for k in ('method', 'passkey') if k in claim}}
         if plan['kind'] == 'group':
             record = read_json(self.file(plan['id'], 'undo')) or {}
             card['steps'] = plan['steps']
@@ -548,10 +651,17 @@ class Approver:
             return card
         card['diff'] = plan['diff']
         if status == 'pending':
-            card['public_key'] = {'challenge': webauthn.b64(challenge(plan)), 'rpId': self.config['rp_id'], 'userVerification': 'required',
-                                  'allowCredentials': [{'type': 'public-key', 'id': p['id']} for p in self.passkeys()],
-                                  'timeout': max(1, int(plan['expires_at'] - self.now())) * 1000}
+            card['digest'] = challenge(plan).hex()
+            with contextlib.suppress(Refused):  # a damaged setting: the card is shown, and approving it says what is wrong
+                if passkey_required(self.paths):
+                    card['public_key'] = self.signing(plan, self.passkeys())
         return card
+
+    def signing(self, what, passkeys):
+        """Options for navigator.credentials.get(): a signature over exactly `what`."""
+        return {'challenge': webauthn.b64(challenge(what)), 'rpId': self.config['rp_id'], 'userVerification': 'required',
+                'allowCredentials': [{'type': 'public-key', 'id': p['id']} for p in passkeys],
+                'timeout': max(1, int(what['expires_at'] - self.now())) * 1000}
 
     def card(self, plan_id):
         return self.show(self.load(plan_id))
@@ -579,21 +689,23 @@ class Approver:
         self.claim(plan, 'declined')
         return self.show(plan)
 
-    def approve(self, plan_id, assertion):
-        """Checks the owner's signature over the stored plan, marks the plan as used, then runs exactly that plan."""
+    def approve(self, plan_id, assertion=NOT_GIVEN, digest=NOT_GIVEN):
+        """Checks that the owner approved the stored plan, marks the plan as used, then runs exactly that plan."""
         if not self.applying.acquire(timeout=1):
             raise Refused('busy', 'Another change is running. This card still waits: approve it again in a moment.')
         try:
             plan = self.load(plan_id)
-            self.need_pending(plan)
-            counters = read_json(self.paths.counters, {})
-            passkey, count = webauthn.assertion(assertion, challenge(plan), self.config['origin'], self.config['rp_id'], self.need_passkey(), counters)
-            if count:
-                write_file(self.paths.counters, json.dumps(counters | {passkey['id']: count}))
-            self.need_pending(plan)
-            self.running.add(plan['id'])
+            with self.deciding:
+                self.need_pending(plan)
+                facts = self.consent(plan, assertion, digest)
+                self.need_pending(plan)
+                self.running.add(plan['id'])
+                try:
+                    self.claim(plan, 'approved', **facts)
+                except BaseException:
+                    self.running.discard(plan['id'])
+                    raise
             try:
-                self.claim(plan, 'approved', passkey=passkey['fingerprint'])
                 if plan['kind'] == 'group':
                     groups.execute(self, plan, operations, write_file, canonical)
                 else:
@@ -833,7 +945,7 @@ def serve(paths):
 # -- root commands -----------------------------------------------------------------------------------------------------
 
 UNIT_TEXT = f"""[Unit]
-Description=Linko Bot Boss cloud approver (Tailscale and Cloudflare changes the owner signs with a passkey)
+Description=Linko Bot Boss cloud approver (Tailscale and Cloudflare changes the owner approves)
 After=network-online.target
 Wants=network-online.target
 
@@ -925,6 +1037,28 @@ class Installer:
         self.changed.append(path)
 
 
+def keep_requirement(paths, output=print):
+    """Before new code is in place: the value stays. Without one, passkeys enrolled by an earlier version stay required."""
+    if os.path.lexists(paths.requirement):
+        return
+    try:
+        required = json.loads(paths.passkeys.read_text()) != []
+    except FileNotFoundError:
+        required = False
+    except (OSError, ValueError):
+        required = True  # there is a list, but it cannot be read
+    save_requirement(paths, required)
+    if required:
+        output('Passkeys are enrolled here, so every approval keeps needing one ("Require passkey" is on).')
+
+
+def setting_text(paths):
+    try:
+        return 'on: every approval needs a passkey' if passkey_required(paths) else 'off: pressing Approve in the signed-in chat is enough'
+    except Refused:
+        return f'DAMAGED: nothing can be approved until you run {COMMAND} passkey-off'
+
+
 def install(paths, origin=None, rp_id=None, user=None, checkout=None, run=subprocess.run, output=print):
     repo = HERE.parent
     if any(not (repo / source).is_file() for source in SOURCES.values()):
@@ -947,6 +1081,10 @@ def install(paths, origin=None, rp_id=None, user=None, checkout=None, run=subpro
     if account.pw_uid == 0:
         raise SystemExit('the app user must not be root; pass --user')
     installer = Installer(paths, output)
+    installer.folder(paths.config_dir.parent)
+    for folder in (paths.config_dir, paths.state, paths.log.parent, paths.store):
+        installer.folder(folder, 0o700)  # an empty key folder changes nothing for the key tool; the unit needs it to exist
+    keep_requirement(paths, output)
     hashes = {}
     for name, source in SOURCES.items():
         data = (repo / source).read_bytes()
@@ -960,9 +1098,6 @@ def install(paths, origin=None, rp_id=None, user=None, checkout=None, run=subpro
         if not path.exists():  # existing ones already start the installed tool and stay as they are
             installer.put(path, f'#!/bin/sh\nexec {PYTHON} -I /usr/local/lib/linko-cloud/linko_cloud.py {words}"$@"\n', mode)
     installer.put(paths.command, f'#!/bin/sh\nexec {PYTHON} -I /usr/local/lib/linko-cloud-approver/cloud_approver.py "$@"\n', 0o750)
-    installer.folder(paths.config_dir.parent)
-    for folder in (paths.config_dir, paths.state, paths.log.parent, paths.store):
-        installer.folder(folder, 0o700)  # an empty key folder changes nothing for the key tool; the unit needs it to exist
     if before and before['rp_id'] != rp_id and read_json(paths.passkeys):
         output('WARNING: the site of the passkeys changed: enrolled passkeys no longer work. Remove them and enrol again.')
     installer.put(paths.config, json.dumps({'user': account.pw_name, 'uid': account.pw_uid, 'origin': origin, 'rp_id': rp_id}, indent=1), 0o600)
@@ -975,8 +1110,9 @@ def install(paths, origin=None, rp_id=None, user=None, checkout=None, run=subpro
     output(f'{"Installed" if installer.changed else "Already up to date"}: {paths.lib}, app user {account.pw_name}, address {origin}, site {rp_id}.')
     if installer.saved.exists():
         output(f'Replaced files were saved in {installer.saved}')
+    output(f'Require passkey is {setting_text(paths)}.')
     if not read_json(paths.passkeys):
-        output(f'No passkey is enrolled yet. Next step: {COMMAND} enrol')
+        output(f'No passkey is enrolled. To require one for every approval: {COMMAND} enrol, then switch on Require passkey in Settings.')
     return installer.changed
 
 
@@ -990,7 +1126,7 @@ def uninstall(paths, purge=False, run=subprocess.run, output=print):
     if paths.real:
         run([SYSTEMCTL, 'daemon-reload'], timeout=60)
     output('The cloud approver is removed. The key tool (cloud-keys, linko-cloudflare, linko-tailscale) and the keys stay' + (
-        '.' if purge else f'; so do passkeys, saved undo states and the log (add --purge to remove {paths.config_dir}, {paths.state}, {paths.log.parent}).'))
+        '.' if purge else f'; so do passkeys, "Require passkey", saved undo states and the log (add --purge to remove {paths.config_dir}, {paths.state}, {paths.log.parent}).'))
     if paths.backup.is_dir():
         output(f'Files replaced by install, including an earlier key tool: {paths.backup}')
 
@@ -1028,7 +1164,7 @@ def enrol(paths, label='', ask=input, tty=terminal, output=print, wait=time.slee
             raise SystemExit('Too late: the time for enrolling is over. Nothing was changed. Start again.')
         write_file(paths.passkeys, json.dumps([*known, {**{k: found[k] for k in ('id', 'point', 'sign_count', 'fingerprint')}, 'label': label,
                                                         'created_at': int(now())}], indent=1))
-        output(f'Enrolled: {found["fingerprint"]} ({label}). It can approve changes now.')
+        output(f'Enrolled: {found["fingerprint"]} ({label}). Require passkey is {setting_text(paths)}.')
     except (KeyboardInterrupt, EOFError):
         raise SystemExit('\nStopped. Nothing was changed.') from None
     finally:
@@ -1041,7 +1177,7 @@ def list_passkeys(paths, output=print):
     for p in found:
         output(f'{p["fingerprint"]}  {p["label"]}  since {time.strftime("%Y-%m-%d", time.localtime(p["created_at"]))}')
     if not found:
-        output(f'No passkey is enrolled. Next step: {COMMAND} enrol')
+        output(f'No passkey is enrolled. To add one: {COMMAND} enrol')
 
 
 def remove_passkey(paths, fingerprint, output=print):
@@ -1050,7 +1186,21 @@ def remove_passkey(paths, fingerprint, output=print):
     if len(left) == len(found):
         raise SystemExit('No enrolled passkey has this fingerprint; see: passkeys')
     write_file(paths.passkeys, json.dumps(left, indent=1))
-    output(f'Removed; it can no longer approve anything. {len(left)} left.')
+    output(f'Removed; it can no longer approve anything. {len(left)} left. Require passkey is {setting_text(paths)}.')
+    if not left:
+        output(f'Removing passkeys does not change that setting. If it is on, enrol another ({COMMAND} enrol) or switch it off ({COMMAND} passkey-off).')
+
+
+def reset_requirement(paths, output=print):
+    """Root's way out when every passkey is lost or the saved value is damaged."""
+    if not paths.config.exists():
+        raise SystemExit('not installed yet')
+    try:
+        write_log(paths.log, 'require_passkey', {'on': False, 'method': 'root terminal'})
+    except OSError:
+        raise SystemExit(f'{paths.log} could not be written. Nothing was changed.') from None
+    save_requirement(paths, False)
+    output(f'Require passkey is {setting_text(paths)}.')
 
 
 def list_targets(paths, output=print):
@@ -1104,6 +1254,7 @@ def show_status(paths, run=subprocess.run, output=print):
         path = installed.get(source)
         same = path and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
         output(f'  {source} {digest[:16]}{"" if same else "  CHANGED since it was installed"}')
+    output(f'Require passkey is {setting_text(paths)}.')
     list_passkeys(paths, output)
     list_targets(paths, output)
 
@@ -1123,7 +1274,7 @@ def main(argv=None):
     target.add_argument('name')
     target.add_argument('vm')
     commands.add_parser('target-remove').add_argument('name')
-    for name in ('status', 'passkeys', 'targets', 'serve'):
+    for name in ('status', 'passkeys', 'passkey-off', 'targets', 'serve'):
         commands.add_parser(name)
     args = parser.parse_args(argv)
     paths = Paths(args.root)
@@ -1132,7 +1283,7 @@ def main(argv=None):
     os.umask(0o077)
     {'install': lambda: install(paths, args.origin, args.rp_id, args.user), 'uninstall': lambda: uninstall(paths, args.purge),
      'enrol': lambda: enrol(paths, args.label), 'passkeys': lambda: list_passkeys(paths),
-     'passkey-remove': lambda: remove_passkey(paths, ' '.join(args.fingerprint)), 'targets': lambda: list_targets(paths),
+     'passkey-remove': lambda: remove_passkey(paths, ' '.join(args.fingerprint)), 'passkey-off': lambda: reset_requirement(paths), 'targets': lambda: list_targets(paths),
      'target-add': lambda: add_target(paths, args.name, args.vm), 'target-remove': lambda: remove_target(paths, args.name),
      'status': lambda: show_status(paths), 'serve': lambda: serve(paths)}[args.command]()
     return 0

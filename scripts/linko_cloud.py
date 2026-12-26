@@ -346,11 +346,11 @@ With --change, and only when the owner asked for exactly that:
               POST  /accounts/ID/workers/scripts/NAME/versions, .../deployments
               POST  /accounts/ID/pages/projects/NAME/deployments
   Tailscale   none. POST /tailnet/-/acl/validate and /tailnet/-/acl/preview only test a policy.
-Everything else is refused: access and security changes need an Approve card in Bot Boss, which the owner signs with a passkey
+Everything else is refused: access and security changes need an Approve card in Bot Boss, which only the owner approves
 (a project with "Tailscale and Cloudflare" switched on in its Settings, or the Admin chat), or are done by the owner in the
 Cloudflare or Tailscale website. Nothing is ever deleted here."""
 ACCESS = ('REFUSED, nothing was sent. This is an access or security change, or not on the short list of ordinary changes. '
-          'It needs the owner: an Approve card in Bot Boss, signed with a passkey (a project with "Tailscale and Cloudflare" switched on in its '
+          'It needs the owner: an Approve card in Bot Boss (a project with "Tailscale and Cloudflare" switched on in its '
           'Settings, or the Admin chat), or the Cloudflare/Tailscale website. See --help.')
 SPEED = ('always_online|browser_cache_ttl|brotli|cache_level|development_mode|early_hints|http3|mirage|polish|rocket_loader|'
          'sort_query_string_for_cache|webp')

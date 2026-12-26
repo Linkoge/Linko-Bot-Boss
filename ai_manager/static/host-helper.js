@@ -34,7 +34,7 @@ function appendRisk(card,risk){
 }
 // Access-change cards (Main only): a GitHub change (ai_manager/admin_api.py), or a Tailscale or Cloudflare change that the
 // root cloud approver wrote down (ai_manager/cloud_approvals.py), with its plain summary and diff. It is applied only on
-// Approve, for the root service only with the owner's passkey; a done change offers Undo, which is itself a new Approve card.
+// Approve, with the owner's passkey where the root service requires one; a done change offers Undo, which is itself a new Approve card.
 const ADMIN_STATUS={pending:'Waiting for your approval',running:'Applying…',done:'Done',failed:'Failed (nothing changed)',refused:'Not applied',declined:'Declined'};
 function adminCards(){
   if(state.restricted)return [];
@@ -104,15 +104,18 @@ function cloudCard(c){
   const button=(label,style,run,off=false)=>{const b=element('button',label,style);b.type='button';b.disabled=off;b.onclick=action(async()=>{try{await run();}finally{await refresh(false);}});card.append(b);};
   const post=(path,body)=>api(`/api/admin/${path}`,{method:'POST',body:JSON.stringify(body)});
   if(status==='pending'){
-    const obstacle=passkeyObstacle(state.portfolio.cloud?.origin)||state.portfolio.cloud?.problem;
+    // The service sends signing data only while it requires a passkey. The digest names exactly the plan drawn on this card.
+    const obstacle=c.public_key&&passkeyObstacle(state.portfolio.cloud?.origin)||state.portfolio.cloud?.problem;
     if(obstacle)card.append(element('small',obstacle,'host-action-error'));
     button(c.steps?'Approve all':c.drawbacks.length?'Do it':'Approve',c.drawbacks.length?'':'primary',async()=>{
-      let assertion;passkeyCard=c.id;renderHostActions();
-      try{assertion=await signWithPasskey(c.public_key);}
+      const approval={approve:true,digest:c.digest};
+      if(!c.public_key){await post(`actions/${c.id}/decision`,approval);return;}
+      passkeyCard=c.id;renderHostActions();
+      try{approval.assertion=await signWithPasskey(c.public_key);}
       catch(error){if(!passkeyDismissed(error))throw error;notice('Not approved: the passkey was not confirmed. The card still waits.');return;}
       finally{passkeyCard='';renderHostActions();}
-      await post(`actions/${c.id}/decision`,{approve:true,assertion});
-    },!!passkeyCard||!!obstacle||!c.public_key);
+      await post(`actions/${c.id}/decision`,approval);
+    },!!passkeyCard||!!obstacle||!c.digest);
     button(c.steps?'Reject':'No','',()=>post(`actions/${c.id}/decision`,{approve:false}),asking||!!c.unreachable);
   }
   // Never for an unknown outcome: it may have been made.
@@ -129,7 +132,7 @@ function cloudCard(c){
   host();
   const box=$('host-actions'),cloud=state.restricted?null:state.portfolio?.cloud;
   if(box&&cloud?.here){
-    const obstacle=passkeyObstacle(cloud.origin),issue=obstacle||cloud.problem;
+    const obstacle=cloud.passkey_setting==='on'?passkeyObstacle(cloud.origin):'',issue=obstacle||cloud.problem;
     if(!issue)return;
     const p=element('p',issue+' ','host-helper-outdated cloud-outdated'),setup=element('button','Open cloud settings');
     if(!obstacle&&cloud.next_step!==cloud.enrol_command)p.append(element('code',cloud.next_step),' ');

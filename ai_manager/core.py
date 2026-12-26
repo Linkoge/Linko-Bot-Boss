@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import browser_tests, delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, stops, taint, writing
+from . import browser_tests, cloud_approvals, delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, stops, taint, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -667,6 +667,7 @@ class Core:
             self.event(task, eid, "worker.isolation", {"user": found.user})
             isolation.check_launcher(found)
         else:
+            cloud_approvals.need_isolated_workers()
             log.warning("task %s: %s", task["id"], isolation.WARNING)
             self.event(task, eid, "worker.isolation", {"warning": isolation.WARNING})
 

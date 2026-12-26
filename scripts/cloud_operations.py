@@ -1,9 +1,9 @@
 """The fixed menu of the root cloud approver (scripts/cloud_approver.py): what may be changed at Tailscale and Cloudflare
-with the owner's passkey, and the plain words that describe each change.
+after the owner approved it, and the plain words that describe each change.
 
 Every operation takes a few strictly checked arguments, reads the live state itself and returns a Draft: the state it
 saw, the ONE request that would be sent, a summary, the complete diff, what gets weaker and what undo can do. Nothing here
-writes. The approver stores the Draft, and after the owner's signature it drafts again from the live state and sends the
+writes. The approver stores the Draft, and after the owner's approval it drafts again from the live state and sends the
 request only if both drafts are equal. Operations not listed here do not exist: Cloudflare API tokens, members, billing,
 account settings and zone deletion, Tailscale OAuth clients, users and other account administration have no entry, and WRITES
 is a second fixed list of methods and paths checked at the way out.
@@ -700,7 +700,7 @@ class Planner:
         before, _, rest = str(old['name']).partition('.')
         self.changed(before, name)
         if warnings:
-            warnings.append('The address of Bot Boss changes, and the passkeys for approvals stop working.')
+            warnings.append('The address of Bot Boss changes, and any passkeys for approvals stop working.')
         return Draft(old, request('POST', f'/device/{device_id}/name', {'name': name}),
                      f'Rename the {label} to {quote(f"{name}.{rest}" if rest else name)}. Links and scripts that use the old name stop working.',
                      unified([before], [name], 'name'), 'yes', CAN_UNDO, warnings,

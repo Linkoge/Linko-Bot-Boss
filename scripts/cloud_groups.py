@@ -212,7 +212,7 @@ def execute(service, plan, ops, save, canonical):
         guard()
         rebuilt = build(service.planner(api), plan['spec'], ops)
         if canonical(rebuilt) != canonical({k: plan[k] for k in rebuilt}):
-            raise ops.Refused('changed', 'The signed plan no longer matches current state. Request a new plan.')
+            raise ops.Refused('changed', 'The approved plan no longer matches current state. Request a new plan.')
         if plan['service'] == 'tailscale':
             target = steps[2]['draft']['previous']['target']
         for number, step in enumerate(steps, 1):
