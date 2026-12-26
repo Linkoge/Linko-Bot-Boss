@@ -59,8 +59,8 @@ def board(db, project_id=None, now=None):
             return (7, *turn)
         if row['waiting'] == 'scheduled':
             return (6, row['start_at'], *turn)
-        if not row['waiting']:  # a parallel task starts beside its project's running one, ahead of the line
-            return (1 if row['parallel'] and row['project_id'] in busy else 2, *turn)
+        if not row['waiting']:  # a fast task goes first; a parallel one starts beside its project's running one
+            return (1 if row['fast'] or row['parallel'] and row['project_id'] in busy else 2, *turn)
         return ({'retry': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)
 
     for row in rows:

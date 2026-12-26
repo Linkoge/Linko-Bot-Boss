@@ -7,6 +7,7 @@
   "ai_manager/static/model-settings.js": ["tests/test_model_picker_browser.py", "tests/test_provider_switch_browser.py"],
   "ai_manager/static/chat-memory.js": ["tests/test_chat_compaction_browser.py", "tests/test_memory_page_browser.py", "tests/test_wiki_updates_browser.py"],
   "ai_manager/static/wiki-updates.js": ["tests/test_wiki_updates_browser.py"],
+  "ai_manager/static/fast-lane.js": ["tests/test_fast_lane_browser.py", "tests/test_audio_continuity.py", "tests/test_parallel_send_browser.py"],
   "ai_manager/static/schedule.js": ["tests/test_schedule_browser.py"],
   "ai_manager/static/stop-jobs.js": ["tests/test_stop_jobs_browser.py"],
   "ai_manager/static/cloud.js": ["tests/test_cloud_approvals_browser.py"],

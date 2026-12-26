@@ -1,5 +1,5 @@
 """Task-execution core: one queue per project (one running task each, projects in parallel; on Main an owner's
-parallel-send task may run beside it, at most MAX_PARALLEL), durable repair rounds, a watchdog. See README.md.
+parallel-send or fast-lane task may run beside it, at most MAX_PARALLEL), durable repair rounds, a watchdog. See README.md.
 
 States: queued -> running -> done | failed. `held` is a flag on a queued task (skipped until released); order within
 a project is the only dependency. A worker implements on an isolated branch, the application runs the permanent checks
@@ -7,7 +7,7 @@ a project is the only dependency. A worker implements on an isolated branch, the
 then the task stops and reports). A passing branch always merges into main; a saved project setup requests the shared deploy script,
 and a project without one gets a Create deploy setup task (deploy_auto.py). A task whose worker harness sets
 "delivery": "files" (Office, Humanizer) never merges or deploys: file checks, then its output files are delivered
-(delivery.py).
+(delivery.py). A fast-lane task (tasks.fast, fast_lane.py) skips the suites and repair rounds, not the integrity steps.
 """
 
 import asyncio
@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import browser_tests, cloud_approvals, delivery, dependencies, fence, isolation, lessons, permissions, scratch, session_env, stops, taint, writing
+from . import browser_tests, cloud_approvals, delivery, dependencies, fast_lane, fence, isolation, lessons, permissions, scratch, session_env, stops, taint, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -37,7 +37,7 @@ from . import harness as harnesses
 from .harness import builtin
 from .listing import CARD_WINDOW, bounded_listing
 from .model_settings import RouteBlocked, assignment_route, pinned_assignment, start_worker
-from .pipeline import IDENTITY, MainMoved, git, merge_tree
+from .pipeline import IDENTITY, MainMoved, git, merge_commit, merge_tree
 from .push_diagnosis import precheck
 from .real_capture import RealCapture
 from .recovery import turn_error
@@ -46,7 +46,7 @@ from .resume import Resume, restart_wait
 from .runner import STALL_SECONDS, Runner, plain
 
 REPAIR_ROUNDS = 5
-# Parallel send (Main only): an owner-flagged task may start beside the project's running ones, at most this many.
+# Parallel send and the fast lane (Main only): such a task may start beside the project's running ones, at most this many.
 MAX_PARALLEL = 3
 MAX_SCHEDULE_DAYS = 366  # refuses a mistyped year; the owner can always reschedule
 # A To-Do can contain a 200-character title, a separator and 24000 characters of details.
@@ -304,7 +304,7 @@ class Tasks:
     @staticmethod
     def context(task):
         keys = ("id", "description", "acceptance", "status", "blocker", "lease_owner", "revision", "rounds",
-                "workspace", "workspace_branch", "merge", "retry_at", "start_at", "chain_root", "chain_parent", "parallel")
+                "workspace", "workspace_branch", "merge", "retry_at", "start_at", "chain_root", "chain_parent", "parallel", "fast")
         return {k: task.get(k) for k in keys} | {"worker_route": task.get("worker_route"), "harness": task.get("harness")}
 
     STATUS = "CASE WHEN held=1 AND state='queued' THEN 'held' ELSE state END"
@@ -315,7 +315,7 @@ class Tasks:
             blocker,lease_owner,revision,rounds,created_at,updated_at,retry_at,start_at,
             (SELECT history_preview(output) FROM executions e WHERE e.task_id=tasks.id
                 ORDER BY e.rowid DESC LIMIT 1) AS result_summary,
-            json_extract(harness,'$.name') AS harness,parallel"""
+            json_extract(harness,'$.name') AS harness,parallel,fast"""
 
     @staticmethod
     def card(row):
@@ -343,10 +343,11 @@ class Tasks:
 
     def add(self, project_id, description, origin_conversation=None, request_key=None, acceptance="", selected=None,
             model_route=None, todos=None, reuse_objective=True, chain_root=None, chain_parent=None, on_create=None,
-            harness=None, parallel=False, start_at=None):
+            harness=None, parallel=False, start_at=None, fast=False):
         """harness: a worker harness id, else the project's default (Coding under Automatic); recorded once and kept (shown = dispatched).
         parallel: the owner's parallel send (Main only, checked by the caller): may run beside the project's running
         tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge.
+        fast: the owner's fast lane (Main only, checked by the caller; fast_lane.py), claimed like parallel but first.
         start_at: the owner's schedule, already checked by start_time()."""
         if not description.strip() or len(description) > MAX_OBJECTIVE_CHARS:
             raise ValueError(f"Objective must be 1–{MAX_OBJECTIVE_CHARS} characters")
@@ -378,11 +379,12 @@ class Tasks:
                 return self.get(previous["id"])
             conn.execute(
                 """INSERT INTO tasks(id,project_id,description,acceptance,created_at,updated_at,queued_at,state,
-                origin_conversation,request_key,chain_root,chain_parent,parallel,start_at)
-                VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)""",
+                origin_conversation,request_key,chain_root,chain_parent,parallel,fast,start_at)
+                VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
                 (task_id, project_id, description, acceptance, now, now, now, origin_conversation, request_key,
-                 chain_root, chain_parent, int(bool(parallel)), start_at))
+                 chain_root, chain_parent, int(bool(parallel)), int(bool(fast)), start_at))
             self.db.event(conn, "task.created", {"objective": description, **({"parallel": True} if parallel else {}),
+                                                 **({"fast": True} if fast else {}),
                                                  **({"start_at": start_at} if start_at else {})},
                           project_id, task_id)
             if model_route:
@@ -427,6 +429,8 @@ class Tasks:
             if action in {"release", "continue", "schedule", "start_now"}:
                 self.available(conn, task["project_id"])
             state, now, fields = task["state"], time.time(), {}
+            if action == "continue" and task["fast"] and json.loads(task["merge"] or "{}").get("commit"):
+                raise ValueError("This fast-lane task is merged and closed. Send the change as a new task")
             if action == "hold" and (state != "queued" or task["held"]):
                 raise ValueError("Only a queued task can be held")
             if action == "release" and not (state == "queued" and task["held"]):
@@ -466,6 +470,7 @@ class Tasks:
                     taint.mark(self.db, conn, task["project_id"], task_id, reason)
                 conn.execute("DELETE FROM settings WHERE key=?", (stops.KEY + "task:" + task_id,))  # an earlier stop is over
                 if state in {"done", "failed"}:  # counters stay: repair rounds are never reset
+                    fields["fast"] = 0  # the fast lane is one quick try; continued work gets the ordinary checks
                     merge_retry = task["stage"] == "merge"
                     fields |= {"state": "queued", "queued_at": now, "blocker": "",
                                "stage": "merge" if merge_retry else "work", "requeues": 0,
@@ -477,7 +482,7 @@ class Tasks:
         return self.get(task_id)
 
     def claim(self, ready=None, parallel=True):
-        """parallel=False (every instance but Main) ignores the parallel flag: one running task per project."""
+        """parallel=False (every instance but Main) ignores the parallel and fast flags: one running task per project."""
         try:
             with fence.hold(self.db.path.parent, exclusive=False):
                 return self._claim(ready, parallel)
@@ -493,9 +498,9 @@ class Tasks:
             for task in conn.execute("""SELECT t.*,p.path,p.status AS project_status,
                     EXISTS(SELECT 1 FROM settings WHERE key=?||p.id) AS deleting FROM tasks t
                     JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.held=0
-                    ORDER BY t.queued_at,t.rowid""", (DELETING,)).fetchall():
+                    ORDER BY t.fast DESC,t.queued_at,t.rowid""", (DELETING,)).fetchall():
                 busy = running.get(task["project_id"], 0)
-                beside = parallel and task["parallel"] and busy  # owner's parallel send: never waits its turn
+                beside = parallel and (task["parallel"] or task["fast"]) and busy  # the owner's choice: never waits its turn
                 if busy and task["project_id"] in waiting and not beside:
                     continue
                 if task["deleting"]:
@@ -756,7 +761,8 @@ class Core:
                         text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                     return self.end(eid, "done", done["summary"], text, done)
                 self.event(task, eid, "task.check_started", {"round": task["rounds"]})
-                turn_tier = "full" if self.check_policy(task["project_id"]) == "full" else "light"
+                turn_tier = ("fast" if task["fast"] else "full" if self.check_policy(task["project_id"]) == "full"
+                             else "light")
                 result = await asyncio.to_thread(self.check, root, task["workspace_base"], turn_tier)
                 self.record_check(task, eid, result)
                 if not result["ok"]:
@@ -765,9 +771,10 @@ class Core:
                     continue
                 self.passed(task["id"], root)
                 await asyncio.to_thread(self.record_dependencies, task, eid, root)
-                await asyncio.to_thread(self.keep_lessons, task, eid, root, text)
+                if not task["fast"]:
+                    await asyncio.to_thread(self.keep_lessons, task, eid, root, text)
                 visual = harness.id == "visual" and harness.source == "builtin"
-                if not visual and task["workspace_base"] and not harness.delivers_files:
+                if not visual and task["workspace_base"] and not task["fast"]:
                     # Safety net: a non-Visual task that changed UI files gets the same proof gate.
                     visual = bool(await asyncio.to_thread(delivery.ui_files_changed, root, task["workspace_base"]))
                 if visual and (missing := delivery.visual_proof_missing(root, text)):
@@ -813,9 +820,10 @@ class Core:
         """A finished job never records an empty report: ask once for a plain summary, else build one from the branch."""
         if not thin(text):
             return text
-        self.event(task, eid, "task.summary_requested", {})
+        if not task["fast"]:
+            self.event(task, eid, "task.summary_requested", {})
         try:
-            asked = await self.turn(eid, server, thread_id, queue, {
+            asked = "" if task["fast"] else await self.turn(eid, server, thread_id, queue, {
                 "task_id": task["id"], "instruction": "Your last report was empty. Reply with a short plain summary "
                 "(2-5 sentences) of what you changed and why. Do not change any files."}, route, task)
         except (CodexError, asyncio.TimeoutError, OSError) as error:
@@ -875,19 +883,20 @@ class Core:
                 "note": "Run slow commands in the foreground under a timeout."}
 
     def prompt(self, task, project, root, kind, *, briefed=False, continuing=False):
-        value = {"repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS}}
+        fast = bool(task.get("fast"))
+        value = {} if fast else {"repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS}}
         files = self.tasks.delivers_files(task["id"])
         # Same-execution repairs retain their brief. A restarted execution still
         # receives the objective and current check command, since the base can change.
         if kind != "repair" or not briefed:
-            value.update(objective=task["description"], limits=self.limits())
+            value.update(objective=task["description"], **({"fast_lane": fast_lane.NOTE} if fast else {"limits": self.limits()}))
             if files:
                 value["delivery"] = {
                     "mode": "files",
                     "instruction": (f"Leave up to {delivery.MAX_FILES} new outputs in the workspace for delivery. "
                                     "Keep originals intact, omit secrets and keep scratch in .linko-work/. "
                                     "For attachments, use the workspace root. Do not commit.")}
-            elif task["workspace_base"]:
+            elif task["workspace_base"] and not fast:
                 value["self_check"] = {
                     "command": self_check_command(root, task["workspace_base"]),
                     "instruction": ("Use focused tests during development. This command is optional for reproducing "
@@ -903,6 +912,8 @@ class Core:
                 value["repair"]["instruction"] = self.visual_howto()
             else:
                 value["repair"]["instruction"] = "Fix the cause without weakening, skipping or deleting tests."
+                if untested := fast_lane.untested(self.db, task):
+                    value["repair"]["untested_changes_on_main"] = untested
             if resumed := self.resume.continuation(task):
                 value["continuation"] = resumed
             return value
@@ -917,7 +928,7 @@ class Core:
             value["writing_style"] = writing.prompt(self.db)  # the owner's samples and punctuation habits
         if self.autonomy and (grant := self.autonomy.worker_grant()):
             value["machine_access"] = grant
-        if not files and task["workspace_base"] and (harnesses.task_choice(self.db, task["id"]) or {}).get("id") != "visual":
+        if not files and not fast and task["workspace_base"] and (harnesses.task_choice(self.db, task["id"]) or {}).get("id") != "visual":
             value["visual_proof"] = "For visible changes, screenshots are required. " + self.visual_howto()
         if self.real_display(task):
             value["real_display"] = ("This machine is a VM with Full control and you run as the owner's user: check "
@@ -1003,16 +1014,19 @@ class Core:
         """Record a failing check and decide: None to run the next repair round, else the plain reason to stop.
 
         The counter lives on the task row and is never reset: after REPAIR_ROUNDS repairs the task stops and reports.
+        In the fast lane only a merge conflict goes back to the worker.
         """
         with self.db.transaction() as conn:
             task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             history = (json.loads(task["gate_history"]) + [{**{k: result[k] for k in ("ok", "checks", "failures", "count")},
                                                            "output": result["output"][-2500:], "round": task["rounds"]}])[-8:]
             rounds, stop = task["rounds"], None
-            free = result.get("checks") == ["permissions"] and sum(
+            free = not task["fast"] and result.get("checks") == ["permissions"] and sum(
                 1 for h in json.loads(task["gate_history"]) if h.get("checks") == ["permissions"]) < permissions.FREE_LIMIT
             if free:  # unreadable files cost no repair round (a few times, so it can never loop forever)
                 pass
+            elif task["fast"] and result["checks"] != ["merge"]:
+                stop = "Stopped without a repair round (fast lane): " + "; ".join(result["failures"][:2] or result["checks"])
             elif rounds >= REPAIR_ROUNDS:
                 stop = f"Stopped after {REPAIR_ROUNDS} repair rounds; still failing: {result['failures'][:1] or result['checks']}"
             else:
@@ -1034,7 +1048,7 @@ class Core:
             task = self.tasks.get(receipt["task_id"])
         except ValueError:
             return False
-        if task["state"] != "done" or not task["workspace_branch"]:
+        if task["state"] != "done" or not task["workspace_branch"] or task["fast"]:  # fast_lane.py takes a fast one back
             return False
         if self.db.one("SELECT 1 FROM events WHERE task_id=? AND kind='task.deploy_repair' AND payload LIKE ?",
                        (task["id"], '%"' + receipt["id"] + '"%')):
@@ -1109,10 +1123,13 @@ class Core:
             permissions.restore(root, base, worker)  # files the worker replaced: only their owner can reopen them
         if blocked := permissions.preflight(root, base):  # a named file, not a confusing test failure
             return outcome([blocked])
+        if tier == "fast":  # no suite at all; a committed key still never reaches main
+            found = secret_check(root, base)
+            return unresolved(root) or {**outcome([found] if found else []), "skipped": list(fast_lane.SKIPPED)}
         return unresolved(root) or self.run_tier(root, base, tier)
 
     def record_check(self, task, eid, result):
-        self.event(task, eid, "task.check", {k: result[k] for k in ("ok", "checks", "count", "failures", "warnings")
+        self.event(task, eid, "task.check", {k: result[k] for k in ("ok", "checks", "count", "failures", "warnings", "skipped")
                                              if k in result})
 
     def passed(self, task_id, root):
@@ -1168,14 +1185,14 @@ class Core:
         if git(root, "rev-list", "--count", f"{task['workspace_base']}..HEAD") == "0":
             return {"reason": "", "merge": {"state": "none", "reason": "no changes"}}
         shared = Path(self.registry.allowed_path(project["path"]))
-        # Work that ran beside other tasks of its project (parallel send) merges strictly: tested on the current main,
+        # Work that ran beside other tasks of its project (parallel send, fast lane) merges strictly: tested on the current main,
         # fast-forward only (merges stay one at a time under the checkout fence), and a conflict goes back to its
         # worker to redo the change on top of main instead of saving duplicate "(AI version)" copies.
         strict = self.overlapped(task)
         # The full suite runs once, on the exact combination about to merge, unless the project's saved deploy setup
         # declares that its deploy runs the full suite (then the deploy's run is the only one).
-        full_due = (self.check_policy(task["project_id"]) == "light"
-                    and not self.deploy_runs_full_suite(task["project_id"], shared))
+        fast, deploy_suite = bool(task["fast"]), self.deploy_runs_full_suite(task["project_id"], shared)
+        full_due = not fast and self.check_policy(task["project_id"]) == "light" and not deploy_suite
         for _ in range(MAX_PARALLEL * 2):
             branch = git(shared, "rev-parse", main_branch(shared))
             before = head = git(root, "rev-parse", "HEAD")
@@ -1194,7 +1211,8 @@ class Core:
                     raise ValueError("Could not bring main into the task branch: " + (sync.stderr or sync.stdout).strip()[:300])
             head = git(root, "rev-parse", "HEAD")
             if head != before or full_due:  # main brought changes (or the pre-merge full run): the result must pass
-                result = await asyncio.to_thread(self.check, root, task["workspace_base"], "full" if full_due else "light")
+                result = await asyncio.to_thread(self.check, root, task["workspace_base"],
+                                                 "fast" if fast else "full" if full_due else "light")
                 full_due = False
                 if result.get("warnings"):
                     self.record_check(task, eid, result)
@@ -1204,7 +1222,7 @@ class Core:
                 main_head, changed, deployment = await self.stops.critical(
                     eid, "Merging into main", self.pipeline.merge, project["path"], head,
                     (task["project_id"], "auto", task["id"], task["origin_conversation"], "task " + task["id"][:8]),
-                    **({"fast_forward": True} if strict else {}))
+                    **({"fast_forward": True} if strict else {}), **({"own_commit": True} if fast else {}))
                 break
             except MainMoved:
                 self.event(task, eid, "task.main_moved", {"tested_on": branch})
@@ -1212,10 +1230,12 @@ class Core:
             raise Busy("main keeps moving under parallel merges")
         deployment = deployment or {}
         requested = bool(deployment.get('id'))
+        extra = {"commit": merge_commit(shared, head, main_head), "deploy_id": deployment.get("id"),
+                 "deploy_suite": deploy_suite, "skipped_checks": list(fast_lane.SKIPPED)} if fast else {}
         if not requested and self.stops.open("task", task["id"]):
             return {"reason": stops.AFTER_MERGE, "merge": {
                 "state": "merged" if changed else "already in main", "main": main_head, "deploy": False,
-                "deployment": stops.AFTER_MERGE, "copies": deployment.get("copies", [])}}
+                "deployment": stops.AFTER_MERGE, "copies": deployment.get("copies", []), **extra}}
         text = 'deploy requested' if requested else deployment.get('reason', 'already in main')
         note = deployment.get('setup_file') or {}
         if note.get('state') == 'missing':
@@ -1230,12 +1250,12 @@ class Core:
             text = note['reason'] + ('; deploy requested' if requested else '; ' + text)
         return {"reason": "", "merge": {"state": "merged" if changed else "already in main", "main": main_head,
                                         "deploy": requested, "deployment": text,
-                                        "copies": deployment.get("copies", [])}}
+                                        "copies": deployment.get("copies", []), **extra}}
 
     def overlapped(self, task):
-        """True when this task is parallel work or ran beside a parallel task of its project (both merge strictly)."""
-        return bool(task.get("parallel") or self.db.one(
-            """SELECT 1 FROM tasks o JOIN executions e ON e.task_id=o.id WHERE o.project_id=? AND o.id<>? AND o.parallel=1
+        """True when this task is parallel or fast work, or ran beside such a task of its project (all merge strictly)."""
+        return bool(task.get("parallel") or task.get("fast") or self.db.one(
+            """SELECT 1 FROM tasks o JOIN executions e ON e.task_id=o.id WHERE o.project_id=? AND o.id<>? AND (o.parallel=1 OR o.fast=1)
             AND e.started_at>=COALESCE((SELECT MIN(started_at) FROM executions WHERE task_id=?),0) LIMIT 1""",
             (task["project_id"], task["id"], task["id"])))
 
@@ -1264,7 +1284,7 @@ class Core:
             task = conn.execute("SELECT * FROM tasks WHERE id=? AND lease_owner=?", (execution["task_id"], eid)).fetchone() if execution else None
             if not execution or execution["finished_at"] is not None or not task:
                 return
-            now, delivery_state = time.time(), "pending"
+            now, delivery_state = time.time(), "delivered" if task["fast"] else "pending"  # fast_lane.py reports it, no manager
             if record := self.stops.open("task", task["id"]):  # being stopped: final, and reported without a manager turn
                 if state != "done":
                     reason = stops.blocker(record)

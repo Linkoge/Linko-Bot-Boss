@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
-from . import admin_api, browser_agent, cloud_approvals, delivery, harness as harnesses, host_helper
+from . import admin_api, browser_agent, cloud_approvals, delivery, fast_lane, harness as harnesses, host_helper
 from . import dependencies, lessons, resume, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
@@ -201,6 +201,7 @@ class Chat:
             row['attachments'] = self.message_attachments(row)
             row['parallel'] = row['role'] == 'user' and bool(self.db.setting(PARALLEL + str(row['execution_id'])))
             row['untrusted'] = row['role'] == 'assistant' and bool(taint.turn_untrusted(self.db, row['execution_id']))
+            fast_lane.decorate(self.db, row)
         first = self.db.one('SELECT rowid AS position FROM messages WHERE conversation_id=? AND NOT '
                             + hidden_message() + ' ORDER BY rowid LIMIT 1', (conversation['id'],))
         return {'conversation': conversation, 'messages': rows, 'updates': updates,
@@ -459,6 +460,7 @@ class Chat:
             row['attachments'] = self.message_attachments(row)
             row['parallel'] = row['role'] == 'user' and bool(self.db.setting(PARALLEL + str(row['execution_id'])))
             row['untrusted'] = row['role'] == 'assistant' and bool(taint.turn_untrusted(self.db, row['execution_id']))
+            fast_lane.decorate(self.db, row)
         return {
             "conversation": conversation,
             "messages": list(reversed(rows[:CHAT_WINDOW])),
@@ -559,6 +561,9 @@ class Chat:
         context['worker'] = worker_context(self.db, self.server,
                                            source['project_id'] if source else conversation['project_id'])
         from .auto_mode import AutoMode
+        if not self.restricted and conversation['project_id'] and (
+                fast := fast_lane.recent(self.db, conversation['project_id'])):
+            context['fast_lane'] = fast  # they report to the owner by themselves
         auto = AutoMode(self.db, level=self.autonomy_level)
         context['auto_mode'] = {k: v for k, v in auto.state().items() if k != 'used_24h'}
         if self.autopilot and self.autopilot.config():  # absent everywhere Autopilot is not configured

@@ -68,7 +68,7 @@ def deploy_step(db, pipeline, now):
     # Reported, and about to go back to its task as a repair round (the same tests as Core.repair_deploy).
     if (result.get('repairable') and result.get('status') in {'failed', 'rolled_back'}
             and result.get('source') in {'auto', 'owner'}
-            and db.one("SELECT 1 FROM tasks WHERE id=? AND state='done' AND workspace_branch!=''", (result.get('task_id'),))
+            and db.one("SELECT 1 FROM tasks WHERE id=? AND state='done' AND workspace_branch!='' AND fast=0", (result.get('task_id'),))
             and not db.one("SELECT 1 FROM events WHERE task_id=? AND kind='task.deploy_repair' AND payload LIKE ?",
                            (result['task_id'], f'%"{result["id"]}"%'))):
         return result, 'Starting repair round'

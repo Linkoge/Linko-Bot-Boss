@@ -144,13 +144,13 @@ class Resume:
         title = task["description"].strip().split("\n", 1)[0][:100]
         text = f'The task "{title}" was interrupted ({LABELS.get(kind, "interrupted")}) and I did not resume it: {reason}.'
         with self.db.transaction() as conn:
-            row = conn.execute("SELECT origin_conversation FROM tasks WHERE id=?", (task["id"],)).fetchone()
+            row = conn.execute("SELECT origin_conversation,fast FROM tasks WHERE id=?", (task["id"],)).fetchone()
             conversation = row and row["origin_conversation"]
             if not conversation or not conn.execute("SELECT 1 FROM conversations WHERE id=?", (conversation,)).fetchone():
                 found = conn.execute("SELECT id FROM conversations WHERE context=?", (task["project_id"],)).fetchone() \
                     or conn.execute("SELECT id FROM conversations WHERE context='global'").fetchone()
                 conversation = found and found["id"]
-            if conversation:
+            if conversation and not row["fast"]:  # fast_lane.py writes a fast task's one result
                 conn.execute("INSERT OR IGNORE INTO messages(id,conversation_id,role,content,status,created_at) "
                              "VALUES(?,?,'assistant',?,'completed',?)",
                              (f"resume-{task['id']}-{int(time.time())}", conversation, text, time.time()))

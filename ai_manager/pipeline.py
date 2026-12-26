@@ -53,9 +53,10 @@ def git(root, *args, check=True, env=None, input=None):
     return result.stdout.strip() if check else result
 
 
-def merge_tree(root, head, commit):
+def merge_tree(root, head, commit, base=None):
     """Preview without changing either checkout; names are NUL-delimited, including Unicode."""
-    result = git(root, 'merge-tree', '--write-tree', '--name-only', '-z', head, commit, check=False)
+    result = git(root, 'merge-tree', '--write-tree', '--name-only', '-z', *(['--merge-base=' + base] if base else []),
+                 head, commit, check=False)
     if result.returncode not in {0, 1}:
         raise ValueError('Could not preview merge: ' + (result.stderr or result.stdout).strip()[:300])
     tree, *fields = result.stdout.split('\0')
@@ -98,21 +99,67 @@ class MainMoved(ValueError):
     """fast_forward merge: main moved past the commit's tested base (another parallel task merged first)."""
 
 
-def merge_into_main(root, commit, fast_forward=False, journal=lambda head, tree: None):
-    """Return (head, changed, copies), keeping the folder's conflicting files untouched. Never forces.
-
-    fast_forward: only a commit that already contains main merges (it was tested on exactly this main); otherwise
-    MainMoved is raised and nothing changes, so the task brings the new main in and is tested again.
-    journal(head, tree) is called right before Git writes the folder (Pipeline.recover_merge)."""
-    root = Path(root)
-    commit = git(root, 'rev-parse', '--verify', commit + '^{commit}')
+def on_main(root):
+    """Put the project folder on its main branch, with local edits of tracked files saved as a commit. Returns main's head."""
     branch = main_branch(root)
     if git(root, 'symbolic-ref', '-q', '--short', 'HEAD', check=False).stdout.strip() != branch:
         git(root, 'checkout', '--quiet', '--no-overwrite-ignore', branch)
     if git(root, 'status', '--porcelain', '--untracked-files=no'):
         git(root, 'add', '-u')
         git(root, *IDENTITY, 'commit', '-m', 'Save local changes in project folder before merging task')
-    head = git(root, 'rev-parse', 'HEAD')
+    return git(root, 'rev-parse', 'HEAD')
+
+
+class RevertConflict(ValueError):
+    """A merge cannot be taken back cleanly; nothing was changed."""
+
+
+def merge_commit(root, commit, head):
+    """The merge commit on main that brought in `commit`, or None."""
+    for line in git(root, 'rev-list', '--first-parent', '--merges', '--parents', '-n', '500', head).splitlines():
+        merged, *parents = line.split()
+        if commit in parents[1:]:
+            return merged
+    return None
+
+
+def revert_merge(root, merged, journal=lambda head, tree: None):
+    """Take merge commit `merged` back with one new `git revert` commit; history is never rewritten.
+
+    Returns (head, changed); changed is False when main no longer has the merge (a deploy rollback removed it, or it was
+    already reverted). RevertConflict when later changes overlap: checked on a preview, so the folder is not touched."""
+    root = Path(root)
+    head = on_main(root)
+    if git(root, 'merge-base', '--is-ancestor', merged, head, check=False).returncode or git(
+            root, 'log', '-1', '--format=%H', '--fixed-strings', '--grep=This reverts commit ' + merged, merged + '..' + head):
+        return head, False
+    tree, conflicts = merge_tree(root, head, merged + '^1', base=merged)
+    if conflicts:
+        raise RevertConflict('later changes touch the same lines in ' + ', '.join(conflicts[:5])
+                             + (f' and {len(conflicts) - 5} more' if len(conflicts) > 5 else ''))
+    old, new = tree_files(root, head), tree_files(root, tree)
+    if old == new:
+        return head, False
+    if blocked := [p for p in new if p not in old and os.path.lexists(root / p)]:
+        raise RevertConflict('a local file is in the way: ' + ', '.join(sorted(blocked)[:5]))
+    journal(head, tree)
+    done = git(root, *IDENTITY, 'revert', '--no-edit', '-m', '1', merged, check=False)
+    if done.returncode:
+        git(root, 'revert', '--abort', check=False)
+        raise RevertConflict((done.stderr or done.stdout).strip()[:300])
+    return git(root, 'rev-parse', 'HEAD'), True
+
+
+def merge_into_main(root, commit, fast_forward=False, journal=lambda head, tree: None, own_commit=False):
+    """Return (head, changed, copies), keeping the folder's conflicting files untouched. Never forces.
+
+    fast_forward: only a commit that already contains main merges (it was tested on exactly this main); otherwise
+    MainMoved is raised and nothing changes, so the task brings the new main in and is tested again.
+    journal(head, tree) is called right before Git writes the folder (Pipeline.recover_merge).
+    own_commit: always write a merge commit, so exactly this merge can be reverted later (revert_merge)."""
+    root = Path(root)
+    commit = git(root, 'rev-parse', '--verify', commit + '^{commit}')
+    head = on_main(root)
     if git(root, 'merge-base', '--is-ancestor', commit, head, check=False).returncode == 0:
         return head, False, saved_copies(root, head, commit)
     if fast_forward and git(root, 'merge-base', '--is-ancestor', head, commit, check=False).returncode:
@@ -130,7 +177,7 @@ def merge_into_main(root, commit, fast_forward=False, journal=lambda head, tree:
     conflicts = sorted(set(conflicts) | collisions)
     if not conflicts:
         journal(head, tree)
-        git(root, *IDENTITY, 'merge', '--no-edit', '--no-overwrite-ignore', commit)
+        git(root, *IDENTITY, 'merge', '--no-edit', '--no-overwrite-ignore', *(['--no-ff'] if own_commit else []), commit)
         return git(root, 'rev-parse', 'HEAD'), True, []
 
     reserved = set(main) | set(task) | set(merged) | set(untracked)
@@ -414,6 +461,7 @@ class Pipeline:
             key = 'deploy_reported:' + result['id']
             if conn.execute('SELECT 1 FROM settings WHERE key=?', (key,)).fetchone():
                 return None
+            task = conn.execute('SELECT fast FROM tasks WHERE id=?', (result.get('task_id'),)).fetchone()
             payload = {k: result.get(k) for k in ('id', 'status', 'reason', 'commit', 'previous', 'repairable', 'source')}
             self.db.event(conn, 'deployment.result', payload, result.get('project_id'), result.get('task_id'))
             text = {'success': 'Deploy succeeded', 'failed': 'Deploy failed; nothing changed',
@@ -424,7 +472,8 @@ class Pipeline:
             if result['status'] == 'cancelled' and conn.execute(
                     'SELECT 1 FROM settings WHERE key=?', ('stop:deploy:' + result['id'],)).fetchone():
                 text = self.STOPPED_TEXT
-            self.post(conn, result.get('conversation_id'), key, text)
+            if not (task and task['fast']):  # a fast task's one result message says it (fast_lane.py)
+                self.post(conn, result.get('conversation_id'), key, text)
             if result['status'] == 'success' and result.get('commit') and result.get('project_id'):
                 self.backups.request(result['project_id'], result['commit'], conn=conn)
             conn.execute('INSERT INTO settings VALUES(?,?)', (key, json.dumps(payload)))
@@ -448,7 +497,31 @@ class Pipeline:
             self.db.event(conn, 'task.merge_copies', {'commit': commit, 'copies': copies}, project_id, task_id)
             self.post(conn, conversation_id, key, text)
 
-    def merge(self, project_path, commit, deploy=None, fast_forward=False):
+    def _journal(self, project_path):
+        return lambda head, tree: atomic(self.root / 'merge.json', {
+            'repo': str(project_path), 'head': head, 'tree': tree, 'at': time.time()})
+
+    def revert(self, project_path, merged, deploy=None):
+        """Take one merge back under the same fence, lock and journal as merge(); `deploy` (the arguments of request())
+        requests the ordinary deploy of the result. Returns (head, changed, deployment or None)."""
+        with fence.hold(self.db.path.parent, exclusive=True, wait=5):
+            if self.pending():
+                raise Busy('a deploy is pending')
+            self._recover_merge(project_path)
+            with permissions.git_lock(project_path):
+                head, changed = revert_merge(project_path, merged, self._journal(project_path))
+                (self.root / 'merge.json').unlink(missing_ok=True)
+                permissions.normalize(project_path)
+            if changed and (project := self.db.one('SELECT id FROM projects WHERE path=?', (str(project_path),))):
+                self.backups.request(project['id'])
+            if not deploy or not changed:
+                return head, changed, None
+            try:
+                return head, changed, self._request(*deploy)
+            except (ValueError, OSError) as error:  # the revert stands; the caller says why it is not live
+                return head, changed, {'status': 'failed', 'reason': str(error)[:300]}
+
+    def merge(self, project_path, commit, deploy=None, fast_forward=False, own_commit=False):
         """The only path into main: exclusive checkout fence, re-checked pending deploy, then the merge.
 
         Tasks of different projects run in parallel and share this one fence, so a merge waits briefly for another's.
@@ -466,8 +539,7 @@ class Pipeline:
             if deploy and self.stopping(deploy[2]):  # stopped while it waited: nothing is written
                 raise ValueError('Stopped before the merge')
             with permissions.git_lock(project_path):  # also against other processes writing the same .git
-                head, changed, copies = merge_into_main(project_path, commit, fast_forward, lambda head, tree: atomic(
-                    self.root / 'merge.json', {'repo': str(project_path), 'head': head, 'tree': tree, 'at': time.time()}))
+                head, changed, copies = merge_into_main(project_path, commit, fast_forward, self._journal(project_path), own_commit)
                 (self.root / 'merge.json').unlink(missing_ok=True)
                 permissions.normalize(project_path)
             self.report_merge_copies(commit, copies, deploy)

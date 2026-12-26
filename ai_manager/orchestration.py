@@ -10,7 +10,7 @@ import time
 
 from pathlib import Path
 
-from . import admin_api, browser_agent, chat_memory, cloud_approvals, flaky, host_helper, scratch, taint
+from . import admin_api, browser_agent, chat_memory, cloud_approvals, fast_lane, flaky, host_helper, scratch, taint
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -60,6 +60,7 @@ MANAGER_TOOL = {
             "rationale": {"type": "string", "maxLength": 240, "description": "emergency_repair only: "
                           "why the model and effort fit the operation’s complexity and risk."},
             "harness": {"type": "string", "description": "delegate only: a worker harness id from context harness.worker_options; omit for the project's default worker harness. A task keeps its first harness."},
+            "fast": {"type": "boolean", "description": "delegate only: the fast lane (one light worker, no tests or repair rounds, straight to live). Only when the owner's own typed message asks for it. Objective: the short plain order, not a brief. The app reports the result to the owner itself."},
             "title": {"type": "string"},
             "details": {"type": "string", "description": "To-Do details, or additional instructions for continue; appended alongside objective."},
             "path": {"type": "string"},
@@ -87,6 +88,7 @@ RESTRICTED_TOOL["inputSchema"]["properties"]["action"]["enum"] = [
     a for a in MANAGER_TOOL["inputSchema"]["properties"]["action"]["enum"] if a not in RESTRICTED_ACTIONS]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["setup"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["job_id"]
+del RESTRICTED_TOOL["inputSchema"]["properties"]["fast"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["rationale"]
 
 
@@ -104,6 +106,7 @@ class Scheduler:
         self.pipeline = pipeline or core.pipeline
         self.restricted = settings.restricted
         self.followups = Followups(db, registry, self.pipeline)
+        self.fast_lane = fast_lane.FastLane(core)
         self.autopilot = None  # autopilot.Engine, set by create_app; its tick is a no-op without the config lock
         self.level = None  # autonomy_level.Level (Full, limits, daily report), set by create_app
 
@@ -160,6 +163,13 @@ class Scheduler:
                 args = {**args, 'todos': sources}
         if internal and action in {"delegate", "continue"} and (autonomy or harnesses.DEFAULT_AUTONOMY) == "ask":
             raise refuse("the manager harness autonomy is 'ask': report the result to the owner and wait")
+        if fast := args.get("fast", False):
+            if fast is not True or action != "delegate":
+                raise ValueError("fast is true or omitted, and goes only with delegate")
+            if self.restricted:
+                raise ValueError(RESTRICTED)
+            if internal:
+                raise refuse("the fast lane needs the owner's own typed message")
         # A result notice is not the owner: only reads, idea To-Dos and a bounded delegate/continue get through.
         followup = self.followups.authorize(action, args, selected_project, params) if internal else None
         chain_root = followup["root"] if followup else params.get("manager_execution_id")
@@ -318,16 +328,17 @@ class Scheduler:
         if action == "delegate":
             if args.get("task_id"):
                 raise ValueError("Use continue to add instructions to an existing task")
-            from .model_settings import delegation, start_worker
+            from .model_settings import delegation, fast_delegation, start_worker
             await start_worker(self.db, self.chat.server, project_id)
-            route = delegation(self.db, self.chat.server, args.get("model"), args.get("effort"), project_id, brief={
+            quick = fast and not (args.get("model") or args.get("effort"))
+            route = fast_delegation(self.db, self.chat.server, project_id) if quick else delegation(self.db, self.chat.server, args.get("model"), args.get("effort"), project_id, brief={
                 "objective": args["objective"], "acceptance": args.get("acceptance", ""),
                 "haiku_ok": taint.haiku_ok(args["objective"], args.get("harness"), selected)})
             task = self.tasks.add(
                 project_id, args["objective"], params["conversation_id"],
                 f"{params['manager_execution_id']}:{project_id}:{hashlib.sha256(args['objective'].encode()).hexdigest()[:12]}",
                 acceptance=args.get("acceptance", ""), selected=selected, model_route=route, todos=args.get("todos"),
-                harness=args.get("harness"),
+                harness=fast_lane.HARNESS if fast else args.get("harness"), fast=fast, reuse_objective=not fast,
                 # Parallel send: only the owner's own message on Main flags it, never a notice turn or an instance.
                 parallel=not internal and not self.restricted and bool(
                     self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))),
@@ -339,6 +350,8 @@ class Scheduler:
             )
             # RULES.md rule 13: an untrusted / outside-content task never runs on Haiku; upgrade now and say so.
             chosen = harnesses.task_choice(self.db, task["id"]) or {}
+            if fast:
+                return {**self.tasks.context(task), "note": "Fast lane: the app writes the result in this chat itself; just say it was sent."}
             try:
                 safe = route if not taint.haiku(route.get("model")) else await asyncio.to_thread(taint.safe_route, self.db, self.chat.server, task, chosen.get("id"), route)
             except ValueError as error:  # the task waits (RouteBlocked at dispatch) until a non-Haiku model exists
@@ -491,6 +504,7 @@ class Scheduler:
             await asyncio.to_thread(Todos(self.db).reconcile)
             if receipt := self.pipeline.report():
                 await asyncio.to_thread(self.core.repair_deploy, receipt)
+            await asyncio.to_thread(self.fast_lane.tick)  # results of the fast lane; a failed deploy is taken back
             await self.core.runner.tick()  # first: no chat state can keep queued work from starting
             await self.core.stops.tick()  # carry on every requested stop, also after a restart
             self.followups.auto.check_pause()

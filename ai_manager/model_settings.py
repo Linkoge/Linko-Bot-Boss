@@ -135,6 +135,10 @@ def nearest(effort, levels):
 TOP_TIER = {'codex': 'Sol', 'claude': 'Opus'}
 
 
+# The fast lane's quick tier (fast_lane.py), always at low effort.
+FAST_TIER = {'codex': 'Terra', 'claude': 'Sonnet'}
+
+
 def tier_route(server, provider, effort, *, top=False):
     """The provider's smallest tier, or its TOP_TIER, at the newest installed version and the nearest supported effort."""
     entries = newest(server, provider)  # smallest tier first
@@ -558,6 +562,15 @@ def delegation(db, server, model=None, effort=None, project_id=None, brief=None)
     raise ValueError(f'No supported execution pair in the automatic worker pool: {pool}')
 
 
+def fast_delegation(db, server, project_id=None):
+    """The fast lane's pair on the project's worker provider: its quick tier at low effort, else the ordinary choice."""
+    provider = current(db, server, project_id)['worker']['provider']
+    entry = newest(server, provider).get(tier_id(FAST_TIER[provider])) if provider in FAST_TIER else None
+    if entry:
+        return server.route(entry['model'], nearest('low', _levels(entry)))
+    return delegation(db, server, project_id=project_id)
+
+
 TITLES = {'codex': 'Codex', 'claude': 'Claude'}
 # Sent with the one request an outdated Codex-only root launcher may still run while workers use Claude. Remove it with
 # CODEX_ONLY_ROOT_PROTOCOL in emergency_repair.py.
@@ -710,7 +723,8 @@ def assignment_route(db, server, task):
     selected = pinned_assignment(db, task)
     if not selected:
         try:
-            selected = delegation(db, server, project_id=task['project_id'])
+            choose = fast_delegation if task.get('fast') else delegation
+            selected = choose(db, server, project_id=task['project_id'])
         except ValueError as error:
             raise RouteBlocked(str(error)) from error
         with db.transaction() as conn:

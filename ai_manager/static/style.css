@@ -500,6 +500,13 @@ body:not(.office) .office-only{display:none!important}
    positioned: the audio panel is absolutely placed against the composer. */
 .composer-footer #send-parallel{position:relative;left:-48px;margin:-48px 0 0}
 
+/* Fast lane (Main only, fast-lane.js): a held Send fills from the bottom, then turns solid with ⚡. */
+#send{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#send.fast-filling{border-color:var(--accent-border);background:linear-gradient(to top,var(--accent-solid) var(--fast-fill,0%),#1d2534 var(--fast-fill,0%))}
+#send.fast-ready{border-color:var(--accent-solid);background:var(--accent-solid);color:var(--accent-text)}
+@media(prefers-reduced-motion:reduce){#send.fast-filling{background:var(--accent-bg)}}
+.fast-undo{display:block;margin-top:8px;min-height:44px;padding:4px 16px;font-size:13px}
+
 .todo-note{color:var(--danger,#b3261e)}.todo-extra{margin-top:1rem;color:var(--muted)}.todo-archived{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.25rem 0}
 
 #remote-panel[hidden]{display:none}.remote-machine{border-top:1px solid var(--border);padding:10px 0}.remote-machine h3{margin:0 0 6px;font-size:15px}.remote-fields{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}.remote-fields input{flex:1;min-width:110px}.remote-actions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}.remote-task{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}.remote-task textarea{flex:1;min-height:44px}.remote-output pre{margin:6px 0 0;padding:9px 11px;background:#101620;border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font:12px/1.5 ui-monospace,monospace}

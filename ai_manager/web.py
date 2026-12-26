@@ -53,7 +53,7 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, browser_agent, browser_driver, cards as approval_cards, cloud_approvals, flaky, host_helper, host_incidents, sensitive
+from . import admin_api, browser_agent, browser_driver, cards as approval_cards, cloud_approvals, fast_lane, flaky, host_helper, host_incidents, sensitive
 from .wiki import INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
 from .wiki_update import WikiUpdates
 from .todos import Todos
@@ -170,6 +170,7 @@ class MessageBody(BaseModel):
     attachment_ids: list[str] = Field(default_factory=list, max_length=4)
     todos: list[str] = Field(default_factory=list, max_length=200)
     conversation_id: str | None = None
+    fast: bool = False  # fast lane (Main only): the words become a task directly, without a manager turn (fast_lane.py)
     parallel: bool = False  # parallel send (Main only): the delegated task may run beside the project's running one
 
 
@@ -1874,18 +1875,26 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post("/api/chat", dependencies=[Depends(require_owner)])
     async def submit(body: MessageBody, request: Request):
+        if body.fast:
+            unrestricted()
+            owner_cloud(request)
         if body.parallel and restricted:
             raise HTTPException(403, RESTRICTED)  # parallel send exists on Main only
         body.project_id = scope(body.project_id)
         if WIKI_PREFIX.match(body.content):
             owner_wiki_request(request)
-            if body.attachment_ids or body.todos or body.parallel:
+            if body.attachment_ids or body.todos or body.parallel or body.fast:
                 raise ValueError("Send Wiki commands on their own")
             result = await asyncio.to_thread(wiki.submit, body.project_id, body.conversation_id, body.request_id,
                                              body.content)
             if INDEX_CHANGES.match(body.content):
                 await wiki.context(body.project_id, chat.conversation(body.project_id)["id"])
             return result
+        if body.fast:
+            if body.todos or body.parallel:
+                raise ValueError("The fast lane takes one plain message")
+            return fast_lane.order(chat, core.tasks, body.project_id, body.content, body.conversation_id, body.request_id,
+                                   body.attachment_ids)
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
             attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel,
@@ -1904,6 +1913,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if body.action == "cancel":
             owner_stop(request)
         return await core.control(task_id, body.action, body.revision, start_at=body.start_at)
+
+    @app.post("/api/tasks/{task_id}/undo", dependencies=[Depends(unrestricted), Depends(owner_cloud)])
+    def undo_fast(task_id: str):
+        return scheduler.fast_lane.undo(task_id)
 
     @app.post("/api/stop", dependencies=[Depends(require_owner), Depends(owner_stop)])
     async def stop_job(body: StopBody):

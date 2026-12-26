@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LINKO_ARCHIVED = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
 ZERO_BODY = "e1276f4cd1e41a91e29d5c9415b41f576a79bd40c2f9618b6881c518a06c727c"
 # sha256 of the manager tools with the optional delegate harness field omitted.
-TOOL_BEFORE = "c433a05318c0a2ed1d8f7e89343f1b416e3f77a849b0ef3f9c6f1898dd36a4f9"
+TOOL_BEFORE = "65604c70025c2dce5ed06012720e353a1647ef3c9ea000649e9ecd3ef5984c5c"
 RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"
 
 

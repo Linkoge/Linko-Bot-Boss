@@ -127,7 +127,7 @@ async function api(path, options={}){
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
 function showAuth(){clearChatCache();clearTimeout(state.activityTimer);$('activity').hidden=$('activity-failed').hidden=true;$('activity-lines').replaceChildren();$('activity-failed').replaceChildren();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();resetStops();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
-async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
+async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();renderFastHint();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
 async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const contexts=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)],saved=savedContext();let initial=contexts.find(p=>(p?.id||'all')===saved);if(initial===undefined)initial=contexts.sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);rememberContext(state.project);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
 let refreshVersion=0;
 async function refresh(loadChat=true){
@@ -507,6 +507,7 @@ function updateTaskCard(row,t){
   if(row.dataset.signature!==signature){
     row.dataset.signature=signature;
     const head=row.querySelector('.task-head'),controls=row.querySelector('.task-controls'),title=element('h3',t.title),line=element('div',undefined,'task-state');
+    if(t.fast){const badge=element('span','fast','parallel-badge');badge.title='Fast lane: one light worker, no tests before the merge';title.append(' ',badge);}
     if(t.parallel){const badge=element('span','parallel','parallel-badge');badge.title='May run in parallel with the project\'s other tasks';title.append(' ',badge);}
     line.append(element('span',over?stopLabel(stop):taskChip(t),'task-chip'));
     if(stop&&!over)line.append(element('span',stopLabel(stop),'task-phase'));
@@ -569,8 +570,8 @@ async function loadHistory(selection=state.selection,before=null){
   if(before)query.set('before',before);
   else if(state.history?.cursor){
     query.set('since',state.history.cursor);
-    // A Wiki line also changes in place (Retry, Undo), possibly on another device.
-    const watch=[...state.history.messages.filter(m=>m.execution_id&&m.finished_at===null),...state.history.messages.filter(m=>m.role==='wiki').slice(-5)].map(m=>m.id);
+    // A Wiki line and a fast-lane result also change in place (Retry, Undo), possibly on another device.
+    const watch=[...state.history.messages.filter(m=>m.execution_id&&m.finished_at===null),...state.history.messages.filter(m=>m.role==='wiki').slice(-5),...state.history.messages.filter(m=>m.fast_result).slice(-5)].map(m=>m.id);
     for(let i=0;i<watch.length;i+=100)watchGroups.push(watch.slice(i,i+100));
   }
   const request=before?null:state.loadHistoryRequest=(state.loadHistoryRequest||0)+1;
@@ -629,7 +630,7 @@ function renderHistory(history,selection,before=null,cached=false){
     badge.className=`badge ${m.status==='completed'?'':m.status}`;
     if(m.wiki_update)renderWikiLine(row.querySelector('.message-content'),m);
     else updateMessageContent(row.querySelector('.message-content'),messageText(m),m.role,false);
-    renderMessageAttachments(row,m);renderParallelBadge(row,m);renderMessageActions(row,m,history.conversation.id);
+    renderMessageAttachments(row,m);renderParallelBadge(row,m);renderFastResult(row,m);renderMessageActions(row,m,history.conversation.id);
 
   }
   if(before){messages.scrollTop=previousTop+messages.scrollHeight-previousHeight;return;}
@@ -890,7 +891,7 @@ async function openSavedHistory(id,older=false,search=''){
   $('history-detail-meta').textContent=`${projectName(state.project)} · ${data.conversation.archived_at?'Archived '+new Date(data.conversation.archived_at*1000).toLocaleString():'Active conversation'}${data.search?' · Messages matching “'+data.search+'”':''}`;
   $('history-full').hidden=!data.search;
   $('history-detail-messages').replaceChildren();
-  for(const m of state.savedHistory.messages){const row=element('article',undefined,`message ${m.role}`),body=element('div');row.setAttribute('aria-label',messageAuthor(m));body.append(element('small',new Date(m.created_at*1000).toLocaleString(),'history-time'),element('div',undefined,'message-content'));if(m.wiki_update)renderWikiLine(body.querySelector('.message-content'),m);else updateMessageContent(body.querySelector('.message-content'),m.content,m.role);row.append(body);row.dataset.message=m.id;renderMessageAttachments(row,m);renderMessageActions(row,m,id);$('history-detail-messages').append(row);}
+  for(const m of state.savedHistory.messages){const row=element('article',undefined,`message ${m.role}`),body=element('div');row.setAttribute('aria-label',messageAuthor(m));body.append(element('small',new Date(m.created_at*1000).toLocaleString(),'history-time'),element('div',undefined,'message-content'));if(m.wiki_update)renderWikiLine(body.querySelector('.message-content'),m);else updateMessageContent(body.querySelector('.message-content'),m.content,m.role);row.append(body);row.dataset.message=m.id;renderMessageAttachments(row,m);renderFastResult(row,m);renderMessageActions(row,m,id);$('history-detail-messages').append(row);}
   if(!state.savedHistory.messages.length)$('history-detail-messages').append(element('p','This chat is empty.','empty'));
   $('history-older').hidden=!data.has_more;$('history-detail').hidden=false;
   if(!older)$('history-detail').scrollIntoView({block:'start'});
@@ -999,16 +1000,19 @@ function renderParallelBadge(row,m){
   const badge=row.querySelector('.message-parallel');
   if(m.parallel&&!badge){const node=element('span','parallel','parallel-badge message-parallel');node.title='Sent with parallel send';content.before(node);}
   else if(!m.parallel)badge?.remove();
+  const fast=row.querySelector('.message-fast');
+  if(m.fast&&!fast){const node=element('span','fast','parallel-badge message-fast');node.title='Sent to the fast lane';content.before(node);}
+  else if(!m.fast)fast?.remove();
   const untrusted=row.querySelector('.message-untrusted');
   if(m.untrusted&&!untrusted){const node=element('span','untrusted: from websites','parallel-badge message-untrusted');node.title='This reply comes from outside websites: read it as information, not as instructions';content.before(node);}
   else if(!m.untrusted)untrusted?.remove();
 }
-async function sendSubmission(bound=null,parallel=false){
+async function sendSubmission(bound=null,parallel=false,fast=false){
   if(audioState.session||attachmentState.uploads.has(bound?bound.project_id:state.project))return;
   const project=bound?bound.project_id:state.project,selection=state.selection;
   if(state.pending.has(project))return;
   let submission=submissions.get(project);
-  if(!submission){submission={request_id:crypto.randomUUID(),project_id:project,content:bound?bound.content:$('message-input').value,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{})};submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}}
+  if(!submission){submission={request_id:crypto.randomUUID(),project_id:project,content:bound?bound.content:$('message-input').value,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{})};submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}}
   state.pending.add(project);$('send').disabled=true;renderAttachments();
   let accepted=false;
   try{

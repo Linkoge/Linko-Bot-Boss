@@ -174,6 +174,7 @@ class Database:
                 ("chain_parent", "TEXT"),  # the task whose result notice caused this automatic follow-up
                 ("harness", "TEXT"),  # {"id","name"} of the worker harness, recorded once (ai_manager/harness.py)
                 ("parallel", "INTEGER NOT NULL DEFAULT 0"),  # owner's parallel send (Main only): may run beside others
+                ("fast", "INTEGER NOT NULL DEFAULT 0"),  # owner's fast lane (Main only): no tests or repair rounds (fast_lane.py)
                 ("start_at", "REAL"),  # owner's schedule: not before this time; never the recovery wait `retry_at`
             ):
                 if name not in task_columns:
@@ -287,6 +288,7 @@ class Database:
         conn.execute("DROP INDEX IF EXISTS one_running_per_project")
         conn.execute("CREATE INDEX IF NOT EXISTS running_per_project ON tasks(project_id) WHERE state='running'")
         conn.execute("CREATE INDEX IF NOT EXISTS task_queue ON tasks(state,held,queued_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS fast_tasks ON tasks(project_id,updated_at) WHERE fast=1")
         for prefix, scope in (('', ''), ('project_', 'project_id,')):
             conn.execute(f"CREATE INDEX IF NOT EXISTS tasks_{prefix}finished ON tasks({scope}updated_at DESC) WHERE state IN ('done','failed')")
             conn.execute(f"CREATE INDEX IF NOT EXISTS executions_{prefix}finished ON executions({scope}finished_at DESC) WHERE finished_at IS NOT NULL")

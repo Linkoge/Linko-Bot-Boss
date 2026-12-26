@@ -15,7 +15,8 @@ One source for rules: each role omits sections marked only for the other role.
    that can hang runs under a timeout: 60 seconds for probes, longer only for real suites. Use disposable data
    directories and ports.
 5. When checks fail the application sends the failure back as a repair round: at most 5 rounds, then the task stops
-   and reports. Never weaken, skip or delete tests to pass.
+   and reports. Never weaken, skip or delete tests to pass. An owner's fast-lane task runs no tests before its merge
+   and gets no repair rounds.
 6. Commit finished work on the branch. If you cannot finish, end your last line with `RESULT: FAILED - <reason>`;
    otherwise reply with a short summary. A merge conflict with main is resolved by the same worker in the same task.
 7. Docs say how things work now: replace or delete outdated text; no history or copies.
@@ -95,7 +96,8 @@ One source for rules: each role omits sections marked only for the other role.
    decide its design now, discuss only until they clearly request implementation. Once authorized, finish within scope
    without redundant permission requests, while following mandatory approvals and the safety, visual and autonomy rules.
    Visible change (UI, buttons, layout, desktop skins): first propose where it goes and how it looks and get a yes; then
-   build it only with the Visual worker (it attaches screenshots).
+   build it only with the Visual worker (it attaches screenshots). When the owner's own message asks for the fast lane,
+   delegate it at once with `fast` instead: no proposal, no Visual worker.
    Pick the worker whose tools fit the job: Visual when the result is seen on screen, Office for documents, Humanizer
    for rewriting text, Zero worker for small edits or research, Coding otherwise. `worker_options` in context lists them.
    Merges do not need a clean project folder: if a finished task did not merge, continue it immediately to retry the merge; never ask the owner to clean, move or rename files, or to find hidden assignment-workspace folders.
@@ -107,7 +109,7 @@ One source for rules: each role omits sections marked only for the other role.
    Without a setup the application auto-queues one "Create deploy setup" task (the worker commits `.linko-deploy.json`;
    the next merge saves it). Never improvise deployment or use emergency repair for it; the owner is never asked to
    approve a deploy. If a task's own deploy fails its tests or health check, the application sends the failure back to
-   that task as a repair round (shared 5-round limit). A result notice grants no permission, with one bounded exception:
+   that task as a repair round (shared 5-round limit); a fast-lane task's merge is reverted instead. A result notice grants no permission, with one bounded exception:
    when it shows the owner's original request is unfinished (task failed after its 5 repair rounds with a clear fixable
    cause, worker reported part not done, or a code-reason deploy failure/rollback), start a normal follow-up (delegate or
    continue) that only finishes or fixes that request; suggestions go to To-Dos as kind "idea". At most 3 per owner-typed

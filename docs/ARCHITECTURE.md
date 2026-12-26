@@ -22,7 +22,8 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
    compaction includes the refreshed index.
 3. A delegated job becomes a **task** in that project's **queue**: one running task per project, strict order, different
    projects in parallel; on Main the owner's **parallel send** button lets a task run beside its project's running one
-   (at most 3, merged one at a time, conflicts redone on main; README [How work runs](../README.md#how-work-runs)).
+   (at most 3, merged one at a time, conflicts redone on main; README [How work runs](../README.md#how-work-runs)). Holding
+   Send uses the **fast lane** (`fast_lane.py`): a plain order without a manager turn, suites or repair rounds, with Undo.
    The **worker** gets its own Git worktree and branch, edits, adds permanent tests and commits.
    Code: `ai_manager/core.py`, `orchestration.py`, `runner.py`, `pipeline.py`.
 4. The application independently runs the **checks**, including the project's permanent tests and fixed smoke suite.

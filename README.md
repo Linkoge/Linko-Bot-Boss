@@ -34,7 +34,7 @@ chosen date is refused, and so is anything more than 366 days ahead. The dialog 
 at 16:00"), and exactly that minute is stored.
 - The time means **not before**. Until then the queue skips the task like a held one, so later tasks of the project run.
   When due it is an ordinary queued task at its own place in the line: it never interrupts and never runs beside other
-  work, so scheduling a parallel-sent task drops its `parallel` flag. If Bot Boss was off or a deploy was running, it starts
+  work, so scheduling a parallel-sent task drops its `parallel` flag (a fast-lane task stays fast). If Bot Boss was off or a deploy was running, it starts
   soon afterwards. A paused project keeps it waiting, and the card says so.
 - `POST /api/todos/{id}/start` accepts an optional `{"start_at": …}` and creates the task at once, so the To-Do is in
   progress and cannot start twice; a cancelled task returns it to the list. `PATCH /api/tasks/{id}` accepts `schedule`
@@ -58,6 +58,25 @@ that ran beside a parallel task is re-tested on the current main and merged fast
 brings the new main in and is tested again). A conflict with main goes back to its worker as a merge repair round to redo the
 change on top of main, never as "(AI version)" copies. Instances never render the button; their server rejects the flag (403)
 and their queue ignores it.
+
+**Fast lane (Main only).** For small, low-stakes work where speed matters more than quality (`ai_manager/fast_lane.py`, the
+flag `tasks.fast`). There are two ways in:
+- **Hold Send** (`static/fast-lane.js`). For 0.5 s nothing shows, then the button fills for 1 s and becomes ⚡; releasing on it
+  sends to the fast lane. An earlier release sends normally; sliding off, Escape or a cancelled touch sends nothing. The two
+  durations are `FAST_HOLD_DELAY_MS` and `FAST_HOLD_FILL_MS`. The owner's exact words become the task without a manager turn
+  (`POST /api/chat` with `fast`), with the attachments and up to 6 recent chat messages marked as reference only.
+- **Ask the manager.** It delegates with `fast`; code refuses that in turns started by a result, a notice or auto mode.
+
+A fast task runs on the Zero worker with the provider's quick tier at low effort (`FAST_TIER`). It starts beside running work
+within the limit of 3 and ahead of queued tasks. It skips the smoke, related, browser and full suites, the visual proof and
+repair rounds. File permissions, the conflict check, the check for committed keys, worker isolation, approvals and the fenced
+strict merge stay; only a merge conflict goes back to its worker. The normal deploy follows with its backup, health check and
+rollback; Bot Boss's own deploy also keeps its full suite. If the deploy fails, the merge is reverted on main with a new commit,
+or the result says plainly that it could not be. The application writes the one result message itself: what changed, that it was
+not tested, whether it is live, and **Undo** (`POST /api/tasks/{id}/undo`, the owner's session only). Undo works once, is a
+`git revert` commit plus the same deploy, and refuses when later changes conflict. Without Git there is no Undo. The task's
+receipt lists `skipped_checks`, and a later normal task's repair prompt names recent untested changes. Continuing a failed fast
+task makes it a normal, checked one. Coverage: `tests/test_fast_lane.py`, `tests/test_fast_lane_browser.py`.
 
 **Rules.** [RULES.md](RULES.md) is the single source of rules: the manager and worker each omit sections marked only for the
 other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). The prompts themselves live in harness files (see
@@ -2514,7 +2533,7 @@ project or for every project in All Projects. It has no page limit, so an unfini
   [How work runs](#how-work-runs)).
 - **Running tasks**: each card has the phase, Stop, and **What the agent is doing** with the worker's latest output (a tail of
   at most 1,200 characters).
-- **Up next**: queued tasks in the queue's own start order (a parallel task goes ahead of its busy project's line), then
+- **Up next**: queued tasks in the queue's own start order (a fast task goes first, a parallel one ahead of its busy project's line), then
   tasks waiting for a retry, in a paused project, or held, each with the reason, and with Hold or Release, Schedule and Stop.
 - **Scheduled**: tasks waiting for their start time, earliest first, with
   **Reschedule**, **Start now** and Stop.
