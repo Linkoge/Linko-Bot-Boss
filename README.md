@@ -570,7 +570,7 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
   refusals, taint, sensitive checks, Main-only rules), not from hidden tools.
 - **Coding** (`coding`, the fallback when a task names no worker): worktree, permanent checks, repair rounds,
   then merge and deploy by the application. Prompt: the worker view of RULES.md plus `harnesses/coding/prompt.md`.
-- **Zero worker** (`zero-worker`): the same flow with a minimal prompt (only the hard safety rules 1, 3 and 10), for small
+- **Zero worker** (`zero-worker`): the same flow with a minimal prompt (the hard safety rules 1, 3 and 10, plus the version rule 22), for small
   quick edits, research and experiments.
 - **Office** (`office`, worker): summaries, translations, extracts and writing from large documents (books, long PDFs,
   email threads). Prompt: RULES.md rules 1, 3, 5, 10, 12, 15, 17 and 18 plus `harnesses/office/prompt.md` (the large-input

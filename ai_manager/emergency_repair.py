@@ -76,6 +76,7 @@ The owner can stop this job at any moment. Commands that change disks, databases
 packages are recognized and never cut in the middle. Mark every other step that must not be cut, also inside a script you
 write, by running it through the launcher's protect command shown below: the mark begins and ends with that one command.
 Keep it short and never wrap a whole job in it.
+A script you create or change has a VERSION line near the top that you bump, printed by --version if it takes arguments.
 End an unsuccessful or blocked request with RESULT: FAILED and its reason.
 This role is authorized to restart/deploy; normal queue worker restrictions do not apply.
 """

@@ -111,18 +111,27 @@ def test_zero_is_the_one_manager_with_the_full_action_set_and_a_short_essential_
 def test_zero_worker_is_a_light_prompt_but_keeps_the_worker_flow():
     light, coding = harness.builtin("zero-worker"), harness.builtin("coding")
     assert light.role == "worker" and light.name == "Zero worker" and harness.DEFAULTS["worker"] == "coding"
-    assert "minimal prompt" in light.description and light.rules == ()
+    assert "minimal prompt" in light.description and light.rules == (22,)
     text = light.instructions()
     _, items = harness.rule_items(WORKER_RULES)
-    for number in harness.HARD_RULES:
+    for number in (*harness.HARD_RULES, 22):
         assert items[number].rstrip("\n") in text
-    for number in set(items) - set(harness.HARD_RULES):
+    for number in set(items) - set(harness.HARD_RULES) - {22}:
         assert items[number].split("\n", 1)[0] not in text
     assert len(text) < len(coding.instructions()) / 2
     for kept in ("worktree", "never touch the shared checkout", "deploy or push", "credentials"):
         assert kept in text
     # Only the prompt is light: a worker harness cannot change checks, merge or deploy.
     assert {"checks", "gate", "merge", "deploy", "push"} <= harness.WORKER_FORBIDDEN
+
+
+def test_the_version_rule_reaches_exactly_the_harnesses_that_ship_code():
+    rule = "Everything shipped carries a version that changes with every update."
+    for name in ("coding", "visual", "zero-worker", "admin", "zero"):
+        assert rule in harness.builtin(name).instructions(), name
+    for name in ("office", "humanizer", "browser"):
+        assert rule not in harness.builtin(name).instructions(), name
+    assert 22 not in harness.HARD_RULES
 
 
 # ---- validation --------------------------------------------------------------------------------------------------

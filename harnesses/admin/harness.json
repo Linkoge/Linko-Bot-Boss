@@ -4,7 +4,7 @@
   "role": "manager",
   "description": "Main only. Manages your GitHub repo access (deploy keys, branch protection) and, through the root cloud approver, Tailscale and Cloudflare. Reads run at once; every access change shows its exact diff on an Approve card and runs only when you approve it there.",
   "prompt": "prompt.md",
-  "rules": [1, 3, 10, 12, 13, 14, 15, 16, 17, 18, 19],
+  "rules": [1, 3, 10, 12, 13, 14, 15, 16, 17, 18, 19, 22],
   "architecture_guide": false,
   "actions": ["list_todos", "save_todo", "read_memory", "list_memory", "list_history", "read_history"]
 }

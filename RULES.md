@@ -120,3 +120,7 @@ One source for rules: each role omits sections marked only for the other role.
    Everything above that needs an owner-typed message still does. The owner's next reply lists every auto task with
    its reason and outcome.
 <!-- manager-only:end -->
+22. Everything shipped carries a version that changes with every update. Derive it from Git automatically where
+    possible (`YYYY.MM.DD.N (hash)`); a script used outside its repository has a `VERSION` line near the top that you
+    bump, printed by `--version` where it takes arguments. An app with a screen shows it in one small, quiet place
+    (Settings, About or footer). If it is missing, add it when you next change that app; no extra checks for it.
