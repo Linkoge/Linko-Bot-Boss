@@ -61,7 +61,7 @@ def test_restricted_ui_selects_the_one_project_and_hides_rejected_controls(tmp_p
             assert page.evaluate("()=>document.body.classList.contains('office')") is True
             for hidden in ('.project-row', '.tabs', '#harness-button', '#harness-menu', '#usage-button'):
                 assert not page.locator(hidden).is_visible(), hidden
-            for visible in ('#message-input', '#microphone', '#attach', '#humanizer-button'):
+            for visible in ('#message-input', '#microphone', '#attach', '#humanizer-button', '#opus-button'):
                 assert page.locator(visible).is_visible(), visible
             # No chat menu at all on an instance: the round H button replaces it.
             for hidden in ('#chat-menu-button', '#chat-menu', '#compact-chat', '#archive-chat', '#archive-part-chat',

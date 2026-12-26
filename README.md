@@ -604,7 +604,9 @@ with `harness.json` and a prompt file. Built-ins live in `harnesses/`:
   `outpath` (a new file name next to the original, never an existing one; `--dir`/`--name` for a chat attachment
   outside the workspace) and `dashfix` (em/en dashes to keyboard
   punctuation, skipping code, URLs and tables; it rewrites only new outputs). The estimate's calibration can be set
-  with `OFFICE_LIMIT_UNITS`, `OFFICE_CONFIRM_PERCENT` and `OFFICE_CAP_PERCENT`. Office uses file delivery (below):
+  with `OFFICE_LIMIT_UNITS`, `OFFICE_CONFIRM_PERCENT` and `OFFICE_CAP_PERCENT`; the application sets `OFFICE_READER` to the
+  model that reads the chunks, and a plan continued with a dearer reader is estimated and confirmed again. Office uses
+  file delivery (below):
   nothing is committed, merged or deployed. Permanent coverage: `tests/test_office_harness.py`.
 - **Humanizer** (`humanizer`, worker): makes the owner's document read as written by a person, as its own function:
   attach any document in the chat and ask to humanize it, optionally with rates ("typos 0.5%", "punctuation 3%"); the
@@ -1446,7 +1448,7 @@ Office mode only; Main has one chat per context and no chat list (`/api/office/c
   wins. Until then (and after a failure) the list shows the first words of the message. The call never blocks the chat.
 - **Files.** Uploads stay bound to their chat (an attachment of another chat is refused). The history shows a small
   card (name and type), not the content. The model gets the usual one-time reference with the message and, in the chat
-  context, `chat_files`: name, type and path (`text_path` for DOCX) of every file sent in this chat, with a note to
+  context, `chat_files`: name, type, path (`text_path` for DOCX) and measured size of every file sent in this chat, with a note to
   open one only when a question needs it. The context is sent in full on a new thread and as changes after that, so the
   list is not repeated every turn, and reopening the chat later keeps the files available.
 - **Memory on leaving a chat.** Memory is per environment (the instance's own database) and shared across its chats;
@@ -1466,6 +1468,39 @@ Office mode only; Main has one chat per context and no chat list (`/api/office/c
   `memory_update`.
 
 Permanent coverage: `tests/test_office_chats.py` and `tests/test_office_chats_browser.py`.
+
+### Office work: who does it, and the O button
+
+Office mode only; Main's prompts, tools, history and workers carry nothing of it. Code: `ai_manager/office_work.py`.
+
+- **Light** work (letters, rewrites, translation or analysis of short text whose result is a chat reply) is done by the
+  manager in the chat. Its context (`office_work`) carries the writing section of `harnesses/office/prompt.md`, read from
+  that file so there is one source, and the owner's saved Writing samples.
+- **Heavy** work goes to the Office worker: about 20,000 tokens of source or more, or 4 or more documents. So does every
+  finished file, however small, since the manager cannot write files.
+- **Measured size.** The estimator, the file readers and the threshold (`SMALL_TOKENS`) are those of
+  `harnesses/office/tools/office.py`; Georgian counts about 1.6 characters a token, English about 4. Each owner message
+  reaches the manager with `request_size` (tokens of the text and of each file, the total, and `handling`: `light`,
+  `heavy` or `not_measured`), and `chat_files` has the size of earlier files. A file is measured once, before the first
+  turn that may use it, in a child process with time and memory limits (`attachment_size:<id>`). A scan, an unreadable
+  format or a failed extraction is `not_measured` with the reason, and never light. Files in the project folder are not
+  measured. The size is the application's; the manager acts on it.
+- **Models.** An Office task that names no model runs on the newest Opus at low effort and writes the final text. On
+  Claude it gets a `reader` sub-agent on Sonnet that works through the chunks (`helpers` in `ai_manager/claude_host.py`).
+  Normal chat messages always use the saved manager choice.
+- **The O button**, left of Humanizer, marks the next message as important. It turns off when the server accepts that
+  message, in another chat and after a reload, and stays on after a failed send. The message shows a small **Opus** mark.
+- A marked manager turn, the tasks it delegates or continues, their sub-agents and the turn that reports their result all
+  run on the newest installed Opus at low effort, whatever model the manager names. The mark is saved with the message
+  (`execution_opus:<execution>`) and with the task's pinned model (`opus_only` in `task.model_selected`), so it holds
+  through queueing, a deploy hold, restarts, limit waits and repair rounds. In the worker session every model alias
+  resolves to that Opus, so a sub-agent cannot run on another model.
+- There is no fallback: at the usage limit the turn or task waits as usual, and without an installed Opus it fails with
+  the reason. When the chat or its workers use another provider the button is dimmed and says why. Saved settings never
+  change, and the Office cost estimate and its `STOP:` stay in force, priced for Opus. `POST /api/chat` takes `opus: true`;
+  Main answers 403.
+
+Permanent coverage: `tests/test_office_work.py` and `tests/test_opus_button_browser.py`.
 
 ### Deploys and models across instances
 

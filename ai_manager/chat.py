@@ -11,13 +11,15 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import Compactor, manager_view
 from . import admin_api, browser_agent, cloud_approvals, delivery, fast_lane, harness as harnesses, host_helper
-from . import dependencies, lessons, resume, taint, usage_cost
+from . import dependencies, lessons, office_work, resume, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, new_id
 from .history import CHAT_WINDOW
-from .model_settings import manager_route, repair_context, saved, worker_context, worker_provider
+from .model_settings import (
+    manager_route, opus_route, pinned_assignment, repair_context, saved, worker_context, worker_provider)
 from .office_chats import OfficeChats, ask
-from .providers import INACTIVE_RETRY_SECONDS, ProviderServer, owns_pid, provider_of, resolve_route, thread_process
+from .providers import (
+    INACTIVE_RETRY_SECONDS, ProviderServer, owns_pid, provider_of, resolve_route, start_for, thread_process)
 from .recovery import (
     Failure,
     LIMIT_LABELS,
@@ -202,9 +204,11 @@ class Chat:
             row['parallel'] = row['role'] == 'user' and bool(self.db.setting(PARALLEL + str(row['execution_id'])))
             row['untrusted'] = row['role'] == 'assistant' and bool(taint.turn_untrusted(self.db, row['execution_id']))
             fast_lane.decorate(self.db, row)
+            self.mark_opus(row)
         first = self.db.one('SELECT rowid AS position FROM messages WHERE conversation_id=? AND NOT '
                             + hidden_message() + ' ORDER BY rowid LIMIT 1', (conversation['id'],))
-        return {'conversation': conversation, 'messages': rows, 'updates': updates,
+        return {**({'opus': office_work.opus_state(self.db, project_id)} if self.restricted else {}),
+                'conversation': conversation, 'messages': rows, 'updates': updates,
                 'has_more': more if not incremental else False, 'sync_has_more': more if incremental else False,
                 'incremental': incremental, 'reset': bool(since and not boundary), 'cursor': rows[-1]['id'] if rows else since if incremental else None,
                 'first_position': first['position'] if first else None,
@@ -214,6 +218,10 @@ class Chat:
                 'trash': self.db.setting('chat_trash:' + (project_id or 'global')),
                 'compaction_notice': self.compactor.current_notice(project_id),
                 'wiki_controls': self.wiki_updates.controls(project_id) if self.wiki_updates else None}
+
+    def mark_opus(self, row):
+        if self.restricted:  # Main has no such messages and its payload stays as it is
+            row['opus'] = row['role'] == 'user' and office_work.marked(self.db, row['execution_id'])
 
     def message_attachments(self, row):
         """An owner message's uploads, or the output files a delivered task result attached to the reply."""
@@ -461,6 +469,7 @@ class Chat:
             row['parallel'] = row['role'] == 'user' and bool(self.db.setting(PARALLEL + str(row['execution_id'])))
             row['untrusted'] = row['role'] == 'assistant' and bool(taint.turn_untrusted(self.db, row['execution_id']))
             fast_lane.decorate(self.db, row)
+            self.mark_opus(row)
         return {
             "conversation": conversation,
             "messages": list(reversed(rows[:CHAT_WINDOW])),
@@ -546,6 +555,8 @@ class Chat:
         context['harness'] = harnesses.context(self.db, conversation['project_id'])  # counted in the context ceiling
         if self.autonomy_level and not self.restricted and self.autonomy_level.full():
             context['harness']['autonomy'] = harnesses.FULL  # the machine's level overrides the scope's
+        if self.restricted:
+            context['office_work'] = office_work.context(self.db, conversation['project_id'])
         if self.restricted and (files := self.office.files(conversation['id'])):
             # Office mode: the chat's files as short references only; the model opens one when a question needs it.
             context['chat_files'] = {'note': 'Files the owner sent in this chat. Read a file (text_path for DOCX, '
@@ -603,6 +614,8 @@ class Chat:
                                                          self.safety(source["task_id"]))
         elif from_owner and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
+        if self.restricted and from_owner:  # about this one message, so outside the thread's context snapshot
+            prompt["request_size"] = self.office.request_size(execution_id)
         if prior and saved.get("thread_id") == thread_id:
             updates = {k: v for k, v in context.items() if saved.get("context", {}).get(k) != v}
             if "worker" in updates:
@@ -674,13 +687,20 @@ class Chat:
         yield False
 
     async def submit(self, project_id, content, conversation_id=None, delivery=None, request_id=None,
-                     attachment_ids=None, todos=None, parallel=False, handoff=None, wiki_owner=False, cloud_origin=None):
+                     attachment_ids=None, todos=None, parallel=False, handoff=None, wiki_owner=False, cloud_origin=None,
+                     opus=False):
         display_content = content
         if parallel and (self.restricted or delivery or not project_id):
             raise ValueError("Parallel send is available only in a project chat on Main")
+        if opus and (not self.restricted or delivery):
+            raise ValueError("The Opus button exists only in office mode")
+        if opus and not (state := office_work.opus_state(self.db, project_id))["available"]:
+            raise ValueError(state["reason"])
         payload = [project_id, conversation_id, content]
         if parallel:
             payload.append({"parallel": True})
+        if opus:
+            payload.append({"opus": True})
         if attachment_ids:
             payload.append(attachment_ids)
         if todos:
@@ -711,8 +731,11 @@ class Chat:
         if not conversation or (conversation_id and conversation["id"] != conversation_id):
             raise ValueError("Chat changed. Refresh before sending")
         # A task report keeps its repository's settings even when returned to All Projects.
-        source = self.db.one('SELECT project_id FROM executions WHERE id=?', (delivery,)) if delivery else None
-        route = manager_route(self.db, source['project_id'] if source else project_id)
+        source = self.db.one('SELECT project_id,task_id FROM executions WHERE id=?', (delivery,)) if delivery else None
+        if source and self.restricted:  # the report on a marked message's task still belongs to that message
+            opus = bool((pinned_assignment(self.db, {'id': source['task_id']}) or {}).get('opus_only')
+                        and office_work.opus_state(self.db, source['project_id'])['available'])
+        route = self.route_for(opus, source['project_id'] if source else project_id)
         execution_id, response_id, now = new_id(), new_id(), time.time()
         receipt = {"result": "accepted", "status": "queued", "execution_id": execution_id, "message_id": response_id}
         with self.deploy_fence(hold_owner_message=not delivery) as fenced, self.db.transaction() as conn:
@@ -766,6 +789,8 @@ class Chat:
             if parallel:  # saved = shown (message badge) = dispatched (the delegated task's flag)
                 conn.execute('INSERT INTO settings VALUES(?,?)', (PARALLEL + execution_id, 'true'))
                 content += PARALLEL_NOTE
+            if opus:  # with the message, so held, queued, resumed and retried turns all find it
+                conn.execute('INSERT INTO settings VALUES(?,?)', (office_work.OPUS + execution_id, 'true'))
             if handoff:  # forced to the Browser harness, untrusted from the start (see _run and taint.browser_sql)
                 conn.execute("INSERT INTO settings VALUES(?,?)",
                              (taint.HANDOFF_KEY + execution_id, json.dumps(handoff)))
@@ -810,6 +835,10 @@ class Chat:
             self.office.owner_message(project_id, conversation["id"])  # the one background title call
         return receipt
 
+    def route_for(self, opus, project_id):
+        """The saved choice, or for a marked message Claude at low effort: _run then resolves the newest Opus."""
+        return {"provider": "claude", "effort": "low"} if opus else manager_route(self.db, project_id)
+
     def _queue(self, conn, execution_id, project_id, route, now, conversation_id, content):
         conn.execute(
             """INSERT INTO executions(id,project_id,agent_id,model,effort,status,started_at,conversation_id,input,launch_key)
@@ -839,7 +868,7 @@ class Chat:
                                                 (held["conversation_id"],)).fetchone()
                     if not message or not conversation:
                         continue  # Deleted or cleared while held.
-                    route = manager_route(self.db, held["project_id"])
+                    route = self.route_for(office_work.marked(self.db, execution_id), held["project_id"])
                     self._queue(conn, execution_id, held["project_id"], route, time.time(), conversation["id"],
                                 held["content"])
                     conn.execute("UPDATE messages SET status='queued' WHERE id=?", (held["message_id"],))
@@ -961,6 +990,11 @@ class Chat:
                 route = harnesses.opus_route(harness, route)
             elif harnesses.opus_only(harness) and route.get("model") != harnesses.OPUS:
                 raise ValueError(f"The retained turn cannot resume under the {harness.name} harness")
+            if not execution["thread_id"] and office_work.marked(self.db, execution_id):
+                await start_for(self.server, "claude")
+                route = opus_route(self.server)
+            if self.restricted:
+                await self.office.measure_files(conversation["id"])
             route = await resolve_route(self.server, route)
             browsing = harness.id == browser_agent.HARNESS
             if browsing:

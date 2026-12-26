@@ -41,12 +41,15 @@ SMALL_TOKENS = 20000          # below this a document is handled directly, witho
 CHUNK_TOKENS = 6000           # default chunk size for the cheap model
 PROMPT_OVERHEAD = 2000        # instructions and framing sent with every chunk
 OUTPUT_WEIGHT = 5             # output tokens cost about five input tokens
-CHEAP_WEIGHT = 0.25           # a cheap-model (Haiku) token against a strong-model token
+READER_WEIGHTS = {"haiku": 0.25, "sonnet": 0.75, "opus": 1}  # a chunk reader's token against a strong-model token
+READER = os.getenv("OFFICE_READER", "haiku")  # set by the application to the model that reads the chunks
 # Rough strong-model input-equivalent units in one 5-hour usage window. Only a planning figure: override with
 # OFFICE_LIMIT_UNITS when the real plan is known.
 LIMIT_UNITS = int(os.getenv("OFFICE_LIMIT_UNITS", "3000000"))
 CONFIRM_PERCENT = float(os.getenv("OFFICE_CONFIRM_PERCENT", "10"))
 CAP_PERCENT = float(os.getenv("OFFICE_CAP_PERCENT", "20"))
+CONFIRM_STOP = (f"STOP: the estimate is above {CONFIRM_PERCENT:g}% of the 5-hour limit. Report it to the owner "
+                "and wait; after their confirmation run `office.py confirm SOURCE`.")
 MAX_ATTEMPTS = 3              # the first try plus at most 2 retries
 COMBINE_BUDGET = 12000        # tokens one final pass may read
 QA_TOP = 5
@@ -223,7 +226,7 @@ def split_chunks(text, chunk_tokens=CHUNK_TOKENS):
 def chunk_units(tokens, job, subagents):
     ratio = JOBS[job][0]
     units = tokens + PROMPT_OVERHEAD + OUTPUT_WEIGHT * tokens * ratio
-    return units * (CHEAP_WEIGHT if subagents else 1)
+    return units * (READER_WEIGHTS.get(READER, 1) if subagents else 1)
 
 
 def estimate(chunk_tokens, job, subagents):
@@ -246,7 +249,7 @@ def estimate(chunk_tokens, job, subagents):
     total = chunk_part + final
     return {"chunks": len(chunk_tokens), "tokens": sum(chunk_tokens), "units": int(total),
             "percent": round(100 * total / LIMIT_UNITS, 1),
-            "models": {"chunks": "cheap (Haiku) sub-agents" if subagents else "this session, one chunk at a time",
+            "models": {"chunks": ("cheap (Haiku) sub-agents" if READER == "haiku" else f"{READER.capitalize()} sub-agents") if subagents else "this session, one chunk at a time",
                        "final": "strong model (final combine and human-style rewrite)"},
             "needs_confirmation": 100 * total / LIMIT_UNITS > CONFIRM_PERCENT}
 
@@ -324,7 +327,11 @@ def plan(source, job="summary", chunk_tokens=CHUNK_TOKENS, subagents=True, fresh
             raise Stop(ERROR, "the source changed since the saved plan; run plan again with --fresh to start over")
         if state["job"] != job:
             raise Stop(ERROR, f"the saved plan is for job {state['job']}; use --fresh to plan job {job}")
-        return state, [f"resuming: {progress(state)} chunks done, saved work in {work}"]
+        lines = [f"resuming: {progress(state)} chunks done, saved work in {work}"]
+        if reprice(work, state) and not state["confirmed"]:
+            lines += [f"estimate with {READER} reading the chunks: about {state['estimate']['percent']}% of the 5-hour limit",
+                      CONFIRM_STOP]
+        return state, lines
     if work.exists():
         shutil.rmtree(work)
     text, pages = extract(source)
@@ -344,7 +351,7 @@ def plan(source, job="summary", chunk_tokens=CHUNK_TOKENS, subagents=True, fresh
         chunks.append({"id": n, "tokens": piece["tokens"], "pages": piece["pages"], "status": "pending",
                        "attempts": 0, "units": int(chunk_units(piece["tokens"], job, subagents)), "errors": []})
     cost = estimate([c["tokens"] for c in chunks], job, subagents)
-    state = {"source": str(source), "source_sha256": digest, "job": job, "subagents": subagents,
+    state = {"source": str(source), "source_sha256": digest, "job": job, "subagents": subagents, "reader": READER,
              "measure": info, "estimate": cost, "confirmed": not cost["needs_confirmation"],
              "cap_percent": CAP_PERCENT, "status": "planned", "chunks": chunks}
     save_state(work, state)
@@ -356,9 +363,23 @@ def plan(source, job="summary", chunk_tokens=CHUNK_TOKENS, subagents=True, fresh
     if info["tier"] == "small":
         lines.append("small document: handle it directly from chunks/0001.txt, no chunking needed")
     if cost["needs_confirmation"]:
-        lines.append(f"STOP: the estimate is above {CONFIRM_PERCENT:g}% of the 5-hour limit. Report it to the owner "
-                     "and wait; after their confirmation run `office.py confirm SOURCE`.")
+        lines.append(CONFIRM_STOP)
     return state, lines
+
+
+def reprice(work, state):
+    """A task continued with another chunk reader costs differently: estimate again, and a higher price needs a new
+    confirmation. True when the reader changed."""
+    if state.get("reader", "haiku") == READER:
+        return False
+    before = state["estimate"]["percent"]
+    for chunk in state["chunks"]:
+        chunk["units"] = int(chunk_units(chunk["tokens"], state["job"], state["subagents"]))
+    cost = estimate([c["tokens"] for c in state["chunks"]], state["job"], state["subagents"])
+    state.update(reader=READER, estimate=cost, confirmed=not cost["needs_confirmation"]
+                 or state["confirmed"] and cost["percent"] <= before)
+    save_state(work, state)
+    return True
 
 
 def handout(source, batch=1):
@@ -366,6 +387,7 @@ def handout(source, batch=1):
     state = load_state(work)
     if state["status"] == "stopped":
         raise Stop(LOOP, f"STOP: {state.get('reason', 'stopped by the loop guard')}")
+    reprice(work, state)
     if not state["confirmed"]:
         raise Stop(STOP, f"STOP: waiting for the owner to confirm the estimate ({state['estimate']['percent']}% of "
                          "the 5-hour limit); then run `office.py confirm SOURCE`")
@@ -448,6 +470,7 @@ def _chunk(state, chunk_id):
 def confirm(source, cap=None):
     work = work_dir(source)
     state = load_state(work)
+    reprice(work, state)
     state["confirmed"] = True
     state["cap_percent"] = float(cap) if cap is not None else max(state["cap_percent"],
                                                                  round(state["estimate"]["percent"] * 1.5, 1))

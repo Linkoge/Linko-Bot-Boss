@@ -24,7 +24,7 @@ import json
 import re
 import time
 
-from . import chat_memory
+from . import chat_memory, office_work
 from .db import new_id
 from .model_settings import manager_route
 from .providers import provider_of, resolve_route, start_for
@@ -351,20 +351,37 @@ class OfficeChats:
                 self.db.event(conn, "chat_memory.update_failed", {"conversation_id": conversation_id,
                               "error": str(error)[:500]}, project_id)
 
-    # Files of a chat: references only
+    # Files of a chat: references and measured sizes only
 
-    def files(self, conversation_id):
-        """The chat's sent files as short references (name, type, where to read it); never their content."""
+    def attached(self, conversation_id):
         rows = self.db.all("SELECT s.value FROM executions e JOIN settings s ON s.key='execution_attachments:' || e.id "
                            "WHERE e.conversation_id=? ORDER BY e.rowid", (conversation_id,))
-        files, seen = [], set()
+        found = {}
         for row in rows:
             for item in json.loads(row["value"]):
-                if item["id"] in seen:
-                    continue
-                seen.add(item["id"])
-                files.append({k: item[k] for k in ("name", "mime", "path", "text_path") if item.get(k)})
-        return files[-40:]
+                found.setdefault(item["id"], item)
+        return list(found.values())[-40:]
+
+    def files(self, conversation_id):
+        """The chat's sent files as short references (name, type, where to read it, size); never their content."""
+        return [{**{k: item[k] for k in ("name", "mime", "path", "text_path") if item.get(k)},
+                 **office_work.file_size(self.db, item)} for item in self.attached(conversation_id)]
+
+    async def measure_files(self, conversation_id):
+        """Measure every file of the chat that has no size yet, before the turn that may use it."""
+        slots = asyncio.Semaphore(4)
+
+        async def measure(item):
+            async with slots:
+                self.db.set_setting(office_work.SIZE + item["id"], await asyncio.to_thread(office_work.measure_file, item))
+
+        await asyncio.gather(*(measure(item) for item in self.attached(conversation_id)
+                               if not self.db.setting(office_work.SIZE + item["id"])))
+
+    def request_size(self, execution_id):
+        message = self.db.one("SELECT content FROM messages WHERE execution_id=? AND role='user'", (execution_id,))
+        return office_work.request_size(self.db, message["content"] if message else "",
+                                        self.db.setting("execution_attachments:" + execution_id, []))
 
     async def close(self):
         jobs = [*self.title_jobs.values(), *([self.memory_job] if self.memory_job else [])]

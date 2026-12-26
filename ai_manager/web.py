@@ -173,6 +173,7 @@ class MessageBody(BaseModel):
     conversation_id: str | None = None
     fast: bool = False  # fast lane (Main only): the words become a task directly, without a manager turn (fast_lane.py)
     parallel: bool = False  # parallel send (Main only): the delegated task may run beside the project's running one
+    opus: bool = False  # the O button (office mode only): this message and its tasks run on Opus at low effort
 
 
 class ChatResetBody(BaseModel):
@@ -1915,10 +1916,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             owner_cloud(request)
         if body.parallel and restricted:
             raise HTTPException(403, RESTRICTED)  # parallel send exists on Main only
+        if body.opus and not restricted:
+            raise HTTPException(403, "The Opus button exists only in office mode")
         body.project_id = scope(body.project_id)
         if WIKI_PREFIX.match(body.content):
             owner_wiki_request(request)
-            if body.attachment_ids or body.todos or body.parallel or body.fast:
+            if body.attachment_ids or body.todos or body.parallel or body.fast or body.opus:
                 raise ValueError("Send Wiki commands on their own")
             result = await asyncio.to_thread(wiki.submit, body.project_id, body.conversation_id, body.request_id,
                                              body.content)
@@ -1932,7 +1935,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                                    body.attachment_ids)
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
-            attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel,
+            attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel, opus=body.opus,
             cloud_origin=(request.headers.get('origin', '') if browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
                           else '') if admin_api.available(restricted) else None,
             wiki_owner=(browser_driver.BROWSER_ORIGIN_HEADER not in request.headers

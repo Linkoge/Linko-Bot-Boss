@@ -10,7 +10,8 @@ import time
 
 from pathlib import Path
 
-from . import admin_api, browser_agent, chat_memory, cloud_approvals, fast_lane, flaky, host_helper, scratch, taint
+from . import (
+    admin_api, browser_agent, chat_memory, cloud_approvals, fast_lane, flaky, host_helper, office_work, scratch, taint)
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -21,6 +22,7 @@ from .harness import MANAGER_ACTIONS
 from .history import Maintenance
 from .pipeline import RESTRICTED
 from .project_memory import ProjectMemory
+from .providers import start_for
 from .recovery import SilentObserver
 from .repository import inspect_repository
 from .screenshots import screenshot
@@ -325,20 +327,34 @@ class Scheduler:
                 selected['attachments'] = attachments
         if len(json.dumps(selected)) > 12000:
             raise ValueError("Selected task context must be at most 12000 characters")
+        opus = None  # a message marked with the O button: whatever the model asks for, its tasks run on this pair only
+        if action in {"delegate", "continue"} and self.restricted and office_work.marked(
+                self.db, params["manager_execution_id"]):
+            from .model_settings import opus_route
+            await start_for(self.chat.server, "claude")
+            opus = {**opus_route(self.chat.server), "opus_only": True}
         if action == "delegate":
             if args.get("task_id"):
                 raise ValueError("Use continue to add instructions to an existing task")
-            from .model_settings import delegation, fast_delegation, start_worker
+            from .model_settings import delegation, effective_worker_provider, fast_delegation, start_worker, tier_route
             await start_worker(self.db, self.chat.server, project_id)
             quick = fast and not (args.get("model") or args.get("effort"))
-            route = fast_delegation(self.db, self.chat.server, project_id) if quick else delegation(self.db, self.chat.server, args.get("model"), args.get("effort"), project_id, brief={
-                "objective": args["objective"], "acceptance": args.get("acceptance", ""),
-                "haiku_ok": taint.haiku_ok(args["objective"], args.get("harness"), selected)})
+            writes = (self.restricted and not args.get("model")
+                      and (args.get("harness") or harnesses.default_worker(self.db, project_id)) == "office"
+                      and effective_worker_provider(self.db, project_id) == "claude")
+            if opus:
+                route = opus
+            elif writes:  # office mode: the Office worker writes on Opus; its chunk reader is a cheaper model (Core.stream)
+                route = tier_route(self.chat.server, "claude", args.get("effort") or "low", top=True)
+            else:
+                route = fast_delegation(self.db, self.chat.server, project_id) if quick else delegation(self.db, self.chat.server, args.get("model"), args.get("effort"), project_id, brief={
+                    "objective": args["objective"], "acceptance": args.get("acceptance", ""),
+                    "haiku_ok": taint.haiku_ok(args["objective"], args.get("harness"), selected)})
             task = self.tasks.add(
                 project_id, args["objective"], params["conversation_id"],
                 f"{params['manager_execution_id']}:{project_id}:{hashlib.sha256(args['objective'].encode()).hexdigest()[:12]}",
                 acceptance=args.get("acceptance", ""), selected=selected, model_route=route, todos=args.get("todos"),
-                harness=fast_lane.HARNESS if fast else args.get("harness"), fast=fast, reuse_objective=not fast,
+                harness=fast_lane.HARNESS if fast else args.get("harness"), fast=fast, reuse_objective=not (fast or opus),
                 # Parallel send: only the owner's own message on Main flags it, never a notice turn or an instance.
                 parallel=not internal and not self.restricted and bool(
                     self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))),
@@ -384,6 +400,8 @@ class Scheduler:
                         for key, values in selected.items():
                             context[key] = list(context.get(key, [])) + [v for v in values if v not in context.get(key, [])]
                         self.db.event(conn, "task.context", context, project_id, task["id"])
+                    if opus and conn.execute("SELECT 1 FROM tasks WHERE id=? AND state!='running'", (task["id"],)).fetchone():
+                        self.db.event(conn, "task.model_selected", opus, project_id, task["id"])
                     self.db.event(conn, "manager.continued", {"call_id": params["callId"]}, project_id, task["id"], params["manager_execution_id"])
                 task = await self.core.control(task["id"], "continue", None, additions, args.get("acceptance", ""))
             else:

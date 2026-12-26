@@ -423,8 +423,15 @@ body:not(.office) .office-only{display:none!important}
 .host-agent-line{margin:10px 0 0!important;padding-top:8px;border-top:1px solid var(--border);overflow-wrap:anywhere}.host-agent-line[data-state=stuck],.host-agent-line[data-state=login_expired]{color:#e4a0a0}.host-agent-line[data-state=running]{color:#8fd6b4}#harness-button[data-host-agent=bad]::before{content:"";position:absolute;top:6px;left:6px;width:7px;height:7px;border-radius:50%;background:#e06c6c}
 
 /* Instances (.restricted): Humanizer replaces Clear chat in the chat menu; Writing lives in its sheet; Language is a setting. */
-#language-panel,#humanizer-button{display:none}
-.restricted #humanizer-button{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;min-height:44px;flex:none;padding:4px;border-radius:50%}
+#language-panel,#humanizer-button,#opus-button{display:none}
+.restricted :is(#humanizer-button,#opus-button){display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;min-height:44px;flex:none;padding:4px;border-radius:50%}
+/* The O button: off looks like Humanizer; on is a filled disc in the accent colour, so shape and colour both tell. */
+#opus-button[aria-disabled=true]{opacity:.45}
+#opus-button[aria-pressed=true]{color:var(--accent);background:var(--accent-bg);border-color:var(--accent)}
+#opus-button[aria-pressed=true] circle{fill:currentColor}
+#opus-button[aria-pressed=true] ellipse{stroke:var(--bg)}
+@media(hover:none){#opus-button[aria-pressed=false]:hover{background:#1d2534;border-color:var(--border)}}
+.message-opus{margin-left:0;color:var(--muted);border-color:var(--border)}
 .restricted #chat-menu-button,.restricted #chat-menu{display:none!important}
 .restricted #clear-chat{display:none!important}
 .restricted #language-panel:not([hidden]){display:block}

@@ -49,7 +49,7 @@ function officeBusy(){
 }
 // The server changed which chat is open: drop this project's cached chat and load the open one fresh.
 async function showOpenedChat(){
-  state.source?.close();state.source=null;state.history=null;$('messages').replaceChildren();
+  setOpusNext(false);state.source?.close();state.source=null;state.history=null;$('messages').replaceChildren();
   chatCache.delete(state.project);persistChatCache();
   attachmentState.drafts.set(state.project,[]);saveAttachments();  // draft files belong to the chat they were sent to
   if(state.view!=='chat')showView('chat');
@@ -84,6 +84,23 @@ function confirmOfficeDelete(chat){
   };
   dialog.showModal();
 }
+// The O button: the next message of the open chat, and every task it starts, run on Opus. Kept in this page only, for one
+// chat: an accepted message, another chat or a reload turns it off; a failed send does not.
+let opusChat=null;
+function opusOn(conversation=state.history?.conversation.id){return !!opusChat&&opusChat===conversation;}
+function setOpusNext(on){opusChat=on?state.history?.conversation.id||null:null;renderOpusButton();}
+function renderOpusButton(){
+  if(!isOffice())return;
+  const button=$('opus-button'),opus=state.history?.opus,off=opus?.available===false;
+  if(state.history&&(off||opusChat!==state.history.conversation.id))opusChat=null;
+  button.setAttribute('aria-pressed',String(opusOn()));button.setAttribute('aria-disabled',String(off));
+  const title=off?opus.reason:'Use Opus for the next message';
+  if(button.dataset.title!==title)button.title=button.dataset.title=title;  // only on a change: i18n.js translates it
+}
+$('opus-button').onclick=()=>{
+  if(state.history?.opus?.available===false){notice(state.history.opus.reason);return;}
+  setOpusNext(!opusOn());
+};
 $('chat-list-button').onclick=()=>{officeChats.started=true;setOfficeSidebar(!officeSidebarOpen());};
 $('chat-sidebar-backdrop').onclick=()=>setOfficeSidebar(false,false);
 $('new-chat').onclick=()=>newOfficeChat();

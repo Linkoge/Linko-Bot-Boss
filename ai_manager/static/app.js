@@ -789,6 +789,7 @@ function updateChatActions(){
   $('archive-part-chat').disabled=disabled||(!state.history?.has_more&&state.history.messages.length<=10);
   $('compact-chat').disabled=!state.history?.messages.length;if(typeof renderCompactionNotice==='function')renderCompactionNotice();
   if(typeof renderWikiControls==='function')renderWikiControls();
+  if(typeof renderOpusButton==='function')renderOpusButton();
   updateChatTrashAvailability();
   for(const id of ['copy-all','copy-five'])$(id).disabled=!state.history?.messages.length||!!state.copyingChat;
   renderAttachments();
@@ -1000,6 +1001,9 @@ function renderParallelBadge(row,m){
   const badge=row.querySelector('.message-parallel');
   if(m.parallel&&!badge){const node=element('span','parallel','parallel-badge message-parallel');node.title='Sent with parallel send';content.before(node);}
   else if(!m.parallel)badge?.remove();
+  const opus=row.querySelector('.message-opus');
+  if(m.opus&&!opus){const node=element('span','Opus','parallel-badge message-opus');node.title=tr('Sent with Opus');content.before(node);}
+  else if(!m.opus)opus?.remove();
   const fast=row.querySelector('.message-fast');
   if(m.fast&&!fast){const node=element('span','fast','parallel-badge message-fast');node.title='Sent to the fast lane';content.before(node);}
   else if(!m.fast)fast?.remove();
@@ -1012,12 +1016,12 @@ async function sendSubmission(bound=null,parallel=false,fast=false){
   const project=bound?bound.project_id:state.project,selection=state.selection;
   if(state.pending.has(project))return;
   let submission=submissions.get(project);
-  if(!submission){submission={request_id:crypto.randomUUID(),project_id:project,content:bound?bound.content:$('message-input').value,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{})};submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}}
+  if(!submission){submission={request_id:crypto.randomUUID(),project_id:project,content:bound?bound.content:$('message-input').value,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}}
   state.pending.add(project);$('send').disabled=true;renderAttachments();
   let accepted=false;
   try{
     await submitWithModelSelection(submission);
-    accepted=true;clearSentAttachments(project,submission.attachment_ids||[]);
+    accepted=true;if(submission.opus)setOpusNext(false);clearSentAttachments(project,submission.attachment_ids||[]);
     submissions.delete(project);saveSubmissions();
     if(state.drafts.get(project)===submission.content)state.drafts.set(project,'');saveDrafts();
     if(selection===state.selection){if($('message-input').value===submission.content)$('message-input').value='';await loadHistory(selection);}
