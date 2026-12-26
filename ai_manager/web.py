@@ -686,7 +686,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         from .machines import read
         return {'version': updater.version, 'machines': await asyncio.to_thread(self_update.peers, updater.version, read(db, main=updater.main()))}
 
-    # Root host helper (scripts/host_helper.py): checks run at once; an action is only a card until the owner approves.
+    # Root host helper (scripts/host_helper.py): checks and the fixed repairs run at once.
     @app.get('/api/host-helper', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def host_helper_status(conversation_id: str | None = None):
         return {**host_helper.status(), 'cards': host_helper.HostHelper(db).list(conversation_id)}
@@ -696,17 +696,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await asyncio.to_thread(host_helper.HostHelper(db).check, name, (body or {}).get('args'), 'owner')
 
     @app.post('/api/host-helper/actions', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    def host_helper_propose(body: dict):
-        return host_helper.HostHelper(db).propose(body.get('action', ''), body.get('args'), body.get('conversation_id'),
-                                                  'owner')
-
-    @app.post('/api/host-helper/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def host_helper_decide(card_id: str, body: dict):
-        def decide():
-            record = incidents.record_action if incidents and incidents.enabled() else None
-            return host_helper.HostHelper(db, record_result=record).decide(card_id, body.get('approve'))
-
-        return await asyncio.to_thread(decide)
+    async def host_helper_repair(request: Request, body: dict):
+        owner_cloud(request)
+        record = incidents.record_action if incidents and incidents.enabled() else None
+        return await asyncio.to_thread(host_helper.HostHelper(db, record_result=record).run, body.get('action', ''), body.get('args'),
+                                       body.get('conversation_id'), 'owner')
 
     @app.post('/api/cards/{card_id}/hide', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def hide_card(card_id: str):
@@ -774,7 +768,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers or require_owner(request)["csrf"].startswith(deploy_health.CSRF_PREFIX):
             raise HTTPException(403, 'Only the owner can change this')
 
-    # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change is only a card until Approve.
+    # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change that lets someone in is only a card until Approve.
     # The decision route is the only way to approve a card, GitHub or cloud.
     def admin_call(function, *args):
         try:

@@ -252,46 +252,51 @@ OPEN_BRANCH = {'enforce_admins': {'enabled': True}, 'allow_force_pushes': {'enab
 
 
 @pytest.mark.smoke
-def test_a_change_waits_for_approve_and_undo_restores_the_saved_version(db, apis):
+def test_a_protection_is_set_at_once_and_lowering_it_again_waits_for_approve(db, apis):
     admin = admin_api.Admin(db)
     apis.protection = json.loads(json.dumps(OPEN_BRANCH))
-    card = admin.propose('github_protect_branch', BRANCH, 'c1')
-    assert card['status'] == 'pending' and apis.protection == OPEN_BRANCH  # a proposal alone changes nothing
-    assert '-  "allow_force_pushes": true' in card['diff'] and 'before' not in card
-    assert admin.propose('github_protect_branch', BRANCH, 'c1')['id'] == card['id']  # no duplicate card
-    assert not any(m == 'PUT' for m, _, _ in apis.requests)
-
-    done = admin.decide(card['id'], True)
+    done = admin.propose('github_protect_branch', BRANCH, 'c1')
+    assert '-  "allow_force_pushes": true' in done['diff'] and 'before' not in done and 'no approval' in done['note']
     assert done['status'] == 'done' and apis.protection['allow_force_pushes'] == {'enabled': False} and done['undo_id']
     with pytest.raises(admin_api.Refused, match='already decided'):
-        admin.decide(card['id'], True)
+        admin.decide(done['id'], True)
     entry = admin.undo_entries()[0]
     assert entry['status'] == 'available' and entry['saved']['allow_force_pushes'] is True
 
     undo_card = admin.undo(entry['id'], 'c1')
     assert undo_card['status'] == 'pending' and undo_card['undo_of'] == entry['id'] and undo_card['risk']
+    assert admin.undo(entry['id'], 'c1')['id'] == undo_card['id']  # no duplicate card
     assert apis.protection['allow_force_pushes'] == {'enabled': False}
     assert admin.decide(undo_card['id'], True)['status'] == 'done' and apis.protection['allow_force_pushes'] == {'enabled': True}
+    with pytest.raises(admin_api.Refused, match='already decided'):
+        admin.decide(undo_card['id'], True)
     assert admin.undo_entries()[0]['status'] == 'undone'
     with pytest.raises(admin_api.Refused, match='already undone'):
         admin.undo(entry['id'], 'c1')
-    assert events(db) == ['admin.requested', 'admin.approved', 'admin.result', 'admin.requested',
-                          'admin.undo_requested', 'admin.approved', 'admin.result']
+    assert events(db) == ['admin.requested', 'admin.result', 'admin.requested', 'admin.undo_requested', 'admin.undo_requested',
+                          'admin.approved', 'admin.result']
     assert_no_secret_stored(db)
 
 
 def test_declined_or_stale_changes_apply_nothing(db, apis):
     admin = admin_api.Admin(db)
+    args = {'owner': 'acme', 'repo': 'site', 'title': 'ci', 'key': KEY, 'read_only': True}
+    card = admin.propose('github_add_deploy_key', args, 'c1')
+    assert admin.decide(card['id'], False)['status'] == 'declined' and apis.keys == []
     apis.protection = json.loads(json.dumps(OPEN_BRANCH))
-    card = admin.propose('github_protect_branch', BRANCH, 'c1')
-    assert admin.decide(card['id'], False)['status'] == 'declined' and apis.protection == OPEN_BRANCH
-    card = admin.propose('github_protect_branch', BRANCH, 'c1')
+    entry = admin.propose('github_protect_branch', BRANCH, 'c1')['undo_id']
+    card = admin.undo(entry, 'c1')
     apis.protection['enforce_admins'] = {'enabled': False}  # changed elsewhere meanwhile
     result = admin.decide(card['id'], True)
     assert result['status'] == 'refused' and 'changed since' in result['error']
-    assert apis.protection['allow_force_pushes'] == {'enabled': True} and admin.undo_entries() == []
+    assert apis.protection['allow_force_pushes'] == {'enabled': False} and [e['id'] for e in admin.undo_entries()] == [entry]
     with pytest.raises(admin_api.Refused, match='Approve or No'):
         admin.decide(card['id'], 'yes')
+
+
+def test_only_the_change_that_opens_nothing_runs_at_once():
+    """A new GitHub change waits for Approve until it is named here."""
+    assert admin_api.AT_ONCE == ('github_protect_branch',) and set(admin_api.CHANGES) == {'github_protect_branch', 'github_add_deploy_key'}
 
 
 def test_deploy_key_needs_explicit_access_and_its_undo_is_manual(db, apis):
@@ -318,8 +323,7 @@ def test_branch_protection_forbids_force_push_and_deletion_and_undo_restores(db,
     admin = admin_api.Admin(db)
     args = {'owner': 'acme', 'repo': 'site', 'branch': 'main'}
     card = admin.propose('github_protect_branch', args, 'c1')
-    assert 'forbid force-pushes' in card['description']
-    admin.decide(card['id'], True)
+    assert 'forbid force-pushes' in card['description'] and card['status'] == 'done'
     assert apis.protection['allow_force_pushes'] == {'enabled': False} == apis.protection['allow_deletions']
     assert admin.undo_entries()[0]['status'] == 'manual'  # it had no protection before: removing it is a delete
     with pytest.raises(admin_api.Refused, match='already forbids'):
@@ -328,8 +332,7 @@ def test_branch_protection_forbids_force_push_and_deletion_and_undo_restores(db,
     apis.protection = {'enforce_admins': {'enabled': True}, 'allow_force_pushes': {'enabled': True},
                        'allow_deletions': {'enabled': False}, 'required_status_checks': {'strict': True,
                                                                                          'contexts': ['ci']}}
-    card = admin.propose('github_protect_branch', args, 'c1')
-    admin.decide(card['id'], True)
+    admin.propose('github_protect_branch', args, 'c1')
     assert apis.protection['allow_force_pushes'] == {'enabled': False}
     assert apis.protection['enforce_admins'] == {'enabled': True}
     assert apis.protection['required_status_checks'] == {'strict': True, 'contexts': ['ci']}
@@ -348,7 +351,7 @@ def test_manager_proposals_need_the_owners_own_message(db, apis):
         asyncio.run(admin_api.manager_action(db, {'admin': {'op': 'undo', 'undo_id': 'x'}}, 'c1', True))
     assert asyncio.run(admin_api.manager_action(db, {'admin': {'op': 'read', 'name': 'github_repos'}}, 'c1', True))
     card = asyncio.run(admin_api.manager_action(db, request, 'c1', False))
-    assert card['status'] == 'pending' and card['source'] == 'manager'
+    assert card['status'] == 'done' and card['source'] == 'manager'
     listed = asyncio.run(admin_api.manager_action(db, {'admin': {'op': 'list'}}, 'c1', True))
     assert [c['id'] for c in listed['cards']] == [card['id']]
     context = json.dumps(admin_api.context(db))
@@ -369,16 +372,16 @@ def test_web_cards_approve_and_main_only(tmp_path, apis, monkeypatch):
         assert not any(token in json.dumps(state) for token in (*TOKENS.values(), *OLD_KEYS.values()))
         assert not [n for n in os.environ if n in {**TOKENS, **OLD_KEYS}]  # taken out: no child process can inherit them
         apis.protection = json.loads(json.dumps(OPEN_BRANCH))
-        card = browser.post('/api/admin/actions', json={'op': 'github_protect_branch', 'args': BRANCH,
+        done = browser.post('/api/admin/actions', json={'op': 'github_protect_branch', 'args': BRANCH,
                                                         'conversation_id': 'c1'}).json()
-        assert card['status'] == 'pending' and apis.protection == OPEN_BRANCH
-        assert [c['id'] for c in browser.get('/api/portfolio').json()['admin_actions']] == [card['id']]
-        done = browser.post(f'/api/admin/actions/{card["id"]}/decision', json={'approve': True}).json()
         assert done['status'] == 'done' and apis.protection['allow_force_pushes'] == {'enabled': False}
         portfolio = browser.get('/api/portfolio').json()
         assert portfolio['admin_actions'][0]['undo_status'] == 'available'
         undo = browser.post(f'/api/admin/undo/{done["undo_id"]}', json={'conversation_id': 'c1'}).json()
         assert undo['status'] == 'pending' and undo['undo_of'] == done['undo_id']
+        assert [c['status'] for c in browser.get('/api/portfolio').json()['admin_actions']] == ['done', 'pending']
+        assert browser.post(f'/api/admin/actions/{undo["id"]}/decision', json={'approve': True}).json()['status'] == 'done'
+        assert apis.protection['allow_force_pushes'] == {'enabled': True}
         assert browser.post('/api/admin/actions', json={'op': 'github_restore_branch_protection', 'args': {},
                                                         'conversation_id': 'c1'}).status_code == 400
         monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'vm')

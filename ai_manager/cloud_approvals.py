@@ -569,6 +569,11 @@ async def grouped(approvals, spec, project_id, conversation_id, harness_id, exec
     return {k: final[k] for k in ('id', 'description', 'status', 'result_text', 'error', 'rollback')}
 
 
+def browser_page(db, execution_id):
+    """The message of this turn came from a page the Browser harness opened (web.py), so not from the owner."""
+    return db.setting(ORIGIN + str(execution_id)) == ''
+
+
 async def manager_action(db, args, project_id, conversation_id, harness_id, internal, execution_id=None, restricted=False):
     """The manager's cloud action. Every condition is checked again here, whatever the tool offered."""
     if restricted or not on_main():
@@ -594,7 +599,7 @@ async def manager_action(db, args, project_id, conversation_id, harness_id, inte
     if op in ('read', 'run'):
         return await asyncio.to_thread(request_now, db, request, project_id, op)
     if op in ('propose', 'group', 'undo'):
-        if db.setting(ORIGIN + str(execution_id)) == '':  # web.py: the message came from a page the Browser harness opened
+        if browser_page(db, execution_id):
             raise Refused(f"cloud {op} needs the owner's own page")
         found = await asyncio.to_thread(state, True)
         if found['problem']:

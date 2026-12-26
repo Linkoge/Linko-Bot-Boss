@@ -5,6 +5,7 @@ Undo steps and design: /usr/local/share/doc/linko-cloud/UNDO.md
   cloud-keys               hidden prompts in a terminal (also over SSH)
   cloud-keys --gui         window with three hidden boxes (desktop launcher "Enter Cloudflare and Tailscale keys")
   cloud-keys --check       test what is saved; changes nothing
+  cloud-keys --version     which version is installed
   linko-cloudflare, linko-tailscale   root-only API calls for host jobs (see API_HELP)
 
 Values come only from hidden input, travel to the root part of this program on stdin, are checked with Cloudflare and
@@ -29,6 +30,7 @@ import time
 import urllib.parse
 import warnings
 
+VERSION = '2026.12.26.1'  # the installed copy runs outside the repository: bump on every change
 USER, HOST = 'mint1', 'kitmint'
 SELF = '/usr/local/lib/linko-cloud/linko_cloud.py'
 ROOT_HELPER = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-I', SELF]
@@ -612,6 +614,8 @@ def window():
 
 
 def main(argv):
+    if argv == ['--version']:
+        return print(VERSION)
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE=0: other processes of this user cannot read our memory

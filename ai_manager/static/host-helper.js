@@ -1,8 +1,8 @@
-// Approval cards. One wrapper draws every kind: open, or minimized to one line with its title and status. The kinds are root
-// host helper repairs (ai_manager/host_helper.py), access changes (admin_api.py, cloud_approvals.py) and machine access
+// Cards of changes: those that wait for the owner and the results of the others. One wrapper draws every kind: open, or
+// minimized to one line with its title and status. The kinds are root host helper repairs (ai_manager/host_helper.py), access changes (admin_api.py, cloud_approvals.py) and machine access
 // (sensitive.py). A waiting card runs only when the owner presses its Approve. Which finished cards still come is
 // decided by ai_manager/cards.py. Re-rendered with the questions panel.
-const HOST_STATUS={pending:'Waiting for your approval',running:'Running…',done:'Done',failed:'Failed',refused:'Refused by the helper (nothing changed)',declined:'Declined',unknown:'Outcome unknown'};
+const HOST_STATUS={pending:'Waiting for your approval',running:'Running…',done:'Done',failed:'Failed',refused:'Refused by the helper (nothing changed)',declined:'Declined',expired:'Expired',unknown:'Outcome unknown'};
 const HOST_RECENT_SECONDS=3600;
 const CARD_OPEN=['pending','running'],CARD_ATTENTION=['failed','refused','partial','unknown'];
 const LINE_STATUS={pending:'Waits for your approval',running:'Applying…',done:'Done',failed:'Failed',refused:'Not applied',partial:'Partly applied',unknown:'Outcome unknown',declined:'Declined',expired:'Expired',cancelled:'Job ended'};
@@ -40,7 +40,7 @@ async function decideCard(id,approve,send){
   $('host-actions').querySelector(`[data-id="${id}"] .card-open`)?.focus({preventScroll:true});
   try{
     const answer=await send();
-    if(answer?.id===id)for(const kind of ['host_actions','admin_actions','machine_actions']){
+    if(answer?.id===id)for(const kind of ['admin_actions','machine_actions']){
       const known=(state.portfolio?.[kind]||[]).find(c=>c.id===id);if(known)Object.assign(known,answer);
     }
   }finally{
@@ -63,10 +63,8 @@ function renderHostActions(){
   const box=$('host-actions');if(!box)return;box.replaceChildren();
   const helper=state.restricted?null:state.portfolio?.host_helper;
   if(helper?.installed&&helper.outdated){const p=element('p','Host helper outdated: the installed copy differs from this version. Reinstall it once with: ','host-helper-outdated');p.append(element('code',helper.install_command));box.append(p);}
-  for(const c of cardsFor('host_actions'))box.append(drawCard(c,{text:HOST_STATUS[c.status],line:c.status==='running'?'Running…':'',fill:(card,status)=>{
+  for(const c of cardsFor('host_actions'))box.append(drawCard(c,{text:HOST_STATUS[c.status],line:c.status==='running'?'Running…':'',fill:card=>{
     if(c.error)card.append(element('small',c.error,'host-action-error'));
-    if(status==='pending')for(const [label,approve] of [['Approve',true],['No',false]])
-      cardButton(card,label,approve?'primary':'',()=>decideCard(c.id,approve,()=>api(`/api/host-helper/actions/${c.id}/decision`,{method:'POST',body:JSON.stringify({approve})})));
   }}));
 }
 {const questions=renderQuestions;renderQuestions=function(){questions();renderHostActions();};}
@@ -79,8 +77,8 @@ function appendRisk(card,risk){
   if(risk.alternative)card.append(element('small',risk.alternative,'card-alternative'));
 }
 // Access-change cards (Main only): a GitHub change (ai_manager/admin_api.py), or a Tailscale or Cloudflare change that the
-// root cloud approver wrote down (ai_manager/cloud_approvals.py), with its plain summary and diff. It is applied only on
-// Approve; a done change offers Undo, which is itself a new Approve card.
+// root cloud approver wrote down (ai_manager/cloud_approvals.py), with its plain summary and diff. One that lets someone in or
+// cannot be restored is applied only on Approve; the others come with their result. A done change offers Undo.
 const ADMIN_STATUS={pending:'Waiting for your approval',running:'Applying…',done:'Done',failed:'Failed (nothing changed)',refused:'Not applied',declined:'Declined',unknown:'Outcome unknown'};
 function renderAdminActions(){
   const box=$('host-actions');if(!box)return;

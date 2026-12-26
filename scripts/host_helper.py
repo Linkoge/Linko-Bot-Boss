@@ -17,8 +17,8 @@ the app user with mode 0600 and every connection's peer uid (SO_PEERCRED) must b
 every argument must match its fixed rule (an enum or a short name pattern); nothing else is accepted: no shell, no
 free-form commands, no paths. Every binary is called by absolute path with a fixed argv.
 
-Checks only read. Actions change the host; the app runs one only after the owner pressed Approve on its chat card
-(ai_manager/host_helper.py). Each action re-checks its preconditions here and refuses anything outside its narrow case,
+Checks only read. Actions are fixed, reversible repairs of the host; the app runs one only when the owner's own message asked
+for it (ai_manager/host_helper.py). Each action re-checks its preconditions here and refuses anything outside its narrow case,
 so even a request that skipped the app cannot do more than that case. Nothing here deletes data, changes network,
 firewall or Tailscale exposure, or reads or writes secrets.
 """
@@ -39,6 +39,7 @@ import threading
 import time
 from pathlib import Path
 
+VERSION = '2026.12.26.1'  # the installed copy runs outside the repository: bump on every change
 REPO = Path(__file__).resolve().parents[1]
 INSTALL_DIR = Path('/usr/local/lib/linko-host-helper')
 CONFIG = Path('/etc/linko/host-helper.json')
@@ -66,7 +67,7 @@ class Refused(Exception):
     """A request outside the allowlist, or a precondition that does not hold: nothing was changed."""
 
 
-# The allowlist. kind 'check' only reads; kind 'action' needs the owner's Approve in the app. Argument rules are
+# The allowlist. kind 'check' only reads; kind 'action' repairs and needs the owner's own request in the app. Argument rules are
 # ('enum', values) or ('pattern', compiled regex matched in full); a request must carry exactly these arguments.
 CATALOG = {
     'mounts': {'kind': 'check', 'args': {}, 'text': 'List what is mounted on the Bot Boss checkout'},
@@ -489,7 +490,7 @@ class Server:
 # -- install -----------------------------------------------------------------------------------------------------------
 
 UNIT_TEXT = """[Unit]
-Description=Linko Bot Boss root host helper (fixed checks and owner-approved repairs)
+Description=Linko Bot Boss root host helper (fixed checks and repairs)
 After=local-fs.target
 
 [Service]
@@ -578,6 +579,7 @@ def uninstall(args, run=subprocess.run, output=print):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--version', action='version', version=VERSION)
     parser.add_argument('command', choices=['install', 'uninstall', 'serve', 'project-git'])
     parser.add_argument('project_id', nargs='?')
     parser.add_argument('--checkout', help=f'the Bot Boss checkout (default {REPO})')

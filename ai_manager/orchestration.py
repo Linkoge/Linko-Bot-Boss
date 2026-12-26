@@ -145,10 +145,12 @@ class Scheduler:
                 raise ValueError("Autopilot is off on this machine")
             return chat_action(self.autopilot.goals, self.autopilot.locks, args, selected_project, internal,
                                self.db.setting('execution_attachments:' + str(params.get('manager_execution_id')), []))
+        # A change that runs at once needs the owner's own page: one the Browser harness opened is not the owner.
+        automatic = internal or cloud_approvals.browser_page(self.db, params.get("manager_execution_id"))
         if action == admin_api.ACTION:  # offered only under the Admin harness on Main (admin_api.extend_tool)
             if not admin_api.available(self.restricted) or harness.id != admin_api.HARNESS:
                 raise ValueError(admin_api.MAIN_ONLY + " under the Admin harness")
-            return await admin_api.manager_action(self.db, args, params["conversation_id"], internal,
+            return await admin_api.manager_action(self.db, args, params["conversation_id"], automatic,
                                                   params.get("manager_execution_id"), self.chat.handoff)
         if action == cloud_approvals.ACTION:  # Main with the root cloud approver: Admin, or a project the owner switched on
             return await cloud_approvals.manager_action(self.db, args, selected_project, params["conversation_id"], harness.id,
@@ -156,7 +158,9 @@ class Scheduler:
         if action == host_helper.ACTION:  # offered only where the root helper is installed (host_helper.extend_tool)
             if self.restricted or not host_helper.available():
                 raise ValueError("The root host helper is not installed on this machine")
-            return await host_helper.manager_action(self.db, args, params["conversation_id"], internal)
+            incidents = getattr(self.chat, "host_incidents", None)
+            return await host_helper.manager_action(self.db, args, params["conversation_id"], automatic,
+                                                    incidents.record_action if incidents and incidents.enabled() else None)
         if not internal and action in {'delegate', 'continue'} and not args.get('todos'):
             sources = self.db.setting('execution_todo_sources:' + str(params.get('manager_execution_id')))
             if sources:
