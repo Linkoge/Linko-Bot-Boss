@@ -37,7 +37,7 @@ function renderOfficeChats(){
     rename.onclick=()=>editor('Rename chat',[{name:'title',label:'Chat name',value:chat.titled?chat.title:'',required:true}],async values=>{
       await api(`/api/office/chats/${chat.id}`,{method:'PATCH',body:JSON.stringify({title:values.title})});await loadOfficeChats();return null;},false);
     const remove=element('button','×','chat-delete');remove.type='button';remove.setAttribute('aria-label','Delete '+chat.title);remove.title='Delete';
-    remove.onclick=()=>confirmOfficeDelete(chat);
+    remove.onclick=action(()=>deleteOfficeChat(chat));
     actions.append(pin,rename,remove);item.append(open,actions);list.append(item);
   }
   $('chat-list-status').textContent=officeChats.list.length?'':officeChats.search?'No chats match.':'No chats yet.';
@@ -69,20 +69,10 @@ function openOfficeChat(id){
   return officeSwitch(()=>api(`/api/office/chats/${id}/open`,{method:'POST'}));
 }
 function newOfficeChat(){return officeSwitch(()=>api('/api/office/chats',{method:'POST'}));}
-function confirmOfficeDelete(chat){
-  const dialog=$('office-confirm');if(dialog.open)return;
-  $('office-confirm-description').textContent=`“${chat.title}” moves to the chat archive. It is not deleted permanently.`;
-  $('office-confirm-error').textContent='';$('office-confirm-submit').disabled=false;
-  $('office-confirm-cancel').onclick=()=>dialog.close();
-  $('office-confirm-form').onsubmit=async event=>{
-    event.preventDefault();$('office-confirm-submit').disabled=true;
-    try{
-      const result=await api(`/api/office/chats/${chat.id}/delete`,{method:'POST',body:JSON.stringify({confirmed:true})});
-      dialog.close();
-      if(result.opened_conversation_id)await showOpenedChat();else await loadOfficeChats();
-    }catch(error){$('office-confirm-error').textContent=error.message;$('office-confirm-submit').disabled=false;}
-  };
-  dialog.showModal();
+// The chat moves to the chat archive, so nothing is lost and nothing is asked.
+async function deleteOfficeChat(chat){
+  const result=await api(`/api/office/chats/${chat.id}/delete`,{method:'POST'});
+  if(result.opened_conversation_id)await showOpenedChat();else await loadOfficeChats();
 }
 $('chat-list-button').onclick=()=>{officeChats.started=true;setOfficeSidebar(!officeSidebarOpen());};
 $('chat-sidebar-backdrop').onclick=()=>setOfficeSidebar(false,false);

@@ -198,7 +198,7 @@ class Scheduler:
             return await submit_repair(self.db, self.chat.server, repair,
                                        'manager:' + str(params.get('manager_execution_id')), args.get('objective', ''),
                                        params['conversation_id'], args, selected_project, owner_typed=not internal)
-        if action == 'cancel':  # the owner's own typed message only; a longer one asks for a confirmation on the page
+        if action == 'cancel':  # the owner's own typed message only
             return await self.core.stops.from_chat(args, selected_project, params, self.restricted)
         if action in {'deployment_status', 'save_deploy_setup'}:
             project_id = args.get('project_id') or selected_project

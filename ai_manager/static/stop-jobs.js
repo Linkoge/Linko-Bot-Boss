@@ -1,12 +1,11 @@
 'use strict';
-// Stopping a job from the page: the Stop item of the chat menu, the card's Stop and a confirmation asked for in the chat all
-// open one dialog. The server owns every state (README.md, "Stopping a job"): `stoppable` of /api/portfolio and the answer of
+// Stopping a job from the page: Stop on a card, or the choice in the chat menu's list, stops that job at once; one dialog shows
+// what happens. The server owns every state (README.md, "Stopping a job"): `stoppable` of /api/portfolio and the answer of
 // POST /api/stop. A job that leaves `stoppable` is asked about once more (a repeated stop only returns its state), so
 // "Stopped" is never a guess.
-const STOP_KEPT_MS=60000,STOP_SEEN_KEY='linko-stop-seen';
+const STOP_KEPT_MS=60000;
 // tracked: jobs being stopped, or just settled -> {job,task,line,sending,settledAt}. target: the job in the dialog; null = the list.
-const stops={tracked:new Map(),target:null,last:null,anyway:false,error:'',timer:0,opener:null,seen:new Set()};
-try{stops.seen=new Set(JSON.parse(sessionStorage.getItem(STOP_SEEN_KEY)||'[]'));}catch{/* a dismissed request may be offered again */}
+const stops={tracked:new Map(),target:null,last:null,anyway:false,error:'',timer:0,opener:null};
 const stopKey=job=>job.kind+':'+job.id;
 const stopSettled=job=>job.state==='stopped'||job.state==='finished';
 const stopUnasked=job=>job.state==='waiting'||job.state==='running';
@@ -45,17 +44,17 @@ function noteStops(portfolio){
     else if(!listed.has(key)&&!known.sending&&stopInScope(known.job.project_id,portfolio.scope_project_id))sendStop(known.job);
   }
 }
-async function sendStop(job,{anyway=false,confirmation}={}){
+async function sendStop(job,{anyway=false}={}){
   const key=stopKey(job),before=stops.tracked.get(key);
   if(before?.sending)return;
   const asked=stopUnasked(job)||anyway;
   stops.tracked.set(key,{...stopSnapshot(key,before),job:asked?{...job,state:'stopping',stop_anyway:false}:job,sending:true});
   if(asked)renderTasks();
   try{
-    const body={kind:job.kind,id:job.id,...(anyway?{anyway:true}:confirmation?{confirmation}:{})};
+    const body={kind:job.kind,id:job.id,...(anyway?{anyway:true}:{})};
     const result=await api('/api/stop',{method:'POST',body:JSON.stringify(body)}),known=stops.tracked.get(key);
     if(!known)return;  // signed out meanwhile
-    const now={...known.job,...result,step:result.step||known.job.step,confirmation:null};
+    const now={...known.job,...result,step:result.step||known.job.step};
     if(stopUnasked(now))stops.tracked.delete(key);
     else stops.tracked.set(key,{...known,job:now,sending:false,settledAt:stopSettled(now)?Date.now():0});
   }catch(error){
@@ -103,10 +102,12 @@ function renderStops(){
 function openStopDialog(key,job=null,opener=null){
   const dialog=$('stop-dialog');if(dialog.open)return;
   Object.assign(stops,{target:key,last:job,anyway:false,error:'',opener});
+  if(job)stopNow(job);
   renderStopDialog();dialog.showModal();
   (key?$('stop-keep'):$('stop-list').querySelector('button'))?.focus({preventScroll:true});
   stops.timer=setInterval(renderStopDialog,1000);  // the elapsed time; the step follows the page's own updates
 }
+function stopNow(job){if(stopUnasked(job)&&!job.cannot_stop)sendStop(job);}
 function setShown(id,text){const node=$(id);node.hidden=!text;setLine(node,text||'');}
 function renderStopList(jobs){
   const list=$('stop-list'),existing=new Map([...list.children].map(row=>[row.dataset.key,row])),keys=new Set(jobs.map(stopKey));
@@ -116,7 +117,11 @@ function renderStopList(jobs){
     if(!row){
       row=element('li');row.dataset.key=stopKey(job);const button=element('button');button.type='button';
       button.append(element('strong'),element('span'));row.append(button);
-      button.onclick=()=>{Object.assign(stops,{target:row.dataset.key,error:'',anyway:false});renderStopDialog();$('stop-keep').focus({preventScroll:true});};
+      button.onclick=()=>{
+        Object.assign(stops,{target:row.dataset.key,error:'',anyway:false});
+        const chosen=stopJobs().find(job=>stopKey(job)===row.dataset.key);if(chosen)stopNow(chosen);
+        renderStopDialog();$('stop-keep').focus({preventScroll:true});
+      };
     }
     const [title,step]=row.firstChild.children,time=job.since&&job.state!=='waiting'&&!stopSettled(job)?' · '+stopElapsed(job.since):'';
     setLine(title,job.title);setLine(step,(stopUnasked(job)?tr(job.step):stopLabel(job))+time);
@@ -126,7 +131,7 @@ function renderStopList(jobs){
 function renderStopDialog(){
   const dialog=$('stop-dialog'),jobs=stopJobs(),key=stops.target,focused=document.activeElement;
   $('stop-list').hidden=!!key;
-  const show={title:'Stop which job?',name:'',now:false,status:'',chat:false,note:'',warning:'',keep:'Close',stop:false,anyway:false};
+  const show={title:'Stop which job?',name:'',status:'',note:'',warning:'',keep:'Close',anyway:false};
   if(!key){
     renderStopList(jobs);
     if(!jobs.length)show.note='Nothing is running or waiting any more.';
@@ -138,12 +143,7 @@ function renderStopDialog(){
     show.name=job.title;
     if(ended){show.title='No longer running';show.note='This job has already ended.';}
     else if(stopUnasked(job)){
-      show.now=job.state==='running';show.title='Stop this job?';show.chat=!!job.confirmation;
-      if(job.cannot_stop){show.title='This job cannot be stopped now';show.note=job.cannot_stop;}
-      else{
-        show.status=job.state==='waiting'?'It is waiting and will not start.':job.protected?'This step must not be interrupted. It will finish first, then the job stops.':'';
-        show.note='Finished changes stay in place.';show.keep='Keep running';show.stop=true;
-      }
+      show.title=job.cannot_stop?'This job cannot be stopped now':'Could not be stopped';show.note=job.cannot_stop||'';
     }else if(stopSettled(job)){
       show.title=job.state==='stopped'?'Stopped':'This job finished first';
       show.note=job.state==='stopped'?'Finished changes stay in place.':'It reached its own end before the stop.';
@@ -156,35 +156,21 @@ function renderStopDialog(){
         if(stops.anyway){show.title='Stop anyway?';show.note='';show.keep='Keep waiting';}
       }else stops.anyway=false;
     }
-    $('stop-now').hidden=!show.now;
-    if(show.now){setLine($('stop-step'),job.step);$('stop-time').hidden=!job.since;if(job.since)setLine($('stop-elapsed'),stopElapsed(job.since));}
   }
-  if(!key)$('stop-now').hidden=true;
-  setLine($('stop-title'),show.title);setShown('stop-name',show.name);setShown('stop-chat-asked',show.chat?'You asked for this in the chat.':'');
+  setLine($('stop-title'),show.title);setShown('stop-name',show.name);
   setLine($('stop-status'),show.status);setShown('stop-note',show.note);setShown('stop-warning',show.warning);setLine($('stop-error'),stops.error);
-  setLine($('stop-keep'),show.keep);$('stop-confirm').hidden=!show.stop;$('stop-anyway').hidden=!show.anyway;
+  setLine($('stop-keep'),show.keep);$('stop-anyway').hidden=!show.anyway;
   $('stop-anyway').classList.toggle('danger',stops.anyway);
   if(dialog.open&&(!dialog.contains(focused)||focused.closest('[hidden]')))$('stop-keep').focus({preventScroll:true});
-}
-// A stop asked for inside a longer chat message waits for this press. It is offered once, when nothing else is open.
-function offerStop(){
-  if(document.querySelector('dialog[open]')||['chat-menu','project-menu','harness-menu'].some(id=>!$(id).hidden))return;
-  const job=stopJobs().find(job=>stopUnasked(job)&&job.confirmation&&!stops.seen.has(job.confirmation.id));
-  if(job)openStopDialog(stopKey(job),job);
 }
 function resetStops(){stops.tracked.clear();if($('stop-dialog').open)$('stop-dialog').close();$('stop-job').disabled=true;}
 
 $('stop-job').onclick=()=>{
   closeChatMenu(true);
   const jobs=stopJobs().filter(job=>!stopSettled(job));
-  if(jobs.length)openStopDialog(jobs.length===1?stopKey(jobs[0]):null,jobs.length===1?jobs[0]:null,()=>$('chat-menu-button'));
+  if(jobs.length)openStopDialog(null,null,()=>$('chat-menu-button'));
 };
 $('stop-keep').onclick=()=>{if(stops.anyway){stops.anyway=false;renderStopDialog();}else $('stop-dialog').close();};
-$('stop-confirm').onclick=()=>{
-  const job=stopJobs().find(job=>stopKey(job)===stops.target);
-  if(!job||!stopUnasked(job))return renderStopDialog();
-  stops.error='';return sendStop(job,{confirmation:job.confirmation?.id});
-};
 $('stop-anyway').onclick=()=>{
   const job=stopJobs().find(job=>stopKey(job)===stops.target);
   stops.error='';
@@ -195,8 +181,6 @@ $('stop-anyway').onclick=()=>{
 };
 $('stop-dialog').onclose=()=>{
   clearInterval(stops.timer);
-  const asked=stops.last?.confirmation?.id;
-  if(asked){stops.seen.add(asked);try{sessionStorage.setItem(STOP_SEEN_KEY,JSON.stringify([...stops.seen].slice(-20)));}catch{/* offered again after a reload */}}
   // The card may have been rebuilt meanwhile, so its button is looked up again.
   const back=stops.opener?.();stops.opener=stops.target=stops.last=null;
   if(back?.isConnected)back.focus({preventScroll:true});

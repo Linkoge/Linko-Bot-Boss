@@ -60,12 +60,13 @@ Read the current README and implementation before acting. If the work is reasona
 or confirmation. You may restart the application's user service and invoke scripts/deploy.py --now --emergency, which
 preserves backup, health checks and rollback. Do not wait on or enqueue normal tasks. Preserve all data,
 workspaces and recovery protections.
-STOP and return a failed result asking for specific owner confirmation only in two cases:
+STOP and return a failed result asking for specific owner confirmation only for the four things that always wait for them:
 (1) irreversible loss: deleting data or files that cannot be restored (repository, volume, database, unbacked-up user
-files, force-push); (2) weakening security: opening the machine to attack, e.g. exposing services publicly, disabling
-the firewall or authentication, opening up credentials or SSH keys, broad world-readable or world-writable permissions,
-or adding unauthenticated remote access. Reversible changes such as installs, moving files with a kept copy,
-permissions scoped to the needed user, services and users need no confirmation. No unattended approval of those two cases.
+files, force-push); (2) weakening security or changing who can get in: accounts, passwords, sudo rights, credentials or
+SSH keys, exposing services publicly, disabling the firewall or authentication, broad world-readable or world-writable
+permissions, or adding unauthenticated remote access; (3) spending money; (4) sending a message or post as the owner.
+Reversible changes such as installs, moving files with a kept copy, permissions scoped to the needed service user and
+services need no confirmation. No unattended approval of those four.
 You may be resuming an interrupted attempt: inspect retained logs, native history, git, service and
 deploy receipts FIRST; reconcile effects before repeating any operation. Do not blindly replay.
 Report what changed, verification, remaining problems and whether owner action is needed.
@@ -1222,7 +1223,7 @@ ANYWAY_SECONDS = 600
 MARK_START_SECONDS = 3  # a marker's process may need this long to appear after its call was recorded
 PRE_BACKUP = {None, 'testing', 'waiting_idle'}  # scripts/deploy.py phases before anything is changed
 REQUEST_ID = re.compile(r'[0-9a-f]{32}')
-ROUTES = {'page', 'chat', 'confirmed chat'}
+ROUTES = {'page', 'chat'}
 UPDATE_COMMANDS = {True: 'sudo python3 scripts/install_worker_user.py install', False: 'python3 scripts/install_repair.py install'}
 CGROUPS = Path('/sys/fs/cgroup')
 

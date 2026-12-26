@@ -27,11 +27,11 @@ One source for rules: each role omits sections marked only for the other role.
    trigger it. Its installed host launcher may repair/restart/deploy without queue checks, preserving backups, health
    checks, rollback and the audit record of each request. If the work is reasonable it just does it. It stops and asks
    for specific owner confirmation only for (1) irreversible loss: deleting data or files that cannot be restored
-   (repository, volume, database, unbacked-up user files, force-push); (2) weakening security: opening the machine to
-   attack, e.g. exposing services publicly, disabling the firewall or authentication, opening up credentials or SSH
-   keys, broad world-readable or world-writable permissions, or adding unauthenticated remote access. Reversible
-   changes such as installs, moving files with a kept copy, permissions scoped to the needed user, services and users
-   need no confirmation. A worker implementing that capability still follows
+   (repository, volume, database, unbacked-up user files, force-push); (2) weakening security or changing who can get
+   in: accounts, passwords, sudo rights, credentials or SSH keys, exposing services publicly, disabling the firewall or
+   authentication, broad world-readable or world-writable permissions, or adding unauthenticated remote access;
+   (3) spending money; (4) sending a message or post as the owner. Reversible changes such as installs, moving files
+   with a kept copy, permissions scoped to the needed service user and services need no confirmation. A worker implementing that capability still follows
    rule 3; implementation is not permission to activate it or operate the live host.
 
 9. A restricted work instance (`AI_MANAGER_RESTRICTED=1`) has exactly one fixed project and no deploy, deploy setup,

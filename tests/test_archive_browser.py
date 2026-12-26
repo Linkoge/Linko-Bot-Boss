@@ -27,3 +27,25 @@ def test_archive_part_then_all(page, browser_context):
     context, url, _ = browser_context
     chats = context.request.get(url + '/api/chat-history').json()['conversations']
     assert sorted(c['message_count'] for c in chats if c['archived_at']) == [10, 145]
+
+
+def test_clearing_and_restoring_a_chat_ask_only_before_the_trash_is_replaced(page, browser_context):
+    seed_history(browser_context)
+    page.reload()
+    page.wait_for_function('()=>state.history?.messages.length===30')
+
+    def press(name):
+        page.get_by_role('button', name='Chat controls', exact=True).click()
+        page.get_by_role('menuitem', name=name, exact=True).click()
+
+    press('Clear')
+    page.wait_for_function('()=>state.history?.messages.length===0')
+    press('Restore Trash')
+    page.wait_for_function('()=>state.history?.messages.length===30')
+    assert page.locator('#chat-confirm').is_hidden()
+    page.evaluate("()=>{state.history.trash={conversation_id:'x'};updateChatActions();}")
+    for name, title in (('Clear', 'Clear this chat?'), ('Empty Trash', 'Empty Trash?')):
+        press(name)
+        assert page.locator('#chat-confirm-title').inner_text() == title
+        page.locator('#chat-confirm-cancel').click()
+    assert page.evaluate('state.history.messages.length') == 30

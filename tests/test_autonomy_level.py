@@ -85,7 +85,7 @@ def test_limits_are_validated_and_stored_per_machine(world, monkeypatch):
 def test_the_manager_cannot_change_limits_or_rules():
     actions = MANAGER_TOOL["inputSchema"]["properties"]["action"]["enum"]
     assert not [a for a in actions if "limit" in a or "autonomy" in a]
-    assert any("limits" in rule for rule in autopilot.APPROVALS)  # Autopilot's never-list keeps it for the owner
+    assert autopilot.LIMITS in autopilot.WORKER_RULES and len(autopilot.APPROVALS) == 4
 
 
 @pytest.mark.asyncio

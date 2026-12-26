@@ -252,14 +252,6 @@ class OfficeChatChange(BaseModel):
     pinned: bool | None = None
 
 
-class OfficeChatDelete(BaseModel):
-    confirmed: bool = Field(default=False, strict=True)
-
-
-class MemoryStart(BaseModel):
-    confirmed: bool = False
-
-
 class MemoryApply(BaseModel):
     review: str
     revision: int
@@ -290,7 +282,6 @@ class StopBody(BaseModel):
     kind: Literal["task", "host", "deploy"]
     id: str = Field(min_length=1, max_length=80)
     anyway: bool = Field(default=False, strict=True)  # only where the job's entry offers it
-    confirmation: str | None = Field(default=None, max_length=64)  # the pending confirmation a chat message left
 
 
 class TodoStart(BaseModel):
@@ -1051,8 +1042,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return result
 
     @app.post("/api/office/chats/{conversation_id}/delete", dependencies=office_only)
-    async def office_delete_chat(conversation_id: str, body: OfficeChatDelete):
-        return chat.office.delete(scope(None), conversation_id, body.confirmed)
+    async def office_delete_chat(conversation_id: str):
+        return chat.office.delete(scope(None), conversation_id)
 
     @app.post("/api/chat/compact", dependencies=[Depends(require_owner)])
     async def compact_chat(body: ChatCompactStart, request: Request):
@@ -1820,9 +1811,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return memory.get(project_id, reference)
 
     @app.post("/api/projects/{project_id}/brief/review", dependencies=[Depends(require_owner)])
-    async def memory_review(project_id: str, body: MemoryStart):
+    async def memory_review(project_id: str):
         scope(project_id)
-        return reviews.start(project_id, body.confirmed)
+        return reviews.start(project_id)
 
     @app.post("/api/projects/{project_id}/brief/cancel", dependencies=[Depends(require_owner)])
     async def memory_cancel(project_id: str, body: MemoryCancel):
@@ -1886,13 +1877,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post("/api/stop", dependencies=[Depends(require_owner), Depends(owner_stop)])
     async def stop_job(body: StopBody):
-        """Stop, Stop anyway and the confirmation of a chat request for every kind of job (README.md, "Stopping a job")."""
+        """Stop and Stop anyway for every kind of job (README.md, "Stopping a job")."""
         if body.kind != "task":
             unrestricted()
-        if body.confirmation is not None:
-            if body.anyway:
-                raise ValueError("Stop anyway needs its own press")
-            return await core.stops.confirm(body.kind, body.id, body.confirmation)
         return await core.stops.stop(body.kind, body.id, anyway=body.anyway, wait=3)
 
     @app.get("/api/tasks/{task_id}/execution-records", dependencies=[Depends(require_owner)])

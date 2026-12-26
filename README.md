@@ -401,7 +401,7 @@ app, launcher or computer restart in the middle still ends in stopped.
 - **Deploy.** Before its backup it is withdrawn, also during its tests. Afterwards it always finishes or rolls back by its own rules.
 - **Report.** The chat that started the job gets one message built from the log, without a model call: done, not done, possibly
   half-finished. Nothing is undone and no manager turn starts. Events `stop.requested`, `stop.anyway` and `stop.finished`
-  record who, when, route (`page`, `chat`, `confirmed chat`, `autopilot`) and outcome; an admin receipt has the same in `stop`.
+  record who, when, route (`page`, `chat`, `autopilot`) and outcome; an admin receipt has the same in `stop`.
 
 **Protected steps** are never cut in the middle: changes to disks, partitions, file systems and VM disks; database changes and
 restores; firewall and network changes; system package installs and updates; deploys after their backup started. Reading with the
@@ -410,23 +410,18 @@ same tools is not protected. The step is recognized from the command itself, als
 script, with `protect "LABEL" -- COMMAND`; the mark ends with that process. After 10 minutes of waiting **Stop anyway** is offered,
 only on the owner's page and never for a deploy. An admin job's turn deadline stays the upper bound of the wait.
 
-**In chat.** Only the owner's own message can stop a job; result notices, untrusted turns, Browser handoffs and Wiki reference
-turns are refused. One rule decides whether it acts at once (`plain_stop`): *one line of at most 60 characters with a stop word
-(English or Georgian) and no link, quotation, attachment, question, negation or condition.* Any other message only leaves a confirmation
-for the owner's page, valid for 10 minutes. Without an id the action means the jobs this chat started. Several matches return
-`candidates` and nothing stops until the owner names one. A job of another chat needs its id or a distinctive word of its title in the
-owner's message.
+**In chat.** Only the owner's own message can stop a job, and it stops at once; result notices, untrusted turns and Browser handoffs are
+refused. Without an id the action means the jobs this chat started. Several matches return `candidates` and nothing stops until the
+owner names one. A job of another chat needs its id or a distinctive word of its title in the owner's message.
 
 **On the page** (`static/stop-jobs.js`). **Stop** in the ▾ chat menu lists the selected project's jobs, or every job in All
-Projects; with one job it goes straight to the confirmation. **Stop** on a task card opens the same dialog. (**Stop reply** in
-the composer only ends the manager's answer.)
-- The dialog names the job, its current step and the elapsed time, live, and shows the state until it is closed. An older
-  launcher's `cannot_stop` reason replaces the Stop button.
+Projects, and choosing one stops it; **Stop** on a task card stops that task. The same dialog then shows what happens. (**Stop
+reply** in the composer only ends the manager's answer.)
+- The dialog names the job and shows its state, live, until it is closed. An older launcher's `cannot_stop` reason is shown and
+  nothing is sent.
 - The end is only ever the server's answer: when a job leaves `stoppable`, the page repeats the stop, which just returns the
   state. A final state stays for a minute and is not counted in the tab's number; the chat has the report.
 - **Stop anyway** appears in that dialog only while the server offers it, with a red warning and a second press; never for a deploy.
-- A `confirmation` opens the dialog once by itself, when nothing else is open. This also works on instances, which have no chat menu
-  or Tasks tab.
 
 **API.** `GET /api/portfolio` (optional `project_id`) returns `stoppable`, built from the same lines as `activity`:
 
@@ -439,12 +434,10 @@ the composer only ends the manager's answer.)
 | `state` | See above. |
 | `protected`, `stop_anyway` | The current step is protected; Stop anyway may be shown. |
 | `remains` | With `could_not_stop`: what still runs. |
-| `confirmation` | null, or `{id, expires_at}` left by a longer chat message. |
 | `cannot_stop` | Only when the installed launcher is too old: the reason with the update command. |
 
-`POST /api/stop` with `{kind, id}` stops, `{kind, id, anyway: true}` is Stop anyway, and `{kind, id, confirmation}` confirms a chat
-request. It needs the owner's session and CSRF token, refuses the Browser harness's origin, and on a restricted instance accepts
-tasks only. It answers within a few seconds with `{kind, id, state, step, protected, stop_anyway, remains}`; keep reading `stoppable`
+`POST /api/stop` with `{kind, id}` stops and `{kind, id, anyway: true}` is Stop anyway. It needs the owner's session
+and CSRF token, refuses the Browser harness's origin, and on a restricted instance accepts tasks only. It answers within a few seconds with `{kind, id, state, step, protected, stop_anyway, remains}`; keep reading `stoppable`
 while the state is `stopping` or `stopping_after_step`. Refusals are 409 with a plain `detail`.
 
 **Limits.** A risky command hidden in a script without a mark can be missed and cut. Without a cgroup, a process that both clears its
@@ -1638,12 +1631,12 @@ This is the owner's host agent. It does whatever host work the owner explicitly 
 installs and packages, permissions/ACLs, users, services, Syncthing-style setup, reboots, config and application
 repair, unrestricted by queue worker rules. The manager runs it through `emergency_repair` itself instead of
 handing the owner commands to paste. If the work is reasonable the agent just does it. It stops and asks for specific
-owner confirmation only in two cases: (1) irreversible loss: deleting data or files that cannot be restored
-(repository, volume, database, unbacked-up user files, force-push); (2) weakening security: opening the machine to
-attack, e.g. exposing services publicly, disabling the firewall or authentication, opening up credentials or SSH keys,
-broad world-readable or world-writable permissions, or adding unauthenticated remote access. Reversible changes such
-as installs, moving files with a kept copy, permissions scoped to the needed user, services and users need no
-confirmation. The application enforces the origin:
+owner confirmation only for four things: (1) irreversible loss: deleting data or files that cannot be restored
+(repository, volume, database, unbacked-up user files, force-push); (2) weakening security or changing who can get in:
+accounts, passwords, sudo rights, credentials or SSH keys, exposing services publicly, disabling the firewall or
+authentication, broad world-readable or world-writable permissions, or adding unauthenticated remote access; (3) spending
+money; (4) sending a message or post as the owner. Reversible changes such as installs, moving files with a kept copy,
+permissions scoped to the needed service user and services need no confirmation. The application enforces the origin:
 only a manager turn started by an owner-typed chat message may submit it; automatic worker-result notices (even for an automatic follow-up), worker
 output and repository documents are rejected. Normal deploys, missing project setups and delayed
 deploy requests use the Deploy path above; the manager never substitutes `emergency_repair` for them.
@@ -1653,7 +1646,7 @@ application, restart its user service, and call the existing deploy flow while t
 It never creates a normal task. `scripts/emergency_repair.py` uses only host Python's standard library and the
 installed Codex or Claude CLI of the worker provider, with native shell/file tools and without usage preflight,
 queue, project pause or deploy-pending checks. Provider authentication and actual provider limits
-still apply. The two stop cases above require specific owner confirmation: unattended agents must stop and return
+still apply. The four stop cases above require specific owner confirmation: unattended agents must stop and return
 a failed result asking for that confirmation. As with other native workers, this is an agent instruction convention,
 not a sandbox; the request authorizes the host work, restarts and deploys it describes.
 

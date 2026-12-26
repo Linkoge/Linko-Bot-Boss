@@ -575,7 +575,7 @@ def open_menu(page):
     return page.locator('#project-menu [data-project="github-push"]')
 
 
-def test_push_now_button_confirms_and_renders_success_in_menu(page):
+def test_push_now_button_pushes_at_once_and_renders_success_in_menu(page):
     calls = []
 
     def fulfil(route):
@@ -583,15 +583,8 @@ def test_push_now_button_confirms_and_renders_success_in_menu(page):
         route.fulfill(json={'state': 'synced', 'commit': 'abcdef1234567890', 'reason': 'pushed-before-verification',
                             'unverified': True})
     page.route('**/api/projects/*/push', fulfil)
-    messages = []
-    handler = lambda dialog: (messages.append(dialog.message), dialog.dismiss())  # noqa: E731
-    page.on('dialog', handler)
     button = open_menu(page)
     expect(button).to_have_text('Push to GitHub now')
-    button.click()
-    assert messages == ['This pushes main without waiting for the full tests. Continue?'] and calls == []
-    page.remove_listener('dialog', handler)
-    page.once('dialog', lambda dialog: dialog.accept())
     button.click()
     expect(page.locator('#project-menu .push-result')).to_contain_text('Pushed abcdef1')
     assert calls == ['POST']
@@ -601,7 +594,6 @@ def test_push_now_button_renders_parsed_rejection_reason(page):
     page.route('**/api/projects/*/push', lambda route: route.fulfill(json={
         'state': 'needs-attention', 'reason': 'github-push-protection',
         'message': 'GitHub push protection blocked a GitHub token in src/a.py:7', 'excerpt': ['GH013 rule violation']}))
-    page.once('dialog', lambda dialog: dialog.accept())
     open_menu(page).click()
     result = page.locator('#project-menu .push-result')
     expect(result).to_contain_text('src/a.py:7')
