@@ -1,14 +1,8 @@
-"""Fakes for the root cloud approver tests: Tailscale, Cloudflare, a VM's guest agent and a software authenticator.
-
-Every key is generated at run time. The authenticator makes real ES256 signatures with openssl.
-"""
+"""Fakes for the root cloud approver tests: Tailscale, Cloudflare and a VM's guest agent. Every key is made at run time."""
 import base64
-import hashlib
 import json
 import secrets
 import string
-import struct
-import subprocess
 import urllib.parse
 
 ALNUM = string.ascii_letters + string.digits
@@ -16,54 +10,6 @@ ALNUM = string.ascii_letters + string.digits
 
 def rnd(size, letters=ALNUM):
     return ''.join(secrets.choice(letters) for _ in range(size))
-
-
-def b64(data):
-    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
-
-
-def cbor(value):
-    def head(kind, size):
-        return bytes([kind << 5 | size]) if size < 24 else bytes([kind << 5 | 24, size]) if size < 256 else bytes([kind << 5 | 25]) + size.to_bytes(2, 'big')
-    if isinstance(value, int):
-        return head(0, value) if value >= 0 else head(1, -1 - value)
-    if isinstance(value, bytes):
-        return head(2, len(value)) + value
-    if isinstance(value, str):
-        return head(3, len(value.encode())) + value.encode()
-    return head(5, len(value)) + b''.join(cbor(k) + cbor(v) for k, v in value.items())
-
-
-class Authenticator:
-    """One passkey. Everything a dishonest one could change is an argument."""
-
-    def __init__(self, folder, origin, rp_id, count=0):
-        self.path = folder / f'passkey-{rnd(8)}.pem'
-        subprocess.run(['/usr/bin/openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(self.path)], check=True, capture_output=True, timeout=20)
-        der = subprocess.run(['/usr/bin/openssl', 'ec', '-in', str(self.path), '-pubout', '-outform', 'DER'], check=True, capture_output=True, timeout=20).stdout
-        self.point, self.id, self.origin, self.rp_id, self.count = der[-65:], secrets.token_bytes(32), origin, rp_id, count
-
-    def client(self, kind, challenge, origin=None, **more):
-        return json.dumps({'type': kind, 'challenge': challenge, 'origin': origin or self.origin, 'crossOrigin': False, **more}).encode()
-
-    def auth(self, flags, rp_id=None, count=None):
-        return hashlib.sha256((rp_id or self.rp_id).encode()).digest() + bytes([flags]) + struct.pack('>I', self.count if count is None else count)
-
-    def sign(self, message):
-        return subprocess.run(['/usr/bin/openssl', 'dgst', '-sha256', '-sign', str(self.path)], input=message, check=True, capture_output=True, timeout=20).stdout
-
-    def get(self, options, kind='webauthn.get', flags=0x05, origin=None, rp_id=None, count=None, challenge=None, **more):
-        if self.count and count is None:
-            self.count += 1
-        client, auth = self.client(kind, challenge or options['challenge'], origin, **more), self.auth(flags, rp_id, count)
-        return {'id': b64(self.id), 'clientDataJSON': b64(client), 'authenticatorData': b64(auth), 'signature': b64(self.sign(auth + hashlib.sha256(client).digest()))}
-
-    def create(self, options, kind='webauthn.create', flags=0x45, origin=None, rp_id=None, challenge=None, alg=-7, point=None):
-        point = point or self.point
-        key = {1: 2, 3: alg, -1: 1, -2: point[1:33], -3: point[33:]}
-        auth = self.auth(flags, rp_id) + bytes(16) + len(self.id).to_bytes(2, 'big') + self.id + cbor(key)
-        return {'id': b64(self.id), 'clientDataJSON': b64(self.client(kind, challenge or options['challenge'], origin)),
-                'attestationObject': b64(cbor({'fmt': 'none', 'attStmt': {}, 'authData': auth}))}
 
 
 class FakeCloud:

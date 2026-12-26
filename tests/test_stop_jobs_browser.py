@@ -29,7 +29,7 @@ WARNING = 'Stopping in the middle of this step may leave the machine broken or u
 def job(kind='task', job_id='t1', title='Fix the login page', state='running', step='Editing files', minutes=4, **extra):
     since = None if state == 'waiting' else time.time() - minutes * 60 - 5
     return {'kind': kind, 'id': job_id, 'project_id': None, 'title': title, 'state': state, 'step': step, 'since': since,
-            'elapsed': None, 'protected': False, 'stop_anyway': False, 'remains': [], 'confirmation': None, **extra}
+            'elapsed': None, 'protected': False, 'stop_anyway': False, 'remains': [], **extra}
 
 
 class Fake:
@@ -76,9 +76,12 @@ def start(page, size, *jobs):
     return fake
 
 
-def press_menu(page):
+def press_menu(page, choose=True):
+    """The menu lists the jobs; choosing one stops it."""
     page.locator('#chat-menu-button').click()
     page.locator('#stop-job').click()
+    if choose:
+        page.locator('#stop-list button').first.click()
 
 
 def fits(page):
@@ -100,7 +103,7 @@ def shot(page, name, selector='#stop-dialog'):
 
 
 @SIZES
-def test_the_menu_item_and_the_confirmation_of_one_job(page, size):
+def test_the_menu_item_lists_one_job_and_choosing_it_stops_it(page, size):
     fake = start(page, size)
     page.locator('#chat-menu-button').click()
     item = page.locator('#stop-job')
@@ -115,24 +118,28 @@ def test_the_menu_item_and_the_confirmation_of_one_job(page, size):
     shot(page, 'menu', '#chat-menu')
     page.locator('#chat-menu-button').click()
     page.evaluate('()=>{state.execution=null;updateChatActions();}')
-    for leave in ('Escape', 'Enter'):  # Keep running has the focus
-        press_menu(page)
-        expect(page.locator('#stop-title')).to_have_text('Stop this job?')
-        expect(page.locator('#stop-name')).to_have_text('Fix the login page')
-        expect(page.locator('#stop-now')).to_have_text('Running now: Editing files (4 min)')
-        expect(page.locator('#stop-note')).to_have_text('Finished changes stay in place.')
-        assert buttons(page) == ['Keep running', 'Stop'] and page.evaluate("document.activeElement.id") == 'stop-keep'
+    for leave in ('Escape', 'Close'):
+        press_menu(page, choose=False)
+        expect(page.locator('#stop-title')).to_have_text('Stop which job?')
+        expect(page.locator('#stop-list button')).to_have_text('Fix the login pageEditing files · 4 min')
+        assert buttons(page) == ['Close'] and page.evaluate("document.activeElement.closest('#stop-list')!==null")
         fits(page)
-        page.keyboard.press(leave)
+        page.keyboard.press(leave) if leave == 'Escape' else page.locator('#stop-keep').click()
         expect(page.locator('#stop-dialog')).to_be_hidden()
         page.wait_for_function("()=>document.activeElement.id==='chat-menu-button'")
-    press_menu(page)
-    shot(page, 'confirm-normal')
+    press_menu(page, choose=False)
     fake.set(page, job(step='Running a command'))
-    expect(page.locator('#stop-step')).to_have_text('Running a command')  # live while the dialog is open
-    fake.set(page)
-    expect(page.locator('#stop-title')).to_have_text('No longer running')
-    assert buttons(page) == ['Close'] and fake.posts == []
+    expect(page.locator('#stop-list span')).to_have_text('Running a command · 4 min')  # live while the dialog is open
+    assert fake.posts == []
+    fake.answer = {'state': 'stopping'}
+    fake.jobs = [job(state='stopping')]
+    page.locator('#stop-list button').click()
+    expect(page.locator('#stop-title')).to_have_text('Stopping this job')
+    expect(page.locator('#stop-name')).to_have_text('Fix the login page')
+    assert buttons(page) == ['Close'] and page.evaluate("document.activeElement.id") == 'stop-keep'
+    fits(page)
+    shot(page, 'stopping')
+    assert fake.posts == [{'kind': 'task', 'id': 't1'}]
 
 
 @SIZES
@@ -140,7 +147,7 @@ def test_several_jobs_are_listed_to_pick_one(page, size):
     waiting = job(job_id='t2', title='Write the summer newsletter', state='waiting', step='Queued')
     fake = start(page, size, job(), waiting, job('host', 'h1', 'Update the backup server', step='Reading files', minutes=12),
                  job('deploy', 'd1', 'Deploy Website', 'stopping_after_step', 'Deploying', 2, protected=True))
-    press_menu(page)
+    press_menu(page, choose=False)
     rows = page.locator('#stop-list button')
     expect(page.locator('#stop-title')).to_have_text('Stop which job?')
     expect(rows.locator('strong')).to_have_text(['Fix the login page', 'Write the summer newsletter', 'Update the backup server', 'Deploy Website'])
@@ -148,18 +155,14 @@ def test_several_jobs_are_listed_to_pick_one(page, size):
     assert buttons(page) == ['Close'] and page.evaluate("document.activeElement.closest('#stop-list')!==null")
     fits(page)
     shot(page, 'list')
-    rows.nth(1).click()
-    expect(page.locator('#stop-list')).to_be_hidden()
-    expect(page.locator('#stop-now')).to_be_hidden()
-    expect(page.locator('#stop-status')).to_have_text('It is waiting and will not start.')
-    shot(page, 'confirm-waiting')
     fake.answer = {'state': 'stopped'}
     fake.jobs.remove(waiting)
-    page.locator('#stop-confirm').click()
+    rows.nth(1).click()
+    expect(page.locator('#stop-list')).to_be_hidden()
     expect(page.locator('#stop-title')).to_have_text('Stopped')
     assert fake.posts == [{'kind': 'task', 'id': 't2'}]
     page.keyboard.press('Escape')
-    press_menu(page)
+    press_menu(page, choose=False)
     expect(rows.locator('span').last).to_have_text('Stopped')
 
 
@@ -171,8 +174,7 @@ def test_stopping_becomes_stopped_only_when_the_server_says_so(page, size):
     card, line = page.locator('[data-task-id=t1]'), page.locator('#activity-lines li')
     assert card.locator('.task-controls button').all_inner_texts() == ['Stop', 'History']
     shot(page, 'card', '[data-task-id=t1]')
-    card.get_by_role('button', name='Stop', exact=True).click()
-    page.evaluate("()=>{const b=$('stop-confirm');b.click();b.click();b.click();}")
+    page.evaluate("()=>{const b=document.querySelector('[data-stop-task=t1]');b.click();b.click();b.click();}")
     expect(page.locator('#stop-status')).to_have_text('Stopping…')
     fake.set(page, job(state='stopping'))
     assert fake.posts == [{'kind': 'task', 'id': 't1'}]  # three presses, one request
@@ -207,13 +209,10 @@ def test_stopping_becomes_stopped_only_when_the_server_says_so(page, size):
 def test_a_protected_step_finishes_first_and_stop_anyway_waits_for_the_offer(page, size):
     host = dict(kind='host', job_id='h1', title='Update the backup server', step='Installing packages', minutes=14, protected=True)
     fake = start(page, size, job(**host))
-    press_menu(page)
-    expect(page.locator('#stop-status')).to_have_text('This step must not be interrupted. It will finish first, then the job stops.')
-    fits(page)
-    shot(page, 'confirm-protected')
     held = {**host, 'state': 'stopping_after_step'}
     fake.jobs, fake.answer = [job(**held)], {'state': 'stopping_after_step', 'step': 'Installing packages', 'protected': True}
-    page.locator('#stop-confirm').click()
+    press_menu(page, choose=False)
+    page.locator('#stop-list button').click()
     status = page.locator('#stop-status')
     expect(status).to_have_text('Stopping after this step: Installing packages')
     assert buttons(page) == ['Close']
@@ -241,8 +240,9 @@ def test_a_protected_step_finishes_first_and_stop_anyway_waits_for_the_offer(pag
 
 @SIZES
 def test_a_deploy_never_offers_stop_anyway(page, size):
-    start(page, size, job('deploy', 'd1', 'Deploy Website', 'stopping_after_step', 'Deploying', 30, protected=True, stop_anyway=True))
+    fake = start(page, size, job('deploy', 'd1', 'Deploy Website', 'stopping_after_step', 'Deploying', 30, protected=True, stop_anyway=True))
     press_menu(page)
+    assert fake.posts == []  # already asked
     expect(page.locator('#stop-status')).to_have_text('Stopping after this step: Deploying')
     expect(page.locator('#stop-warning')).to_be_hidden()
     assert buttons(page) == ['Close']
@@ -252,9 +252,10 @@ def test_a_deploy_never_offers_stop_anyway(page, size):
 def test_what_could_not_be_stopped_or_finished_first_is_said_plainly(page, size):
     fake = start(page, size, job())
     left = {'state': 'could_not_stop', 'remains': ['2 worker processes']}
-    press_menu(page)
-    fake.jobs, fake.answer = [job(step='Could not be ended', **left)], left
-    page.locator('#stop-confirm').click()
+    fake.answer = left
+    press_menu(page, choose=False)
+    fake.jobs = [job(step='Could not be ended', **left)]
+    page.locator('#stop-list button').click()
     reason = 'Still running: 2 worker processes. It is checked again every minute.'
     expect(page.locator('#stop-title')).to_have_text('Could not be stopped')
     expect(page.locator('#stop-note')).to_have_text(reason)
@@ -266,38 +267,27 @@ def test_what_could_not_be_stopped_or_finished_first_is_said_plainly(page, size)
     expect(page.locator('#activity-lines li small')).to_have_text(reason)
     fake.set(page, job(job_id='t3', title='Rename the menu'))
     fake.answer = {'state': 'finished'}
-    page.locator('[data-task-id=t3] [data-stop-task]').click()
     fake.jobs = []
-    page.locator('#stop-confirm').click()
+    page.locator('[data-task-id=t3] [data-stop-task]').click()
     expect(page.locator('#stop-title')).to_have_text('This job finished first')
     expect(page.locator('[data-task-id=t3] .task-chip')).to_have_text('Finished before the stop')
 
 
 @SIZES
-def test_a_long_chat_request_waits_for_the_press(page, size):
-    asked = job(confirmation={'id': 'c1', 'expires_at': time.time() + 600})
-    fake = start(page, size, asked)
-    dialog = page.locator('#stop-dialog')
-    expect(dialog).to_be_visible()
-    expect(page.locator('#stop-chat-asked')).to_have_text('You asked for this in the chat.')
-    page.reload()
-    page.wait_for_function('()=>state.ready&&!!state.history')
-    expect(dialog).to_be_visible()  # not answered yet
-    page.locator('#stop-keep').click()
-    fake.set(page, asked)
-    expect(dialog).to_be_hidden()  # offered once
-    assert fake.posts == []
+def test_a_refused_stop_says_so_and_can_be_repeated(page, size):
+    fake = start(page, size, job())
+    fake.refusal = 'The job could not be read'
     press_menu(page)
-    fake.refusal = 'This confirmation has expired. Press Stop, or ask again'
-    fake.jobs = [job()]
-    page.locator('#stop-confirm').click()
+    expect(page.locator('#stop-title')).to_have_text('Could not be stopped')
     expect(page.locator('#stop-error')).to_have_text(fake.refusal)
-    assert fake.posts == [{'kind': 'task', 'id': 't1', 'confirmation': 'c1'}]
-    fake.refusal, fake.answer, fake.jobs = None, {'state': 'stopped'}, []
-    page.locator('#stop-confirm').click()
+    page.locator('#stop-keep').click()
+    fake.refusal, fake.answer, fake.jobs = None, {'state': 'stopped'}, [job()]
+    press_menu(page, choose=False)
+    fake.jobs = []
+    page.locator('#stop-list button').click()
     expect(page.locator('#stop-title')).to_have_text('Stopped')
     expect(page.locator('#stop-error')).to_have_text('')
-    assert fake.posts[1:] == [{'kind': 'task', 'id': 't1'}]
+    assert fake.posts == [{'kind': 'task', 'id': 't1'}] * 2
 
 
 @SIZES
@@ -323,14 +313,12 @@ def test_a_cards_stop_uses_the_real_endpoint(page, browser_context, database, si
     open_tasks(page, project)
     card = page.locator(f'[data-task-id="{task["id"]}"]')
     card.get_by_role('button', name='Stop', exact=True).click()
-    expect(page.locator('#stop-status')).to_have_text('It is waiting and will not start.')
-    page.locator('#stop-confirm').click()
     expect(page.locator('#stop-title')).to_have_text('Stopped')
     page.locator('#stop-keep').click()
     expect(card.locator('.task-chip')).to_have_text('Stopped')
     assert calls == [('POST', 'stop')] and Tasks(database).get(task['id'])['blocker'] == 'Cancelled by owner'
-    press_menu(page)
-    expect(page.locator('#stop-name')).to_have_text('Mow the lawn')
+    press_menu(page, choose=False)
+    expect(page.locator('#stop-list strong').first).to_have_text('Mow the lawn')
     page.keyboard.press('Escape')
     # Another project has nothing to stop.
     page.evaluate('id=>selectProject(id)', project_of(database, browser_context[2], f'stop-other-{size[0]}'))
@@ -340,7 +328,7 @@ def test_a_cards_stop_uses_the_real_endpoint(page, browser_context, database, si
 
 
 @SIZES
-def test_a_restricted_instance_asks_in_its_language_and_shows_no_admin_jobs(browser_context, tmp_path, size):
+def test_a_restricted_instance_shows_it_in_its_language_and_shows_no_admin_jobs(browser_context, tmp_path, size):
     (tmp_path / 'work').mkdir()
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -372,15 +360,16 @@ def test_a_restricted_instance_asks_in_its_language_and_shows_no_admin_jobs(brow
             assert page.evaluate(sent, kind) == 403
         page.evaluate("()=>applyLanguage()")
         fake = Fake(page)
-        fake.set(page, job(confirmation={'id': 'c1', 'expires_at': time.time() + 600}))
-        expect(page.locator('#stop-title')).to_have_text('შეჩერდეს ეს სამუშაო?')
-        expect(page.locator('#stop-now')).to_have_text('ახლა სრულდება: იცვლება ფაილები (4 წთ)')
+        fake.set(page, job())
+        page.evaluate("()=>openStopDialog(null)")
+        expect(page.locator('#stop-title')).to_have_text('რომელი სამუშაო შეჩერდეს?')
+        expect(page.locator('#stop-list span')).to_have_text('იცვლება ფაილები · 4 წთ')
         fits(page)
+        fake.jobs, fake.answer = [], {'state': 'stopped'}
+        page.locator('#stop-list button').click()
+        expect(page.locator('#stop-title')).to_have_text('შეჩერდა')
         english = page.locator('#stop-dialog').evaluate("n=>[...n.querySelectorAll('h2,p,button')].filter(x=>x.checkVisibility()&&x.id!=='stop-name').map(x=>x.innerText)")
         assert not any(c.isascii() and c.isalpha() for text in english for c in text), english
-        fake.jobs, fake.answer = [], {'state': 'stopped'}
-        page.locator('#stop-confirm').click()
-        expect(page.locator('#stop-title')).to_have_text('შეჩერდა')
         context.close()
     finally:
         process.terminate()

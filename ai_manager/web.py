@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import shutil
 import time
 from contextlib import asynccontextmanager
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -23,7 +24,7 @@ from .account_usage import AccountUsage
 from .attachments import Attachments
 from .audio import Audio
 from .auth import Auth
-from . import task_board, usage_cost
+from . import task_board, usage_cli, usage_cost, usage_sync
 from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
@@ -37,7 +38,7 @@ from .db import Database
 from .execution_ui import event_page, execution_page
 from .humanize_files import HumanizedFiles
 from .github_projects import GitHubError, GitHubProjects
-from .enrollment import in_tailnet
+from .pc_join import in_tailnet
 from .onboarding import NeedsAuthKey, Onboarding, Unknown
 from .orchestration import Scheduler
 from .pipeline import RESTRICTED, Pipeline
@@ -48,7 +49,7 @@ from .project_delete import ProjectDeletion
 from .project_ideas import ProjectIdeas
 from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
-from .proxy import client_allowed, client_ip, enrollment_address, is_https, parse_clients, parse_trusted
+from .proxy import client_allowed, client_ip, report_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
@@ -71,13 +72,6 @@ class SetupBody(LoginBody):
 class CloudSwitch(BaseModel):
     model_config = {"extra": "forbid"}
     enabled: bool = Field(strict=True)
-
-
-class CloudRequirement(BaseModel):
-    model_config = {"extra": "forbid"}
-    required: bool = Field(strict=True)
-    id: str | None = Field(default=None, max_length=100)
-    assertion: dict | None = None
 
 
 class ProjectBody(BaseModel):
@@ -149,13 +143,13 @@ class OnboardingUpdate(BaseModel):
     auto_apply: bool | None = Field(default=None, strict=True)
 
 
-class EnrollmentBody(BaseModel):
+class JoinBody(BaseModel):
     model_config = {"extra": "forbid"}
     auth_key: str | None = Field(default=None, max_length=300, repr=False)
 
 
-class EnrollReport(BaseModel):
-    """The only thing the enrolled PC may send; nothing else is read."""
+class JoinReport(BaseModel):
+    """The only thing the joined PC may send; nothing else is read."""
     model_config = {"extra": "forbid"}
     token: str = Field(min_length=20, max_length=100, pattern=r"^[A-Za-z0-9_-]+$", repr=False)
     hostname: str = Field(min_length=1, max_length=63, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
@@ -259,14 +253,6 @@ class OfficeChatChange(BaseModel):
     pinned: bool | None = None
 
 
-class OfficeChatDelete(BaseModel):
-    confirmed: bool = Field(default=False, strict=True)
-
-
-class MemoryStart(BaseModel):
-    confirmed: bool = False
-
-
 class MemoryApply(BaseModel):
     review: str
     revision: int
@@ -297,7 +283,6 @@ class StopBody(BaseModel):
     kind: Literal["task", "host", "deploy"]
     id: str = Field(min_length=1, max_length=80)
     anyway: bool = Field(default=False, strict=True)  # only where the job's entry offers it
-    confirmation: str | None = Field(default=None, max_length=64)  # the pending confirmation a chat message left
 
 
 class TodoStart(BaseModel):
@@ -428,7 +413,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @asynccontextmanager
     async def lifespan(app):
         lock_file, watcher = (settings.data_dir / "manager.lock").open("a"), None
-        incident_watcher = None
+        incident_watcher = usage_watcher = None
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             auth.bootstrap()
@@ -449,8 +434,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             watcher = asyncio.create_task(watch_access()) if gate else None
             if incidents:
                 incident_watcher = asyncio.create_task(incidents.run())
+            if not restricted and admin_api.on_main():
+                usage_watcher = asyncio.create_task(usage_cli.schedule(settings.data_dir, os.getenv(usage_sync.CONFIG_ENV)))
             yield
         finally:
+            if usage_watcher:
+                usage_watcher.cancel()
+                await asyncio.gather(usage_watcher, return_exceptions=True)
             if watcher:
                 watcher.cancel()
             if incident_watcher:
@@ -492,16 +482,16 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         # A disabled instance answers every request, the login page and static files included, with only "Error 69".
         if gate and await asyncio.to_thread(gate.disabled):
             return access.blocked()
-        # Outermost check, before the host check, the session and every route: only the enrolled PC (and local health checks).
+        # Outermost check, before the host check, the session and every route: only the joined PC (and local health checks).
         if allowed_clients and not client_allowed(request, trusted_proxies, allowed_clients):
             return JSONResponse({"detail": "Forbidden"}, status_code=403, headers={"Cache-Control": "no-store"})
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc != request.headers.get("host"):
                 return JSONResponse({"detail": "Origin rejected"}, status_code=403)
-            # /api/enroll/report authenticates with its own single-use token (see enroll_report) instead of a session.
+            # /api/join/report authenticates with its own single-use token (see join_report) instead of a session.
             # The deploy health routes authenticate with their own secret and loopback-only rule (deploy_health.py).
-            if request.url.path not in {"/api/login", "/api/setup", "/api/enroll/report",
+            if request.url.path not in {"/api/login", "/api/setup", "/api/join/report",
                                         deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH}:
                 session = auth.session(request.cookies.get("ai_manager_session"))
                 if not session:
@@ -522,9 +512,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        response.headers["Permissions-Policy"] = (  # passkeys: ai_manager/cloud_approvals.py
-            "microphone=(self), camera=(), geolocation=(), payment=(), usb=(), "
-            "publickey-credentials-get=(self), publickey-credentials-create=(self)")
+        response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=(), payment=(), usb=()"
         if is_https(request, trusted_proxies):
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -592,8 +580,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if request.url.path == '/api/github/token' or request.url.path.startswith('/api/github/tokens/'):
             # FastAPI's default 422 response includes the submitted input, including credentials.
             return JSONResponse({'detail': 'Invalid GitHub token request'}, status_code=422)
-        if request.url.path == '/api/enroll/report' or request.url.path.endswith('/enrollment'):
-            return JSONResponse({'detail': 'Invalid enrollment request'}, status_code=422)
+        if request.url.path == '/api/join/report' or request.url.path.endswith('/join'):
+            return JSONResponse({'detail': 'Invalid join request'}, status_code=422)
         from fastapi.exception_handlers import request_validation_exception_handler
         return await request_validation_exception_handler(request, error)
 
@@ -661,6 +649,35 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         await asyncio.to_thread(deploy_health.close_session, db, request.headers.get(deploy_health.TOKEN_HEADER, ""))
         return {"closed": True}
 
+    local_usage_lock = asyncio.Lock()
+
+    @app.get("/api/usage/local", dependencies=[Depends(require_owner)])
+    async def local_usage(start: str | None = None, end: str | None = None):
+        try:
+            usage_sync.selected_days(start, end)
+        except ValueError:
+            raise HTTPException(422, "Invalid usage date range") from None
+        try:
+            config = usage_sync.read_config(os.getenv(usage_sync.CONFIG_ENV))
+            async with local_usage_lock:
+                return await asyncio.to_thread(usage_sync.local_view, settings.data_dir, config, start, end)
+        except usage_sync.ERRORS:
+            raise HTTPException(503, "Local usage unavailable") from None
+
+    @app.get("/api/usage/combined", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def combined_usage(start: str | None = None, end: str | None = None):
+        if not admin_api.on_main():
+            raise HTTPException(403, "Combined usage is available on Main")
+        try:
+            usage_sync.selected_days(start, end)
+        except ValueError:
+            raise HTTPException(422, "Invalid usage date range") from None
+        try:
+            config = usage_sync.read_config(os.getenv(usage_sync.CONFIG_ENV))
+            return await asyncio.to_thread(usage_sync.combined_view, settings.data_dir, config, start, end)
+        except usage_sync.ERRORS:
+            raise HTTPException(503, "Combined usage unavailable") from None
+
     @app.get("/api/flaky", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def flaky_tests():
         """Main's Settings > Flaky tests panel: the five most often flaky deploy-suite tests (journal in the data directory)."""
@@ -695,7 +712,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         from .machines import read
         return {'version': updater.version, 'machines': await asyncio.to_thread(self_update.peers, updater.version, read(db, main=updater.main()))}
 
-    # Root host helper (scripts/host_helper.py): checks run at once; an action is only a card until the owner approves.
+    # Root host helper (scripts/host_helper.py): checks and the fixed repairs run at once.
     @app.get('/api/host-helper', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def host_helper_status(conversation_id: str | None = None):
         return {**host_helper.status(), 'cards': host_helper.HostHelper(db).list(conversation_id)}
@@ -705,17 +722,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await asyncio.to_thread(host_helper.HostHelper(db).check, name, (body or {}).get('args'), 'owner')
 
     @app.post('/api/host-helper/actions', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    def host_helper_propose(body: dict):
-        return host_helper.HostHelper(db).propose(body.get('action', ''), body.get('args'), body.get('conversation_id'),
-                                                  'owner')
-
-    @app.post('/api/host-helper/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def host_helper_decide(card_id: str, body: dict):
-        def decide():
-            record = incidents.record_action if incidents and incidents.enabled() else None
-            return host_helper.HostHelper(db, record_result=record).decide(card_id, body.get('approve'))
-
-        return await asyncio.to_thread(decide)
+    async def host_helper_repair(request: Request, body: dict):
+        owner_cloud(request)
+        record = incidents.record_action if incidents and incidents.enabled() else None
+        return await asyncio.to_thread(host_helper.HostHelper(db, record_result=record).run, body.get('action', ''), body.get('args'),
+                                       body.get('conversation_id'), 'owner')
 
     @app.post('/api/cards/{card_id}/hide', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def hide_card(card_id: str):
@@ -783,7 +794,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers or require_owner(request)["csrf"].startswith(deploy_health.CSRF_PREFIX):
             raise HTTPException(403, 'Only the owner can change this')
 
-    # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change is only a card until Approve.
+    # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change that lets someone in is only a card until Approve.
     # The decision route is the only way to approve a card, GitHub or cloud.
     def admin_call(function, *args):
         try:
@@ -813,7 +824,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if body.get('narrower') is True:
             return await asyncio.to_thread(admin_call, admin_api.Admin(db).narrow, card_id)
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).decide, card_id, body.get('approve'),
-                                       body.get('assertion'), body.get('digest'))
+                                       body.get('digest'))
 
     @app.post('/api/admin/actions/{card_id}/again', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     async def admin_again(card_id: str):
@@ -824,8 +835,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).undo, undo_id, body.get('conversation_id'),
                                        'owner', (), body.get('step'))
 
-    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project, "Require passkey" and
-    # the passkeys. These routes are the only way to them.
+    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project. This
+    # route is the only way to it.
     def cloud_harness(project_id):
         from .harness import manager_turn
         try:
@@ -844,25 +855,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if registry.get(project_id)['status'] == 'removed':
             raise ValueError('This project was removed')
         return {'enabled': admin_call(cloud_approvals.set_enabled, db, project_id, body.enabled)}
-
-    @app.post('/api/cloud/requirement/options', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_requirement_options():
-        admin_call(admin_api.require_main)
-        return admin_call(cloud_approvals.call, 'requirement_options')
-
-    @app.put('/api/cloud/requirement', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_requirement(body: CloudRequirement):
-        return admin_call(cloud_approvals.set_requirement, body.required, body.id, body.assertion)
-
-    @app.post('/api/cloud/passkeys/options', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_passkey_options():
-        admin_call(admin_api.require_main)
-        return admin_call(cloud_approvals.call, 'enrol_options')
-
-    @app.post('/api/cloud/passkeys', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    def cloud_passkey_offer(body: dict):
-        admin_call(admin_api.require_main)
-        return admin_call(lambda: cloud_approvals.call('enrol_register', credential=body))
 
     @app.get('/api/repair', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def repair_status():
@@ -979,10 +971,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def onboarding_apply(record_id: str):
         return onboarding.apply(record_id)
 
-    @app.post("/api/onboarding/{record_id}/enrollment", dependencies=owner_only)
-    async def onboarding_enrollment(record_id: str, body: EnrollmentBody):
+    @app.post("/api/onboarding/{record_id}/join", dependencies=owner_only)
+    async def onboarding_join(record_id: str, body: JoinBody):
         try:
-            return await asyncio.to_thread(onboarding.enrollment_command, record_id, body.auth_key)
+            return await asyncio.to_thread(onboarding.join_command, record_id, body.auth_key)
         except NeedsAuthKey as error:
             return JSONResponse({"result": "rejected", "detail": str(error), "message": str(error), "needs_auth_key": True},
                                 status_code=409)
@@ -991,17 +983,17 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def onboarding_login(record_id: str):
         return onboarding.reveal_login(record_id)
 
-    @app.post("/api/enroll/report")
-    async def enroll_report(body: EnrollReport, request: Request):
-        """The enrolled PC's single report. Not reachable through the public tunnel or from outside the tailnet; the
-        enrollment token (random, single use, two hours, stored hashed) is the credential. It records nothing else."""
+    @app.post("/api/join/report")
+    async def join_report(body: JoinReport, request: Request):
+        """The joined PC's single report. Not reachable through the public tunnel or from outside the tailnet; the
+        join token (random, single use, two hours, stored hashed) is the credential. It records nothing else."""
         if restricted:
             raise HTTPException(404, "Not found")
-        address = enrollment_address(request, trusted_proxies, settings.port)
+        address = report_address(request, trusted_proxies, settings.port)
         if address is None or not in_tailnet(address):
             raise HTTPException(403, "Only reachable from the tailnet")
         if not in_tailnet(body.tailscale_ip):
-            raise HTTPException(422, "Invalid enrollment request")
+            raise HTTPException(422, "Invalid join request")
         try:
             auth.throttle(address)
             return await asyncio.to_thread(onboarding.report, body.token, body.hostname, body.tailscale_ip, body.device_id)
@@ -1085,8 +1077,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return result
 
     @app.post("/api/office/chats/{conversation_id}/delete", dependencies=office_only)
-    async def office_delete_chat(conversation_id: str, body: OfficeChatDelete):
-        return chat.office.delete(scope(None), conversation_id, body.confirmed)
+    async def office_delete_chat(conversation_id: str):
+        return chat.office.delete(scope(None), conversation_id)
 
     @app.post("/api/chat/compact", dependencies=[Depends(require_owner)])
     async def compact_chat(body: ChatCompactStart, request: Request):
@@ -1607,6 +1599,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def index():
         return HTMLResponse(index_html)
 
+    @app.get("/usage")
+    def usage_dashboard(request: Request):
+        if not auth.session(request.cookies.get("ai_manager_session")):
+            return RedirectResponse("/", status_code=303)
+        scope = "combined" if admin_api.available(restricted) else "local"
+        return HTMLResponse(pages["usage-dashboard.html"].replace('data-scope="local"', f'data-scope="{scope}"'))
+
     @app.get("/api/project-ideas", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def project_idea_list():
         return {"entries": ProjectIdeas(db).list()}
@@ -1854,9 +1853,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return memory.get(project_id, reference)
 
     @app.post("/api/projects/{project_id}/brief/review", dependencies=[Depends(require_owner)])
-    async def memory_review(project_id: str, body: MemoryStart):
+    async def memory_review(project_id: str):
         scope(project_id)
-        return reviews.start(project_id, body.confirmed)
+        return reviews.start(project_id)
 
     @app.post("/api/projects/{project_id}/brief/cancel", dependencies=[Depends(require_owner)])
     async def memory_cancel(project_id: str, body: MemoryCancel):
@@ -1920,13 +1919,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post("/api/stop", dependencies=[Depends(require_owner), Depends(owner_stop)])
     async def stop_job(body: StopBody):
-        """Stop, Stop anyway and the confirmation of a chat request for every kind of job (README.md, "Stopping a job")."""
+        """Stop and Stop anyway for every kind of job (README.md, "Stopping a job")."""
         if body.kind != "task":
             unrestricted()
-        if body.confirmation is not None:
-            if body.anyway:
-                raise ValueError("Stop anyway needs its own press")
-            return await core.stops.confirm(body.kind, body.id, body.confirmation)
         return await core.stops.stop(body.kind, body.id, anyway=body.anyway, wait=3)
 
     @app.get("/api/tasks/{task_id}/execution-records", dependencies=[Depends(require_owner)])
@@ -2070,7 +2065,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     static = Path(__file__).parent / "static"
     # Pin content and URLs to this process/release; never cache mutable aliases.
     assets = {}
-    index_html = (static / "index.html").read_text()
+    pages = {name: (static / name).read_text() for name in ("index.html", "usage-dashboard.html")}
     for path in static.rglob("*"):
         if path.suffix not in {".js", ".css"}:
             continue
@@ -2078,9 +2073,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         content = path.read_bytes()
         digest = hashlib.sha256(content).hexdigest()
         assets[(digest, name)] = content
-        index_html = index_html.replace(f'"/static/{name}"', f'"/static/assets/{digest}/{name}"')
+        for page, html in pages.items():
+            pages[page] = html.replace(f'"/static/{name}"', f'"/static/assets/{digest}/{name}"')
     asset_build = hashlib.sha256("\n".join(sorted(f"{name}:{digest}" for digest, name in assets)).encode()).hexdigest()[:16]
-    index_html = index_html.replace("<head>", f'<head><meta name="asset-build" content="{asset_build}">', 1)
+    index_html = pages["index.html"].replace("<head>", f'<head><meta name="asset-build" content="{asset_build}">', 1)
 
     @app.get("/manifest.webmanifest")
     def manifest():

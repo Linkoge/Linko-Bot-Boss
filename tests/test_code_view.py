@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # adapter-bound instance does not run at startup. A new name must be added to RUNTIME_PATHS or here, with a reason.
 ON_DEMAND = {
     "scripts": "worker self-check command text, onboarding launcher, host repair (main instance installs)",
-    "deploy": "Windows enrollment script download (main instance onboarding)",
+    "deploy": "Windows join script download (main instance onboarding)",
     "docs": "Settings > Autopilot Details page (docs/AUTOPILOT.md, read per request; never on restricted instances)",
 }
 START = '''

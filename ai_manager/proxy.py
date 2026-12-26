@@ -115,8 +115,8 @@ def on_listener(request: Request, port: int) -> bool:
     return bool(server) and len(server) > 1 and server[1] == port
 
 
-def enrollment_address(request: Request, trusted, port: int):
-    """The tailnet-relevant client address for /api/enroll/report, or None when it cannot be believed.
+def report_address(request: Request, trusted, port: int):
+    """The tailnet-relevant client address for /api/join/report, or None when it cannot be believed.
 
     Forwarded headers count only when the direct peer is a trusted proxy (loopback, for Tailscale Serve) and the request
     came in on the manager's own listener; the address is the right-most untrusted X-Forwarded-For hop. CF-Connecting-IP

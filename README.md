@@ -401,7 +401,7 @@ app, launcher or computer restart in the middle still ends in stopped.
 - **Deploy.** Before its backup it is withdrawn, also during its tests. Afterwards it always finishes or rolls back by its own rules.
 - **Report.** The chat that started the job gets one message built from the log, without a model call: done, not done, possibly
   half-finished. Nothing is undone and no manager turn starts. Events `stop.requested`, `stop.anyway` and `stop.finished`
-  record who, when, route (`page`, `chat`, `confirmed chat`, `autopilot`) and outcome; an admin receipt has the same in `stop`.
+  record who, when, route (`page`, `chat`, `autopilot`) and outcome; an admin receipt has the same in `stop`.
 
 **Protected steps** are never cut in the middle: changes to disks, partitions, file systems and VM disks; database changes and
 restores; firewall and network changes; system package installs and updates; deploys after their backup started. Reading with the
@@ -410,23 +410,18 @@ same tools is not protected. The step is recognized from the command itself, als
 script, with `protect "LABEL" -- COMMAND`; the mark ends with that process. After 10 minutes of waiting **Stop anyway** is offered,
 only on the owner's page and never for a deploy. An admin job's turn deadline stays the upper bound of the wait.
 
-**In chat.** Only the owner's own message can stop a job; result notices, untrusted turns, Browser handoffs and Wiki reference
-turns are refused. One rule decides whether it acts at once (`plain_stop`): *one line of at most 60 characters with a stop word
-(English or Georgian) and no link, quotation, attachment, question, negation or condition.* Any other message only leaves a confirmation
-for the owner's page, valid for 10 minutes. Without an id the action means the jobs this chat started. Several matches return
-`candidates` and nothing stops until the owner names one. A job of another chat needs its id or a distinctive word of its title in the
-owner's message.
+**In chat.** Only the owner's own message can stop a job, and it stops at once; result notices, untrusted turns and Browser handoffs are
+refused. Without an id the action means the jobs this chat started. Several matches return `candidates` and nothing stops until the
+owner names one. A job of another chat needs its id or a distinctive word of its title in the owner's message.
 
 **On the page** (`static/stop-jobs.js`). **Stop** in the ▾ chat menu lists the selected project's jobs, or every job in All
-Projects; with one job it goes straight to the confirmation. **Stop** on a task card opens the same dialog. (**Stop reply** in
-the composer only ends the manager's answer.)
-- The dialog names the job, its current step and the elapsed time, live, and shows the state until it is closed. An older
-  launcher's `cannot_stop` reason replaces the Stop button.
+Projects, and choosing one stops it; **Stop** on a task card stops that task. The same dialog then shows what happens. (**Stop
+reply** in the composer only ends the manager's answer.)
+- The dialog names the job and shows its state, live, until it is closed. An older launcher's `cannot_stop` reason is shown and
+  nothing is sent.
 - The end is only ever the server's answer: when a job leaves `stoppable`, the page repeats the stop, which just returns the
   state. A final state stays for a minute and is not counted in the tab's number; the chat has the report.
 - **Stop anyway** appears in that dialog only while the server offers it, with a red warning and a second press; never for a deploy.
-- A `confirmation` opens the dialog once by itself, when nothing else is open. This also works on instances, which have no chat menu
-  or Tasks tab.
 
 **API.** `GET /api/portfolio` (optional `project_id`) returns `stoppable`, built from the same lines as `activity`:
 
@@ -439,12 +434,10 @@ the composer only ends the manager's answer.)
 | `state` | See above. |
 | `protected`, `stop_anyway` | The current step is protected; Stop anyway may be shown. |
 | `remains` | With `could_not_stop`: what still runs. |
-| `confirmation` | null, or `{id, expires_at}` left by a longer chat message. |
 | `cannot_stop` | Only when the installed launcher is too old: the reason with the update command. |
 
-`POST /api/stop` with `{kind, id}` stops, `{kind, id, anyway: true}` is Stop anyway, and `{kind, id, confirmation}` confirms a chat
-request. It needs the owner's session and CSRF token, refuses the Browser harness's origin, and on a restricted instance accepts
-tasks only. It answers within a few seconds with `{kind, id, state, step, protected, stop_anyway, remains}`; keep reading `stoppable`
+`POST /api/stop` with `{kind, id}` stops and `{kind, id, anyway: true}` is Stop anyway. It needs the owner's session
+and CSRF token, refuses the Browser harness's origin, and on a restricted instance accepts tasks only. It answers within a few seconds with `{kind, id, state, step, protected, stop_anyway, remains}`; keep reading `stoppable`
 while the state is `stopping` or `stopping_after_step`. Refusals are 409 with a plain `detail`.
 
 **Limits.** A risky command hidden in a script without a mark can be missed and cut. Without a cgroup, a process that both clears its
@@ -766,7 +759,7 @@ and they are never used.
 **What no harness can change.** The checks happen in code no matter what the prompt says. Actions outside a harness's
 list are rejected. Restricted-instance rejections still apply. Notice turns cannot do anything that needs an
 owner-typed message. Follow-up and auto-mode limits stay in place. The host agent keeps its own confirmation rules for
-irreversible or security-weakening work (`scripts/emergency_repair.py`). Workers keep the fixed flow: the application
+the four things that always ask (`scripts/emergency_repair.py`). Workers keep the fixed flow: the application
 runs the checks, merges and deploys (or, for file delivery, runs the file checks and delivers the files), and workers
 never push or deploy (RULES.md rule 3). Code:
 `ai_manager/harness.py`, `ai_manager/static/harness.js`. `harnesses/` is a runtime path: an instance's code view must
@@ -910,8 +903,7 @@ the project has no tier token or the API call fails, nothing is bypassed: the re
 exact message and one short chat notice is posted in the project's chat. At most one bypass attempt and one notice per
 blocked commit set (`github_bypass:<project-id>` setting stores only hashed keys), so there are no loops.
 **Push to GitHub now** (project menu, next to **Pull updates now**; GitHub-origin projects only, never offline ones, and
-the server refuses offline projects) is the owner's manual override of the deploy gate: after a one-line confirmation
-("This pushes main without waiting for the full tests. Continue?") `POST /api/projects/<id>/push` (owner session and
+the server refuses offline projects) is the owner's manual override of the deploy gate: `POST /api/projects/<id>/push` (owner session and
 CSRF token required; manager/worker turns and automatic notices never call it) pushes exactly the current local main
 HEAD through the same `GitHubBackup.push` code, credentials and redacted failure diagnosis as the background backup
 (`unverified=True` flag), never forcing. The menu shows the result: success, or the parsed reason (for example the
@@ -1099,7 +1091,8 @@ Tests: `tests/test_project_delete.py`, `tests/test_project_delete_browser.py`.
 
 `scripts/deploy.py` is the only deploy mechanism for every project with a saved setup: wait for idle under the checkout
 fence, back up, deploy `main`, check health, and automatically roll back on failure after changes begin. The installed manager runtime adapter also runs its full backend suite once, backs up SQLite,
-restarts its service and checks scheduler/authentication health; failures restore code and database. The suite is
+restarts its service and checks scheduler/authentication health; failures restore code and database. When the commit changes a file of the
+installed cloud approval service, that root copy is updated in the same deploy and goes back with the app ([Root cloud approver](#root-cloud-approver)). The suite is
 `scripts/full_suite.py` from the commit being deployed (`test_cmd`; see [Run and develop](#run-and-develop)).
 **The deploy gate does not run browser tests** (they flake under load and only a UI change can
 break them; the worker checks cover them, see [How work runs](#how-work-runs)). Rollback, database, deploy and safety unit tests stay in the gate.
@@ -1212,7 +1205,7 @@ one-time setup token, revocable sessions); there is no Google sign-in.
   direct peer is in `AI_MANAGER_TRUSTED_PROXIES` (default `127.0.0.1,::1`; IPs or CIDRs). Otherwise the peer address is
   used. Login and setup-token attempts are throttled on that real address (10 per IP and 100 in total per 15 minutes),
   so one visitor cannot lock out the owner behind the shared tunnel address.
-- **Client allow-list**: with `AI_MANAGER_ALLOWED_CLIENTS` set (IPs or CIDRs; Add User writes the enrolled PC's Tailscale IP
+- **Client allow-list**: with `AI_MANAGER_ALLOWED_CLIENTS` set (IPs or CIDRs; Add User writes the joined PC's Tailscale IP
   there), every request from another address gets 403 before the host check and login; loopback health checks pass. Only
   `X-Forwarded-For` from a trusted peer counts (right-most hop; `CF-Connecting-IP` is ignored). Unset: no restriction.
   See [docs/ONBOARDING.md](docs/ONBOARDING.md#32-isolation).
@@ -1225,7 +1218,7 @@ one-time setup token, revocable sessions); there is no Google sign-in.
 - **Setup**: `POST /api/setup` answers 409 as soon as an owner exists, without using a throttle slot.
 - **Headers** on every response: CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options`,
   `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy: same-origin`,
-  `Permissions-Policy` (microphone, and creating and using passkeys, for this origin only), `Cache-Control: no-store`, and
+  `Permissions-Policy` (microphone for this origin only), `Cache-Control: no-store`, and
   `Strict-Transport-Security` over https.
 
 Permanent coverage: `tests/test_public_access.py` and `tests/test_sessions.py` (disposable data; cookie security,
@@ -1429,7 +1422,7 @@ Office mode only; Main has one chat per context and no chat list (`/api/office/c
 
 - **List.** The ☰ button opens the chat list (its **Settings** button opens the settings view), and **+ New** starts a
   fresh empty chat (an open chat that is still empty is kept instead of making another). Most recently active first
-  (newest owner/assistant message), pinned chats at the top; per chat pin, rename and delete with a confirm. Delete moves the
+  (newest owner/assistant message), pinned chats at the top; per chat pin, rename and delete. Delete moves the
   chat to the chat archive
   (`archive:<id>` + `chat_archives`, titled with the chat's name), never a hard delete; deleting the open chat opens the
   most recently active other chat, or a fresh one. The search box filters by title and message text on the server.
@@ -1462,7 +1455,7 @@ Office mode only; Main has one chat per context and no chat list (`/api/office/c
   finishes after you left its chat still applies to that chat.
 - **API** (owner, office only): `GET /api/office/chats?search=`, `POST /api/office/chats` (+ New),
   `POST /api/office/chats/{id}/open`, `PATCH /api/office/chats/{id}` (`title` and/or `pinned`),
-  `POST /api/office/chats/{id}/delete` (`confirmed: true`). Opening and + New report the memory-on-leave decision as
+  `POST /api/office/chats/{id}/delete`. Opening and + New report the memory-on-leave decision as
   `memory_update`.
 
 Permanent coverage: `tests/test_office_chats.py` and `tests/test_office_chats_browser.py`.
@@ -1619,11 +1612,12 @@ RULES.md rules 12-18 hold even if a model is tricked, because the application en
   host_helper, admin, cloud, autopilot_goal, deploy, deploy setup, emergency repair or auto mode. The owner decides.
 - **Never Haiku** for an untrusted task or the Office harness: delegate and every worker turn move it to the cheapest
   allowed non-Haiku model (`task.model_upgraded`, shown as `model_note`).
-- **Always ask** (`ai_manager/sensitive.py`): paying/buying/booking, sending email or messages as the owner, submitting
-  personal data, and changing passwords, accounts, access rules or keys. A matching `machine_shell` command or
-  `machine_write_file` path becomes an Approve / No card in the chat (runs only on Approve, through the same switch);
-  a matching automatic follow-up or auto task is refused, and a matching Autopilot step waits for approval.
-  Commands that hide what they run (eval, decoded scripts) also ask.
+- **Always ask** (`ai_manager/sensitive.py`), exactly four things: changing who can get in (accounts, passwords, access rules, keys),
+  spending money, sending something as the owner (mail, messages, posts, website forms) and deleting for good. A matching
+  `machine_shell` command or `machine_write_file` path becomes an Approve / No card in the chat (runs only on Approve, through the
+  same switch); a matching automatic follow-up or auto task is refused, and a matching Autopilot step waits for approval.
+  Commands that hide what they run (eval, decoded scripts) also ask. Deleting inside `/tmp` does not ask; any other delete does,
+  because the command cannot show whether a copy exists. Everything else that the owner asked for runs at once.
 - **New dependencies** (`ai_manager/dependencies.py`): when a task's checks pass, the packages its branch adds to
   pyproject.toml, requirements*.txt, package.json, lockfiles, go.mod, Cargo or Gemfile are recorded and listed in the
   result notice as `new_dependencies`.
@@ -1637,12 +1631,12 @@ This is the owner's host agent. It does whatever host work the owner explicitly 
 installs and packages, permissions/ACLs, users, services, Syncthing-style setup, reboots, config and application
 repair, unrestricted by queue worker rules. The manager runs it through `emergency_repair` itself instead of
 handing the owner commands to paste. If the work is reasonable the agent just does it. It stops and asks for specific
-owner confirmation only in two cases: (1) irreversible loss: deleting data or files that cannot be restored
-(repository, volume, database, unbacked-up user files, force-push); (2) weakening security: opening the machine to
-attack, e.g. exposing services publicly, disabling the firewall or authentication, opening up credentials or SSH keys,
-broad world-readable or world-writable permissions, or adding unauthenticated remote access. Reversible changes such
-as installs, moving files with a kept copy, permissions scoped to the needed user, services and users need no
-confirmation. The application enforces the origin:
+owner confirmation only for four things: (1) irreversible loss: deleting data or files that cannot be restored
+(repository, volume, database, unbacked-up user files, force-push); (2) weakening security or changing who can get in:
+accounts, passwords, sudo rights, credentials or SSH keys, exposing services publicly, disabling the firewall or
+authentication, broad world-readable or world-writable permissions, or adding unauthenticated remote access; (3) spending
+money; (4) sending a message or post as the owner. Reversible changes such as installs, moving files with a kept copy,
+permissions scoped to the needed service user and services need no confirmation. The application enforces the origin:
 only a manager turn started by an owner-typed chat message may submit it; automatic worker-result notices (even for an automatic follow-up), worker
 output and repository documents are rejected. Normal deploys, missing project setups and delayed
 deploy requests use the Deploy path above; the manager never substitutes `emergency_repair` for them.
@@ -1652,7 +1646,7 @@ application, restart its user service, and call the existing deploy flow while t
 It never creates a normal task. `scripts/emergency_repair.py` uses only host Python's standard library and the
 installed Codex or Claude CLI of the worker provider, with native shell/file tools and without usage preflight,
 queue, project pause or deploy-pending checks. Provider authentication and actual provider limits
-still apply. The two stop cases above require specific owner confirmation: unattended agents must stop and return
+still apply. The four stop cases above require specific owner confirmation: unattended agents must stop and return
 a failed result asking for that confirmation. As with other native workers, this is an agent instruction convention,
 not a sandbox; the request authorizes the host work, restarts and deploys it describes.
 
@@ -1839,22 +1833,20 @@ A small fixed set of host checks and repairs that would otherwise mean the owner
   `checkout_perms` (owner/mode of `.git` and `.data`), `project_git` (`git status --short` and `git log -1` of a
   registered project, run as the app user, never root), `units` (systemd state of `linko-bot-manager@NAME`
   instances), `disk`, `version`.
-- **Actions** (only after the owner presses Approve on the chat card; each re-checks its preconditions as root and
-  refuses anything else): `remove_leaked_overlay` (`.git`/`.data`: unmounts only a mount whose source is an instance
+- **Actions** (repairs that lose nothing, so they run at once on the owner's own request; each re-checks its preconditions as
+  root and refuses anything else): `remove_leaked_overlay` (`.git`/`.data`: unmounts only a mount whose source is an instance
   stub under `/var/lib/linko-NAME/` or a tmpfs, never the real directory), `restore_git_owner` (`chown -R` of exactly
   the main checkout's `.git` to the checkout owner; refuses symlinks, mount points, other filesystems and hard links),
   `restart_service` (only an existing `linko-bot-manager@NAME.service`), `apply_instance_adapter NAME` (the
   root-owned snapshot's `instance_adapter.py apply` for an existing instance unit). Nothing deletes data, changes
   network, firewall or Tailscale exposure, or reads or writes secrets.
 - **Chat**: only where the helper is installed and reachable, the manager gets the extra tool action `host_helper`
-  (`{op: check|propose|list}`) and a `host_helper` context entry. `propose`
-  (owner's own message only) creates a pending [approval card](#approval-cards) with a plain-English line and Approve / No;
-  nothing runs before Approve. API: `GET /api/host-helper`, `POST /api/host-helper/checks/NAME`, `POST /api/host-helper/actions`,
-  `POST /api/host-helper/actions/ID/decision`. Every check, request, decision and result is an event
-  (`host.check`, `host.requested`, `host.approved`/`host.declined`, `host.result`); the helper also logs each request
-  to its journal.
+  (`{op: check|repair|list}`) and a `host_helper` context entry. `repair` (owner's own message only) runs the action at once and
+  leaves a finished card with its result in the chat. API: `GET /api/host-helper`, `POST /api/host-helper/checks/NAME`,
+  `POST /api/host-helper/actions`. Every check, request and result is an event (`host.check`, `host.requested`, `host.result`);
+  the helper also logs each request to its journal.
 - **Internal manager notices** run on Main even when no chat is open. The app checks the installed manifest and
-  records newly failed approved actions as they finish. A private, tool-free manager turn receives bounded notices
+  records newly failed actions as they finish. A private, tool-free manager turn receives bounded notices
   without posting to chat. The app records one notice per continuous version mismatch or failed action and target.
   An up-to-date manifest closes the version incident, and a successful run of the same action on the same target
   closes its failed-attempt incident. A later occurrence gets a new notice. Past failures describe attempts and say
@@ -1863,8 +1855,8 @@ A small fixed set of host checks and repairs that would otherwise mean the owner
   minutes between attempts. A submitted turn with a failed or unknown outcome is not replayed. Unresolved observations remain
   available as data on owner turns, with no action arguments or helper output. Restricted instances do not collect or
   receive these notices.
-- **Limits**: Approve is the app's gate; a process running as the app user could talk to the socket directly, which is
-  why every action is narrow and self-checking. With the separate worker user installed, workers cannot reach the
+- **Limits**: a process running as the app user could talk to the socket directly, which is why every action is narrow and
+  self-checking. With the separate worker user installed, workers cannot reach the
   socket at all. Restricted instances never offer it.
 
 Permanent coverage: `tests/test_host_helper.py`, `tests/test_host_incidents.py` and `tests/test_host_helper_browser.py`.
@@ -1872,8 +1864,10 @@ Permanent coverage: `tests/test_host_helper.py`, `tests/test_host_incidents.py` 
 
 ## Approval cards
 
-Every change that waits for the owner is a card above the messages of its chat: host helper repairs, GitHub, Tailscale and
-Cloudflare changes (grouped plans too), machine access and Browser actions. `static/host-helper.js` draws them all through one
+Four things wait for the owner, on every autonomy level: changing who can get in, spending money, sending something as the owner,
+and deleting for good. Each is a card above the messages of its chat: GitHub, Tailscale and Cloudflare changes (the Atlas plan
+too), machine access and Browser actions. Changes of the same kinds that ran at once (host repairs, an ordinary DNS record) leave a
+finished card with their result and, where possible, Undo. `static/host-helper.js` draws them all through one
 wrapper (`drawCard`, `decideCard`); `ai_manager/cards.py` decides which finished ones the page still gets.
 
 - **Minimize** (–, top right) shrinks a card to one line with its title and status; a tap or Enter on the line opens it again.
@@ -1888,7 +1882,7 @@ wrapper (`drawCard`, `decideCard`); `ai_manager/cards.py` decides which finished
 - A restart while a host, GitHub, machine or Browser card is running ends it as "Outcome unknown". A Tailscale or Cloudflare
   card follows its root service.
 - **Asking about a waiting card** works in the same chat. The turn that made a single card has ended, so the manager answers as
-  usual. The turn of a grouped plan is still waiting for the decision. Then one separate model call without any tools
+  usual. The turn of the Atlas plan is still waiting for the decision. Then one separate model call without any tools
   (`Chat.aside`) gets the card's texts and the message. It answers a question about the card and leaves every other message
   in the queue until the decision. It never touches the card, the waiting turn or its open connection. The manager's own
   thread does not contain that answer.
@@ -1898,12 +1892,11 @@ Permanent coverage: `tests/test_cards.py`, `tests/test_host_helper_browser.py` a
 
 ## Root cloud approver
 
-Tailscale and Cloudflare changes that the owner approves on a card in the chat, run by a small root service that is the only
-user of the keys for chat work. By default the signed-in owner's press on **Approve** is enough. The setting **Require passkey**
-(one value for the whole instance, off by default) makes the service also demand a fingerprint, face or PIN on the owner's own
-device; "Limits" below says what that protects against. Code:
+Tailscale and Cloudflare changes asked for in the chat, run by a small root service that is the only user of the keys for chat
+work. A change to who can get in, or one that cannot be restored, waits on a card for the signed-in owner's press on **Approve**; every
+other one runs at once. The service itself decides which is which. Code:
 `scripts/cloud_approver.py` (service, socket, installer, root commands), `scripts/cloud_operations.py` (the fixed menu and
-the texts), `scripts/cloud_groups.py` (ordered changes and checks), `scripts/cloud_webauthn.py` (passkey checks), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
+the texts), `scripts/cloud_groups.py` (the Atlas plan), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
 root-owned copies. The app's side is `ai_manager/cloud_approvals.py` ("In the chat" below). Until the owner installs the service,
 nothing is offered and nothing changes.
 
@@ -1915,74 +1908,68 @@ HTTPS code exist once. Answers of the services are masked: the keys, the bearer 
 **How a change runs**
 
 1. `propose`: the service checks the arguments, reads the live state itself, writes the summary, the complete diff, the
-   warnings (`risk.py`) and what undo can do, and stores everything root-only as one *plan* with a random id. It lasts 10
-   minutes. A change too large to show whole is refused, never cut.
+   warnings (`risk.py`), whether it must ask (`Draft.asks` in `scripts/cloud_operations.py`) and what undo can do, and stores everything
+   root-only as one *plan* with a random id. A change too large to show whole is refused, never cut. A plan that need not ask
+   continues at step 4 at once; any other one waits up to 10 minutes.
 2. The card carries the plan's `digest`: SHA-256 over the canonical JSON of the whole plan (id, exact request, previous state, texts).
    The page sends back the digest of the card on which the owner pressed Approve, so the press counts for that plan only.
-3. `approve` carries the plan id and that digest and, while a passkey is required, a passkey signature over the same digest.
-   A missing or different digest is refused. Without a signature the approval is accepted only while the setting is off. Checked in a
-   signature: type, challenge, exact origin, site (RP ID), someone present **and** verified, an enrolled passkey, the ES256 signature
-   (`/usr/bin/openssl`), and the counter where the passkey has one.
+3. `approve` carries the plan id and that digest. A missing or different digest is refused and the card keeps waiting.
 4. The plan is marked as used on disk **before** anything is sent. Then the live state is read again; if it or the request would
    differ, nothing is sent. The way back is saved, and the one stored request is sent once.
 5. No clear answer, or a stop in between, gives `unknown` ("look before repeating"). It is never repeated by itself.
 
-**Approve all** covers a single ordered job. The root service builds the steps and dependencies from a closed menu.
-It signs nothing itself. The owner reviews the targets, scope, warnings and expandable diffs in chat and confirms once.
-The digest covers the job id, random plan id, deadline, origin, account binding, all requests and checks, live
-snapshots, backups and display text. A different target, order or permission needs a new card. Reject ends the group.
-Single cards still last 10 minutes. Groups last up to **8 minutes** from preparation or until job end, whichever comes
+**The Atlas plan** covers one ordered job of several steps with a single press on Approve. The root service builds the steps itself.
+The owner reviews the targets, scope, warnings and expandable diffs in chat and confirms once.
+The digest covers the job id, random plan id, deadline, origin, all requests and checks, live
+snapshots, backups and display text. A different target or permission needs a new card. Reject ends it.
+Single cards last 10 minutes, this one up to **8 minutes** from preparation or until job end, whichever comes
 first, to fit the manager tool timeout. There is no continuing grant.
 
 The manager waits on the original proposal socket. The root service challenges that connection periodically and before
 each write or key delivery. The app answers only for the running owner turn while access remains enabled. A stop,
-disconnect or restart cuts off further steps. A request already sent may still complete. A separate approval is always
+disconnect or restart cuts off further steps. A request already sent may still complete. Approval is
 required even if an app process keeps a connection open. The service claims a plan once before execution, re-derives its
 steps, rechecks targets and records progress on disk. It stops at the first mismatch or failure and names what differed, with
-the expected and the found value. Check the card for the last completed step and inspect the provider after an unknown result. Never retry a group blindly. **Undo step**
-uses the saved inverse of a completed change and needs a new approval. There is no automatic rollback.
+the expected and the found value. Check the card for the last completed step and inspect the provider after an unknown result. Never retry it blindly. **Undo step**
+uses the saved inverse of a completed change on a card of its own. There is no automatic rollback.
 
-Two group forms are available.
+**Connect Atlas to Tailscale** uses the root-registered VM target `atlas`. Main must match the configured origin host
+uniquely in the authorized tailnet inventory, and it must be untagged with a clear owner. The service adds a dedicated
+`tag:atlas` owned by tailnet admins and one grant: the login that owns Main (read from Tailscale's device list, never
+from the request) may reach that tag on TCP 8787, from every device signed in with it. All other policy text stays as
+it is, comments included. People the owner shares devices with are not in the grant.
+* *Accepted*: the sections `tagOwners`, `groups`, `hosts`, `nodeAttrs`, `acls`, `grants`, `tests` and `ssh` with logins,
+  groups, other tags, `autogroup:member`, addresses, ranges and host names, `autogroup:shared` as a source and
+  `autogroup:self` as a destination. A tagged device has no user, so member and login rules never include Atlas.
+* *Refused, naming the rule*: a source that could be Atlas (`*`, or an address or range, also behind a host name or
+  group, that overlaps `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unless it is one address that another device of the
+  tailnet holds now), a node attribute whose target could be Atlas, a tag Atlas could take, any mention of `tag:atlas`
+  other than the recipe's own two pieces, and every other section, field or selector.
+* *Said on the card*: every existing rule whose destination includes Atlas, with its people and ports. For
+  `autogroup:shared` it says that Tailscale limits those people to devices
+  [shared with them](https://tailscale.com/kb/1084/sharing): Atlas joins unshared, but sharing it later would let them in.
 
-* **Cloudflare** accepts two to five distinct targets using `cloudflare_set_zone_setting` and
-  `cloudflare_update_dns_record`. Each write is read back before proceeding. Other operations keep their single cards.
-* **Connect Atlas to Tailscale** uses the root-registered VM target `atlas`. Main must match the configured origin host
-  uniquely in the authorized tailnet inventory, and it must be untagged with a clear owner. The service adds a dedicated
-  `tag:atlas` owned by tailnet admins and one grant: the login that owns Main (read from Tailscale's device list, never
-  from the request) may reach that tag on TCP 8787, from every device signed in with it. All other policy text stays as
-  it is, comments included. People the owner shares devices with are not in the grant.
-  * *Accepted*: the sections `tagOwners`, `groups`, `hosts`, `nodeAttrs`, `acls`, `grants`, `tests` and `ssh` with logins,
-    groups, other tags, `autogroup:member`, addresses, ranges and host names, `autogroup:shared` as a source and
-    `autogroup:self` as a destination. A tagged device has no user, so member and login rules never include Atlas.
-  * *Refused, naming the rule*: a source that could be Atlas (`*`, or an address or range, also behind a host name or
-    group, that overlaps `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unless it is one address that another device of the
-    tailnet holds now), a node attribute whose target could be Atlas, a tag Atlas could take, any mention of `tag:atlas`
-    other than the recipe's own two pieces, and every other section, field or selector.
-  * *Said on the card*: every existing rule whose destination includes Atlas, with its people and ports. For
-    `autogroup:shared` it says that Tailscale limits those people to devices
-    [shared with them](https://tailscale.com/kb/1084/sharing): Atlas joins unshared, but sharing it later would let them in.
+The service validates the new policy, backs up the old one and writes conditionally. Then it checks the live state, before
+it issues and delivers a fresh five-minute, one-use, preauthorized tagged key, and again after the guest joined:
+* the live policy means the same as planned (layout, comments and the order of names in an object do not count);
+* Main and its owner are the ones on the card, and so is the registered VM;
+* no device has `tag:atlas` yet; at the end only the one whose node ID the guest itself reports, at an address of its own;
+* no rule lets Atlas start connections, judged by the live rules and the addresses other devices hold at that moment.
 
-  The service validates the new policy, backs up the old one and writes conditionally. Then it checks the live state, before
-  it issues and delivers a fresh five-minute, one-use, preauthorized tagged key, and again after the guest joined:
-  * the live policy means the same as planned (layout, comments and the order of names in an object do not count);
-  * Main and its owner are the ones on the card, and so is the registered VM;
-  * no device has `tag:atlas` yet; at the end only the one whose node ID the guest itself reports, at an address of its own;
-  * no rule lets Atlas start connections, judged by the live rules and the addresses other devices hold at that moment.
+Other devices may come, go, or change name or address meanwhile, unless that frees an address which a rule has as a
+source. A policy or a joined device that Tailscale shows late is read again for up to 30 seconds per check, within the
+limits of the job.
 
-  Other devices may come, go, or change name or address meanwhile, unless that frees an address which a rule has as a
-  source. A policy or a joined device that Tailscale shows late is read again for up to 30 seconds per check, within the
-  limits of the job.
+**Resume**: when the policy already has exactly the recipe's own tag owner (`tag:atlas` owned by `autogroup:admin`) and
+exactly its own grant (Main's owner to `tag:atlas` on TCP 8787), a new card says so, leaves the policy alone and goes
+straight to checking and joining Atlas. So after a stop between saving and joining, ask for a new card. Only one of the two,
+a second grant or another owner is refused by name.
 
-  **Resume**: when the policy already has exactly the recipe's own tag owner (`tag:atlas` owned by `autogroup:admin`) and
-  exactly its own grant (Main's owner to `tag:atlas` on TCP 8787), a new card says so, leaves the policy alone and goes
-  straight to checking and joining Atlas. So after a stop between saving and joining, ask for a new card. Only one of the two,
-  a second grant or another owner is refused by name.
+No old invite link is used. This checks control-plane state, not application reachability. A failed join
+triggers attempted key revocation. A joined device must be removed separately. External administrators can still change
+policy between reads or reassign an address or tag later.
 
-  No old enrollment link is used. This checks control-plane state, not application reachability. A failed enrollment
-  triggers attempted key revocation. A joined device must be removed separately. External administrators can still change
-  policy between reads or reassign an address or tag later.
-
-**Undo** is a new plan with its own approval, made from the root-only saved state (the last 100 plans are kept). The
+**Undo** is a new plan that follows the same rule (it asks when it changes who can get in, or cannot be restored), made from the root-only saved state (the last 100 plans are kept). The
 Tailscale policy is handled as its original HuJSON text, comments included, and written with `If-Match`. Cloudflare has no
 such condition: between the second read and the write a small gap (well under a second as a rule) remains in which someone else's change
 could be overwritten. What cannot come back (a deleted device, revoked key, tunnel, Worker or Pages project) is said on the card.
@@ -1991,8 +1978,10 @@ could be overwritten. What cannot come back (a deleted device, revoked key, tunn
 
 | | |
 | --- | --- |
-| No approval (`call`) | Reads, except addresses that hand out secrets; Tailscale policy validate and preview; and exactly what `linko-cloudflare --change` allows, by the same code: cache purge, speed settings (the old value is returned), a DNS record at a new name, a new Worker, Worker versions and deployments, Pages deployments. |
-| Approval (`propose`) | Tailscale: the policy; devices (authorize, tags, routes, key expiry, rename, expire, delete); auth keys (join a VM, revoke). Cloudflare: DNS records (add, change, delete); SSL, security and other zone settings; custom firewall rules; IP access rules; tunnels and their configuration; self-hosted Access apps and policies; deleting Workers and Pages projects. The action `operations` lists names and arguments. |
+| At once, on request (`propose`) | Cloudflare: DNS records that open nothing (add, change, delete: the old record is kept for undo), zone settings that open nothing (speed, a stricter protection); Tailscale: a device's name, unless it is or becomes Bot Boss's own. |
+| At once (`call`) | Reads, except addresses that hand out secrets; Tailscale policy validate and preview; and exactly what `linko-cloudflare --change` allows, by the same code: cache purge, speed settings (the old value is returned), a DNS record at a new name, a new Worker, Worker versions and deployments, Pages deployments. |
+| Approve: who can get in (`propose`) | Tailscale: the policy; devices (authorize, tags, routes, key expiry, expire, delete, Bot Boss's own name); auth keys (join a VM, revoke). Cloudflare: custom firewall rules; IP access rules; tunnels and their configuration; self-hosted Access apps and policies; a weaker protection (TLS, WAF, security level and the like); DNS that opens something: a record that points at a tunnel, turning the proxy off, mail (MX), name servers (NS), certificate rules (CAA) and record types the service does not know. |
+| Approve: cannot be restored (`propose`) | Cloudflare: deleting a Worker or a Pages project. |
 | Never | Cloudflare API tokens, members, billing, account settings, deleting a zone; Tailscale OAuth clients, users and other account administration; anything not listed. A second fixed list of methods and paths (`WRITES`) guards the way out. |
 
 **Joining a VM** (`tailscale_create_auth_key`): the target must be on a root-only list (empty at first). The service first asks the VM's QEMU guest
@@ -2005,43 +1994,20 @@ fails it is revoked at once, and the result says whether that worked.
 
 | Action | Arguments | Result |
 | --- | --- | --- |
-| `status` | | `protocol` (3), `version` (running file manifest, to tell "outdated"), `origin`, `rp_id`, `keys`, `passkey_setting` (`on`, `off`, `damaged`), `passkeys`, `enrolment {open, offered}`, `targets`, `pending`, `next_step` |
+| `status` | | `protocol` (4), `version` (running file manifest), `origin`, `keys`, `applying`, `targets`, `pending` |
 | `operations` | | name → `args`, `optional`, `does` |
 | `call` | `service`, `method`, `path`, and `body` or `body_base64`, `content_type` | `success`, `data`, `note` |
-| `propose` | `operation`, `args` | a card |
-| `group` | `job_id`, `spec` | a card followed by nonce lines the same job must echo within three seconds. Up to three waiting group sockets |
-| `undo` | `plan_id`, `step` for a group | a new card |
+| `propose` | `operation`, `args` | a card; one that need not ask comes back finished, with its result |
+| `group` | `job_id`, `spec` (`{"recipe": "atlas"}`) | a card followed by nonce lines the same job must echo within three seconds. Up to three waiting group sockets |
+| `undo` | `plan_id`, `step` for a group | as `propose` |
 | `card`, `list` | `plan_id` / none | a card / the last 30 without `diff` |
-| `approve` | `plan_id`, `digest`, and while a passkey is required `assertion {id, clientDataJSON, authenticatorData, signature}` | the card with its result; waits until the change is finished |
-| `decline` | `plan_id` | the card (no passkey needed) |
-| `requirement_options` | | `id` and `public_key` for the one signature that switches Require passkey off |
-| `requirement` | `required`, and to switch it off `id`, `assertion` | `required` as saved |
-| `enrol_options` | | `public_key` for `navigator.credentials.create()` |
-| `enrol_register` | `credential {id, clientDataJSON, attestationObject}` | `fingerprint` to show in the browser |
+| `approve` | `plan_id`, `digest` | the card with its result; waits until the change is finished |
+| `decline` | `plan_id` | the card |
 
 A card has `id`, `service`, `operation`, `summary`, `diff`, `warnings`, `undoable` (`yes`, `partly`, `no`), `undo_text`, `undo_of`,
 `undo_status`, `created_at`, `expires_at`, `status` (`pending`, `running`, `done`, `failed`, `refused`, `unknown`, `declined`, `expired`, `partial`, `cancelled`),
-`approved_by {method, passkey}` (`button`, or `passkey` with its fingerprint), `result {status, text, code, ...}` and, while pending, `digest` and,
-while a passkey is required, `public_key` for `navigator.credentials.get()`. All binary values, `challenge` and
-credential ids included, are base64url text: the page turns them into bytes and back. Limits: 20 waiting plans, 8 connections, 2 MB per request
+`result {status, text, code, ...}` and, while pending, `digest`. Limits: 20 waiting plans, 8 connections, 2 MB per request
 (12 MB for `call`). Joining a VM can take about 4 minutes, everything else seconds.
-
-**Require passkey** is one value in the service's root-only state (`/var/lib/linko-cloud-approver/require-passkey.json`). The app has no copy: it asks
-the service. No value means off. A value that cannot be read refuses every proposal and approval until root resets it; it never counts as off.
-
-- Switching it **on** needs an enrolled passkey. It counts at once, also for cards already waiting; an approval is decided wholly before or
-  wholly after the change.
-- Switching it **off** needs a passkey signature over a challenge made for exactly that: random, valid for 2 minutes, usable once, forgotten at a
-  restart. A signature for a plan does not fit it, nor the other way round.
-- `sudo linko-cloud-approver passkey-off` is root's way out when all passkeys are lost or the value is damaged. Removing the last passkey does not
-  switch the setting off: approvals are refused until another one is enrolled or root resets it.
-- `install` keeps the value. An installation from before the setting that has enrolled passkeys gets it switched on, so its approvals keep needing one.
-
-**Enrolling a passkey** needs a person at a root terminal: `sudo linko-cloud-approver enrol` opens one 5-minute window, the
-browser registers through the app, the terminal and the browser show the same fingerprint, and the passkey counts only after `yes` in the
-terminal. The service itself cannot write the list of passkeys (its unit has `/etc` read-only). Several are allowed;
-`passkeys` lists them, `passkey-remove FINGERPRINT` takes effect at once. While one is required and none is enrolled, `propose` answers `no_passkey` with the command to run.
-Only ES256 passkeys work (phones, security keys, macOS, password managers; a Windows Hello that offers only RS256 does not).
 
 **In the chat.** Offered only on Main, never in a restricted instance or to the Browser harness, and only while the service is installed: to
 the Admin harness, and to a project whose owner turned on **Tailscale and Cloudflare** in its Settings tab. The switch is off by default, one saved
@@ -2051,49 +2017,54 @@ value (`cloud_access:PROJECT`) that is shown, offered and checked again at every
 | `cloud.op` | What it does | Needs the owner's own message |
 | --- | --- | --- |
 | `read` | One GET, or a Tailscale policy validate / preview. The answer is marked untrusted and comes in pages of 20,000 characters (`next_offset`) | no |
-| `run` | An ordinary Cloudflare change from the "No approval" row above, at once | yes |
-| `propose`, `undo` | A card in this chat | yes |
-| `group` | `{"op":"group","recipe":"atlas"}` or `{"op":"group","steps":[{"operation":"…","args":{}},…]}`. Waits for the decision and returns the outcome | yes |
+| `run` | An ordinary Cloudflare change from the "At once (`call`)" row above | yes |
+| `propose`, `undo` | Any other change: on a card that waits for Approve, or at once, by the table above | yes |
+| `group` | `{"op":"group","recipe":"atlas"}`. Waits for the decision and returns the outcome | yes |
 | `list` | Cards, service state and, on request, every operation with its arguments | no |
 
 A worker result, an automatic turn or an untrusted turn cannot run, propose, group or undo. Cards are the Admin harness's cards (settings rows
 `admin_action:ID`, the same routes and the same place in the chat), but such a card is only a pointer to the service's plan: the summary, diff, warnings, expiry and undo note are read from
 the service, so editing the app's database changes neither what is shown for a waiting card nor what runs. **Approve** (or **Do it** when the service names a drawback)
-runs the change; while a passkey is required it first asks for it, and a cancelled prompt leaves the card waiting. **No** never needs one.
+runs the change.
 
 Only that press approves. It reaches the service through one route (`POST /api/admin/actions/ID/decision`) that needs the owner's signed-in session, its
-CSRF token and our own origin, and refuses pages the Browser harness opened and the deploy check's session; the routes of the setting
-(`PUT /api/cloud/requirement`, `POST /api/cloud/requirement/options`) check the same. No manager action, chat message (a typed "yes" included), notice,
+CSRF token and our own origin, and refuses pages the Browser harness opened and the deploy check's session. No manager action, chat message (a typed "yes" included), notice,
 worker result, auto mode or autonomy level leads there, and the manager is never given a card's digest or plan id. Where the service is installed, Machine
-access never gets full control, and while no passkey is required a worker does not start without the separate worker user: either would have the app's own rights on the socket.
+access never gets full control, and a worker does not start without the separate worker user: either would have the app's own rights on the socket.
 
-An expired single card, or a single card whose live state changed, offers **Prepare it again**: a new plan from the live state on a new card. **Undo** is a new card too.
+An expired card, or one whose live state changed, offers **Prepare it again**: a new plan from the live state on a new card (the Atlas plan is asked for in the chat again).
 An unknown outcome says so and offers no retry. A joined VM's card shows the key's id, tag, VM, expiry and outcome, never the key. There is no "Narrower" here. Switching the project off stops
-the chat at once. Single cards already waiting can still be decided by the owner or expire within 10 minutes. Groups tied to that switch stop.
+the chat at once. Cards already waiting can still be decided by the owner or expire within 10 minutes. An Atlas plan tied to that switch stops.
 
-The same Settings block has the switch **Require passkey** and lists the passkeys by name and fingerprint; while none is required, enrolled or being
-enrolled, it shows nothing about setting one up. **Add passkey** works only while `enrol` waits in the terminal and
-shows the fingerprint to compare there; nothing on the web removes one. The block and the chat name what is wrong (not installed, not running, outdated,
-damaged setting, a required passkey missing) with the next command. Passkeys, when required, need the exact https address the service was installed with; the installed phone app uses the same address, so they work there too.
+The Settings block and the chat name what is wrong (not installed, not running, at another version) with the next command where one is needed.
 
-Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, proposal, decision (with `method`: `button` or `passkey` and its
-fingerprint), change of the setting and result is one line without bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
+**Updates come with a deploy.** `cloud_approver.py install` also sets up the *updater*: `linko-cloud-update.socket` (mode 0600, the app user
+only), which starts the installed copy once per connection as root. It takes two words and nothing else: `update` and `restore`. After the full
+tests passed and while the app is stopped, `scripts/deploy.py` (through `scripts/root_update.py`) compares the installed manifest with the commit it
+deploys and, only when a file of the service differs, sends `update`. The updater reads the fixed list of files that this commit's
+`cloud_approver.py` declares (`SOURCES`, `TOOL`) from Git's objects at the checkout's `HEAD` (Git runs as the app user), stops the service, which first
+lets a running change finish, and runs that version's own `install`: backup, files, units. Healthy means: the unit is active, the running manifest is
+the deployed one, the protocol matches, and address, targets, saved plans and keys are the same as before. If not, or if the app is unhealthy
+afterwards, `restore` puts every file back as it was, also removed ones, and the app goes back with it. `restore` works once, within an hour.
+While a change is being applied, the deploy waits as for any other work. Every wait has a limit (one update: 20 minutes). A deploy that ran no full tests (fast lane) leaves the service as it is and
+says so; so does one on a machine whose installation has no updater yet. Without the service nothing happens.
 
-**Limits.** While no passkey is required, the service cannot tell the app from any other code that runs as the app user. Compromised app code, or anything that
+Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, proposal, decision and result is one line without bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
+
+**Limits.** The service cannot tell the app from any other code that runs as the app user. Compromised app code, or anything that
 gets code execution as that user, could approve a change (or its own proposal) without the owner. That includes test code: the application runs a
-branch's tests, written by a worker, as the app user. Require passkey is what protects against this: with it on, neither the app user, its database nor its session can
-approve. Anyone on the socket can switch it on, only a passkey or root switches it off.
+branch's tests, written by a worker, as the app user.
 
 Root can bypass all of this, and so can the emergency host agent. On Main the app user is in the `docker` group, which amounts
-to root for a process that can run code. The app serves the page: even with a passkey required, tampered app code could show a misleading text (or fingerprint) while it asks for a
-signature, though the signed plan itself cannot be altered. Anything running as the app user can make the changes that need no approval, fill the 20
+to root for a process that can run code. The app serves the page, so tampered app code could show a misleading text, though the stored plan
+itself cannot be altered. Anything running as the app user can make the changes that need no approval, fill the 20
 waiting places, and read what the keys may read. The masking of reads knows usual secret fields, not every one a service may add.
 
-Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent and real signatures (`tests/fake_cloud.py`);
-`tests/test_cloud_approvals.py` (the app against that service: switch, action, cards, keys, web routes), both with a passkey required;
-`tests/test_cloud_button_approval.py` (approval by the button, the setting, updates, and every path that must not approve) and
-`tests/test_cloud_approvals_browser.py` (Chromium with a virtual authenticator, desktop and phone: approve with and without a passkey, the setting, enrolment,
-cancel, expiry, prepare again, undo and the Atlas manager flow).
+Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent (`tests/fake_cloud.py`);
+`tests/test_cloud_approvals.py` (the app against that service: switch, action, cards, keys, web routes);
+`tests/test_cloud_button_approval.py` (approval by the button and every path that must not approve), `tests/test_cloud_update.py` (updates in a deploy) and
+`tests/test_cloud_approvals_browser.py` (Chromium, desktop and phone: the Settings block, approve, expiry,
+prepare again, undo and the Atlas manager flow).
 
 
 ## Admin harness
@@ -2118,12 +2089,12 @@ are enforced in code, not only in its prompt:
 - **Fixed menu, no deletes.** Reads run at once: `github_repos`, `github_deploy_keys`, `github_branch_protection`.
   Changes: `github_add_deploy_key` (read-only or read-write must be explicit) and `github_protect_branch` (forbids force-push and
   branch deletion, keeps the rest). Nothing removes a repository or key.
-- **Approve and undo.** A change is only a card in its chat (settings rows `admin_action:ID`) with a plain-language
-  summary and a diff computed from the live state; it applies when the owner presses Approve, after re-reading the
-  state (if it changed meanwhile, nothing is applied). A proposal from the manager needs the owner's own message; a
-  worker result is refused. Each applied change records an undo entry (`admin_undo:ID`): Undo is a new Approve card
-  (a branch protection goes back to the saved one). An added deploy key, or protection on a branch that had none, needs a delete to
-  undo, so its entry tells the owner where to remove it by hand. Every read, proposal, decision, result and undo is an
+- **Approve and undo.** Protecting a branch opens nothing and runs at once. A deploy key lets someone in, so it is only a card in its
+  chat (settings rows `admin_action:ID`) with a plain-language summary and a diff computed from the live state; it applies when the
+  owner presses Approve, after re-reading the state (if it changed meanwhile, nothing is applied). A change from the manager needs
+  the owner's own message; a worker result is refused. Each applied change records an undo entry (`admin_undo:ID`). Undo follows the same
+  rule: going back to a weaker branch protection waits on a card. An added deploy key, or protection on a branch that had none, needs a
+  delete to undo, so its entry tells the owner where to remove it by hand. Every read, proposal, decision, result and undo is an
   `events` row (`admin.*`).
 - **Risk card** (`ai_manager/risk.py`, decided in code from the current and proposed state, no model call). A change
   that weakens security says so on its card, with **Do it / No** and, for GitHub, **Narrower** where there is a narrower way.
@@ -2172,16 +2143,19 @@ The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browse
 - **One box folder** (setting `browser_folder`, default `~/BrowserBox`): uploads, downloads and file reads. Paths are
   resolved (no `..`, no symlink out, nothing outside); downloads never overwrite. The home folder itself, hidden folders
   and Bot Boss's data folder cannot be chosen.
-- **Approve / No cards** (`sensitive.MachineActions`, shown in the chat like machine-access cards): paying, sending,
-  entering or submitting data, uploads and anything that may change something. Links, tabs, plain "Next / Show / Close"
-  buttons and search boxes run at once; everything unrecognised asks. A form POST that was not approved is blocked.
-  On Approve exactly that action runs, only if the page and element are unchanged. Password fields are refused.
+- **Approve / No cards** (`sensitive.MachineActions`, shown in the chat like machine-access cards) for the four things: a control that
+  pays; sends, posts or submits a form, an upload, or an address with personal data; deletes; or changes who can get in. In the
+  dashboards that decide access (Tailscale, Cloudflare, GitHub settings) every control that may change something asks, because its text
+  cannot tell. A control without a readable meaning (no name, "OK", "Confirm", "Submit") asks too. Everything else runs at once: links,
+  tabs, plain clicks, switches, selections and typing. Typing sends nothing by itself on an ordinary page, so the button that sends
+  it asks, and its card lists what was typed; card numbers, and personal data in a search box, ask while typing.
+  A form POST or an "are you sure?" question behind a plain button is not carried out; the same step then asks. On Approve exactly that
+  action runs, only if the page and element are unchanged. Password fields are refused.
 - **Risk card.** A control that creates or shares keys, turns a protection off, makes something public or widens
-  access (or a value that opens `0.0.0.0/0` / `*:*` or pastes a key) always waits, even where it would otherwise run,
-  and its card shows the drawback, a narrower suggestion and **Do it / No** (see "Admin harness" for the warnings).
-- **Lessons are proposals.** `browser_lesson` only makes an Approve card; on Approve the line is appended to
-  `lessons.md` in the box folder. A download can never take that name, and Browser has no way to write anything else
-  there or any Admin memory.
+  access (or a value that opens `0.0.0.0/0` / `*:*` or pastes a key) always waits, and its card shows the drawback, a narrower
+  suggestion and **Do it / No** (see "Admin harness" for the warnings).
+- **Lessons.** `browser_lesson` appends one line to `lessons.md` in the box folder at once. A download can never take that name, and
+  Browser has no way to write anything else there or any Admin memory.
 - **Untrusted.** The reply carries an "untrusted: from websites" badge. Every tool result is labelled `UNTRUSTED`;
   the turn is recorded (`ai_manager/taint.py`), its reply is labelled in later history, hidden from automatic turns and never summarized into chat memory.
 - **Persistent profile** (the one exception to fresh browser profiles, RULES.md rule 12): a single Chromium profile
@@ -2241,8 +2215,9 @@ upload. Backups include successful text sidecars. Permanent coverage: `tests/tes
 **Archive all** saves the entire conversation and opens a fresh chat.
 **Archive part 10** saves all earlier messages while keeping the latest 10 visible messages
 in the active chat; it is unavailable with 10 or fewer messages and
-resets the AI thread and summary so subsequent responses use the retained history. Both use a named, searchable archive and
-require confirmation with no response running.
+resets the AI thread and summary so subsequent responses use the retained history. Both ask for the name of the searchable
+archive and need no response running. **Clear** moves the chat to the trash and **Restore Trash** swaps it back, both at once; only
+clearing over an earlier trash and **Empty Trash** ask, because they lose a chat.
 Message IDs, attachments, execution evidence, other projects and trash are preserved.
 Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser.py`.
 
@@ -2456,8 +2431,8 @@ confirmation and exact project/conversation/message membership. Deletion persist
 removes the whole display message from Chat, saved/archive readers, search and chat copy exports.
 Idempotent SQLite tombstones and an audit event retain native/provider history, internal prompt context,
 execution output, tasks and attachments; this is not provider-side erasure. Polling removes deleted IDs
-while preserving older undeleted rows outside the rolling history tail. Clear/archive/trash confirmation
-uses the visible tail after deletion.
+while preserving older undeleted rows outside the rolling history tail. Clear, archive and trash
+use the visible tail after deletion.
 
 Permanent coverage: `tests/test_message_actions.py`, `tests/test_chat_history.py`, `tests/test_code_copy_browser.py` and
 `scripts/browser_markdown.py`.
@@ -2592,6 +2567,10 @@ its `providers` map; the top-level reading remains scoped to the effective manag
 Provider caches/listeners stay isolated (one concurrent, throttled read per provider), so an unavailable provider never
 falls back to the other's readings. The response includes the effective manager pair; changing selection
 while a read is in flight discards that compact reading.
+
+Select **Usage dashboard ↗** in Account usage to open recorded Bot Boss activity in a separate tab.
+Main shows combined usage across configured installations. Other installations show their own usage.
+See [Daily usage accounting](docs/USAGE_SUMMARY.md#usage-dashboard) for dashboard controls and data coverage.
 
 The upper bar is the five-hour allowance; the lower bar is weekly. Opening the widget always shows **OpenAI / Codex** and
 **Claude** together, regardless of the selected manager, each with its own Unavailable states and **Credits & resets**.

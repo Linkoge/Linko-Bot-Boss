@@ -1,6 +1,6 @@
 """Network-level isolation for Add User: the Tailscale policy snippet that matches the per-user tags. Generated, never applied.
 
-Each onboarded PC joins with its own tag, `tag:linko-<name>` (ai_manager/enrollment.py mints the auth key with it). The
+Each onboarded PC joins with its own tag, `tag:linko-<name>` (ai_manager/pc_join.py mints the auth key with it). The
 snippet gives that tag exactly: the manager host on tcp:<its instance port> and the manager's configured port (the PC's one report), and lets the
 manager reach the tag on 22 (SSH) and 22000 (Syncthing). Nothing else. The owner pastes it into the tailnet policy file;
 this code makes no Tailscale API call. Standard library only. Runbook: docs/ONBOARDING.md ("Isolation").

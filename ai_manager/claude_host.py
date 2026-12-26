@@ -677,6 +677,7 @@ class Host:
                 self.stop(process, signal.SIGKILL)
             if login:
                 login.unlink(missing_ok=True)
+        await self.notify('usage/attemptFinished', {**ids, 'usageAttempt': attempt})
         if state.get('interrupted'):
             status, error = 'interrupted', None
         elif result and not result.get('is_error'):

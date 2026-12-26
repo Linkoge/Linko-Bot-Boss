@@ -145,10 +145,8 @@ async def test_new_open_list_pin_rename_delete_and_search(office):
     chat.office.open(project, first)
     assert chat.conversation(project)["id"] == first
     assert [m["content"] for m in chat.history(project)["messages"]][0] == "Write the invoice for ACME please"
-    # Delete needs a confirm and moves the chat to the archive; the open chat falls back to the other one.
-    with pytest.raises(ValueError, match="Confirm"):
-        chat.office.delete(project, first, False)
-    result = chat.office.delete(project, first, True)
+    # Delete moves the chat to the archive; the open chat falls back to the other one.
+    result = chat.office.delete(project, first)
     assert result["opened_conversation_id"] == second and chat.conversation(project)["id"] == second
     archived = db.one("SELECT c.context,a.title FROM conversations c JOIN chat_archives a ON a.conversation_id=c.id "
                       "WHERE c.id=?", (first,))
@@ -158,7 +156,7 @@ async def test_new_open_list_pin_rename_delete_and_search(office):
     with pytest.raises(ValueError, match="not found"):
         chat.office.open(project, first)
     # Deleting the last chat leaves a fresh empty one open.
-    fresh = chat.office.delete(project, second, True)["opened_conversation_id"]
+    fresh = chat.office.delete(project, second)["opened_conversation_id"]
     assert fresh not in (first, second) and chat.conversation(project)["id"] == fresh
     assert chat_rows(db, fresh) == []
     await settle(chat.office)
@@ -423,8 +421,7 @@ def test_http_round_trip_and_files_stay_with_their_chat(tmp_path):
         assert [(f["name"], f["mime"]) for f in files] == [("budget.txt", "text/plain")] and files[0]["path"]
         assert "travel 4000" not in json.dumps(prompt)
         assert [f["name"] for f in app.state.chat.office.files(first)] == ["budget.txt"]
-        assert browser.post(f"/api/office/chats/{first}/delete", json={"confirmed": False}).status_code == 409
-        assert browser.post(f"/api/office/chats/{first}/delete", json={"confirmed": True}).status_code == 200
+        assert browser.post(f"/api/office/chats/{first}/delete").status_code == 200
         assert [c["id"] for c in browser.get("/api/office/chats").json()["chats"]] == [new]
 
 
@@ -450,7 +447,6 @@ def test_main_has_no_office_chats_and_its_settings_and_chat_are_unchanged(tmp_pa
     assert "body:not(.office) .office-only{display:none!important}" in style
     page = open(html + "index.html").read()
     for element in ('id="chat-sidebar" class="office-only"', 'id="office-bar" class="office-only"',
-                    'id="chat-sidebar-backdrop" class="office-only"', 'id="chat-memory-leave"',
-                    'id="office-confirm" class="office-only"'):
+                    'id="chat-sidebar-backdrop" class="office-only"', 'id="chat-memory-leave"'):
         assert element in page
     assert 'fieldset class="office-only" id="chat-memory-leave"' in page

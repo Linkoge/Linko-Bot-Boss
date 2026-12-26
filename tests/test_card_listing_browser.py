@@ -208,7 +208,6 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     held.get_by_role('button', name='Hold', exact=True).click()
     held.get_by_role('button', name='Release', exact=True).wait_for()
     held.get_by_role('button', name='Stop', exact=True).click()
-    page.locator('#stop-confirm').click()
     expect(held.locator('.task-chip')).to_have_text('Stopped')
     page.locator('#stop-keep').click()
     page.evaluate('()=>{stops.tracked.clear();renderTasks();}')  # its minute on the tab is over
@@ -243,7 +242,6 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     page.get_by_role('button', name='Hold', exact=True).wait_for()
     expect(page.locator('.task-section')).to_have_text('Up next')
     page.get_by_role('button', name='Stop', exact=True).click()
-    page.locator('#stop-confirm').click()
     expect(page.locator('#stop-title')).to_have_text('Stopped')
     page.locator('#stop-keep').click()
     page.evaluate('()=>{stops.tracked.clear();renderTasks();}')

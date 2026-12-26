@@ -578,7 +578,7 @@ class Chat:
         if admin_api.available(self.restricted) and admin:
             context['admin'] = admin_api.context(self.db)  # only under the Admin harness, on Main
         if self._cloud(conversation['project_id'], admin):
-            context['cloud'] = cloud_approvals.context(self.db.setting(cloud_approvals.ORIGIN + str(execution_id)))
+            context['cloud'] = cloud_approvals.context()
         elif admin_api.available(self.restricted) and admin:
             problem, command = cloud_approvals.next_step(cloud_approvals.state())
             context['admin']['tailscale_and_cloudflare'] = {'available': False, 'problem': problem, 'next_step_for_owner': command}
@@ -1023,15 +1023,6 @@ class Chat:
                 if wiki_enabled and params.get("tool") == WIKI_TOOL:
                     return self.wiki.turn_call(execution_id, params.get("turnId"), harness,
                                               params.get("arguments"), conversation)
-                if self.db.setting(taint.WIKI_REFERENCE + execution_id):
-                    from .followups import NOTICE_READS
-
-                    args = params.get("arguments", {})
-                    if isinstance(args, str):
-                        args = json.loads(args)
-                    if (params.get("tool") != "manager_action" or not isinstance(args, dict)
-                            or args.get("action") not in NOTICE_READS):
-                        raise ValueError("Wiki reference turns need a separate owner action request for other changes.")
                 if self.autonomy and not admin and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],
@@ -1121,7 +1112,8 @@ class Chat:
             turn_id = turn["turn"]["id"]
             with self.db.transaction() as conn:
                 conn.execute("UPDATE executions SET turn_id=?,status='running' WHERE id=?", (turn_id, execution_id))
-                self.db.event(conn, "chat.started", {"status": "running"}, execution_id=execution_id)
+                self.db.event(conn, "chat.started", {"status": "running", "thread_id": thread_id, "turn_id": turn_id},
+                              execution_id=execution_id)
             while True:
                 event = await queue.get()
                 method, params = event["method"], event.get("params", {})

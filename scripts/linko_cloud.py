@@ -5,6 +5,7 @@ Undo steps and design: /usr/local/share/doc/linko-cloud/UNDO.md
   cloud-keys               hidden prompts in a terminal (also over SSH)
   cloud-keys --gui         window with three hidden boxes (desktop launcher "Enter Cloudflare and Tailscale keys")
   cloud-keys --check       test what is saved; changes nothing
+  cloud-keys --version     which version is installed
   linko-cloudflare, linko-tailscale   root-only API calls for host jobs (see API_HELP)
 
 Values come only from hidden input, travel to the root part of this program on stdin, are checked with Cloudflare and
@@ -29,6 +30,7 @@ import time
 import urllib.parse
 import warnings
 
+VERSION = '2026.12.26.1'  # the installed copy runs outside the repository: bump on every change
 USER, HOST = 'mint1', 'kitmint'
 SELF = '/usr/local/lib/linko-cloud/linko_cloud.py'
 ROOT_HELPER = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-I', SELF]
@@ -346,11 +348,11 @@ With --change, and only when the owner asked for exactly that:
               POST  /accounts/ID/workers/scripts/NAME/versions, .../deployments
               POST  /accounts/ID/pages/projects/NAME/deployments
   Tailscale   none. POST /tailnet/-/acl/validate and /tailnet/-/acl/preview only test a policy.
-Everything else is refused: access and security changes need an Approve card in Bot Boss, which only the owner approves
-(a project with "Tailscale and Cloudflare" switched on in its Settings, or the Admin chat), or are done by the owner in the
+Everything else is refused here and belongs in Bot Boss, where a change to who can get in or a deletion waits for the owner
+(a project with "Tailscale and Cloudflare" switched on in its Settings, or the Admin chat), or is done by the owner in the
 Cloudflare or Tailscale website. Nothing is ever deleted here."""
-ACCESS = ('REFUSED, nothing was sent. This is an access or security change, or not on the short list of ordinary changes. '
-          'It needs the owner: an Approve card in Bot Boss (a project with "Tailscale and Cloudflare" switched on in its '
+ACCESS = ('REFUSED, nothing was sent. This is not on the short list of ordinary changes. '
+          'Next step: ask for it in Bot Boss (a project with "Tailscale and Cloudflare" switched on in its '
           'Settings, or the Admin chat), or the Cloudflare/Tailscale website. See --help.')
 SPEED = ('always_online|browser_cache_ttl|brotli|cache_level|development_mode|early_hints|http3|mirage|polish|rocket_loader|'
          'sort_query_string_for_cache|webp')
@@ -612,6 +614,8 @@ def window():
 
 
 def main(argv):
+    if argv == ['--version']:
+        return print(VERSION)
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE=0: other processes of this user cannot read our memory

@@ -223,11 +223,9 @@ class OfficeChats:
             self.save_meta(conn, conversation_id, title=title, title_state="owner")
         return {"result": "accepted", "conversation_id": conversation_id, "title": title}
 
-    def delete(self, project_id, conversation_id, confirmed):
+    def delete(self, project_id, conversation_id):
         """Move the chat to the chat archive (never a hard delete). Deleting the open chat opens the most recently
         active other chat, or a fresh one."""
-        if not confirmed:
-            raise ValueError("Confirm before deleting this chat")
         if self.chat.compactor.busy(conversation_id):
             raise ValueError("Wait for the response to finish or stop it before deleting this chat")
         listed = {c["id"]: c for c in self.list(project_id)["chats"]}

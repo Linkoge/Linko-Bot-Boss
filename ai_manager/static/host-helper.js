@@ -1,8 +1,8 @@
-// Approval cards. One wrapper draws every kind: open, or minimized to one line with its title and status. The kinds are root
-// host helper repairs (ai_manager/host_helper.py), access changes (admin_api.py, cloud_approvals.py) and machine access
-// (sensitive.py). Nothing runs before the owner opens the card and presses its Approve. Which finished cards still come is
+// Cards of changes: those that wait for the owner and the results of the others. One wrapper draws every kind: open, or
+// minimized to one line with its title and status. The kinds are root host helper repairs (ai_manager/host_helper.py), access changes (admin_api.py, cloud_approvals.py) and machine access
+// (sensitive.py). A waiting card runs only when the owner presses its Approve. Which finished cards still come is
 // decided by ai_manager/cards.py. Re-rendered with the questions panel.
-const HOST_STATUS={pending:'Waiting for your approval',running:'Running…',done:'Done',failed:'Failed',refused:'Refused by the helper (nothing changed)',declined:'Declined',unknown:'Outcome unknown'};
+const HOST_STATUS={pending:'Waiting for your approval',running:'Running…',done:'Done',failed:'Failed',refused:'Refused by the helper (nothing changed)',declined:'Declined',expired:'Expired',unknown:'Outcome unknown'};
 const HOST_RECENT_SECONDS=3600;
 const CARD_OPEN=['pending','running'],CARD_ATTENTION=['failed','refused','partial','unknown'];
 const LINE_STATUS={pending:'Waits for your approval',running:'Applying…',done:'Done',failed:'Failed',refused:'Not applied',partial:'Partly applied',unknown:'Outcome unknown',declined:'Declined',expired:'Expired',cancelled:'Job ended'};
@@ -40,7 +40,7 @@ async function decideCard(id,approve,send){
   $('host-actions').querySelector(`[data-id="${id}"] .card-open`)?.focus({preventScroll:true});
   try{
     const answer=await send();
-    if(answer?.id===id)for(const kind of ['host_actions','admin_actions','machine_actions']){
+    if(answer?.id===id)for(const kind of ['admin_actions','machine_actions']){
       const known=(state.portfolio?.[kind]||[]).find(c=>c.id===id);if(known)Object.assign(known,answer);
     }
   }finally{
@@ -63,10 +63,8 @@ function renderHostActions(){
   const box=$('host-actions');if(!box)return;box.replaceChildren();
   const helper=state.restricted?null:state.portfolio?.host_helper;
   if(helper?.installed&&helper.outdated){const p=element('p','Host helper outdated: the installed copy differs from this version. Reinstall it once with: ','host-helper-outdated');p.append(element('code',helper.install_command));box.append(p);}
-  for(const c of cardsFor('host_actions'))box.append(drawCard(c,{text:HOST_STATUS[c.status],line:c.status==='running'?'Running…':'',fill:(card,status)=>{
+  for(const c of cardsFor('host_actions'))box.append(drawCard(c,{text:HOST_STATUS[c.status],line:c.status==='running'?'Running…':'',fill:card=>{
     if(c.error)card.append(element('small',c.error,'host-action-error'));
-    if(status==='pending')for(const [label,approve] of [['Approve',true],['No',false]])
-      cardButton(card,label,approve?'primary':'',()=>decideCard(c.id,approve,()=>api(`/api/host-helper/actions/${c.id}/decision`,{method:'POST',body:JSON.stringify({approve})})));
   }}));
 }
 {const questions=renderQuestions;renderQuestions=function(){questions();renderHostActions();};}
@@ -79,8 +77,8 @@ function appendRisk(card,risk){
   if(risk.alternative)card.append(element('small',risk.alternative,'card-alternative'));
 }
 // Access-change cards (Main only): a GitHub change (ai_manager/admin_api.py), or a Tailscale or Cloudflare change that the
-// root cloud approver wrote down (ai_manager/cloud_approvals.py), with its plain summary and diff. It is applied only on
-// Approve, with the owner's passkey where the root service requires one; a done change offers Undo, which is itself a new Approve card.
+// root cloud approver wrote down (ai_manager/cloud_approvals.py), with its plain summary and diff. One that lets someone in or
+// cannot be restored is applied only on Approve; the others come with their result. A done change offers Undo.
 const ADMIN_STATUS={pending:'Waiting for your approval',running:'Applying…',done:'Done',failed:'Failed (nothing changed)',refused:'Not applied',declined:'Declined',unknown:'Outcome unknown'};
 function renderAdminActions(){
   const box=$('host-actions');if(!box)return;
@@ -102,17 +100,16 @@ function renderAdminActions(){
 {const host=renderHostActions;renderHostActions=function(){host();renderAdminActions();};}
 // One Tailscale or Cloudflare card. Every text on it is the root service's own.
 const clock=epoch=>new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(epoch*1000));
-let passkeyCard='';
 function cloudCard(c){
   const expired=c.status==='expired'||c.status==='pending'&&c.expires_at*1000<=Date.now();
-  const status=expired?'expired':c.status,asking=passkeyCard===c.id&&status==='pending';
+  const status=expired?'expired':c.status;
   const changed=c.code==='changed';
-  const text=status==='pending'?(asking?'Confirm with your passkey…':c.unreachable?'Waiting. The approval service does not answer right now.':`Waiting for your approval until ${clock(c.expires_at)}`):
-    {partial:'Partly applied',cancelled:'Job ended without approval',running:'Applying…',done:c.undo_status==='undone'?'Done, and undone later':'Done',failed:'Failed',refused:changed?'Not applied: it changed since this card was shown':'Not applied (nothing changed)',
+  const text=status==='pending'?(c.unreachable?'Waiting. The approval service does not answer right now.':`Waiting for your approval until ${clock(c.expires_at)}`):
+    {partial:'Partly applied',cancelled:'Job ended without approval',running:'Applying…',done:c.undo_status==='undone'?'Done, and undone later':'Done',failed:'Failed',refused:changed?'Not applied: it changed in the meantime':'Not applied (nothing changed)',
       declined:'Declined (nothing changed)',expired:'Expired (nothing changed)',unknown:'Outcome unknown'}[status]||status;
-  return drawCard(c,{kind:'admin-action cloud-action',status,text,line:c.undo_status==='undone'&&status==='done'?'Undone':'',fill:(card,status)=>fillCloudCard(card,c,status,asking)});
+  return drawCard(c,{kind:'admin-action cloud-action',status,text,line:c.undo_status==='undone'&&status==='done'?'Undone':'',fill:(card,status)=>fillCloudCard(card,c,status)});
 }
-function fillCloudCard(card,c,status,asking){
+function fillCloudCard(card,c,status){
   if(c.steps){
     if(status==='pending')card.append(element('small','Single use · Up to 8 minutes or until this job ends, whichever comes first.','cloud-lines'));
     const steps=element('ol',undefined,'cloud-steps');
@@ -142,20 +139,12 @@ function fillCloudCard(card,c,status,asking){
   const button=(label,style,run,off)=>cardButton(card,label,style,run,off),again=run=>async()=>{try{await run();}finally{await refresh(false);}};
   const post=(path,body)=>api(`/api/admin/${path}`,{method:'POST',body:JSON.stringify(body)});
   if(status==='pending'){
-    // The service sends signing data only while it requires a passkey. The digest names exactly the plan drawn on this card.
-    const obstacle=c.public_key&&passkeyObstacle(state.portfolio.cloud?.origin)||state.portfolio.cloud?.problem;
+    const obstacle=state.portfolio.cloud?.problem;
     if(obstacle)card.append(element('small',obstacle,'host-action-error'));
-    button(c.steps?'Approve all':c.drawbacks.length?'Do it':'Approve',c.drawbacks.length?'':'primary',async()=>{
-      const approval={approve:true,digest:c.digest};
-      const send=()=>decideCard(c.id,true,()=>post(`actions/${c.id}/decision`,approval));
-      if(!c.public_key)return send();
-      passkeyCard=c.id;renderHostActions();
-      try{approval.assertion=await signWithPasskey(c.public_key);}
-      catch(error){if(!passkeyDismissed(error))throw error;notice('Not approved: the passkey was not confirmed. The card still waits.');return;}
-      finally{passkeyCard='';renderHostActions();}
-      await send();
-    },!!passkeyCard||!!obstacle||!c.digest);
-    button(c.steps?'Reject':'No','',()=>decideCard(c.id,false,()=>post(`actions/${c.id}/decision`,{approve:false})),asking||!!c.unreachable);
+    // The digest names exactly the plan drawn on this card.
+    button(c.steps?'Approve all':c.drawbacks.length?'Do it':'Approve',c.drawbacks.length?'':'primary',
+      ()=>decideCard(c.id,true,()=>post(`actions/${c.id}/decision`,{approve:true,digest:c.digest})),!!obstacle||!c.digest);
+    button(c.steps?'Reject':'No','',()=>decideCard(c.id,false,()=>post(`actions/${c.id}/decision`,{approve:false})),!!c.unreachable);
   }
   // Never for an unknown outcome: it may have been made.
   if(!c.steps&&(status==='expired'||status==='refused')&&!c.replaced_by)button('Prepare it again','',again(()=>post(`actions/${c.id}/again`,{})));
@@ -170,10 +159,9 @@ function fillCloudCard(card,c,status,asking){
   host();
   const box=$('host-actions'),cloud=state.restricted?null:state.portfolio?.cloud;
   if(box&&cloud?.here){
-    const obstacle=cloud.passkey_setting==='on'?passkeyObstacle(cloud.origin):'',issue=obstacle||cloud.problem;
-    if(!issue)return;
-    const p=element('p',issue+' ','host-helper-outdated cloud-outdated'),setup=element('button','Open cloud settings');
-    if(!obstacle&&cloud.next_step!==cloud.enrol_command)p.append(element('code',cloud.next_step),' ');
+    if(!cloud.problem)return;
+    const p=element('p',cloud.problem+' ','host-helper-outdated cloud-outdated'),setup=element('button','Open cloud settings');
+    if(cloud.next_step)p.append(element('code',cloud.next_step),' ');
     setup.type='button';
     setup.onclick=action(async()=>{showView('settings');await loadCloud();$('cloud-panel').scrollIntoView({block:'start'});});
     p.append(setup);box.prepend(p);
@@ -196,9 +184,9 @@ function renderMachineActions(){
 {let drawn='',chat;const draw=renderHostActions,waiting=new Set();renderHostActions=function(){
   const box=$('host-actions'),now=Date.now()/1000;if(!box)return;
   const found=['host_actions','admin_actions','machine_actions'].flatMap(cardsFor);
-  const cards=found.map(({public_key,...c})=>[c,!!public_key,!!c.plan_id&&c.status==='pending'&&c.expires_at<=now]);
+  const cards=found.map(c=>[c,!!c.plan_id&&c.status==='pending'&&c.expires_at<=now]);
   const here=state.history?.conversation?.id;
-  const next=JSON.stringify([state.restricted,here,state.portfolio?.host_helper,state.portfolio?.cloud,passkeyCard,cards,[...cardChoice],[...cardSending]]);
+  const next=JSON.stringify([state.restricted,here,state.portfolio?.host_helper,state.portfolio?.cloud,cards,[...cardChoice],[...cardSending]]);
   if(next===drawn)return;
   const holder=node=>node.closest('.host-action')?.dataset.id,top=box.scrollTop;
   const places=new Map([...box.querySelectorAll('.admin-diff')].map(d=>[holder(d),[d.scrollTop,d.scrollLeft]]));

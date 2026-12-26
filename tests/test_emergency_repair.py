@@ -367,14 +367,14 @@ def test_inherited_lock_prevents_duplicate_after_parent_crash(repair, tmp_path):
     assert current(repair)['status'] == 'succeeded'
 
 
-def test_host_agent_instructions_widened_with_two_stop_cases():
+def test_host_agent_instructions_stop_only_for_the_four_things():
     flat = ' '.join(INSTRUCTIONS.split())
     assert "owner's host agent" in flat and 'emergency host repair agent' not in flat
     assert 'Diagnose and repair the host application' not in flat
     for word in ('installs and packages', 'permissions/ACLs', 'users', 'services', 'Syncthing', 'reboots'):
         assert word in flat
     assert 'STOP' in flat and 'specific owner confirmation' in flat
-    assert 'only in two cases' in flat
+    assert 'only for the four things that always wait for them' in flat and '(3) spending money' in flat and '(4) sending' in flat
     assert '(1) irreversible loss' in flat and 'force-push' in flat and 'unbacked-up user files' in flat
     assert '(2) weakening security' in flat and 'disabling the firewall or authentication' in flat
     assert 'world-readable or world-writable' in flat and 'unauthenticated remote access' in flat
@@ -465,7 +465,7 @@ def test_manager_prompt_describes_owner_requested_host_work():
     for doc in (rules, readme):
         text = ' '.join(doc.read_text().split())
         assert '(1) irreversible loss' in text and '(2) weakening security' in text
-        assert 'unauthenticated remote access' in text
+        assert 'unauthenticated remote access' in text and '(3) spending money' in text and '(4) sending a message' in text
     rule8 = ' '.join(rules.read_text().split()).split('8. The owner')[1]
     assert 'catastrophic' not in rule8 and 'firewall or shared-infrastructure changes' not in rule8
 

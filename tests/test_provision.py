@@ -363,11 +363,11 @@ def test_request_validation_is_strict():
             pv.validate_request({**ok, field: bad})
 
 
-def test_powershell_script_enrollment_static():
+def test_powershell_script_static():
     text = (ROOT / 'deploy/windows/Linko-Setup.ps1').read_text()
-    for name in ('WindowsFolder', 'ManagerUrl', 'ManagerDeviceId', 'FolderId', 'EnrollmentToken'):
+    for name in ('WindowsFolder', 'ManagerUrl', 'ManagerDeviceId', 'FolderId', 'JoinToken'):
         assert re.search(rf'\[string\]\${name}\b', text)
-    assert 'api/enroll/report' in text and 'autoAcceptFolders' in text and '/rest/config/folders/' in text
+    assert 'api/join/report' in text and 'autoAcceptFolders' in text and '/rest/config/folders/' in text
     assert not re.search(r'(CLOUDFLARE|SYNCTHING_API|TAILSCALE_API)', text)
 
 
@@ -384,5 +384,5 @@ def test_port_never_picks_the_configured_manager_port(world):
 
 
 def test_no_onboarding_module_hardcodes_the_old_manager_port():
-    for name in ('provision.py', 'onboarding.py', 'enrollment.py', 'tailnet_policy.py', 'static/onboarding.js'):
+    for name in ('provision.py', 'onboarding.py', 'pc_join.py', 'tailnet_policy.py', 'static/onboarding.js'):
         assert '8787' not in (ROOT / 'ai_manager' / name).read_text(), name

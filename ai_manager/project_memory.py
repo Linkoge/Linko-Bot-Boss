@@ -425,9 +425,7 @@ class MemoryReviews:
                     p["id"], ref, status="failed", progress="Interrupted; start a new review", finished_at=time.time()
                 )
 
-    def start(self, project_id, confirmed):
-        if not confirmed:
-            raise ValueError("Explicitly start the review after reading scope/cost uncertainty")
+    def start(self, project_id):
         ref = self.memory.begin(project_id)
         job = asyncio.create_task(self.run(project_id, ref))
         self.jobs[ref] = job

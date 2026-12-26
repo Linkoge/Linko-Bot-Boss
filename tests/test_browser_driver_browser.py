@@ -59,7 +59,10 @@ def world(tmp_path, monkeypatch):
             <script>fetch("{bad}/xhr").catch(()=>{{}}); fetch("/app/hop").catch(()=>{{}});
                     new WebSocket("ws://localhost:{other.server_port}/ws");</script>
             <form method="post" action="/app/send"><input name="email"><input type="file" name="f">
-              <button>Send message</button></form>"""),
+              <button>Send message</button></form>
+            <button onclick="fetch('/app/plain')">Refresh list</button>
+            <button onclick="if (confirm('Really?')) fetch('/app/sure')">Archive</button>
+            <button onclick="document.forms[0].submit()">Frobnicate</button>"""),
         "/app/next": (200, {}, "<h1>Second</h1>"),
         "/app/away": (302, {"Location": bad + "/redirected"}, ""),
         "/app/chain": (302, {"Location": "/app/away"}, ""),
@@ -123,6 +126,20 @@ async def test_only_whitelisted_sites_are_ever_reached(world):
         done = await browser.decide(waiting["card_id"], True)
         assert done["status"] == "done", done["error"]
         assert ("POST", "/app/send") in hits
+
+        # A plain click runs at once; one that asks back or submits a form is held and asks the next time.
+        await call("open", url=base + "/app/")
+        assert (await call("click", ref=await element(name="Refresh list")))["done"] == "click"
+        assert ("GET", "/app/plain") in hits
+        asked = await call("click", ref=await element(name="Archive"))
+        assert asked["dialog"] == "Really?" and "Not done" in asked["note"] and ("GET", "/app/sure") not in hits
+        again = await call("click", ref=await element(name="Archive"))
+        assert (await browser.decide(again["card_id"], True))["status"] == "done" and ("GET", "/app/sure") in hits
+        posts = hits.count(("POST", "/app/send"))
+        assert "Not done" in (await call("click", ref=await element(name="Frobnicate")))["note"]
+        await call("open", url=base + "/app/")
+        assert (await call("click", ref=await element(name="Frobnicate")))["status"] == "waiting_for_owner"
+        assert hits.count(("POST", "/app/send")) == posts
 
         # Upload: asks first, then sends exactly the box file; paths outside are refused before any card.
         await call("open", url=base + "/app/")

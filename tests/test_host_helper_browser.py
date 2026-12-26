@@ -1,5 +1,5 @@
-"""Real Chromium: a host helper card shows its plain line in its own chat, Approve posts the decision, outdated warns; and what
-every approval card does: minimize, shrink after the decision, and close."""
+"""Real Chromium: a host repair shows its result in its own chat and asks nothing, outdated warns; and what every waiting card
+does: minimize, shrink after the decision, and close."""
 # ruff: noqa: F811 -- imported pytest fixtures are injected by name
 import json
 import re
@@ -14,7 +14,7 @@ from test_model_picker_browser import browser_context, page, server  # noqa: F40
 def card(conversation, **extra):
     return {'id': 'h1', 'action': 'remove_leaked_overlay', 'args': {'target': '.git'}, 'conversation_id': conversation,
             'description': "Unmount a leftover instance overlay that hides Bot Boss's real .git folder",
-            'status': 'pending', 'created_at': 1, 'source': 'manager', **extra}
+            'status': 'running', 'created_at': 1, 'source': 'manager', **extra}
 
 
 def inject(page, holder):
@@ -24,17 +24,12 @@ def inject(page, holder):
         body['host_actions'], body['host_helper'] = holder['cards'], holder['helper']
         route.fulfill(response=response, body=json.dumps(body))
 
-    def decision(route):
-        holder['decisions'].append(json.loads(route.request.post_data))
-        holder['cards'] = [{**c, 'status': 'done', 'finished_at': 9e9} for c in holder['cards']]
-        route.fulfill(status=200, content_type='application/json', body=json.dumps(holder['cards'][0]))
     page.route('**/api/portfolio*', portfolio)
-    page.route('**/api/host-helper/actions/*/decision', decision)
 
 
-def test_card_approve_and_outdated_notice(page):
+def test_a_repair_shows_its_result_and_outdated_warns(page):
     current = page.evaluate('()=>state.history.conversation.id')
-    holder = {'cards': [card('elsewhere')], 'helper': {'installed': True, 'outdated': False}, 'decisions': []}
+    holder = {'cards': [card('elsewhere')], 'helper': {'installed': True, 'outdated': False}}
     inject(page, holder)
     page.evaluate('()=>refresh()')
     page.wait_for_function("()=>state.portfolio.host_actions?.length===1")
@@ -43,12 +38,13 @@ def test_card_approve_and_outdated_notice(page):
     page.evaluate('()=>refresh()')
     box = page.locator('#host-actions .host-action')
     box.wait_for(state='visible')
-    assert "hides Bot Boss's real .git folder" in box.inner_text() and 'Waiting for your approval' in box.inner_text()
+    assert "hides Bot Boss's real .git folder" in box.inner_text() and 'Running' in box.inner_text()
     assert 'umount' not in box.inner_text()
-    box.get_by_role('button', name='Approve').click()
+    holder['cards'] = [card(current, status='done', finished_at=9e9)]
+    page.evaluate('()=>refresh()')
     page.wait_for_function("()=>document.querySelector('#host-actions .host-action')?.dataset.status==='done'")
     expect(box.locator('.card-state')).to_have_text('Done')
-    assert holder['decisions'] == [{'approve': True}]
+    box.locator('.card-open').click()
     assert box.get_by_role('button', name='Approve').count() == 0
     holder['helper'] = {'installed': True, 'outdated': True, 'install_command': 'sudo python3 /x/scripts/host_helper.py install'}
     page.evaluate('()=>refresh()')
@@ -78,9 +74,8 @@ def saved(browser_context, page):
         conn.executemany('DELETE FROM settings WHERE key=?', [(key,) for key in keys])
 
 
-@pytest.mark.parametrize('kind', ['host_action', 'machine_action'])
-def test_minimize_reopen_while_pending_and_shrink_after_the_press(page, saved, kind):
-    card = saved(kind, 'one', 'pending')
+def test_minimize_reopen_while_pending_and_shrink_after_the_press(page, saved):
+    card = saved('machine_action', 'one', 'pending')
     expect(card.get_by_role('button', name='Approve')).to_be_visible()
     minimize = card.get_by_role('button', name='Minimize card: Restart one')
     minimize.focus()
@@ -126,5 +121,5 @@ def test_failures_stay_until_closed_and_closing_survives_polling_and_reload(page
     expect(done).to_have_count(1)
     expect(failed).to_have_count(0)
     # a waiting card cannot be hidden, whatever the page asks
-    saved('host_action', 'waits', 'pending')
+    saved('machine_action', 'waits', 'pending')
     assert page.evaluate("()=>api('/api/cards/waits/hide',{method:'POST'}).then(()=>'hidden',e=>e.message)") == 'This card is still open'

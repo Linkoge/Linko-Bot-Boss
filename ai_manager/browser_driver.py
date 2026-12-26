@@ -36,7 +36,9 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
+VERSION = "2026.12.26.1"  # the installed copy runs outside the repository: bump on every change
 NOT_WHITELISTED = "site not whitelisted"
+FORM_BLOCKED = "form submission without the owner's approval"
 BROWSER_ORIGIN_HEADER = "x-linko-browser-harness"
 DEFAULT_PORTS = {"http": 80, "https": 443}
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -320,7 +322,7 @@ class Session:
         self.profile = Path(profile)
         self.whitelist, self.folder = [], None
         self.playwright = self.context = self.page = self.proxy = None
-        self.blocked, self.downloads, self.refs = [], [], {}
+        self.blocked, self.downloads, self.refs, self.dialog = [], [], {}, None
         self.approved = False
         self.saving = set()
         self.display, self.headed, self.window_failed = None, False, False
@@ -387,7 +389,13 @@ class Session:
         page.on("download", lambda download: self.saving.add(asyncio.ensure_future(self.save(download))))
         page.on("close", lambda closed: self.closed(closed))
         page.on("dialog", lambda dialog: asyncio.ensure_future(
-            dialog.accept() if self.approved or self.signing and dialog.type == "beforeunload" else dialog.dismiss()))
+            dialog.accept() if self.approved or self.signing and dialog.type == "beforeunload" else self.decline(dialog)))
+
+    async def decline(self, dialog):
+        """"Are you sure?" is answered yes only for an action the owner approved."""
+        if dialog.type in ("confirm", "prompt"):
+            self.dialog = dialog.message[:300]
+        await dialog.dismiss()
 
     def closed(self, page):
         if not self.context:
@@ -430,7 +438,7 @@ class Session:
             self.block(url)
             return await route.abort("blockedbyclient")
         if navigation and method not in ("GET", "HEAD") and not (self.approved or self.signing):
-            self.block(url, "form submission without the owner's approval")
+            self.block(url, FORM_BLOCKED)
             return await route.abort("blockedbyclient")
         if request.resource_type == "eventsource":
             self.block(url, "event streams are not supported")
@@ -501,6 +509,8 @@ class Session:
         value = {"url": self.page.url, "title": await self.page.title(), "view": self.view, **(extra or {})}
         if value["title"] == REDIRECT_TITLE or value["url"].startswith("chrome-error:"):
             value["title"] = ""
+        if self.dialog:
+            value["dialog"], self.dialog = self.dialog, None
         if self.blocked:
             value["blocked"], self.blocked = self.blocked, []
         if self.downloads:
@@ -708,6 +718,7 @@ async def serve(profile, stdin=None, stdout=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--profile", help="profile directory (default: ~/profile of the user running this)")
     args = parser.parse_args()
     os.umask(0o007)  # downloads stay readable by the owner through the box folder's default ACL

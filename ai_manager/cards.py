@@ -1,4 +1,4 @@
-"""Which approval cards the chat page shows. The cards themselves are settings rows of host_helper, admin_api (GitHub, Tailscale
+"""Which cards of changes the chat page shows, waiting or finished. The cards themselves are settings rows of host_helper, admin_api (GitHub, Tailscale
 and Cloudflare) and sensitive (machine access and Browser); static/host-helper.js draws them.
 
 A finished card stays for an hour. One whose outcome needs the owner's attention stays until the owner closes it. Closing only
@@ -14,6 +14,7 @@ HIDDEN, SINCE = 'cards_hidden', 'cards_attention_since'
 HIDDEN_KEPT = 1000  # ids; far more than the cards that are kept
 PREFIXES = ('host_action:', 'admin_action:', 'machine_action:')
 INTERRUPTED = 'Bot Boss stopped while this was running, so it is not known whether it was done. Look before repeating it.'
+NO_CARD = 'This needs no approval, so the card can no longer be decided. Ask for it in the chat.'
 UNCLEAR = 'It stopped unexpectedly, so it is not known whether it was done. Look before repeating it. '
 
 
@@ -52,8 +53,13 @@ def hide(db, card_id, status):
     return {'id': card_id, 'hidden': True}
 
 
+def never_waits(prefix, card):
+    return card['status'] == 'pending' and (prefix == 'host_action:' or 'lesson' in (card.get('categories') or ()))
+
+
 def start(db):
-    """At start: nothing of this app still runs, so a card left running has an unknown outcome. A Tailscale or Cloudflare card
+    """At start: nothing of this app still runs, so a card left running has an unknown outcome, and one that waits although its kind
+    needs no approval is over (`never_waits`). A Tailscale or Cloudflare card
     is left alone: its root service knows. Failures from before cards could be closed do not come back."""
     now = time.time()
     with db.transaction() as conn:
@@ -61,8 +67,11 @@ def start(db):
         for prefix in PREFIXES:
             for row in conn.execute('SELECT key,value FROM settings WHERE substr(key,1,?)=?', (len(prefix), prefix)).fetchall():
                 card = json.loads(row['value'])
-                if card['status'] != 'running' or card.get('plan_id'):
+                if never_waits(prefix, card):
+                    card.update(status='expired', finished_at=now, error=NO_CARD)
+                elif card['status'] != 'running' or card.get('plan_id'):
                     continue
-                card.update(status='unknown', finished_at=now, error=INTERRUPTED)
+                else:
+                    card.update(status='unknown', finished_at=now, error=INTERRUPTED)
                 conn.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(card), row['key']))
                 db.event(conn, 'card.interrupted', {'id': card['id']})

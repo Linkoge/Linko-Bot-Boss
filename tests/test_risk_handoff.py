@@ -228,16 +228,16 @@ async def test_an_admin_turn_gets_no_machine_tools_or_file_reading(tmp_path, api
 
 
 # ---- memory and lessons ----------------------------------------------------------------------------------------------
-async def test_a_browser_lesson_is_saved_only_after_approve(tmp_path, db):
+async def test_a_browser_lesson_is_saved_at_once(tmp_path, db):
     box = tmp_path / 'box'
     browser_agent.save_settings(db, {'folder': str(box)})
     browser = browser_agent.Browser(db)
     ctx = {'conversation_id': 'c1', 'internal': False}
-    for approve in (False, True):
-        waiting = await browser.call('browser_lesson', {'text': 'The keys page\nis under Settings'}, ctx)
-        assert waiting['untrusted_data']['status'] == 'waiting_for_owner' and not (box / 'lessons.md').exists()
-        await browser.decide(waiting['untrusted_data']['card_id'], approve)
-        assert (box / 'lessons.md').exists() is approve
+    saved = await browser.call('browser_lesson', {'text': 'The keys page\nis under Settings'}, ctx)
+    assert saved['untrusted_data'] == {'saved': 'lessons.md'} and not sensitive.MachineActions(db).list()
+    assert db.one("SELECT count(*) AS n FROM events WHERE kind='browser.tool'")['n'] == 1
+    with pytest.raises(browser_driver.Refused, match="owner's own message"):
+        await browser.call('browser_lesson', {'text': 'x'}, {**ctx, 'internal': True})
     assert (box / 'lessons.md').read_text().endswith(': The keys page is under Settings\n')
     # No download takes the name, and a link in its place is not followed.
     (box / 'lessons.md').unlink()

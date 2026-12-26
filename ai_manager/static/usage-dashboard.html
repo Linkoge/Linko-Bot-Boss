@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f2f5f3">
+  <title>Usage dashboard · Bot Boss</title>
+  <link rel="stylesheet" href="/static/usage-dashboard.css">
+  <script src="/static/usage-dashboard.js" defer></script>
+</head>
+<body data-scope="local">
+  <header class="top">
+    <div class="wrap top-inner">
+      <a href="/" class="back"><span aria-hidden="true">←</span> Bot Boss</a>
+      <span id="scope" class="scope"></span>
+    </div>
+  </header>
+  <main class="wrap">
+    <header class="intro">
+      <h1>Usage dashboard</h1>
+      <p>Recorded Bot Boss activity and estimated direct API prices. Subscription limits are in Account usage.</p>
+      <p id="load-status" role="status">Loading usage…</p>
+      <button id="retry" type="button" hidden>Try again</button>
+      <details id="coverage" hidden>
+        <summary id="coverage-summary">Data coverage</summary>
+        <div id="coverage-details"></div>
+      </details>
+    </header>
+
+    <div id="dashboard" hidden>
+      <section class="card trend" aria-labelledby="trend-heading">
+        <div class="trend-head">
+          <h2 id="trend-heading">Usage over time</h2>
+          <div class="segments metrics" role="group" aria-label="Usage measure">
+            <button type="button" data-metric="share" aria-pressed="true">Percentage</button>
+            <button type="button" data-metric="tokens" aria-pressed="false">Tokens</button>
+            <button type="button" data-metric="price" aria-pressed="false">API estimate</button>
+          </div>
+          <div class="headline">
+            <strong id="headline-value"></strong>
+            <span id="headline-label"></span>
+          </div>
+        </div>
+
+        <figure class="chart" aria-labelledby="trend-heading chart-caption">
+          <figcaption id="chart-caption">
+            <span id="chart-period"></span>
+            <output id="chart-value"></output>
+          </figcaption>
+          <canvas id="plot" tabindex="0" aria-label="Usage chart. Use the left and right arrow keys to read each period." aria-describedby="chart-value"></canvas>
+        </figure>
+
+        <div class="range">
+          <div class="range-head">
+            <div class="segments presets" role="group" aria-label="Date range presets">
+              <button type="button" data-preset="1" aria-pressed="false">Day</button>
+              <button type="button" data-preset="7" aria-pressed="false">Week</button>
+              <button type="button" data-preset="30" aria-pressed="false">Month</button>
+              <button type="button" data-preset="365" aria-pressed="false">Year</button>
+              <button type="button" data-preset="all" aria-pressed="true">All time</button>
+            </div>
+            <span id="dates"></span>
+          </div>
+          <div class="range-track" id="range-track" role="group" aria-label="Adjust date range">
+            <span aria-hidden="true"></span>
+            <input id="range-start" type="range" aria-label="Start date">
+            <input id="range-end" type="range" aria-label="End date">
+          </div>
+        </div>
+      </section>
+
+      <section class="card breakdown" aria-labelledby="breakdown-heading">
+        <div class="breakdown-head">
+          <h2 id="breakdown-heading">Usage breakdown</h2>
+          <label for="group">Group by
+            <select id="group">
+              <option value="model">Models</option>
+              <option value="project">Projects</option>
+              <option value="machine">Machines</option>
+              <option value="agent">Agents</option>
+            </select>
+          </label>
+        </div>
+        <div id="filter-bar" hidden>
+          <span id="filters" role="status"></span>
+          <button id="reset" type="button">Reset filters</button>
+        </div>
+        <table id="ranking">
+          <thead>
+            <tr>
+              <th id="name-heading" scope="col"><button type="button" data-sort="name" id="sort-name">Model</button></th>
+              <th class="share-column" id="share-heading" scope="col"><button type="button" data-sort="share" id="sort-share">Token share</button></th>
+              <th class="numeric" id="total-heading" scope="col"><button type="button" data-sort="total" id="sort-total">Total tokens</button></th>
+              <th class="numeric time-column" scope="col">Run time</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="empty" hidden></p>
+        <dl id="details"></dl>
+        <p class="detail-note">Summed run times can overlap and include time spent in tools.</p>
+      </section>
+    </div>
+  </main>
+  <footer class="wrap footer"><span id="version"></span></footer>
+</body>
+</html>

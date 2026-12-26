@@ -1,7 +1,7 @@
 """Tailscale and Cloudflare from the chat (ai_manager/cloud_approvals.py) against the real root service in a temporary folder.
 
-The service (scripts/cloud_approver.py) runs in a thread on its own socket with fake Tailscale and Cloudflare APIs, a fake VM
-and a software passkey that makes real signatures; every key is made at run time. The owner's side in a real browser:
+The service (scripts/cloud_approver.py) runs in a thread on its own socket with fake Tailscale and Cloudflare APIs and a fake
+VM; every key is made at run time. The owner's side in a real browser:
 tests/test_cloud_approvals_browser.py.
 """
 import asyncio
@@ -10,11 +10,22 @@ import os
 import shutil
 import tempfile
 import threading
+from urllib.parse import urlsplit
 
 import pytest
 from fake_codex import FakeServer
 from fastapi.testclient import TestClient
-from test_cloud_approver import ACCOUNT, ACL, OPEN_ACL, RECORD, RULE, ZONE, Box, approver, cloud_install  # noqa: F401
+from test_cloud_approver import (  # noqa: F401
+    ACCOUNT,
+    ACL,
+    OPEN_ACL,
+    RECORD,
+    RULE,
+    ZONE,
+    Box,
+    approver,
+    cloud_install,
+)
 from test_followups import World
 from test_harness import TOOL_BEFORE, Threads, digest, without_harness_field
 from test_web import sign_in
@@ -31,7 +42,8 @@ from ai_manager.providers import ClaudeServer
 from ai_manager.web import create_app
 
 REPO = cloud_approvals.REPO
-DELETE = {'zone_id': ZONE, 'record_id': RECORD}
+DELETE = {'zone_id': ZONE, 'rule_id': RULE}  # of cloudflare_delete_access_rule: a change to who can get in
+MOVED = {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.99'}  # an ordinary DNS change
 NEW_NAME = {'type': 'A', 'name': 'new.example.com', 'content': '192.0.2.5'}
 
 
@@ -72,12 +84,13 @@ def one(approvals, card_id):
     return next(c for c in approvals.cards() if c['id'] == card_id)
 
 
-def sign(box, approvals, card, **changes):
-    return box.key.get(one(approvals, card['id'])['public_key'], **changes)
+def digest_of(approvals, card):
+    """What the owner's page returns with the press of Approve."""
+    return one(approvals, card['id'])['digest']
 
 
 def approve(box, approvals, card):
-    return approvals.decide(card['id'], True, sign(box, approvals, card))
+    return approvals.decide(card['id'], True, digest_of(approvals, card))
 
 
 def events(db):
@@ -95,7 +108,7 @@ def act(db, op, project='p1', harness_id='zero', internal=False, restricted=Fals
 
 # ---- the card stands for the service's plan ---------------------------------------------------------------------------
 @pytest.mark.smoke
-def test_a_change_waits_for_the_passkey_runs_once_and_undo_is_a_new_card(db, box):
+def test_a_change_waits_for_the_button_runs_once_and_undo_is_a_new_card(db, box):
     approvals = Approvals(db)
     card = approvals.propose('tailscale_set_policy', {'policy': OPEN_ACL}, 'c1')
     assert card['status'] == 'pending' and box.cloud.policy == ACL and 'args' not in card
@@ -105,13 +118,11 @@ def test_a_change_waits_for_the_passkey_runs_once_and_undo_is_a_new_card(db, box
         assert card[ours] == plan[theirs]  # the service's own words, unchanged
     assert approvals.propose('tailscale_set_policy', {'policy': OPEN_ACL}, 'c1')['id'] == card['id']  # no second card
 
-    # an "approve" without a valid signature runs nothing and the card still waits
-    good = sign(box, approvals, card)
-    for bad in (None, True, {}, {'id': 'x'}, {**good, 'signature': 5}, {**good, 'more': 'x'}):
-        with pytest.raises(admin_api.Refused, match='needs your passkey'):
+    # an "approve" that does not name exactly the shown plan runs nothing and the card still waits
+    good = digest_of(approvals, card)
+    for bad in (None, True, {}, '', '0' * 64, good.upper(), [good]):
+        with pytest.raises(admin_api.Refused, match='not the change that was shown'):
             approvals.decide(card['id'], True, bad)
-    with pytest.raises(cloud_approvals.ServiceRefused, match='Not approved'):
-        approvals.decide(card['id'], True, {**good, 'signature': good['signature'][:-8] + 'AAAAAAAA'})
     assert one(approvals, card['id'])['status'] == 'pending' and box.cloud.policy == ACL and box.cloud.writes == []
 
     done = approve(box, approvals, card)
@@ -127,40 +138,40 @@ def test_a_change_waits_for_the_passkey_runs_once_and_undo_is_a_new_card(db, box
     assert one(approvals, card['id'])['undo_status'] == 'undone'
     with pytest.raises(admin_api.Refused, match='already undone'):
         approvals.undo(card['id'], 'c1')
-    assert events(db) == ['admin.requested', 'admin.not_approved', 'admin.approved', 'admin.result', 'admin.undo_requested',
+    assert events(db) == ['admin.requested', 'admin.approved', 'admin.result', 'admin.undo_requested',
                           'admin.approved', 'admin.result']
     assert not any(secret in dump(db) for secret in box.cloud.secrets())
 
 
 def test_editing_a_saved_card_changes_nothing_that_is_shown_or_runs(db, box):
     approvals = Approvals(db)
-    card = approvals.propose('cloudflare_delete_dns_record', DELETE, 'c1')
+    card = approvals.propose('cloudflare_delete_access_rule', DELETE, 'c1')
     other = approvals.propose('cloudflare_delete_worker', {'account_id': ACCOUNT, 'name': 'worker'}, 'c1')
     saved = db.setting('admin_action:' + card['id'])
     db.set_setting('admin_action:' + card['id'], {**saved, 'description': 'Something harmless', 'diff': '', 'drawbacks': [], 'status': 'pending',
-                                                  'args': {'zone_id': ZONE, 'record_id': RULE}, 'op': 'cloudflare_add_dns_record'})
+                                                  'args': {'zone_id': ZONE, 'rule_id': RECORD}, 'op': 'cloudflare_add_dns_record'})
     assert one(approvals, card['id'])['description'] == card['description'] and one(approvals, card['id'])['diff'] == card['diff']
     assert approve(box, approvals, card)['status'] == 'done'
-    assert [c[:2] for c in box.cloud.writes] == [('DELETE', f'/zones/{ZONE}/dns_records/{RECORD}')]
-    # pointing a card at another plan needs a signature over that plan
-    signature = sign(box, approvals, other)
+    assert [c[:2] for c in box.cloud.writes] == [('DELETE', f'/zones/{ZONE}/firewall/access_rules/rules/{RULE}')]
+    # pointing a card at another plan needs the digest of that plan
+    shown = digest_of(approvals, other)
     third = approvals.propose('cloudflare_set_zone_setting', {'zone_id': ZONE, 'setting': 'ssl', 'value': 'off'}, 'c1')
     db.set_setting('admin_action:' + other['id'], {**db.setting('admin_action:' + other['id']), 'plan_id': third['plan_id']})
-    with pytest.raises(admin_api.Refused, match='signed something else'):
-        approvals.decide(other['id'], True, signature)
+    with pytest.raises(admin_api.Refused, match='not the change that was shown'):
+        approvals.decide(other['id'], True, shown)
     # a card marked as decided in the database is not a decision either
     db.set_setting('admin_action:' + third['id'], {**db.setting('admin_action:' + third['id']), 'status': 'done'})
     assert len(box.cloud.writes) == 1
 
 
-def test_no_needs_no_passkey_and_a_declined_card_is_final(db, box):
+def test_a_declined_card_is_final(db, box):
     approvals = Approvals(db)
-    card = approvals.propose('cloudflare_delete_dns_record', DELETE, 'c1')
-    signature = sign(box, approvals, card)
+    card = approvals.propose('cloudflare_delete_access_rule', DELETE, 'c1')
+    digest = digest_of(approvals, card)
     assert approvals.decide(card['id'], False)['status'] == 'declined'
     assert box.ask('card', plan_id=card['plan_id'])['result']['status'] == 'declined'
     with pytest.raises(admin_api.Refused, match='already decided'):
-        approvals.decide(card['id'], True, signature)
+        approvals.decide(card['id'], True, digest)
     with pytest.raises(admin_api.Refused, match='Approve or No'):
         approvals.decide(card['id'], 'yes')
     with pytest.raises(admin_api.Refused, match='cannot be prepared again'):
@@ -170,21 +181,22 @@ def test_no_needs_no_passkey_and_a_declined_card_is_final(db, box):
 
 def test_an_expired_or_changed_card_can_be_prepared_again_from_the_live_state(db, box):
     approvals = Approvals(db)
-    args = {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'}
+    box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}'] |= {'type': 'MX', 'content': 'mail1.example.net', 'priority': 10, 'proxied': None}
+    args = {'zone_id': ZONE, 'record_id': RECORD, 'content': 'mail7.example.net'}
     card = approvals.propose('cloudflare_update_dns_record', args, 'c1', warnings=[risk.PASTED])
-    signature = sign(box, approvals, card)
+    digest = digest_of(approvals, card)
     box.time += 601
     assert one(approvals, card['id'])['status'] == 'expired'
     with pytest.raises(admin_api.Refused, match='expired'):
-        approvals.decide(card['id'], True, signature)
-    box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = '192.0.2.50'  # changed in the meantime
+        approvals.decide(card['id'], True, digest)
+    box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = 'mail5.example.net'  # changed in the meantime
     fresh = approvals.again(card['id'])
-    assert fresh['plan_id'] != card['plan_id'] and '192.0.2.50' in fresh['diff'] and '192.0.2.50' not in card['diff']
+    assert fresh['plan_id'] != card['plan_id'] and 'mail5.example.net' in fresh['diff'] and 'mail5.example.net' not in card['diff']
     assert fresh['request_warnings'] == [risk.PASTED] and one(approvals, card['id'])['replaced_by'] == fresh['id']
     with pytest.raises(admin_api.Refused, match='cannot be prepared again'):
         approvals.again(card['id'])
 
-    box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = '192.0.2.51'
+    box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = 'mail6.example.net'
     refused = approve(box, approvals, fresh)
     assert refused['status'] == 'refused' and refused['code'] == 'changed' and box.cloud.writes == []
     last = approvals.again(fresh['id'])
@@ -194,13 +206,13 @@ def test_an_expired_or_changed_card_can_be_prepared_again_from_the_live_state(db
     box.time += 601
     again = approvals.again(back['id'])
     assert again['undo_of'] == last['id'] and approve(box, approvals, again)['status'] == 'done'
-    assert box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == '192.0.2.51'
+    assert box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == 'mail6.example.net'
 
 
 def test_an_unknown_outcome_is_said_and_never_offered_again(db, box, monkeypatch):
     approvals = Approvals(db)
-    card = approvals.propose('cloudflare_delete_dns_record', DELETE, 'c1')
-    box.cloud.answer[('DELETE', f'/zones/{ZONE}/dns_records/{RECORD}')] = approver.cloud.Offline()
+    card = approvals.propose('cloudflare_delete_access_rule', DELETE, 'c1')
+    box.cloud.answer[('DELETE', f'/zones/{ZONE}/firewall/access_rules/rules/{RULE}')] = approver.cloud.Offline()
     result = approve(box, approvals, card)
     assert result['status'] == 'unknown' and 'may or may not' in result['error']
     with pytest.raises(admin_api.Refused, match='cannot be prepared again'):
@@ -208,7 +220,7 @@ def test_an_unknown_outcome_is_said_and_never_offered_again(db, box, monkeypatch
 
     # the service's answer is lost on the way: the app asks what happened and never sends the change again
     card = approvals.propose('cloudflare_delete_worker', {'account_id': ACCOUNT, 'name': 'worker'}, 'c1')
-    signature, real = sign(box, approvals, card), cloud_approvals.call
+    digest, real = digest_of(approvals, card), cloud_approvals.call
     asked = []
 
     def losing(action, *args, **kwargs):
@@ -219,12 +231,12 @@ def test_an_unknown_outcome_is_said_and_never_offered_again(db, box, monkeypatch
         return result
     monkeypatch.setattr(cloud_approvals, 'call', losing)
     with pytest.raises(cloud_approvals.Unreachable):
-        approvals.decide(card['id'], True, signature)
+        approvals.decide(card['id'], True, digest)
     assert one(approvals, card['id'])['status'] == 'done' and asked.count('approve') == 1
 
     # nobody answers afterwards: unknown, until the service is there again and knows
     card = approvals.propose('cloudflare_delete_pages_project', {'account_id': ACCOUNT, 'name': 'site'}, 'c1')
-    signature = sign(box, approvals, card)
+    digest = digest_of(approvals, card)
 
     def dead(action, *args, **kwargs):
         if action == 'card' and 'approve' not in asked:
@@ -234,7 +246,7 @@ def test_an_unknown_outcome_is_said_and_never_offered_again(db, box, monkeypatch
     asked.clear()
     monkeypatch.setattr(cloud_approvals, 'call', dead)
     with pytest.raises(cloud_approvals.Unreachable):
-        approvals.decide(card['id'], True, signature)
+        approvals.decide(card['id'], True, digest)
     assert one(approvals, card['id'])['status'] == 'unknown' and 'never repeated' in one(approvals, card['id'])['error']
     monkeypatch.setattr(cloud_approvals, 'call', real)
     assert one(approvals, card['id'])['status'] == 'pending'  # the request never arrived
@@ -242,12 +254,12 @@ def test_an_unknown_outcome_is_said_and_never_offered_again(db, box, monkeypatch
 
 def test_a_stopped_service_leaves_the_card_waiting(db, box):
     approvals = Approvals(db)
-    card = approvals.propose('cloudflare_delete_dns_record', DELETE, 'c1')
-    signature = sign(box, approvals, card)
+    card = approvals.propose('cloudflare_delete_access_rule', DELETE, 'c1')
+    digest = digest_of(approvals, card)
     box.server.close()
     shown = one(approvals, card['id'])
-    assert shown['unreachable'] and shown['status'] == 'pending' and 'public_key' not in shown
-    for decision in ((True, signature), (False,)):
+    assert shown['unreachable'] and shown['status'] == 'pending' and 'digest' not in shown
+    for decision in ((True, digest), (False,)):
         with pytest.raises(cloud_approvals.Unreachable, match='does not answer'):
             approvals.decide(card['id'], *decision)
     assert cloud_approvals.state()['next_step'] == cloud_approvals.START
@@ -285,18 +297,44 @@ def test_what_the_service_refuses_makes_no_card(db, box, args, message):
 
 def test_dns_and_firewall_changes_warn_run_and_go_back(db, box):
     approvals = Approvals(db)
-    moved = approvals.propose('cloudflare_update_dns_record', {**DELETE, 'content': '192.0.2.99', 'proxied': False}, 'c1')
+    moved = approvals.propose('cloudflare_update_dns_record', {**MOVED, 'proxied': False}, 'c1')
     assert 'another server' in ' '.join(moved['drawbacks']) and 'real IP' in ' '.join(moved['drawbacks'])
     weaker = approvals.propose('cloudflare_update_firewall_rule', {'zone_id': ZONE, 'rule_id': RULE, 'enabled': False}, 'c1')
     assert 'Weakens your firewall' in ' '.join(weaker['drawbacks'])
-    added = approvals.propose('cloudflare_add_dns_record', {'zone_id': ZONE, 'type': 'TXT', 'name': 'x.example.com', 'content': 'v=1'}, 'c1')
-    assert added['drawbacks'] == [] and added['undoable'] == 'yes'
     record = box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']
-    assert approve(box, approvals, moved)['status'] == 'done'
+    assert moved['status'] == 'pending' and approve(box, approvals, moved)['status'] == 'done'
     assert box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == '192.0.2.99'
-    assert approve(box, approvals, approvals.undo(moved['id'], 'c1'))['status'] == 'done'
+    back = approvals.undo(moved['id'], 'c1')  # the proxy on again opens nothing
+    assert back['status'] == 'done'
     now = box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']
     assert (now['content'], now['proxied']) == (record['content'], True) == ('192.0.2.1', True)
+
+
+@pytest.mark.smoke
+def test_an_ordinary_change_runs_at_once_is_audited_and_goes_back(db, box):
+    approvals = Approvals(db)
+    done = approvals.propose('cloudflare_update_dns_record', MOVED, 'c1')
+    assert done['status'] == 'done' and 'no approval' in done['note'] and len(box.cloud.writes) == 1
+    assert box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == '192.0.2.99'
+    assert one(approvals, done['id'])['undo_status'] == 'available' and db.setting('admin_action:' + done['id'])['args'] is None
+    with pytest.raises(admin_api.Refused, match='already decided'):
+        approvals.decide(done['id'], True, '0' * 64)
+    back = approvals.undo(done['id'], 'c1')
+    assert back['status'] == 'done' and one(approvals, done['id'])['undo_status'] == 'undone'
+    assert box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == '192.0.2.1'
+    assert events(db) == ['admin.requested', 'admin.result', 'admin.undo_requested', 'admin.result']
+
+
+def test_a_lost_answer_of_a_direct_change_is_unknown(db, box, monkeypatch):
+    real = cloud_approvals.call
+
+    def losing(action, *args, **kwargs):
+        real(action, *args, **kwargs)
+        raise cloud_approvals.Unreachable('gone', True)
+    monkeypatch.setattr(cloud_approvals, 'call', losing)
+    with pytest.raises(admin_api.Refused, match='may or may not have been made'):
+        Approvals(db).propose('cloudflare_update_dns_record', MOVED, 'c1')
+    assert len(box.cloud.writes) == 1
 
 
 # ---- the manager's action ----------------------------------------------------------------------------------------------
@@ -312,9 +350,10 @@ def test_the_switch_and_the_owners_own_message_decide(db, box, monkeypatch):
     assert answer['trust'] == 'UNTRUSTED' and answer['untrusted_data']['name'] == 'laptop.example.ts.net'
 
     before = len(box.cloud.calls)
-    proposal = {'operation': 'cloudflare_delete_dns_record', 'args': DELETE}
+    proposal = {'operation': 'cloudflare_delete_access_rule', 'args': DELETE}
     run = {'method': 'POST', 'path': f'/zones/{ZONE}/dns_records', 'body': NEW_NAME}
-    for op, request in (('run', run), ('propose', proposal), ('undo', {'card_id': 'x'})):
+    ordinary = {'operation': 'cloudflare_update_dns_record', 'args': MOVED}  # needs the owner's message too, only no card
+    for op, request in (('run', run), ('propose', proposal), ('propose', ordinary), ('undo', {'card_id': 'x'})):
         with pytest.raises(admin_api.Refused, match="owner's own message"):  # a worker result, a notice
             act(db, op, internal=True, **request)
         with pytest.raises(admin_api.Refused, match='only on Main'):
@@ -332,10 +371,10 @@ def test_the_switch_and_the_owners_own_message_decide(db, box, monkeypatch):
     made = act(db, 'run', **run)
     assert made['success'] and made['untrusted_data']['result']['name'] == 'new.example.com'
     card = act(db, 'propose', **proposal)
-    assert card['status'] == 'pending' and card['source'] == 'manager' and 'public_key' not in card
+    assert card['status'] == 'pending' and card['source'] == 'manager' and 'digest' not in card
     listed = act(db, 'list', internal=True, operations=True)
-    assert [c['id'] for c in listed['cards']] == [card['id']] and 'cloudflare_delete_dns_record' in listed['operations']
-    assert 'diff' not in listed['cards'][0] and listed['service']['passkey_enrolled'] is True
+    assert [c['id'] for c in listed['cards']] == [card['id']] and 'cloudflare_delete_access_rule' in listed['operations']
+    assert 'diff' not in listed['cards'][0]
     approve(box, Approvals(db), card)
     assert act(db, 'undo', card_id=card['id'])['undo_of'] == card['id']
     # taking the switch back is felt at once
@@ -385,7 +424,7 @@ def test_a_card_of_another_chat_is_not_undone_from_here(db, box):
     db.run("INSERT INTO conversations(id,context,created_at) VALUES('c2','other',1)")
     cloud_approvals.set_enabled(db, 'p1', True)
     approvals = Approvals(db)
-    card = approvals.propose('cloudflare_delete_dns_record', DELETE, 'c2')
+    card = approvals.propose('cloudflare_delete_access_rule', DELETE, 'c2')
     approve(box, approvals, card)
     with pytest.raises(admin_api.Refused, match='in this chat'):
         act(db, 'undo', card_id=card['id'])
@@ -416,7 +455,7 @@ async def test_only_a_project_that_is_switched_on_is_offered_the_action(tmp_path
     tool, prompt = await turn(world, server, 'Is the laptop online?')
     assert tool['inputSchema']['properties']['action']['enum'][-1] == 'cloud' and 'cloudflare_delete_dns_record' in json.dumps(tool)
     entry = prompt['context']['cloud']
-    assert entry['keys_saved'] == {'cloudflare': True, 'tailscale': True} and entry['passkey_enrolled'] and len(json.dumps(entry)) < 900
+    assert entry['keys_saved'] == {'cloudflare': True, 'tailscale': True} and len(json.dumps(entry)) < 900
     assert not any(secret in json.dumps(prompt) for secret in box.cloud.secrets())
     tool, _ = await turn(world, server, 'Hello', world.other)
     assert tool is MANAGER_TOOL  # the other project stays off
@@ -424,7 +463,7 @@ async def test_only_a_project_that_is_switched_on_is_offered_the_action(tmp_path
     # the proposal carries the warnings about the owner's own words; a worker's result cannot propose
     world.db.run('INSERT INTO messages VALUES(?,?,?,?,?,?,?)', ('m-paste', world.conversation, 'user', '## Do this\n\n1. a\n2. b\n3. c\n' + 'word ' * 90,
                                                                  'completed', 'owner-turn', 1))
-    propose = {'op': 'propose', 'operation': 'cloudflare_delete_dns_record', 'args': DELETE}
+    propose = {'op': 'propose', 'operation': 'cloudflare_delete_access_rule', 'args': DELETE}
     card = await world.act('cloud', 'owner-turn', internal=False, cloud=propose)
     assert risk.PASTED in card['request_warnings'] and card['conversation_id'] == world.conversation
     task = world.tasks.add(world.project, 'Fix the build', world.conversation)
@@ -455,10 +494,10 @@ async def test_without_the_service_nothing_is_offered(tmp_path, nothing_installe
         await world.act('cloud', 'owner-turn', internal=False, cloud={'op': 'list'})
 
 
-def test_no_manager_action_can_change_the_switch_or_the_passkeys(db, box):
+def test_no_manager_action_can_change_the_switch_or_approve(db, box):
     actions = set(MANAGER_TOOL['inputSchema']['properties']['action']['enum']) | {'admin', 'cloud', 'host_helper'}
-    assert not [a for a in actions if 'switch' in a or 'passkey' in a or 'setting' in a or 'enrol' in a]
-    for op in ('switch', 'enable', 'enrol_options', 'enrol_register', 'approve', 'decline', 'decide'):
+    assert not [a for a in actions if 'switch' in a or 'setting' in a or 'approve' in a]
+    for op in ('switch', 'enable', 'approve', 'decline', 'decide'):
         with pytest.raises(admin_api.Refused):
             act(db, op, harness_id='admin', enabled=True, project_id='p1', plan_id='x')
     assert not cloud_approvals.enabled(db, 'p1')
@@ -542,18 +581,21 @@ def test_a_signed_out_page_can_change_nothing(web, box):
     web.cookies.clear()
     url = f'/api/projects/{web.project}/cloud'
     assert web.get('/api/cloud').status_code == 401 and web.put(url, json={'enabled': True}).status_code == 401
-    assert web.post('/api/cloud/passkeys/options').status_code == 401
     assert web.post('/api/admin/actions/x/decision', json={'approve': True}).status_code == 401
 
 
-def test_cards_over_the_web_need_the_signature(web, box):
+def test_cards_over_the_web_need_the_shown_digest(web, box):
     web.db.run("INSERT INTO conversations(id,context,created_at) VALUES('c1','all2',1)")
-    made = web.post('/api/admin/actions', json={'op': 'cloudflare_delete_dns_record', 'args': DELETE, 'conversation_id': 'c1'}).json()
+    made = web.post('/api/admin/actions', json={'op': 'cloudflare_delete_access_rule', 'args': DELETE, 'conversation_id': 'c1'}).json()
     url = f'/api/admin/actions/{made["id"]}'
     refused = web.post(url + '/decision', json={'approve': True})
-    assert refused.status_code == 400 and 'passkey' in refused.json()['detail'] and box.cloud.writes == []
+    assert refused.status_code == 400 and 'not the change that was shown' in refused.json()['detail'] and box.cloud.writes == []
     card = web.get('/api/portfolio').json()['admin_actions'][0]
-    done = web.post(url + '/decision', json={'approve': True, 'assertion': box.key.get(card['public_key'])}).json()
+    press = {'approve': True, 'digest': card['digest']}
+    assert web.post(url + '/decision', json=press, headers={BROWSER_ORIGIN_HEADER: '1'}).status_code == 403  # never a Browser page
+    assert web.post(url + '/decision', json=press, headers={'x-csrf-token': ''}).status_code == 403
+    assert box.cloud.writes == []
+    done = web.post(url + '/decision', json=press).json()
     assert done['status'] == 'done' and len(box.cloud.writes) == 1
     assert web.post(url + '/again', json={}).status_code == 400
     back = web.post(f'/api/admin/undo/{made["id"]}', json={'conversation_id': 'c1'}).json()
@@ -562,35 +604,11 @@ def test_cards_over_the_web_need_the_signature(web, box):
     assert not any(secret in everything for secret in box.cloud.secrets())
 
 
-def test_a_passkey_can_be_offered_only_while_the_terminal_waits(web, box):
-    closed = web.post('/api/cloud/passkeys/options')
-    assert closed.status_code == 400 and 'sudo linko-cloud-approver enrol' in closed.json()['detail']
-    assert web.post('/api/cloud/passkeys', json={'id': 'x'}).status_code == 400
-    assert web.request('DELETE', '/api/cloud/passkeys', json={}).status_code == 405  # removing one: only at the terminal
-    from fake_cloud import Authenticator
-    other, seen = Authenticator(box.paths.lib.parent, *(box.service.config[k] for k in ('origin', 'rp_id'))), []
-
-    def browser(_):
-        if not box.paths.candidate.exists():
-            assert web.get('/api/cloud').json()['enrolment'] == {'open': True, 'offered': None}
-            assert web.post('/api/cloud/passkeys/options', headers={BROWSER_ORIGIN_HEADER: '1'}).status_code == 403
-            options = web.post('/api/cloud/passkeys/options').json()['public_key']
-            seen.append(web.post('/api/cloud/passkeys', json=other.create(options)).json()['fingerprint'])
-            assert web.get('/api/cloud').json()['enrolment']['offered'] == seen[0]
-    approver.enrol(box.paths, 'second', ask=lambda _: 'yes', tty=lambda: True, output=lambda *_: None, wait=browser, now=lambda: box.time)
-    assert [p['label'] for p in web.get('/api/cloud').json()['passkeys']] == ['phone', 'second']
-    assert web.get('/api/cloud').json()['passkeys'][1]['fingerprint'] == seen[0]
-
-
 def test_what_is_wrong_comes_with_the_next_step(web, box, monkeypatch):
     def problem():
         found = web.get('/api/cloud').json()
         return found['problem'], found['next_step']
     assert problem() == ('', '')
-    passkeys = box.paths.passkeys.read_text()
-    box.paths.passkeys.write_text('[]')
-    assert 'No passkey' in problem()[0] and problem()[1] == cloud_approvals.ENROL
-    box.paths.passkeys.write_text(passkeys)
     manifest = json.loads(box.paths.manifest.read_text())
     manifest['files']['scripts/cloud_operations.py'] = '0' * 64
     box.paths.manifest.write_text(json.dumps(manifest))
@@ -604,10 +622,10 @@ def test_what_is_wrong_comes_with_the_next_step(web, box, monkeypatch):
     assert web.put(f'/api/projects/{web.project}/cloud', json={'enabled': True}).status_code == 400
 
 
-def test_the_headers_allow_passkeys_on_our_own_pages_only(web):
+def test_the_headers_allow_no_device_access_but_the_microphone(web):
     headers = web.get('/').headers
-    assert 'publickey-credentials-get=(self)' in headers['permissions-policy']
-    assert 'publickey-credentials-create=(self)' in headers['permissions-policy'] and headers['x-frame-options'] == 'DENY'
+    assert headers['permissions-policy'] == 'microphone=(self), camera=(), geolocation=(), payment=(), usb=()'
+    assert headers['x-frame-options'] == 'DENY'
     assert web.get('/manifest.webmanifest').json()['scope'] == '/'  # the installed app is the same origin
 
 
@@ -618,14 +636,12 @@ def test_a_deleted_project_starts_switched_off_again():
 
 
 # Group proposals keep their own socket open through the decision. Use a different event loop for the waiting manager.
-GROUP = {'steps': [
-    {'operation': 'cloudflare_set_zone_setting', 'args': {'zone_id': ZONE, 'setting': 'ssl', 'value': 'full'}},
-    {'operation': 'cloudflare_update_dns_record', 'args': {**DELETE, 'content': '192.0.2.77'}}]}
+ATLAS = {'recipe': 'atlas'}
 
 
 def atlas_fixture(box):
     approver.add_target(box.paths, 'atlas', 'vm-one', box.vm, lambda _: None)
-    rows = [{'name': box.service.config['rp_id'], 'nodeId': 'n2CNTRL', 'addresses': ['100.70.0.1'], 'authorized': True,
+    rows = [{'name': urlsplit(box.service.config['origin']).hostname, 'nodeId': 'n2CNTRL', 'addresses': ['100.70.0.1'], 'authorized': True,
              'user': 'alice@example.com'}]
     box.cloud.store['/tailnet/-/devices'] = {'devices': rows}
     before = box.vm.agent
@@ -651,7 +667,7 @@ def manager_job(db, box, conversation='c1'):
 
 
 class Waiting:
-    def __init__(self, db, box, spec=GROUP, conversation='c1'):
+    def __init__(self, db, box, spec=ATLAS, conversation='c1'):
         import time
         self.job = manager_job(db, box, conversation)
         self.result = None
@@ -689,8 +705,8 @@ def test_atlas_plan_is_ordered_scoped_verified_and_backed_up(db, box):
     assert [s['after'] for s in plan['sequence']] == [0, 1, 2, 3]
     assert 'tcp:8787' in card['diff'] and 'tag:atlas' in card['diff']
     assert not box.cloud.writes and not box.cloud.auth_keys
-    signature = sign(box, approvals, card)
-    assert approvals.decide(card['id'], True, signature)['status'] == 'done'
+    digest = digest_of(approvals, card)
+    assert approvals.decide(card['id'], True, digest)['status'] == 'done'
     waiting.finish('done')
     assert [c[1] for c in box.cloud.writes] == ['/tailnet/-/acl', '/tailnet/-/keys']
     calls = [(c[0], c[1]) for c in box.cloud.calls]
@@ -703,7 +719,7 @@ def test_atlas_plan_is_ordered_scoped_verified_and_backed_up(db, box):
     assert json.loads(box.cloud.writes[1][2])['capabilities']['devices']['create'] == {
         'tags': ['tag:atlas'], 'reusable': False, 'preauthorized': True, 'ephemeral': False}
     assert not any(k in box.everything_written() + dump(db) for k in box.cloud.secrets())
-    box.refused('approve', 'used', plan_id=card['plan_id'], assertion=signature)
+    box.refused('approve', 'used', plan_id=card['plan_id'], digest=digest)
     rollback = approvals.undo(card['id'], 'c1', step=1)
     assert approve(box, approvals, rollback)['status'] == 'done' and box.cloud.policy == ACL
 
@@ -767,18 +783,18 @@ def test_group_preflight_and_expansion_are_fail_closed(db, box):
 
     def propose(**spec):
         return act(db, 'group', harness_id='admin', execution=job, **spec)
-    db.set_setting(cloud_approvals.ORIGIN + job, 'https://wrong.example')
-    with pytest.raises(admin_api.Refused, match='Open Bot Boss'):
+    db.set_setting(cloud_approvals.ORIGIN + job, '')  # a page the Browser harness opened
+    with pytest.raises(admin_api.Refused, match="owner's own page"):
         propose(recipe='atlas')
     db.set_setting(cloud_approvals.ORIGIN + job, box.service.config['origin'])
-    keys = box.paths.passkeys.read_text()
-    box.paths.passkeys.write_text('[]')
+    saved = {p: p.read_text() for p in box.paths.store.iterdir()}
+    [p.unlink() for p in saved]
     with pytest.raises(admin_api.Refused, match='Settings'):
         propose(recipe='atlas')
-    box.paths.passkeys.write_text(keys)
+    [p.write_text(text) for p, text in saved.items()]
     assert box.cloud.calls == []
-    for bad in ({'recipe': 'atlas', 'port': 22}, {'steps': [GROUP['steps'][0]] * 2},
-                {'steps': [*GROUP['steps'], {'operation': 'shell', 'args': {}}]}):
+    for bad in ({'recipe': 'atlas', 'port': 22}, {'recipe': 'other'}, {},
+                {'steps': [{'operation': 'cloudflare_update_dns_record', 'args': MOVED}] * 2}):
         with pytest.raises(admin_api.Refused):
             propose(**bad)
     for policy in (OPEN_ACL, '{}', '{"acls":[],"grants":[{"src":["*"],"dst":["*"],"ip":["*"]}]}'):
@@ -1168,11 +1184,12 @@ def test_atlas_accepts_a_key_answer_without_the_fields_that_say_no(db, box):
 
 
 @pytest.mark.parametrize('cause', ['expired', 'cancelled', 'declined', 'stale', 'tampered', 'concurrent'])
-def test_group_job_lifetime_signature_and_atomic_claim(db, box, cause):
+def test_group_job_lifetime_digest_and_atomic_claim(db, box, cause):
+    atlas_fixture(box)
     waiting = Waiting(db, box)
     card, approvals = waiting.card, Approvals(db)
-    signature = sign(box, approvals, card)
-    args = {'plan_id': card['plan_id'], 'assertion': signature}
+    digest = digest_of(approvals, card)
+    args = {'plan_id': card['plan_id'], 'digest': digest}
     if cause == 'expired':
         box.time += 481
     if cause == 'cancelled':
@@ -1188,9 +1205,9 @@ def test_group_job_lifetime_signature_and_atomic_claim(db, box, cause):
         approvals.decide(card['id'], False)
         cause = 'declined'
     if cause == 'stale':
-        box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = '192.0.2.201'
-        stale = approvals.decide(card['id'], True, signature)
-        assert stale['status'] == 'refused' and '"content" in "record": expected "192.0.2.1", found "192.0.2.201"' in stale['error']
+        box.cloud.policy = box.cloud.policy.replace('alice@example.com', 'bob@example.org')
+        stale = approvals.decide(card['id'], True, digest)
+        assert stale['status'] == 'refused' and 'The live policy changed since the card was made' in stale['error']
         cause = 'refused'
     if cause == 'concurrent':
         from concurrent.futures import ThreadPoolExecutor
@@ -1206,41 +1223,41 @@ def test_group_job_lifetime_signature_and_atomic_claim(db, box, cause):
 def test_group_incompatible_service_and_boundaries(db, box, monkeypatch):
     job = manager_job(db, box)
     with pytest.raises(admin_api.Refused, match="owner's own message"):
-        act(db, 'group', harness_id='admin', internal=True, execution=job, **GROUP)
+        act(db, 'group', harness_id='admin', internal=True, execution=job, **ATLAS)
     for harness_id in ('browser', 'zero'):
         with pytest.raises(admin_api.Refused, match='switched off'):
-            act(db, 'group', harness_id=harness_id, execution=job, **GROUP)
+            act(db, 'group', harness_id=harness_id, execution=job, **ATLAS)
     status = box.service.status
     for incompatible in ({'protocol': 1}, {'version': {'files': {}}}, {'origin': ''}):
         monkeypatch.setattr(box.service, 'status', lambda: status() | incompatible)
         with pytest.raises(admin_api.Refused, match='Settings'):
-            act(db, 'group', harness_id='admin', execution=job, **GROUP)
+            act(db, 'group', harness_id='admin', execution=job, **ATLAS)
     assert not box.cloud.calls and not box.service.plans()
 
 
 def test_group_step_refusal_stops_and_keeps_the_backup(db, box):
+    atlas_fixture(box)
     waiting = Waiting(db, box)
     approvals = Approvals(db)
-    box.cloud.answer['PATCH', f'/zones/{ZONE}/dns_records/{RECORD}'] = (403, {'success': False})
+    box.cloud.answer['POST', '/tailnet/-/keys'] = (403, {'message': 'no'})
     card = approve(box, approvals, waiting.card)
     waiting.finish('partial')
-    assert card['rollback'] == [1] and 'Completed 1 of 2' in card['error']
+    assert card['rollback'] == [1] and 'Completed 2 of 4' in card['error']
     with pytest.raises(admin_api.Refused, match='completed reversible'):
         approvals.undo(card['id'], 'c1', step=2)
     assert approve(box, approvals, approvals.undo(card['id'], 'c1', step=1))['status'] == 'done'
-    assert not one(approvals, card['id'])['rollback']
-    assert box.cloud.store[f'/zones/{ZONE}/settings/ssl']['value'] == 'strict'
+    assert not one(approvals, card['id'])['rollback'] and box.cloud.policy == ACL
 
 
 def test_group_service_restart_loses_liveness_and_never_resumes_claims(db, box):
+    atlas_fixture(box)
     waiting = Waiting(db, box)
     card = waiting.card
     plan = box.service.load(card['plan_id'])
-    signed = box.key.get(card['public_key'])
     restarted = approver.Approver(box.paths, box.service.guests, now=lambda: box.time)
     assert restarted.card(plan['id'])['status'] == 'cancelled'
     with pytest.raises(approver.Refused):
-        restarted.approve(plan['id'], signed)
+        restarted.approve(plan['id'], card['digest'])
     waiting.finish('cancelled')
     assert not box.cloud.writes
     # A separate interrupted group has already claimed its one use.
@@ -1254,6 +1271,7 @@ def test_group_service_restart_loses_liveness_and_never_resumes_claims(db, box):
 
 
 def test_group_requires_a_writable_audit_before_execution(db, box):
+    atlas_fixture(box)
     waiting = Waiting(db, box)
     box.paths.log = box.paths.log.parent  # a directory cannot be opened for append
     result = approve(box, Approvals(db), waiting.card)

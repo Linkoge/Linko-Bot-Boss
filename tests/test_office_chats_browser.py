@@ -162,10 +162,8 @@ def test_office_chat_list_desktop_and_mobile(tmp_path, width):
         assert titles(page) == ['May offsite plan']
         page.locator('#chat-search').fill('')
         page.wait_for_function('()=>document.querySelectorAll("#chat-list .chat-item").length===2')
-        # Delete with a confirm: the open chat goes to the archive and the other chat opens.
+        # Delete: the open chat goes to the archive and the other chat opens.
         page.locator(f'#chat-list .chat-item[data-chat="{first}"] .chat-delete').click()
-        assert page.locator('#office-confirm').is_visible()
-        page.locator('#office-confirm-submit').click()
         # The switch closes the mobile list only after the new chat loaded: wait for it to finish before toggling.
         page.wait_for_function('id=>state.history&&state.history.conversation.id===id&&!officeChats.switching', arg=second)
         if mobile:

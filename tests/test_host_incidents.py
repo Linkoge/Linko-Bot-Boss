@@ -110,26 +110,24 @@ async def test_version_recovery_and_dedup_across_restart(main):
     assert db.all("SELECT kind FROM events WHERE kind='manager.notice.resolved'")
 
 
-def test_approve_endpoint_records_failed_action_for_background_delivery(main, monkeypatch):
+def test_a_failed_repair_is_recorded_for_background_delivery(main, monkeypatch):
     app, server, _ = main
     chat, db = app.state.chat, app.state.db
     monkeypatch.setattr(host_incidents, 'POLL_SECONDS', 0.02)
     cid = chat.conversation()['id']
     with TestClient(app, base_url='http://localhost') as browser:
         sign_in(browser, app, server.settings)
-        card = browser.post('/api/host-helper/actions', json={
+        assert not db.all("SELECT key FROM settings WHERE key GLOB 'host_incident:*'")
+        failed = browser.post('/api/host-helper/actions', json={
             'action': 'restore_git_owner', 'args': {}, 'conversation_id': cid,
         }).json()
-        assert card['status'] == 'pending'
-        assert not db.all("SELECT key FROM settings WHERE key GLOB 'host_incident:*'")
-        failed = browser.post(f"/api/host-helper/actions/{card['id']}/decision", json={'approve': True}).json()
         assert failed['status'] == 'failed'  # fake, missing helper socket
         def notice():
             return db.one("SELECT 1 FROM events WHERE kind='manager.notice.delivered'")
 
         assert browser.portal is not None
         browser.portal.call(until, notice)
-    assert json.loads(server.prompts[0])['host_incident_notice'][0]['card_id'] == card['id']
+    assert json.loads(server.prompts[0])['host_incident_notice'][0]['card_id'] == failed['id']
     assert str(host_helper.socket_path()) not in server.prompts[0]
 
 
@@ -142,8 +140,7 @@ async def test_action_failure_groups_by_target_and_resolves_only_after_matching_
 
     def run(name, record=incidents.record_action):
         helper = host_helper.HostHelper(db, caller=lambda *_: reply, record_result=record)
-        card = helper.propose('apply_instance_adapter', {'name': name}, cid)
-        return helper.decide(card['id'], True)
+        return helper.run('apply_instance_adapter', {'name': name}, cid)
 
     run('old', record=None)
     await incidents.tick()
@@ -155,7 +152,7 @@ async def test_action_failure_groups_by_target_and_resolves_only_after_matching_
     await incidents.tick()
     payload = json.loads(server.prompts[0])['host_incident_notice']
     assert len(payload) == 2 and payload[0]['card_id'] == first['id']
-    assert all(p['kind'] == 'approved_host_action_failed' for p in payload)
+    assert all(p['kind'] == 'host_action_failed' for p in payload)
     assert 'secret fixture' not in server.prompts[0] and 'args' not in server.prompts[0]
     assert 'name' not in server.prompts[0]
     assert incidents.context()['outdated_incident_open'] is False

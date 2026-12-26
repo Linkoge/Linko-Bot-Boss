@@ -1,4 +1,4 @@
-"""Add User: owner-only screen, one-paste Windows enrollment, privileged host helper. Every external system is mocked:
+"""Add User: owner-only screen, one-paste Windows PC command, privileged host helper. Every external system is mocked:
 no real users, sudo, Cloudflare, Tailscale or Syncthing is touched."""
 import base64
 import getpass
@@ -19,7 +19,7 @@ from fake_codex import FakeServer
 from fastapi.testclient import TestClient
 from test_provision import ROOT, World
 
-from ai_manager import enrollment
+from ai_manager import pc_join
 from ai_manager import provision as pv
 from ai_manager.auth import WEAK_HASH_ENV
 from ai_manager.config import Settings
@@ -55,7 +55,7 @@ class Host:
         root.mkdir()
         self.settings = Settings(data_dir=tmp_path / "data", project_roots=(root,), secure_cookie=False,
                                  trusted_proxies=trusted, onboarding_config=self.config_file,
-                                 port=port)  # the TestClient's own listener port (the enroll route checks it)
+                                 port=port)  # the TestClient's own listener port (the report route checks it)
         self.settings.prepare()
         (self.settings.data_dir / "deploy").mkdir()
         (self.settings.data_dir / "deploy/installed.json").write_text(json.dumps({"repo": str(ROOT), "data": str(self.settings.data_dir), "instances": []}))
@@ -106,20 +106,20 @@ class Host:
         return self.client.get(f"/api/onboarding/{record}").json()
 
     def command(self, record, **body):
-        response = self.client.post(f"/api/onboarding/{record}/enrollment", json=body)
+        response = self.client.post(f"/api/onboarding/{record}/join", json=body)
         assert response.status_code == 200, response.text
         return response.json()
 
     def report(self, token, headers=TAILNET_HEADERS, **over):
         body = {"token": token, "hostname": "ANNA-PC", "tailscale_ip": "100.101.102.103", "device_id": PC_DEVICE, **over}
-        return self.plain().post("/api/enroll/report", json=body, headers=headers)
+        return self.plain().post("/api/join/report", json=body, headers=headers)
 
     def plain(self):
-        """A browser with no session cookie: what the enrolled PC is."""
+        """A browser with no session cookie: what the joined PC is."""
         return TestClient(self.app, base_url="http://localhost")
 
     def token_of(self, command):
-        return re.search(r"-EnrollmentToken '([^']+)'", command).group(1)
+        return re.search(r"-JoinToken '([^']+)'", command).group(1)
 
     def database_text(self):
         with sqlite3.connect(self.settings.db_path) as conn:
@@ -166,7 +166,7 @@ def test_screen_requires_the_owner_and_is_absent_on_restricted_instances(tmp_pat
         assert restricted.post("/api/onboarding", json=FORM).status_code == 403
         assert restricted.get("/api/onboarding/x").status_code == 403
         body = {"token": "t" * 30, "hostname": "PC", "tailscale_ip": "100.64.1.1", "device_id": PC_DEVICE}
-        assert restricted.post("/api/enroll/report", json=body, headers=TAILNET_HEADERS).status_code == 404
+        assert restricted.post("/api/join/report", json=body, headers=TAILNET_HEADERS).status_code == 404
 
 
 def test_button_and_dialog_are_hidden_for_restricted_instances():
@@ -252,7 +252,7 @@ def test_launcher_service_command_only_touches_units_it_wrote(tmp_path):
     assert len(calls) == 1
 
 
-# ---- enrollment: the one-liner ---------------------------------------------------------------------------------------------
+# ---- joining a PC: the one-liner ---------------------------------------------------------------------------------------------
 @pytest.mark.smoke
 def test_one_liner_embeds_the_script_and_only_single_use_credentials(host):
     record = host.create()
@@ -267,7 +267,7 @@ def test_one_liner_embeds_the_script_and_only_single_use_credentials(host):
     arguments = dict(re.findall(r"-(\w+) '([^']*)'", command))
     assert arguments == {"TailscaleAuthKey": "tskey-auth-kSingleUse12345", "ManagementPublicKey": host.pubkey,
                          "WindowsFolder": FORM["windows_folder"], "ManagerUrl": "https://manager.example.ts.net:31847",
-                         "ManagerDeviceId": DEVICE, "FolderId": "linko-anna", "EnrollmentToken": token}
+                         "ManagerDeviceId": DEVICE, "FolderId": "linko-anna", "JoinToken": token}
     for secret in SECRETS.values():
         assert secret not in command and secret not in json.dumps(result)
     assert not re.search(r"tskey-api|cloudflare|CLOUDFLARE|SYNCTHING_API", command + gzip.decompress(base64.b64decode(packed)).decode())
@@ -276,14 +276,14 @@ def test_one_liner_embeds_the_script_and_only_single_use_credentials(host):
     create = body["capabilities"]["devices"]["create"]
     assert method == "POST" and url.endswith("/tailnet/example.ts.net/keys") and headers["Authorization"] == f"Bearer {SECRETS['TAILSCALE_API_KEY']}"
     assert create["reusable"] is False and create["preauthorized"] is True and create["tags"] and 0 < body["expirySeconds"] <= 7200
-    assert host.get(record["id"])["state"] == "enrolling"
+    assert host.get(record["id"])["state"] == "joining"
     assert abs(result["expires_at"] - time.time() - 7200) < 60
 
 
 def test_token_is_stored_hashed_only_and_a_new_command_replaces_it(host):
     record = host.create()
     first = host.token_of(host.command(record["id"])["command"])
-    assert first not in host.database_text() and enrollment.digest(first) in host.database_text()
+    assert first not in host.database_text() and pc_join.digest(first) in host.database_text()
     second = host.token_of(host.command(record["id"])["command"])
     assert first != second and host.report(first).status_code == 403
     assert host.report(second).status_code == 200
@@ -292,9 +292,9 @@ def test_token_is_stored_hashed_only_and_a_new_command_replaces_it(host):
 def test_without_a_tailscale_api_key_the_owner_pastes_a_key_that_is_not_stored(host):
     host.write_env({k: v for k, v in ENV.items() if k != "TAILSCALE_API_KEY"})
     record = host.create()
-    refused = host.client.post(f"/api/onboarding/{record['id']}/enrollment", json={})
+    refused = host.client.post(f"/api/onboarding/{record['id']}/join", json={})
     assert refused.status_code == 409 and refused.json()["needs_auth_key"] is True and host.tailscale == []
-    bad = host.client.post(f"/api/onboarding/{record['id']}/enrollment", json={"auth_key": "tskey-api-nope; evil"})
+    bad = host.client.post(f"/api/onboarding/{record['id']}/join", json={"auth_key": "tskey-api-nope; evil"})
     assert bad.status_code == 409 and "evil" not in bad.text
     pasted = "tskey-auth-kPastedSingleUse99"
     command = host.command(record["id"], auth_key=pasted)["command"]
@@ -307,12 +307,12 @@ def test_hostile_values_cannot_break_out_of_the_command(host):
         response = host.client.post("/api/onboarding", json={**FORM, "name": "bob", "windows_folder": folder})
         assert response.status_code == 409, folder
     with pytest.raises(pv.ProvisionError):
-        enrollment.build_command(auth_key="tskey-auth-abcdefghij", public_key=host.pubkey, windows_folder="C:\\a'b",
+        pc_join.build_command(auth_key="tskey-auth-abcdefghij", public_key=host.pubkey, windows_folder="C:\\a'b",
                                  url="https://m.ts.net", manager_device=DEVICE, token="t" * 40, folder_id="linko-anna")
-    assert enrollment.ps_quote("it's") == "'it''s'"
+    assert pc_join.ps_quote("it's") == "'it''s'"
 
 
-# ---- enrollment: the report endpoint -----------------------------------------------------------------------------------------
+# ---- joining a PC: the report endpoint -----------------------------------------------------------------------------------------
 @pytest.mark.smoke
 def test_report_is_single_use_and_rejects_wrong_reused_and_expired_tokens(host):
     record = host.create()
@@ -323,7 +323,7 @@ def test_report_is_single_use_and_rejects_wrong_reused_and_expired_tokens(host):
     assert accepted.status_code == 200 and accepted.json() == {"accepted": True}
     shown = host.get(record["id"])
     assert (shown["device_id"], shown["pc_hostname"], shown["tailscale_ip"]) == (PC_DEVICE, "ANNA-PC", "100.101.102.103")
-    assert shown["state"] == "enrolling"
+    assert shown["state"] == "joining"
     assert host.report(token, device_id="-".join(["EVILDEV"] * 8)).status_code == 403  # reused
     assert host.get(record["id"])["device_id"] == PC_DEVICE
     # expiry: two hours
@@ -339,23 +339,23 @@ def test_report_accepts_only_that_report_from_the_tailnet(host):
     token = host.token_of(host.command(record["id"])["command"])
     pc = host.plain()
     body = {"token": token, "hostname": "ANNA-PC", "tailscale_ip": "100.101.102.103", "device_id": PC_DEVICE}
-    assert pc.post("/api/enroll/report", json=body).status_code == 403  # not from the tailnet (direct peer only)
-    assert pc.post("/api/enroll/report", json=body, headers={"x-forwarded-for": "8.8.8.8"}).status_code == 403
-    assert pc.post("/api/enroll/report", json=body, headers={**TAILNET_HEADERS, "cf-connecting-ip": "100.64.7.9"}).status_code == 403
-    assert pc.post("/api/enroll/report", json=body, headers={**TAILNET_HEADERS, "cf-ray": "abc"}).status_code == 403
-    assert pc.post("/api/enroll/report", json={**body, "extra": "x"}, headers=TAILNET_HEADERS).status_code == 422
-    assert pc.post("/api/enroll/report", json={**body, "tailscale_ip": "10.0.0.5"}, headers=TAILNET_HEADERS).status_code == 422
-    assert pc.post("/api/enroll/report", json={**body, "device_id": "nope"}, headers=TAILNET_HEADERS).status_code == 422
-    assert pc.get("/api/enroll/report", headers=TAILNET_HEADERS).status_code == 405
-    assert token not in pc.post("/api/enroll/report", json={**body, "extra": 1}, headers=TAILNET_HEADERS).text
+    assert pc.post("/api/join/report", json=body).status_code == 403  # not from the tailnet (direct peer only)
+    assert pc.post("/api/join/report", json=body, headers={"x-forwarded-for": "8.8.8.8"}).status_code == 403
+    assert pc.post("/api/join/report", json=body, headers={**TAILNET_HEADERS, "cf-connecting-ip": "100.64.7.9"}).status_code == 403
+    assert pc.post("/api/join/report", json=body, headers={**TAILNET_HEADERS, "cf-ray": "abc"}).status_code == 403
+    assert pc.post("/api/join/report", json={**body, "extra": "x"}, headers=TAILNET_HEADERS).status_code == 422
+    assert pc.post("/api/join/report", json={**body, "tailscale_ip": "10.0.0.5"}, headers=TAILNET_HEADERS).status_code == 422
+    assert pc.post("/api/join/report", json={**body, "device_id": "nope"}, headers=TAILNET_HEADERS).status_code == 422
+    assert pc.get("/api/join/report", headers=TAILNET_HEADERS).status_code == 405
+    assert token not in pc.post("/api/join/report", json={**body, "extra": 1}, headers=TAILNET_HEADERS).text
     # none of the rejected requests used up the token
-    assert pc.post("/api/enroll/report", json=body, headers=TAILNET_HEADERS).status_code == 200
+    assert pc.post("/api/join/report", json=body, headers=TAILNET_HEADERS).status_code == 200
 
 
 def test_report_is_throttled_per_source(host):
     pc = host.plain()
     body = {"token": "w" * 43, "hostname": "PC", "tailscale_ip": "100.101.102.103", "device_id": PC_DEVICE}
-    codes = [pc.post("/api/enroll/report", json=body, headers=TAILNET_HEADERS).status_code for _ in range(12)]
+    codes = [pc.post("/api/join/report", json=body, headers=TAILNET_HEADERS).status_code for _ in range(12)]
     assert codes[:10] == [403] * 10 and codes[10:] == [429, 429]
 
 
@@ -366,14 +366,14 @@ def test_report_after_provisioning_started_cannot_change_anything(host):
     assert host.client.patch(f"/api/onboarding/{record['id']}", json={"device_id": PC_DEVICE}).status_code == 200
     assert host.client.post(f"/api/onboarding/{record['id']}/apply").json()["state"] == "provisioning"
     assert host.report(token, device_id="-".join(["LATEDEV"] * 8)).status_code == 403
-    assert host.client.post(f"/api/onboarding/{record['id']}/enrollment", json={}).status_code == 409
+    assert host.client.post(f"/api/onboarding/{record['id']}/join", json={}).status_code == 409
     assert host.get(record["id"])["device_id"] == PC_DEVICE
 
 
 @pytest.mark.smoke
 def test_no_route_is_reachable_without_a_session_except_the_known_public_ones(host):
     public = {("GET", "/"), ("GET", "/api/auth-status"), ("GET", "/manifest.webmanifest"), ("POST", "/api/login"),
-              ("POST", "/api/setup"), ("POST", "/api/enroll/report"),
+              ("POST", "/api/setup"), ("POST", "/api/join/report"),
               ("GET", "/api/version"),  # read-only {version, commit, commit_count} for other machines
               # the deploy health session (ai_manager/deploy_health.py): loopback + secret, otherwise a plain 404
               ("POST", "/api/deploy/health-session"), ("POST", "/api/deploy/health-session/close"),
@@ -392,11 +392,11 @@ def test_no_route_is_reachable_without_a_session_except_the_known_public_ones(ho
             url = re.sub(r"\{[^}]+\}", "x", path)
             status = anonymous.request(method, url, json={}).status_code
             assert status == 401, (method, path, status)
-    assert ("POST", "/api/enroll/report") in seen and ("GET", "/api/onboarding") in seen
+    assert ("POST", "/api/join/report") in seen and ("GET", "/api/onboarding") in seen
     for _, path in {s for s in public if s[1].startswith("/api/deploy/") or s[1] == "/api/real-capture"}:
         assert anonymous.post(path).status_code == 404, path  # not from a test client, not without the secret
     # the report is the only public route that is new, and it is a POST of exactly one report
-    assert {s for s in seen if s[1].startswith(("/api/enroll", "/api/onboarding"))} >= {("POST", "/api/enroll/report")}
+    assert {s for s in seen if s[1].startswith(("/api/join", "/api/onboarding"))} >= {("POST", "/api/join/report")}
 
 
 # ---- provisioning through the helper ------------------------------------------------------------------------------------------
@@ -513,7 +513,23 @@ def test_records_only_ever_hold_one_of_five_states(host):
             conn.execute("UPDATE onboarding SET state='waiting'")
         schema = conn.execute("SELECT sql FROM sqlite_master WHERE name='onboarding'").fetchone()[0]
     assert set(re.findall(r"'(\w+)'", re.search(r"state TEXT.*?CHECK\((.*?)\)", schema, re.S).group(1))) == {
-        "pending", "enrolling", "provisioning", "done", "failed"}
+        "pending", "joining", "provisioning", "done", "failed"}
+
+
+def test_an_older_table_gets_the_new_state_name_and_keeps_its_records(tmp_path):
+    from ai_manager.db import Database
+    path = tmp_path / "db.sqlite"
+    Database(path)
+    with sqlite3.connect(path) as conn:
+        now = conn.execute("SELECT sql FROM sqlite_master WHERE name='onboarding'").fetchone()[0]
+        conn.execute("DROP TABLE onboarding")
+        conn.execute(now.replace("'joining'", "'formerly'"))
+        for name, state in (("anna", "formerly"), ("ben", "done")):
+            conn.execute("INSERT INTO onboarding(id,name,email,windows_folder,state,port,created_at,updated_at) VALUES(?,?,'e','w',?,7,1,2)",
+                         (name, name, state))
+    for _ in range(2):  # repeating changes nothing
+        rows = Database(path).all("SELECT name,state,port FROM onboarding ORDER BY name")
+        assert [tuple(r.values()) for r in rows] == [("anna", "joining", 7), ("ben", "done", 7)]
 
 
 def test_the_web_app_side_never_starts_processes_or_changes_owners():

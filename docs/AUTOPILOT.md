@@ -137,7 +137,8 @@ goal with status, score and Pause / Resume / Stop (`/api/autopilot/goals` also a
 
 ## Still needs the owner, even on full
 
-Spending money or paid services; publishing or anything outward-facing; touching Main or other machines; the owner's
-real accounts or secrets; changing Autopilot's own rules or limits (env lines, the drop-in, budgets). Workers are told
+Changing who can get in (accounts, passwords, keys, access rules, public exposure; the owner's real accounts or secrets, Main and
+other machines included); spending money or paid services; sending or publishing anything as the owner; deleting for good what cannot
+be restored. Autopilot never changes its own rules or limits (env lines, the drop-in, budgets). Workers are told
 to stop with `NEEDS OWNER APPROVAL: ...` instead; the goal then waits for you. Everything inside the VM is Autopilot's
 own call.

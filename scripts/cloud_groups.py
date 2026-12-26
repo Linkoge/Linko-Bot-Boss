@@ -1,4 +1,5 @@
-"""Root-only grouped plans. The caller supplies the installed menu and service, never executable steps."""
+"""The Atlas recipe of the root cloud approver: one plan of several steps, approved once. The caller supplies the installed menu
+and service, never executable steps."""
 import dataclasses
 import hashlib
 import ipaddress
@@ -11,7 +12,6 @@ import time
 
 SECONDS = 480
 SETTLE_SECONDS = 30  # how long a check is repeated while Tailscale may only be slow to show a change
-ELIGIBLE = ('cloudflare_set_zone_setting', 'cloudflare_update_dns_record')
 TAG = 'tag:atlas'
 OWNERS = {TAG: ['autogroup:admin']}
 DEVICES = '/tailnet/-/devices?fields=all'
@@ -182,7 +182,7 @@ class Rules:
 
     def refuse(self, where, why):
         raise self.ops.Refused('scope', f'Cannot prove Atlas isolation: {where} {why}. Review that part of the '
-                                        'Tailscale policy first, then ask for a new card.')
+                                        'Tailscale policy first, then ask again.')
 
     def recipe(self, login):
         """Whether the recipe's own tag owner and grant are both live already. Any other mention of the tag is refused by name."""
@@ -317,67 +317,44 @@ def atlas_policy(text, login, used, ops, clean=str):
 
 def build(planner, spec, ops):
     """Derive every request, dependency, expected state and display string from the fixed menu."""
-    api = planner.api
-    steps, warnings = [], ['Risk of partial changes. A failed check stops the remaining steps.']
-    atlas = spec == {'recipe': 'atlas'}
-    service = 'tailscale' if atlas else 'cloudflare'
-    key = api.key(service)
-    if atlas:
-        title = 'Connect Atlas to Tailscale'
-        target = planner.targets.get('atlas')
-        if not target:
-            raise ops.Refused('unknown_target', 'Register atlas in a trusted Main terminal with sudo linko-cloud-approver target-add atlas VM-NAME.')
-        main, used = inventory(planner, ops)
-        old, etag = api.policy()
-        policy, notes = atlas_policy(old, main['login'], used, ops, api.clean)
-        placed = policy == old
-        join = planner.enrollment('atlas', target, TAG, 300)
-        scope = (f"Every device signed in to Tailscale as {main['login']}, the owner of Main ({main['host']}), may open Atlas (tag:atlas) on TCP 8787. "
-                 'The grant includes nobody else, also not people you share devices with. '
-                 + ('Existing rules also include Atlas: see the warnings. ' if notes else 'No other rule includes Atlas. ')
-                 + 'No rule lets tag:atlas start connections to other devices.')
-        checks = 'check Main, its owner, that no rule lets Atlas out and that no device has tag:atlas yet.'
-        if placed:
-            steps = [{'operation': 'verify_policy', 'text': f'The policy is already in place, so it is not written again. {scope} Read it again and {checks}'}]
-            undo = 'This card does not change the policy. Remove the device separately.'
-        else:
-            change = planner.draft('tailscale_set_policy', {'policy': policy})
-            if change.previous != {'policy': old, 'etag': etag}:
-                raise ops.Refused('changed', 'The policy changed during planning.')
-            steps = [
-                {'operation': 'tailscale_set_policy', 'draft': dataclasses.asdict(change), 'text': 'Back up and extend the tailnet policy. ' + scope},
-                {'operation': 'verify_policy', 'text': f'Read back the live policy, compare its rules with the plan and {checks}'}]
-            warnings += change.warnings
-            undo = 'Policy rollback needs a new approval. Remove the device separately.'
-        steps += [
-            {'operation': 'tailscale_create_auth_key', 'draft': dataclasses.asdict(join),
-             'delivery': planner.guests.JOIN, 'failure': 'DELETE /tailnet/-/keys/{created_id}',
-             'text': f"Enroll {ops.quote(target['domain'])} ({target['uuid']}) with a fresh, preauthorized, single-use tag:atlas key (5 minutes). Revoke on failure."},
-            {'operation': 'verify_device', 'text': 'Match the running guest to the only device with tag:atlas, and check the policy, Main and its owner again.'}]
-        warnings += notes + ['Atlas stays enrolled until removed. Tailnet admins can assign this tag.']
-        # What execute() checks again, wherever the steps stand.
-        facts = {'undoable': 'no' if placed else 'partly', 'atlas': {'main': main, 'target': target, 'policy': policy}}
+    if spec != {'recipe': 'atlas'}:
+        raise ops.Refused('invalid', 'The only group is the atlas recipe.')
+    api, warnings = planner.api, ['Risk of partial changes. A failed check stops the remaining steps.']
+    key = api.key('tailscale')
+    title = 'Connect Atlas to Tailscale'
+    target = planner.targets.get('atlas')
+    if not target:
+        raise ops.Refused('unknown_target', 'Register atlas in a trusted Main terminal with sudo linko-cloud-approver target-add atlas VM-NAME.')
+    main, used = inventory(planner, ops)
+    old, etag = api.policy()
+    policy, notes = atlas_policy(old, main['login'], used, ops, api.clean)
+    placed = policy == old
+    join = planner.joining('atlas', target, TAG, 300)
+    scope = (f"Every device signed in to Tailscale as {main['login']}, the owner of Main ({main['host']}), may open Atlas (tag:atlas) on TCP 8787. "
+             'The grant includes nobody else, also not people you share devices with. '
+             + ('Existing rules also include Atlas: see the warnings. ' if notes else 'No other rule includes Atlas. ')
+             + 'No rule lets tag:atlas start connections to other devices.')
+    checks = 'check Main, its owner, that no rule lets Atlas out and that no device has tag:atlas yet.'
+    if placed:
+        steps = [{'operation': 'verify_policy', 'text': f'The policy is already in place, so it is not written again. {scope} Read it again and {checks}'}]
+        undo = 'This card does not change the policy. Remove the device separately.'
     else:
-        title = 'Update Cloudflare settings and DNS'
-        items = spec.get('steps') if isinstance(spec, dict) else None
-        if not isinstance(items, list) or set(spec) != {'steps'} or not 2 <= len(items) <= 5:
-            raise ops.Refused('invalid', 'Choose the atlas recipe or 2 to 5 Cloudflare setting or DNS updates.')
-        paths = set()
-        for item in items:
-            if not isinstance(item, dict) or set(item) != {'operation', 'args'} or item['operation'] not in ELIGIBLE:
-                raise ops.Refused('not_allowed', 'Only zone setting changes and DNS record updates can be grouped.')
-            draft = planner.draft(**item)
-            if item['operation'] == 'cloudflare_update_dns_record' and draft.previous['record']['id'] != item['args']['record_id']:
-                raise ops.Refused('changed', 'Cloudflare returned a different DNS target.')
-            path = draft.send['path']
-            if path in paths or not draft.inverse:
-                raise ops.Refused('invalid', 'Each grouped change needs a distinct reversible target.')
-            paths.add(path)
-            warnings.extend(draft.warnings)
-            if draft.undoable != 'yes':
-                warnings.append(draft.undo_text)
-            steps.append({**item, 'draft': dataclasses.asdict(draft), 'text': draft.summary + ' ' + path})
-        undo, facts = 'Each rollback needs a separate approval.', {'undoable': 'partly'}
+        change = planner.draft('tailscale_set_policy', {'policy': policy})
+        if change.previous != {'policy': old, 'etag': etag}:
+            raise ops.Refused('changed', 'The policy changed during planning.')
+        steps = [
+            {'operation': 'tailscale_set_policy', 'draft': dataclasses.asdict(change), 'text': 'Back up and extend the tailnet policy. ' + scope},
+            {'operation': 'verify_policy', 'text': f'Read back the live policy, compare its rules with the plan and {checks}'}]
+        warnings += change.warnings
+        undo = 'Taking the policy back needs a new approval. Remove the device separately.'
+    steps += [
+        {'operation': 'tailscale_create_auth_key', 'draft': dataclasses.asdict(join),
+         'delivery': planner.guests.JOIN, 'failure': 'DELETE /tailnet/-/keys/{created_id}',
+         'text': f"Join {ops.quote(target['domain'])} ({target['uuid']}) to the tailnet with a fresh, preauthorized, single-use tag:atlas key (5 minutes). Revoke on failure."},
+        {'operation': 'verify_device', 'text': 'Match the running guest to the only device with tag:atlas, and check the policy, Main and its owner again.'}]
+    warnings += notes + ['Atlas stays in the tailnet until removed. Tailnet admins can assign this tag.']
+    # What execute() checks again, wherever the steps stand.
+    facts = {'undoable': 'no' if placed else 'partly', 'atlas': {'main': main, 'target': target, 'policy': policy}}
     diffs = []
     for number, step in enumerate(steps, 1):
         step['after'] = number - 1
@@ -387,7 +364,7 @@ def build(planner, spec, ops):
     text = json.dumps(display, ensure_ascii=False)
     if api.clean(text) != text or any('***' in part for part in diffs):
         raise ops.Refused('hidden', 'Cannot show this group in full.')
-    return {**display, **facts, 'service': service, 'sequence': steps, 'undo_text': undo,
+    return {**display, **facts, 'service': 'tailscale', 'sequence': steps, 'undo_text': undo,
             'account': hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()}
 
 
@@ -401,13 +378,13 @@ def recheck(plan, fresh, ops, clean):
     changed = 'changed since the card was made'
     if plan['account'] != fresh['account']:
         raise ops.Refused('changed', f'The saved {plan["service"]} key {changed}. Request a new plan.')
-    if 'atlas' in plan and (text := difference(*(ops.hujson(p['atlas']['policy']) for p in (plan, fresh)), ops, clean)):
+    if (text := difference(*(ops.hujson(p['atlas']['policy']) for p in (plan, fresh)), ops, clean)):
         raise ops.Refused('changed', f'The live policy {changed}, in {text} Request a new plan.')
     for number, (old, new) in enumerate(itertools.zip_longest(plan['sequence'], fresh['sequence'], fillvalue={}), 1):
         old, new = ({k: v for k, v in step.items() if k != 'text'} for step in (old, new))
         if same(old, new):
             continue
-        if 'atlas' in plan and 'tailscale_set_policy' in (old.get('operation'), new.get('operation')):
+        if 'tailscale_set_policy' in (old.get('operation'), new.get('operation')):
             text = f'The text of the live policy {changed} (its layout, its comments, or the change was already saved).'
         else:
             what = difference(*((step.get('draft') or {}).get('previous') or {} for step in (old, new)), ops, clean)
@@ -486,12 +463,11 @@ def execute(service, plan, ops, save, canonical):
             raise Unsettled(f'The VM {vm} does not report a running Tailscale.') from None
         verify()
 
-    number, joined, atlas = 1, None, plan.get('atlas')
-    vm = atlas and ops.quote(atlas['target']['domain'])
+    number, joined, atlas = 1, None, plan['atlas']
+    vm = ops.quote(atlas['target']['domain'])
     try:
         guard()
-        if atlas:
-            current()
+        current()
         recheck(plan, build(service.planner(api), plan['spec'], ops), ops, api.clean)
         for number, step in enumerate(steps, 1):
             guard()
@@ -528,29 +504,18 @@ def execute(service, plan, ops, save, canonical):
                     raise ops.Refused('join_failed', f'The VM {vm} did not join the tailnet.')
                 # A guest command exit alone cannot establish success.
             else:
-                if operation in ELIGIBLE:
-                    fresh = service.planner(api).draft(operation, step['args'])
-                    if canonical(dataclasses.asdict(fresh)) != canonical(draft):
-                        raise ops.Refused('changed', 'The target changed. Request a new plan.')
-                elif operation != 'tailscale_set_policy':
+                if operation != 'tailscale_set_policy':
                     raise ops.Refused('invalid', 'Unsupported step.')
                 record['inverses'][str(number)] = draft['inverse']
                 record['status'] = 'available'
                 checkpoint()
                 send(draft)
-                if operation in ELIGIBLE:
-                    live = api.get('cloudflare', draft['send']['path'])
-                    expected = json.loads(draft['send']['body'])
-                    if any(k not in live or canonical(live[k]) != canonical(v) for k, v in expected.items()):
-                        raise ops.Unknown()
                 uncertain = False
             record['completed'] = number
             checkpoint()
             service.audit('step_done', plan=plan_id, step=number)
-        facts = {}
-        if plan['service'] == 'tailscale':
-            facts['key'] = {'id': record['progress']['key_id'], 'target': 'atlas', 'tag': TAG, 'expires': 'used up', 'outcome': 'joined'}
-        return service.finish(plan, 'done', f'Completed all {len(steps)} steps.', **facts)
+        key = {'id': record['progress']['key_id'], 'target': 'atlas', 'tag': TAG, 'expires': 'used up', 'outcome': 'joined'}
+        return service.finish(plan, 'done', f'Completed all {len(steps)} steps.', key=key)
     except Exception as error:
         code = error.code if isinstance(error, ops.Refused) else 'verification_failed'
         reason = (str(error) if isinstance(error, ops.Refused) else 'Tailscale or Cloudflare could not be reached.' if isinstance(error, service.cloud.Offline)

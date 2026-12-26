@@ -298,10 +298,10 @@ class Case(unittest.TestCase):
                              ('PATCH', f'{z}/settings/ssl'), ('PATCH', f'{z}/settings/security_level'), ('PATCH', f'{z}/settings'),
                              ('PATCH', f'{z}/dns_records/{"e" * 32}'), ('PUT', f'{z}/rulesets/phases/x/entrypoint'),
                              ('DELETE', f'{z}/dns_records/{"e" * 32}'), ('DELETE', z), ('POST', '/user/tokens'), ('POST', '/graphql')):
-            self.assertIn('Approve card', self.refused('cloudflare', '--change', method, path, body={}))
+            self.assertIn('ask for it in Bot Boss', self.refused('cloudflare', '--change', method, path, body={}))
         for method, path in (('POST', '/tailnet/-/acl'), ('POST', '/tailnet/-/keys'), ('POST', '/device/1/authorized'), ('POST', '/device/1/tags'),
                              ('POST', '/device/1/routes'), ('POST', '/device/1/key'), ('DELETE', '/device/1'), ('POST', '/device/1/name')):
-            self.assertIn('Approve card', self.refused('tailscale', '--change', method, path, body={}))
+            self.assertIn('ask for it in Bot Boss', self.refused('tailscale', '--change', method, path, body={}))
         self.assertIn('secret', self.refused('cloudflare', 'GET', f'{a}/cfd_tunnel/x/token'))
         self.assertIn('secret', self.refused('cloudflare', 'GET', f'{a}/cfd_tunnel/x/token?a=b'))
         for path in ('https://evil.example/', '//evil.example/x', '/zones/../user', '/zones/%2e%2e/user', '/zones/', '/a\r\nX: y', '/zones#x', 'zones',

@@ -6,10 +6,10 @@ here lets the model change the whitelist or the box folder; only the owner's API
 
 The browser itself is ai_manager/browser_driver.py in its own process (whitelist and folder enforcement), run as the
 `linko-browser` user when that user exists (scripts/setup_browser_user.sh), else as the application user with a
-visible warning. Anything that pays, sends, submits data or may change something waits on an Approve / No card
-(sensitive.MachineActions); when unsure it asks. A control that weakens security (risk.py) always waits, and its card
-says what the drawback is. A lesson is only proposed: it reaches lessons.md in the box folder after Approve. Every
-result is untrusted (taint.py).
+visible warning. A click runs at once unless it is one of the four things of RULES.md rule 14 (who can get in, money, sending
+as the owner, deleting for good) or does not show what it does; those wait on an Approve / No card (sensitive.MachineActions).
+Typing runs at once and the button that sends it asks, showing what was typed. A control that weakens security (risk.py)
+always waits, and its card says what the drawback is. Every result is untrusted (taint.py).
 
 Sign-in: the owner types their own passwords in a visible window on the VNC display (`signin`); the driver's persistent
 profile keeps the session. Page tools are refused while that window is open.
@@ -62,20 +62,19 @@ TOOLS = (
     _tool("read", "The current page: text and interactive elements, each with a ref for the other tools."),
     _tool("screenshot", "A picture of the current page."),
     _tool("back", "Go back one page."),
-    _tool("click", "Click an element (ref from browser_read). May first need the owner's approval.", {"ref": _TEXT},
-          ["ref"]),
-    _tool("fill", "Type a value into a field. May first need the owner's approval; passwords are refused.",
+    _tool("click", "Click an element (ref from browser_read). It waits for the owner's approval when it changes who can get in, "
+          "spends money, sends something as the owner, deletes for good or does not show what it does.", {"ref": _TEXT}, ["ref"]),
+    _tool("fill", "Type a value into a field; the button that sends it asks the owner. Passwords are refused.",
           {"ref": _TEXT, "value": _TEXT}, ["ref", "value"]),
-    _tool("select", "Choose an option of a select element (needs approval).", {"ref": _TEXT, "value": _TEXT},
+    _tool("select", "Choose an option of a select element.", {"ref": _TEXT, "value": _TEXT},
           ["ref", "value"]),
     _tool("press", "Press one key on an element: Enter, Space, Tab, Escape, arrows, PageUp, PageDown, Home, End.",
           {"ref": _TEXT, "key": _TEXT}, ["ref", "key"]),
     _tool("files", "The box folder, the only folder you can use: op 'list', or 'read' a text file by path.",
           {"op": {"type": "string", "enum": ["list", "read"]}, "path": _TEXT}, ["op"]),
-    _tool("upload", "Put a file from the box folder into a file input (needs approval).",
+    _tool("upload", "Put a file from the box folder into a file input (waits for the owner's approval).",
           {"ref": _TEXT, "path": _TEXT}, ["ref", "path"]),
-    _tool("lesson", "Propose one short lesson for next time. It is saved to lessons.md in the box folder only if the "
-          "owner approves.", {"text": _TEXT}, ["text"]),
+    _tool("lesson", "Save one short lesson for next time to lessons.md in the box folder.", {"text": _TEXT}, ["text"]),
     _tool("signin", "Let the OWNER sign in: op 'start' opens a visible window on their VNC display (url optional, on the "
           "whitelist), 'done' closes it when they say they are finished, 'status' checks it. You never type or see "
           "passwords; page tools are refused while the window is open.",
@@ -184,16 +183,23 @@ def _words(pattern):
     return re.compile(rf"\b({pattern})\b", re.I)
 
 
-PAY = _words(r"pay|pays|payment|buy|purchase|order|checkout|check out|subscribe|book|reserve|donate|upgrade|renew|"
-             r"top ?up|add card")
-SENDS = _words(r"send|post|reply|comment|publish|share|invite|message|e-?mail|tweet")
-LINK_RISK = _words(r"pay|buy|purchase|checkout|subscribe|unsubscribe|send|publish|delete|remove|revoke|disable|enable|"
-                   r"confirm|approve|accept|authori[sz]e|sign ?out|log ?out|rotate|reset|invite")
-RISK = _words(r"save|delete|remove|create|add|generate|confirm|approve|revoke|disable|enable|update|change|edit|rotate|"
-              r"reset|authori[sz]e|accept|allow|transfer|apply|submit|sign ?(up|out)|log ?out|register|install")
+PAY = _words(r"pay|pays|payment|buy|purchase|order|checkout|check out|subscribe|subscription|book|reserve|donate|upgrade|"
+             r"renew|top ?up|add card|add funds|transfer|withdraw")
+SENDS = _words(r"send|post|reply|comment|publish|share|invite|message|e-?mail|tweet|forward|respond|request|rsvp|vote|like|"
+               r"follow|unsubscribe")
+DELETES = _words(r"delete|remove|erase|destroy|purge|wipe|discard|trash|empty|unpublish")
+ACCESS = _words(r"authori[sz]e|allow|grant|permit|revoke|rotate|install|register|sign ?(up|in)|log ?in|join|make public")
+ACCESS_NOUNS = _words(r"passwords?|tokens?|keys?|secrets?|permissions?|roles?|members?|collaborators?|admins?|owners?|accounts?|"
+                      r"2fa|mfa|two-factor|access|visibility|public|firewall")
+UNSAID = _words(r"ok|okay|yes|confirm|continue|proceed|accept|agree|approve|submit|apply|finish|reset")  # of what?
+FOUR = ((sensitive.PAYMENT, PAY), (sensitive.SEND, SENDS), (sensitive.DELETION, DELETES), (sensitive.ACCOUNTS, ACCESS))
+LINK_RISK = _words(r"pay|buy|purchase|checkout|subscribe|unsubscribe|send|publish|delete|remove|revoke|confirm|approve|accept|"
+                   r"authori[sz]e|rotate|reset|invite")
+CHANGES = _words(r"save|create|add|generate|disable|enable|update|change|edit")
 BENIGN = re.compile(r"^(next|previous|prev|back|more|load more|show( [\w ]+)?|view( [\w ]+)?|see( [\w ]+)?|details|"
                     r"expand|collapse|open menu|close|cancel|dismiss|search|filter|sort( [\w ]+)?|refresh|reload|menu|"
                     r"help|learn more)$", re.I)
+PASSES_ON = re.compile(r"^(next|search)$", re.I)  # benign, but takes along what was typed
 SEARCH = re.compile(r"\b(search|filter|find|query)\b|^q$", re.I)
 PERSONAL_VALUE = re.compile(r"[^@\s]+@[^@\s]+\.[a-z]{2,}|\d(?:[ .()-]?\d){7,}", re.I)
 TEXT_TYPES = frozenset({"", "text", "search", "email", "number", "tel", "url", "password", "file", "date"})
@@ -208,61 +214,70 @@ def _search_field(facts):
         SEARCH.search(facts[k]) for k in ("field_name", "label", "placeholder", "name")))
 
 
-def _of_click(facts, url):
-    name, text = facts["name"], f"{facts['name']} {facts['label']}"
+def _of_text(text):
+    return [c for c, pattern in FOUR if pattern.search(text)]
+
+
+def _of_click(facts, url, typed=False):
+    """typed: something was typed on this page that no approved action has sent yet."""
+    name, text = facts["name"].strip(), f"{facts['name']} {facts['label']}"
     tag, kind, role = facts["tag"], facts["type"], facts["role"]
-    found = [c for c, pattern in ((sensitive.PAYMENT, PAY), (sensitive.SEND, SENDS)) if pattern.search(text)]
+    found = _of_text(text)
+    unsaid = [sensitive.UNCLEAR] if UNSAID.search(text) or not text.strip() else []
     if tag == "a" and facts["href"].startswith(("http://", "https://")) and role in ("", "link") \
             and not facts["href"].endswith("#"):
-        if not LINK_RISK.search(text):
-            return []
-        return found or [sensitive.SITE_CHANGE]
-    if tag in ("textarea", "select") or tag == "input" and kind in TEXT_TYPES:
+        return (found or unsaid) if LINK_RISK.search(text) else []
+    if tag in ("textarea", "select") or tag == "input" and kind in TEXT_TYPES or (
+            facts["editable"] and tag not in ("a", "button", "input") and role in ("", "textbox", "searchbox", "combobox")):
         return []  # only focuses the field
     toggle = kind in ("checkbox", "radio") or role in ("checkbox", "switch", "radio", "option")
-    if not toggle and (tag == "summary" or role == "tab") and not RISK.search(text) and not found:
+    changes = found or unsaid or CHANGES.search(text)
+    if not toggle and (tag == "summary" or role == "tab") and not changes:
         return []
-    submits = facts["in_form"] and kind != "button" and facts["form_method"] != "get"
-    if not toggle and not submits and not found and BENIGN.match(name.strip()):
+    submits = facts["in_form"] and kind != "button" and facts["form_method"] != "get" and not toggle
+    sends = submits or typed and not toggle
+    if not toggle and not found and BENIGN.match(name) and not submits and not (typed and PASSES_ON.match(name)):
         return []
-    if sensitive.SENSITIVE_HOSTS.search(url):
-        found.append(sensitive.ACCOUNTS)
-    if submits:
-        found.append(sensitive.PERSONAL)
-    return found or [sensitive.SITE_CHANGE]
+    if ACCESS_NOUNS.search(text) or sensitive.SENSITIVE_HOSTS.search(url):
+        found.append(sensitive.ACCOUNTS)  # the text cannot tell which of these dashboards' settings open something
+    if sends:
+        found.append(sensitive.SEND)
+    return list(dict.fromkeys(found)) or unsaid
 
 
-def categories(action, facts=None, url="", value="", key=""):
-    """Why this action waits for the owner ([] = it may run now). Unknown controls ask."""
+def categories(action, facts=None, url="", value="", key="", typed=False):
+    """Which of the four things this action does ([] = it runs now). A control that hides what it does asks."""
     if action == "open":
         query = " ".join(unquote(v) for pair in parse_qsl(urlsplit(url).query, keep_blank_values=True) for v in pair)
-        return [sensitive.PERSONAL] if PERSONAL_VALUE.search(query) else []
+        return [sensitive.SEND] if PERSONAL_VALUE.search(query) else []
     if action == "click":
-        return _of_click(facts, url)
+        return _of_click(facts, url, typed)
     if action == "upload":
-        return [sensitive.PERSONAL]
+        return [sensitive.SEND]
     if action == "select":
-        return [sensitive.SITE_CHANGE]
+        found = _of_text(f"{facts['name']} {facts['label']} {value}")
+        access = ACCESS_NOUNS.search(f"{facts['name']} {facts['label']} {facts['field_name']} {value}")
+        return list(dict.fromkeys([*found, *([sensitive.ACCOUNTS] if access or sensitive.SENSITIVE_HOSTS.search(url) else [])]))
     if action == "fill":
-        if _search_field(facts) and not PERSONAL_VALUE.search(value):
-            return []
         if facts["autocomplete"].startswith("cc-"):
-            return [sensitive.PAYMENT, sensitive.PERSONAL]
-        return [sensitive.SEND] if facts["tag"] == "textarea" else [sensitive.PERSONAL]
+            return [sensitive.PAYMENT]
+        # A search field sends while it is typed in; anything else is sent by a button, which asks.
+        return [sensitive.SEND] if _search_field(facts) and PERSONAL_VALUE.search(value) else []
     if action == "press":
         toggle = facts["type"] in ("checkbox", "radio") or facts["tag"] == "select" or facts["role"] == "radio"
         if key in MOVE_KEYS:
-            return [sensitive.SITE_CHANGE] if toggle and key.startswith("Arrow") else []
+            return categories("select", facts, url) if toggle and key.startswith("Arrow") else []
         if _search_field(facts) and (not facts["in_form"] or facts["form_method"] == "get"):
             return []
-        if facts["editable"] and not toggle:
-            return [sensitive.SEND] if facts["tag"] == "textarea" else [sensitive.PERSONAL]
-        return _of_click(facts, url)
+        text_field = facts["tag"] == "textarea" or facts["tag"] == "input" and facts["type"] in TEXT_TYPES
+        if text_field or facts["editable"] and facts["tag"] not in ("input", "select", "a", "button"):
+            return [sensitive.SEND]
+        return _of_click(facts, url, typed)
     raise Refused(f"Unknown browser action {action}")
 
 
 def save_lesson(box, text):
-    """One approved lesson, appended to the box folder's lessons.md (never through a link)."""
+    """One lesson, appended to the box folder's lessons.md (never through a link)."""
     Path(box).mkdir(parents=True, exist_ok=True, mode=0o700)
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
@@ -285,6 +300,8 @@ class Browser:
         self.data = db.path.parent / "browser"
         self.signing, self.watcher = False, None
         self.excluded_hosts = ()
+        self.typed_on, self.typed = "", {}  # what was typed on this site since it was opened: the card that sends it shows it
+        self.held = {}  # controls that turned out to submit a form or ask back: they need the owner's Approve
 
     def allowed_sites(self):
         sites = whitelist(self.db)
@@ -485,8 +502,7 @@ class Browser:
             text = " ".join(args["text"].split())
             if not text or len(text) > LESSON_LIMIT:
                 raise Refused(f"A lesson is 1-{LESSON_LIMIT} characters")
-            return self._ask("lesson", {"text": text}, [sensitive.LESSON],
-                             f"save this lesson to {LESSONS} in the box folder: “{text}”", ctx)
+            return save_lesson(folder(self.db), text)
         if action == "signin":
             if args["op"] == "start":
                 return await self.signin(args.get("url"))
@@ -514,6 +530,7 @@ class Browser:
                 raise Refused(browser_driver.refusal_text(url))
             if why := categories("open", url=url):
                 return self._ask("open", {"url": url}, why, f"Open {url[:300]}", ctx)
+            self.typed = {}
             return await self.send("open", url=url)
         if action == "upload":
             browser_driver.box_bytes(folder(self.db), args["path"])  # refuse a bad path before asking
@@ -525,17 +542,32 @@ class Browser:
         if action == "fill" and facts["type"] == "password":
             raise Refused("Passwords are never typed by the agent; the owner signs in themselves")
         request = {**args, "expect": {"url": url, "facts": facts}}
-        why = categories(action, facts, url, args.get("value", ""), args.get("key", ""))
+        what = facts["name"] or facts["label"] or facts["field_name"] or facts["tag"]
+        site = "://".join(urlsplit(url)[:2])
+        if site != self.typed_on:
+            self.typed_on, self.typed = site, {}
+        why = categories(action, facts, url, args.get("value", ""), args.get("key", ""), bool(self.typed))
+        control = json.dumps([action, url, facts])
+        why += [c for c in self.held.get(control, ()) if c not in why]
         found = risk.browser(action, facts, args.get("value", ""), args.get("key", ""))
         if found and sensitive.ACCOUNTS not in why:
             why = [*why, sensitive.ACCOUNTS]  # weakening security never runs directly
         if why:
-            what = facts["name"] or facts["label"] or facts["field_name"] or facts["tag"]
             detail = {"fill": f" with “{args.get('value', '')[:300]}”", "select": f" = {args.get('value', '')[:100]}",
                       "press": f" ({args.get('key')})", "upload": f" with the file {args.get('path')}"}.get(action, "")
+            if self.typed and sensitive.SEND in why:
+                detail += " with " + ", ".join(f"{k[:60]} “{v[:150]}”" for k, v in list(self.typed.items())[:12])
             return self._ask(action, request, why, f"{action.title()} “{what[:150]}”{detail} on {url[:300]}", ctx,
                              found)
-        return await self.send(action, **request)
+        result = await self.send(action, **request)
+        if action == "fill" and not _search_field(facts):
+            self.typed[what] = args["value"]
+        if hold := ([sensitive.SEND] if any(b.get("why") == browser_driver.FORM_BLOCKED for b in result.get("blocked") or ())
+                    else [sensitive.UNCLEAR] if result.get("dialog") else None):
+            self.held = dict([*self.held.items(), (control, hold)][-100:])
+            result["note"] = ("Not done: it submits a form or asks “are you sure”, which needs the owner's Approve. Open the "
+                              "page again if it is gone, then do the same step once more to show them the card.")
+        return result
 
     def _ask(self, action, args, why, what, ctx, found=None):
         if found:
@@ -561,11 +593,11 @@ class Browser:
         if not approve:
             return card
         try:
-            if card["tool"] == PREFIX + "lesson":
-                return actions.finish(card, True, save_lesson(folder(self.db), card["args"]["text"]))
             result = await self.send(card["tool"].removeprefix(PREFIX), approved=True, **card["args"])
         except Refused as error:
             return actions.finish(card, False, None, str(error))
         except Exception as error:  # never leave an approved card running
             return actions.finish(card, False, None, UNCLEAR + str(error)[:500], unclear=True)
+        if result.get("url") != card["args"].get("expect", {}).get("url"):
+            self.typed = {}  # sent: the page moved on
         return actions.finish(card, True, taint.wrap(result))

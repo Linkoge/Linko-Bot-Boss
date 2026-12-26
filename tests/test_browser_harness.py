@@ -351,29 +351,85 @@ def facts(**values):
             **values}
 
 
-@pytest.mark.parametrize("name,why", [("Pay now", sensitive.PAYMENT), ("Place order", sensitive.PAYMENT),
-                                      ("Send", sensitive.SEND), ("Post comment", sensitive.SEND),
-                                      ("Delete key", sensitive.SITE_CHANGE), ("Frobnicate", sensitive.SITE_CHANGE),
-                                      ("", sensitive.SITE_CHANGE), ("OK", sensitive.SITE_CHANGE)])
-def test_paying_sending_changing_and_unknown_buttons_ask(name, why):
+ACCOUNTS, PAYMENT, SEND, DELETION, UNCLEAR = (sensitive.ACCOUNTS, sensitive.PAYMENT, sensitive.SEND, sensitive.DELETION,
+                                              sensitive.UNCLEAR)
+
+
+@pytest.mark.parametrize("name,why", [
+    ("Pay now", PAYMENT), ("Place order", PAYMENT), ("Upgrade plan", PAYMENT), ("Send", SEND), ("Post comment", SEND),
+    ("Delete key", DELETION), ("Remove", DELETION), ("Empty trash", DELETION), ("Invite member", ACCOUNTS),
+    ("Create token", ACCOUNTS), ("Authorize app", ACCOUNTS), ("Make public", ACCOUNTS), ("Change password", ACCOUNTS),
+    ("", UNCLEAR), ("OK", UNCLEAR), ("Confirm", UNCLEAR)])
+def test_the_four_things_and_controls_that_hide_what_they_do_ask(name, why):
     assert why in browser_agent.categories("click", facts(name=name))
 
 
-def test_submitting_personal_data_asks_and_reading_does_not():
+@pytest.mark.parametrize("name", ["Frobnicate", "Save", "Save draft", "Create folder", "Dark mode", "Edit", "Show more"])
+def test_a_plain_click_does_not_ask(name):
+    for control in (facts(name=name), facts(name=name, role="switch"), facts(name=name, tag="input", type="checkbox")):
+        assert browser_agent.categories("click", control) == []
+    assert browser_agent.categories("select", facts(tag="select", name="Language"), value="English") == []
+    # The same click in the dashboards that decide who can get in is not a plain one.
+    if name != "Show more":
+        assert browser_agent.categories("click", facts(name=name), "https://dash.cloudflare.com/x") == [ACCOUNTS]
+
+
+def test_sending_a_form_asks_and_typing_or_reading_does_not():
     categories = browser_agent.categories
     form = facts(name="Continue", in_form=True, form_method="post")
-    assert sensitive.PERSONAL in categories("click", form)
+    assert SEND in categories("click", form) and SEND in categories("click", {**form, "name": "Save"})
     email = facts(tag="input", type="email", field_name="email", editable=True, in_form=True, form_method="post")
-    assert categories("fill", email, value="a@b.org") == [sensitive.PERSONAL]
-    assert categories("press", email, key="Enter") == [sensitive.PERSONAL]
-    assert categories("upload", facts(tag="input", type="file")) == [sensitive.PERSONAL]
-    assert categories("open", url="https://a.test/s?mail=a%40b.org") == [sensitive.PERSONAL]
+    assert categories("fill", email, value="a@b.org") == [] and categories("press", email, key="Enter") == [SEND]
+    assert categories("fill", facts(tag="input", autocomplete="cc-number", editable=True), value="4") == [PAYMENT]
+    assert categories("upload", facts(tag="input", type="file")) == [SEND]
+    assert categories("open", url="https://a.test/s?mail=a%40b.org") == [SEND]
     search = facts(tag="input", type="search", editable=True)
     assert categories("fill", search, value="acl") == [] and categories("press", search, key="Enter") == []
-    assert categories("fill", search, value="a@b.org") == [sensitive.PERSONAL]
+    assert categories("fill", search, value="a@b.org") == [SEND]
     assert categories("click", facts(tag="a", name="Machines", href="https://a.test/m")) == []
+    assert categories("click", facts(tag="a", name="Delete it", href="https://a.test/m")) == [DELETION]
     assert categories("click", facts(name="Show more")) == [] and categories("open", url="https://a.test/") == []
-    assert categories("click", facts(tag="input", type="checkbox", name="Show all")) != []
+    # A page without a real form: the button after typing may send what was typed.
+    for name in ("Save", "Next", "Frobnicate"):
+        assert categories("click", facts(name=name), typed=True) == [SEND], name
+    assert categories("click", facts(name="Cancel"), typed=True) == []
+    assert categories("click", facts(name="Save", role="switch"), typed=True) == []
+
+
+@pytest.mark.asyncio
+async def test_plain_steps_run_at_once_and_the_card_shows_what_was_typed(tmp_path):
+    world = World(tmp_path)
+    world.db.run("INSERT OR IGNORE INTO conversations(id,context,created_at) VALUES('c1','global',1)")
+    browser, sent, answer = browser_agent.Browser(world.db), [], {}
+    page = {"url": "https://a.test/contact", "facts": {}}
+
+    async def send(op, **values):
+        sent.append(op)
+        return page if op == "inspect" else {"url": page["url"], "done": op, **answer}
+
+    browser.send = send
+
+    async def act(name, seen, **args):
+        page["facts"] = seen
+        return (await browser.call("browser_" + name, {"ref": "e1", **args}, {"conversation_id": "c1", "internal": False}))[
+            "untrusted_data"]
+
+    save = facts(name="Save")
+    assert (await act("click", save))["done"] == "click"
+    assert (await act("fill", facts(tag="input", label="Your message", editable=True), value="See you at 8"))["done"] == "fill"
+    waiting = await act("click", facts(name="Finish"))
+    assert waiting["status"] == "waiting_for_owner" and sent.count("click") == 1
+    card = sensitive.MachineActions(world.db).list("c1")[0]
+    assert "Your message “See you at 8”" in card["description"] and card["categories"] == [SEND]
+    # A plain button that turns out to submit a form, or asks "are you sure?", asks the owner the next time.
+    browser.typed = {}
+    for index, told in enumerate(({"blocked": [{"url": "x", "why": browser_driver.FORM_BLOCKED}]}, {"dialog": "Really?"})):
+        plain = facts(name=f"Frobnicate {index}")
+        answer = told
+        assert "Not done" in (await act("click", plain))["note"]
+        answer = {}
+        assert (await act("click", plain))["status"] == "waiting_for_owner"
+    assert (await act("click", save))["done"] == "click"
 
 
 @pytest.mark.asyncio

@@ -113,6 +113,10 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-focus);outli
 .usage-metadata summary{font-size:12px;color:var(--muted)}
 .usage-metadata p{margin:6px 0 0}
 .usage-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+.usage-actions{display:flex;align-items:center;gap:8px}
+#usage-dashboard-link{display:inline-flex;align-items:center;min-height:38px;padding:4px;color:var(--muted);font-size:12px;text-underline-offset:3px}
+#usage-dashboard-link:hover{color:var(--text)}
+.usage-footer{flex-wrap:wrap}
 #usage-last-refresh{color:var(--muted);font-size:11px;margin:0}
 #usage-refresh{min-height:38px;padding:6px 12px;background:#202734;color:var(--muted);font-size:13px}
 #usage-refresh:hover{background:var(--accent-bg-hover);border-color:var(--accent-border)}
@@ -357,7 +361,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 /* Instances show only Instructions and Sign out in Settings; every other setting follows Main (instance_sync.py). */
 .restricted #view-settings>article:not(#version-panel):not(#instructions-panel):not(#language-panel):not(#session-panel),.restricted #revoke-sessions{display:none!important}
 /* Office mode (every instance but Main): one clean chat screen. Cosmetic only, the elements stay in the DOM. */
-.office .project-row,.office #project-menu,.office .tabs,.office #harness-button,.office #harness-menu,.office #usage-button,.office #usage-dialog,.office .chat-compact-controls,.office #add-to-wiki,.office #archive-chat,.office #archive-part-chat{display:none!important}
+.office .project-row,.office #project-menu,.office .tabs,.office #harness-button,.office #harness-menu,.office .chat-compact-controls,.office #add-to-wiki,.office #archive-chat,.office #archive-part-chat{display:none!important}
 #onboarding-dialog{max-width:560px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:12px 14px}#onboarding-dialog h3{margin:12px 0 6px;color:var(--muted);font-size:13px}#onboarding-dialog label{display:block;margin:8px 0}#onboarding-dialog input:not([type=checkbox]),#onboarding-dialog textarea{display:block;width:100%}#onboarding-dialog textarea{font:12px monospace}.onboarding-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.onboarding-state.failed,.onboarding-problem{color:var(--accent)}.onboarding-state.done,.onboarding-ok{color:#7ad99b}.onboarding-steps{list-style:none;padding:0;margin:0}.onboarding-step{padding:4px 0;overflow-wrap:anywhere}.onboarding-step.failed,.onboarding-step.refused{color:var(--accent)}.onboarding-hint{color:var(--muted);font-size:12px}.onboarding-login{user-select:all;overflow-wrap:anywhere;white-space:pre-wrap}.onboarding-list{display:flex;gap:6px;flex-wrap:wrap}
 
 .visibility-badge{margin-left:.5rem;padding:.1rem .4rem;border-radius:.4rem;font-size:.75rem;color:#fff}.visibility-public{background:#1a7f37}.visibility-private{background:#c62828}.visibility-offline{background:#6b7280}
@@ -490,10 +494,6 @@ body:not(.office) .office-only{display:none!important}
 #cloud-panel .autopilot-switch{justify-content:flex-start;min-height:44px}
 #cloud-panel h3{margin:14px 0 4px;font-size:14px}
 #cloud-problem{color:#e4c58b}
-#cloud-passkeys{list-style:none;margin:8px 0;padding:0;display:grid;gap:8px}
-#cloud-passkeys li{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
-#cloud-passkey-note.warning{color:#e4c58b}
-#cloud-passkey-note code{display:block;margin:6px 0}#cloud-passkey-note .cloud-fingerprint{font-size:15px}
 
 /* Parallel send (Main only): ⇈ sits immediately left of Send, on its row. It follows #send in the column, is pulled up
    over Send's row (44px + the 4px gap) and shifted left, so the footer's height never changes. The footer must NOT become

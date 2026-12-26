@@ -2,7 +2,7 @@
 // Add User (owner only, never on a restricted instance): form -> plan preview -> Apply, step progress, receipt, Retry.
 const onboardingDialog=$('onboarding-dialog');
 let onboardingEntries=[],onboardingId=null,onboardingTimer=null,onboardingConfig={},onboardingCommand=null,onboardingLogin=null,onboardingNeedsKey=false;
-const onboardingLabels={pending:'Waiting',enrolling:'Waiting for the PC',provisioning:'Provisioning',done:'Done',failed:'Failed'};
+const onboardingLabels={pending:'Waiting',joining:'Waiting for the PC',provisioning:'Provisioning',done:'Done',failed:'Failed'};
 function onboardingField(label,name,hint,value=''){const field=element('label',label);const input=element('input');input.name=name;input.value=value;input.autocomplete='off';input.spellcheck=false;if(hint)input.placeholder=hint;field.append(input);return field;}
 async function openOnboarding(){
   if(state.restricted)return;
@@ -20,7 +20,7 @@ async function loadOnboarding(quiet=false){
   if(!quiet||signature!==onboardingSignature)renderOnboarding();
   onboardingSignature=signature;
   const current=onboardingEntries.find(e=>e.id===onboardingId);
-  const waiting=current&&(current.busy||current.state==='provisioning'||current.state==='enrolling'&&!current.device_id);
+  const waiting=current&&(current.busy||current.state==='provisioning'||current.state==='joining'&&!current.device_id);
   if(onboardingDialog.open&&(waiting||!onboardingId&&onboardingEntries.some(e=>e.busy||e.state==='provisioning')))onboardingTimer=setTimeout(()=>loadOnboarding(true).catch(()=>{}),2000);
 }
 function onboardingSteps(entry,parent){
@@ -43,7 +43,7 @@ function renderOnboarding(){
   onboardingSteps(entry,body);
   if(entry.state==='done'){renderOnboardingDone(entry,body);return;}
   if(entry.state==='provisioning'){body.append(element('p','Provisioning… this page updates by itself.'));return;}
-  renderOnboardingEnroll(entry,body);
+  renderOnboardingJoin(entry,body);
   const row=element('div',undefined,'dialog-actions');
   const preview=element('button','Re-check plan');preview.type='button';preview.disabled=entry.busy;
   preview.onclick=action(async()=>{await api(`/api/onboarding/${entry.id}/preview`,{method:'POST'});await loadOnboarding();});
@@ -78,9 +78,9 @@ function renderOnboardingPolicy(entry,body){
   const copy=element('button','Copy snippet');copy.type='button';copy.onclick=action(async()=>{box.select();try{await navigator.clipboard.writeText(box.value);}catch{document.execCommand('copy');}});
   panel.append(box,copy);body.append(panel);
 }
-function renderOnboardingEnroll(entry,body){
+function renderOnboardingJoin(entry,body){
   renderOnboardingPolicy(entry,body);
-  const panel=element('section',undefined,'onboarding-enroll');panel.append(element('h3','Windows PC'));
+  const panel=element('section',undefined,'onboarding-join');panel.append(element('h3','Windows PC'));
   if(entry.device_id){
     panel.append(element('p',`PC reported in: ${entry.pc_hostname||'manual entry'}${entry.tailscale_ip?' ('+entry.tailscale_ip+')':''} · Syncthing ${entry.device_id.slice(0,7)}…`,'onboarding-ok'));
   }else{
@@ -92,7 +92,7 @@ function renderOnboardingEnroll(entry,body){
   const generate=element('button',onboardingCommand?'Generate a new command':'Generate PC command');generate.type='button';
   generate.onclick=action(async()=>{
     const input=$('onboarding-auth-key');
-    try{const result=await api(`/api/onboarding/${entry.id}/enrollment`,{method:'POST',body:JSON.stringify({auth_key:input?input.value||null:null})});
+    try{const result=await api(`/api/onboarding/${entry.id}/join`,{method:'POST',body:JSON.stringify({auth_key:input?input.value||null:null})});
       onboardingCommand=result;onboardingNeedsKey=false;await loadOnboarding();}
     catch(error){if(error.result==='rejected'&&/auth key/i.test(error.message)){onboardingNeedsKey=true;renderOnboarding();}$('onboarding-error').textContent=error.message;}
   });

@@ -1,7 +1,7 @@
-"""Root cloud approver: passkey approval of exactly one stored change, enrolment, the fixed menu, undo, VM joins, install.
+"""Root cloud approver: the owner's approval of exactly one stored change, the fixed menu, undo, VM joins, install.
 
 Nothing real is touched: Tailscale and Cloudflare, the VM and libvirt are fakes (fake_cloud.py), every key is made at run
-time, and everything is installed under a temporary folder. Signatures are real (openssl).
+time, and everything is installed under a temporary folder.
 """
 import hashlib
 import json
@@ -18,12 +18,12 @@ import time
 from pathlib import Path
 
 import pytest
-from fake_cloud import Authenticator, FakeCloud, FakeVm, b64, rnd
+from fake_cloud import FakeCloud, FakeVm, rnd
 
 from scripts import cloud_approver as approver
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIGIN, RP = 'https://main.example.ts.net:8787', 'main.example.ts.net'
+ORIGIN, HOST = 'https://main.example.ts.net:8787', 'main.example.ts.net'
 ZONE, ACCOUNT, RECORD, RULE, SET = 'a' * 32, 'b' * 32, 'c' * 32, 'd' * 32, 'e' * 32
 TUNNEL, APP, POLICY = (f'{c * 8}-{c * 4}-{c * 4}-{c * 4}-{c * 12}' for c in '123')
 FIREWALL = f'/zones/{ZONE}/rulesets/phases/http_request_firewall_custom/entrypoint'
@@ -36,7 +36,7 @@ ACL = '''{
 }
 '''
 OPEN_ACL = ACL.replace('"alice@example.com"', '"*"')
-ops, webauthn = approver.operations, approver.webauthn
+ops = approver.operations
 
 
 @pytest.fixture(scope='session')
@@ -48,9 +48,9 @@ def cloud_install(tmp_path_factory):
 
 
 class Box:
-    """An installed service that requires a passkey, with one enrolled, saved fake keys and fake services."""
+    """An installed service with saved fake keys and fake services."""
 
-    def __init__(self, tmp_path, monkeypatch, cloud_install, enrolled=True, required=True):
+    def __init__(self, tmp_path, monkeypatch, cloud_install):
         self.time = 1_800_000_000
         # A private copy for each test, including files that tests replace in place.
         self.paths = approver.Paths(shutil.copytree(cloud_install, tmp_path / 'root'))
@@ -62,10 +62,6 @@ class Box:
             (self.paths.store / f'{name}.json').write_text(json.dumps(value))
         self.vm = FakeVm(approver.Guests)
         self.start()
-        self.key = Authenticator(tmp_path, ORIGIN, RP)
-        if enrolled:
-            self.enrol(self.key)
-        self.require(required)
         self.fill()
         self.replies = []
 
@@ -78,19 +74,6 @@ class Box:
         self.service = approver.Approver(self.paths, approver.Guests(self.vm, wait=lambda _: None), now=lambda: self.time,
                                          clock=lambda: self.time, sleep=self.sleep)
         return self.service
-
-    def require(self, required):
-        """"Require passkey" as root saved it."""
-        approver.save_requirement(self.paths, required)
-
-    def enrol(self, key, answer='yes'):
-        out = []
-
-        def browser(_):  # the terminal waits, the browser acts
-            if not self.paths.candidate.exists():
-                self.registered = self.ask('enrol_register', credential=key.create(self.ask('enrol_options')['result']['public_key']))
-        approver.enrol(self.paths, 'phone', ask=lambda _: answer, tty=lambda: True, output=out.append, wait=browser, now=lambda: self.time)
-        return '\n'.join(out)
 
     def fill(self):
         c, z, a = self.cloud, f'/zones/{ZONE}', f'/accounts/{ACCOUNT}'
@@ -115,7 +98,7 @@ class Box:
             '/device/n1CNTRL': {'id': '1', 'nodeId': 'n1CNTRL', 'name': 'laptop.example.ts.net', 'os': 'linux', 'user': 'alice@example.com', 'authorized': True,
                                 'keyExpiryDisabled': False, 'expires': '2027-01-01T00:00:00Z', 'advertisedRoutes': ['10.1.0.0/24'], 'enabledRoutes': [],
                                 'lastSeen': 'now'},
-            '/device/n2CNTRL': {'id': '2', 'nodeId': 'n2CNTRL', 'name': RP, 'os': 'linux', 'tags': ['tag:server'], 'authorized': True},
+            '/device/n2CNTRL': {'id': '2', 'nodeId': 'n2CNTRL', 'name': HOST, 'os': 'linux', 'tags': ['tag:server'], 'authorized': True},
             '/tailnet/-/keys/k1CNTRL': {'id': 'k1CNTRL', 'keyType': 'auth', 'description': 'old', 'expires': '2027-01-01', 'capabilities': {'devices': {'create': {}}}},
             '/tailnet/-/keys/k2CNTRL': {'id': 'k2CNTRL', 'keyType': 'client', 'scopes': ['all'], 'description': 'oauth'},
         }
@@ -138,8 +121,8 @@ class Box:
         assert not reply['ok'] and reply['code'] == code, reply
         return reply['error']
 
-    def approve(self, card, key=None, **changes):
-        reply = self.ask('approve', plan_id=card['id'], assertion=(key or self.key).get(card['public_key'], **changes))
+    def approve(self, card):
+        reply = self.ask('approve', plan_id=card['id'], digest=card['digest'])
         return reply['result'] if reply['ok'] else reply
 
     def undo(self, card):
@@ -164,102 +147,69 @@ SSL = {'zone_id': ZONE, 'setting': 'ssl', 'value': 'full'}
 # -- approval ----------------------------------------------------------------------------------------------------------
 
 @pytest.mark.smoke
-def test_a_signed_plan_runs_exactly_once(box):
+def test_an_approved_plan_runs_exactly_once(box):
     card = box.propose('cloudflare_set_zone_setting', **SSL)
     assert card['status'] == 'pending' and '"example.com"' in card['summary'] and '"strict" to "full"' in card['summary'] and card['undoable'] == 'yes'
     assert 'Weakens' in card['warnings'][0] and '-  "ssl": "strict"' in card['diff'] and '+  "ssl": "full"' in card['diff']
     assert box.cloud.writes == []
     plan = json.loads(box.paths.plans.joinpath(f'{card["id"]}.json').read_text())
     text = json.dumps(plan, sort_keys=True, separators=(',', ':'))
-    assert card['public_key']['challenge'] == b64(hashlib.sha256(text.encode()).digest())  # over the whole plan
-    assert card['public_key']['userVerification'] == 'required' and card['public_key']['rpId'] == RP
-    signed = box.key.get(card['public_key'])
-    done = box.ask('approve', plan_id=card['id'], assertion=signed)['result']
+    assert card['digest'] == hashlib.sha256(text.encode()).hexdigest()  # over the whole plan
+    done = box.ask('approve', plan_id=card['id'], digest=card['digest'])['result']
     assert done['status'] == 'done' and done['result']['text'] == 'Done.'
     assert [c[:3] for c in box.cloud.writes] == [('PATCH', f'/zones/{ZONE}/settings/ssl', '{"value": "full"}')]
-    box.refused('approve', 'used', plan_id=card['id'], assertion=signed)
+    box.refused('approve', 'used', plan_id=card['id'], digest=card['digest'])
     box.refused('decline', 'used', plan_id=card['id'])
     assert len(box.cloud.writes) == 1
 
 
 @pytest.mark.smoke
-def test_wrong_signatures_are_refused_and_leave_the_card_waiting(box):
+def test_a_wrong_or_missing_digest_is_refused_and_leaves_the_card_waiting(box):
     card = box.propose('cloudflare_set_zone_setting', **SSL)
-    for changes, code in (
-            ({'origin': 'https://evil.example'}, 'wrong_origin'), ({'origin': 'https://main.example.ts.net'}, 'wrong_origin'),
-            ({'crossOrigin': True}, 'wrong_origin'), ({'topOrigin': 'https://evil.example'}, 'wrong_origin'),
-            ({'rp_id': 'example.ts.net'}, 'wrong_rp'), ({'challenge': b64(bytes(32))}, 'wrong_challenge'), ({'kind': 'webauthn.create'}, 'wrong_type'),
-            ({'flags': 0x01}, 'not_verified'), ({'flags': 0x04}, 'not_present')):
-        assert box.approve(card, **changes)['code'] == code, changes
+    for digest in ('0' * 64, card['digest'].upper(), card['digest'][:-1], '', None, True, {}, [card['digest']]):
+        box.refused('approve', 'not_shown', plan_id=card['id'], digest=digest)
+    box.refused('approve', 'invalid', plan_id=card['id'])
+    box.refused('approve', 'invalid', plan_id=card['id'], digest=card['digest'], args={'value': 'off'})  # nothing can ride along
     assert box.cloud.writes == [] and box.ask('card', plan_id=card['id'])['result']['status'] == 'pending'
     assert box.approve(card)['status'] == 'done'
 
 
-def test_other_keys_bad_signatures_and_malformed_answers_are_refused(box, tmp_path):
-    card = box.propose('cloudflare_set_zone_setting', **SSL)
-    stranger = Authenticator(tmp_path, ORIGIN, RP)
-    assert box.approve(card, stranger)['code'] == 'unknown_passkey'
-    stranger.id = box.key.id  # claims to be the enrolled one
-    assert box.approve(card, stranger)['code'] == 'bad_signature'
-    good = box.key.get(card['public_key'])
-    for broken in (None, True, {}, 'approve', {**good, 'approve': True}, {**good, 'signature': ''}, {**good, 'signature': '***'}, {**good, 'clientDataJSON': b64(b'[]')},
-                   {**good, 'authenticatorData': b64(b'x')}, {k: v for k, v in good.items() if k != 'signature'}):
-        assert box.ask('approve', plan_id=card['id'], assertion=broken)['code'] == 'malformed'
-    assert box.ask('approve', plan_id=card['id'], assertion=good, args={'value': 'off'})['code'] == 'invalid'  # nothing can ride along
-    assert box.cloud.writes == []
-
-
-def test_a_signature_for_another_plan_an_altered_plan_or_an_unknown_one(box):
+def test_the_digest_of_another_plan_an_altered_plan_or_an_unknown_one(box):
     first, second = box.propose('cloudflare_set_zone_setting', **SSL), box.propose('cloudflare_set_zone_setting', **SSL)
-    assert first['public_key']['challenge'] != second['public_key']['challenge']  # same change, own random id
-    signed = box.key.get(first['public_key'])
-    box.refused('approve', 'wrong_challenge', plan_id=second['id'], assertion=signed)
+    assert first['digest'] != second['digest']  # same change, own random id
+    box.refused('approve', 'not_shown', plan_id=second['id'], digest=first['digest'])
     for unknown in ('0' * 32, '../' + first['id'], None, ['x']):
-        box.refused('approve', 'unknown_plan', plan_id=unknown, assertion=signed)
+        box.refused('approve', 'unknown_plan', plan_id=unknown, digest=first['digest'])
     file = box.paths.plans / f'{first["id"]}.json'
     file.write_text(file.read_text().replace('full', 'off'))
-    box.refused('approve', 'wrong_challenge', plan_id=first['id'], assertion=signed)
+    box.refused('approve', 'not_shown', plan_id=first['id'], digest=first['digest'])
     other = box.paths.plans / f'{second["id"]}.json'
     other.write_text(file.read_text())  # a plan stored under another plan's name
-    box.refused('approve', 'unknown_plan', plan_id=second['id'], assertion=signed)
+    box.refused('approve', 'unknown_plan', plan_id=second['id'], digest=first['digest'])
     assert box.cloud.writes == []
 
 
 def test_expired_and_declined_cards_cannot_run(box):
     card, other = box.propose('cloudflare_set_zone_setting', **SSL), box.propose('cloudflare_set_zone_setting', **SSL)
     assert box.ask('decline', plan_id=other['id'])['result']['status'] == 'declined'
-    box.refused('approve', 'used', plan_id=other['id'], assertion=box.key.get(other['public_key']))
-    signed = box.key.get(card['public_key'])
+    box.refused('approve', 'used', plan_id=other['id'], digest=other['digest'])
     box.time += 600
-    box.refused('approve', 'expired', plan_id=card['id'], assertion=signed)
+    box.refused('approve', 'expired', plan_id=card['id'], digest=card['digest'])
     assert box.ask('card', plan_id=card['id'])['result']['status'] == 'expired' and box.cloud.writes == []
     box.time -= 4000  # a clock set back does not revive it either
-    box.refused('approve', 'expired', plan_id=card['id'], assertion=signed)
-
-
-def test_the_counter_must_grow_where_a_passkey_counts(tmp_path, monkeypatch, cloud_install):
-    box = Box(tmp_path, monkeypatch, cloud_install, enrolled=False)
-    box.key.count = 7
-    box.enrol(box.key)
-    first, second = box.propose('cloudflare_set_zone_setting', **SSL), box.propose('cloudflare_set_zone_setting', **{**SSL, 'value': 'off'})
-    assert box.approve(first, count=7)['code'] == 'counter'
-    assert box.approve(first, count=9)['status'] == 'done'
-    box.start()  # the counter survives a restart
-    assert box.approve(second, count=9)['code'] == 'counter'
-    assert box.approve(second, count=0)['code'] == 'counter'
-    assert len(box.cloud.writes) == 1
+    box.refused('approve', 'expired', plan_id=card['id'], digest=card['digest'])
 
 
 def test_two_approvals_at_once_send_one_request(box):
     card = box.propose('cloudflare_set_zone_setting', **SSL)
-    signed, answers, original = box.key.get(card['public_key']), [], box.cloud.fetch
+    answers, original = [], box.cloud.fetch
 
     def slow(method, *args):
         if method == 'PATCH':
             time.sleep(0.2)
         return original(method, *args)
     approver.cloud.fetch_all = slow
-    threads = [threading.Thread(target=lambda: answers.append(box.ask('approve', plan_id=card['id'], assertion=signed))) for _ in range(6)]
+    threads = [threading.Thread(target=lambda: answers.append(box.ask('approve', plan_id=card['id'], digest=card['digest']))) for _ in range(6)]
     [t.start() for t in threads]
     [t.join(30) for t in threads]
     assert sum(a['ok'] for a in answers) == 1 and {a.get('code') for a in answers if not a['ok']} <= {'used', 'busy'}
@@ -271,7 +221,6 @@ def test_two_approvals_at_once_send_one_request(box):
 
 def test_a_stop_after_the_claim_is_reported_and_never_replayed(box, monkeypatch):
     card = box.propose('cloudflare_set_zone_setting', **SSL)
-    signed = box.key.get(card['public_key'])
     seen = []
 
     class PowerCut(BaseException):
@@ -282,14 +231,14 @@ def test_a_stop_after_the_claim_is_reported_and_never_replayed(box, monkeypatch)
         raise PowerCut
     monkeypatch.setattr(ops.Api, 'write', cut)
     with pytest.raises(PowerCut):
-        box.ask('approve', plan_id=card['id'], assertion=signed)
+        box.ask('approve', plan_id=card['id'], digest=card['digest'])
     monkeypatch.undo()
     approver.cloud.fetch_all = box.cloud.fetch
     assert seen == [True]
     box.start()
     shown = box.ask('card', plan_id=card['id'])['result']
-    assert shown['status'] == 'unknown' and 'Outcome unknown' in shown['result']['text'] and 'public_key' not in shown
-    assert 'Look at' in box.refused('approve', 'used', plan_id=card['id'], assertion=signed)
+    assert shown['status'] == 'unknown' and 'Outcome unknown' in shown['result']['text'] and 'digest' not in shown
+    assert 'Look at' in box.refused('approve', 'used', plan_id=card['id'], digest=card['digest'])
     assert box.cloud.writes == []
 
 
@@ -299,7 +248,7 @@ def test_a_lost_answer_is_unknown_and_an_error_answer_is_a_failure(box):
     box.cloud.answer[('PATCH', path)] = approver.cloud.Offline()
     done = box.approve(card)
     assert done['status'] == 'unknown' and 'may or may not' in done['result']['text']
-    assert box.approve(card | {'public_key': {'challenge': 'x'}})['code'] == 'used' and len(box.cloud.writes) == 1
+    assert box.approve(card)['code'] == 'used' and len(box.cloud.writes) == 1
     card = box.propose('cloudflare_set_zone_setting', **SSL)
     box.cloud.answer[('PATCH', path)] = (403, {'success': False, 'errors': [{'message': f'no right for {box.cloud.token}'}]})
     done = box.approve(card)
@@ -322,79 +271,12 @@ def test_nothing_is_sent_when_the_live_state_changed(box):
     assert done['status'] == 'failed' and done['result']['code'] == 'changed' and box.cloud.policy.endswith('comment\n')
 
 
-# -- enrolment ---------------------------------------------------------------------------------------------------------
-
 @pytest.mark.smoke
-def test_the_socket_alone_can_never_enrol(tmp_path, monkeypatch, cloud_install):
-    box = Box(tmp_path, monkeypatch, cloud_install, enrolled=False)
-    assert 'linko-cloud-approver enrol' in box.refused('propose', 'no_passkey', operation='cloudflare_set_zone_setting', args=SSL)
-    assert box.ask('status')['result']['next_step'].endswith('enrol')
-    forged = box.key.create({'challenge': b64(bytes(32))})
-    box.refused('enrol_options', 'enrolment_closed')
-    box.refused('enrol_register', 'enrolment_closed', credential=forged)
-    # while the owner's terminal waits, a process of the app offers its own key; the owner sees a strange fingerprint and says no
-    with pytest.raises(SystemExit, match='Not accepted'):
-        box.enrol(box.key, answer='no')
-    assert box.registered['ok'] and not box.paths.passkeys.exists() and not box.paths.candidate.exists() and not box.paths.window.exists()
-    assert box.ask('status')['result']['passkeys'] == []
-    box.refused('enrol_register', 'enrolment_closed', credential=forged)
-    assert not {a for a in approver.ACTIONS if re.search('passkey|target|remove|confirm|activate|install', a)}
+def test_the_socket_reaches_no_configuration():
+    assert not {a for a in approver.ACTIONS if re.search('target|remove|confirm|activate|install|require', a)}
     source = (ROOT / 'scripts/cloud_approver.py').read_text()
     service = source[source.index('class Approver:'):source.index('# -- the socket')]
-    assert not re.search(r'write_file\(self\.paths\.(passkeys|targets|config)', service)
-
-
-def test_enrolment_needs_a_terminal_and_one_offer_per_window(box, tmp_path):
-    with pytest.raises(SystemExit, match='real terminal'):
-        approver.enrol(box.paths, tty=lambda: False)
-    result = subprocess.run([sys.executable, str(ROOT / 'scripts/cloud_approver.py'), '--root', str(tmp_path / 'root'), 'enrol'], input='yes\n', capture_output=True,
-                            text=True, timeout=60)
-    assert result.returncode and 'real terminal' in result.stderr
-    second, third, answers = Authenticator(tmp_path, ORIGIN, RP), Authenticator(tmp_path, ORIGIN, RP), []
-
-    def browser(_):
-        options = box.ask('enrol_options')['result']['public_key']
-        assert options['excludeCredentials'] == [{'type': 'public-key', 'id': b64(box.key.id)}] and options['authenticatorSelection']['userVerification'] == 'required'
-        for bad, code in (({'flags': 0x41}, 'not_verified'), ({'origin': 'https://evil.example'}, 'wrong_origin'), ({'rp_id': 'evil.example'}, 'wrong_rp'),
-                          ({'challenge': b64(bytes(32))}, 'wrong_challenge'), ({'kind': 'webauthn.get'}, 'wrong_type'), ({'alg': -257}, 'unsupported_key'),
-                          ({'point': b'\4' + bytes(64)}, 'unsupported_key')):
-            box.refused('enrol_register', code, credential=second.create(options, **bad))
-        box.refused('enrol_register', 'enrolment_used', credential=box.key.create(options))
-        answers.append(box.ask('enrol_register', credential=second.create(options))['result'])
-        box.refused('enrol_register', 'enrolment_used', credential=third.create(options))
-        assert box.ask('status')['result']['enrolment'] == {'open': True, 'offered': answers[0]['fingerprint']}
-        assert len(box.ask('status')['result']['passkeys']) == 1  # offered is not enrolled
-    out = []
-    approver.enrol(box.paths, 'key two', ask=lambda _: 'yes', tty=lambda: True, output=out.append, wait=browser, now=lambda: box.time)
-    assert answers[0]['fingerprint'] in '\n'.join(out)  # the same text in the browser and the terminal
-    card = box.propose('cloudflare_set_zone_setting', **SSL)
-    listed = []
-    approver.list_passkeys(box.paths, listed.append)
-    assert len(listed) == 2 and 'key two' in listed[1]
-    approver.remove_passkey(box.paths, answers[0]['fingerprint'], lambda _: None)
-    assert box.approve(card, second)['code'] == 'unknown_passkey'  # at once, also for waiting cards
-    assert box.approve(card)['status'] == 'done'
-
-
-def test_a_closed_or_late_enrolment_changes_nothing(box):
-    before = box.paths.passkeys.read_text()
-
-    def late(_):
-        box.time += 301
-    with pytest.raises(SystemExit, match='in time'):
-        approver.enrol(box.paths, ask=lambda _: 'yes', tty=lambda: True, output=lambda _: None, wait=late, now=lambda: box.time)
-
-    def stop(_):
-        raise KeyboardInterrupt
-    with pytest.raises(SystemExit, match='Stopped'):
-        approver.enrol(box.paths, ask=lambda _: 'yes', tty=lambda: True, output=lambda _: None, wait=stop, now=lambda: box.time)
-    assert box.paths.passkeys.read_text() == before and not box.paths.window.exists()
-
-
-@pytest.mark.parametrize('data', ['', 'ff', '5f', 'c1a0', 'fa00000000', 'a2010101', 'a201010102', '9a7fffffff', '81' * 20 + '01', '61ff'])
-def test_cbor_refuses_odd_input(data):
-    with pytest.raises(webauthn.Rejected):
-        webauthn.cbor(bytes.fromhex(data))
+    assert not re.search(r'write_file\(self\.paths\.(targets|config)', service)
 
 
 # -- the socket --------------------------------------------------------------------------------------------------------
@@ -555,7 +437,7 @@ CHANGES = [  # operation, arguments, (method, path) that is sent, a part of the 
     ('tailscale_set_device_tags', {'device_id': 'n2CNTRL', 'tags': ['tag:web']}, ('POST', '/device/n2CNTRL/tags'), '(now: tag:server)', 'Bot Boss itself', 'yes', 'POST'),
     ('tailscale_set_device_routes', {'device_id': 'n1CNTRL', 'routes': ['0.0.0.0/0']}, ('POST', '/device/n1CNTRL/routes'), 'routes', 'exit node', 'yes', 'POST'),
     ('tailscale_set_key_expiry', {'device_id': 'n1CNTRL', 'disabled': True}, ('POST', '/device/n1CNTRL/key'), 'expiry off', 'for ever', 'yes', 'POST'),
-    ('tailscale_rename_device', {'device_id': 'n2CNTRL', 'name': 'other'}, ('POST', '/device/n2CNTRL/name'), '"other.example.ts.net"', 'passkeys', 'yes', 'POST'),
+    ('tailscale_rename_device', {'device_id': 'n2CNTRL', 'name': 'other'}, ('POST', '/device/n2CNTRL/name'), '"other.example.ts.net"', 'address of Bot Boss', 'yes', 'POST'),
     ('tailscale_expire_device', {'device_id': 'n1CNTRL'}, ('POST', '/device/n1CNTRL/expire'), 'Expire', '', 'no', None),
     ('tailscale_delete_device', {'device_id': 'n1CNTRL'}, ('DELETE', '/device/n1CNTRL'), 'Remove', '', 'no', None),
     ('tailscale_revoke_auth_key', {'key_id': 'k1CNTRL'}, ('DELETE', '/tailnet/-/keys/k1CNTRL'), '"old"', '', 'no', None),
@@ -595,19 +477,107 @@ CHANGES = [  # operation, arguments, (method, path) that is sent, a part of the 
 
 
 @pytest.mark.parametrize('operation, args, sent, summary, warning, undoable, undone', CHANGES, ids=[f'{i}-{c[0]}' for i, c in enumerate(CHANGES)])
-def test_every_operation_sends_one_listed_request_and_its_undo_is_a_new_card(box, operation, args, sent, summary, warning, undoable, undone):
+def test_every_operation_sends_one_listed_request_and_its_undo_follows_the_same_rule(box, operation, args, sent, summary, warning, undoable, undone):
     card = box.propose(operation, **args)
     assert summary in card['summary'], card['summary']
     assert warning in ' '.join(card['warnings']), card['warnings']
-    assert card['undoable'] == undoable and card['diff'] and box.cloud.writes == []
-    done = box.approve(card)
+    assert card['undoable'] == undoable and card['diff']
+    dns = operation.endswith('_dns_record')  # here only the changes away from a safe state wait
+    if operation == 'cloudflare_delete_dns_record':
+        done = card
+        assert 'digest' not in card
+    else:
+        assert card['status'] == 'pending' and box.cloud.writes == []
+        done = box.approve(card)
     assert done['status'] == 'done', done
     assert [c[:2] for c in box.cloud.writes] == [sent]
     if undoable == 'no':
         assert box.refused('undo', 'cannot_undo', plan_id=card['id']) == card['undo_text']
     elif undone:
         undo = box.undo(card)
-        assert undo['undo_of'] == card['id'] and undo['status'] == 'pending' and len(box.cloud.writes) == 1  # needs its own passkey
+        assert undo['undo_of'] == card['id'] and (undo['status'], len(box.cloud.writes)) == (('done', 2) if dns else ('pending', 1))
+
+
+ADDRESS = {**Z, 'type': 'A', 'name': 'new.example.com', 'content': '192.0.2.5'}
+RECORD_ARGS, TUNNEL_NAME = {**Z, 'record_id': RECORD}, f'{TUNNEL}.cfargotunnel.com'
+SORTED = [  # operation, arguments, what the live object has before, why it asks ('' runs at once)
+    ('tailscale_rename_device', {'device_id': 'n1CNTRL', 'name': 'other'}, {}, ''),
+    ('tailscale_rename_device', {'device_id': 'n1CNTRL', 'name': ORIGIN.split('//')[1].partition('.')[0]}, {}, 'access'),
+    ('cloudflare_add_dns_record', ADDRESS, {}, ''),
+    ('cloudflare_add_dns_record', {**Z, 'type': 'TXT', 'name': 'x.example.com', 'content': 'v=1'}, {}, ''),
+    ('cloudflare_add_dns_record', {**ADDRESS, 'type': 'CNAME', 'content': TUNNEL_NAME.upper() + '.', 'proxied': True}, {}, 'access'),
+    ('cloudflare_add_dns_record', {**Z, 'type': 'MX', 'name': 'example.com', 'content': 'mail.example.net', 'priority': 5}, {}, 'access'),
+    ('cloudflare_add_dns_record', {**Z, 'type': 'CAA', 'name': 'example.com', 'content': '0 issue "ca.example"'}, {}, 'access'),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'content': '192.0.2.7'}, {}, ''),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'proxied': True}, {'proxied': False}, ''),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'proxied': False}, {}, 'access'),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'comment': 'new'}, {'type': 'CNAME', 'content': TUNNEL_NAME}, ''),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'name': 'b.example.com'}, {'type': 'CNAME', 'content': TUNNEL_NAME}, 'access'),
+    ('cloudflare_update_dns_record', {**RECORD_ARGS, 'content': TUNNEL_NAME}, {'type': 'CNAME', 'content': 'a.example.net'}, 'access'),
+    ('cloudflare_delete_dns_record', RECORD_ARGS, {'type': 'CNAME', 'content': TUNNEL_NAME}, ''),
+    ('cloudflare_delete_dns_record', RECORD_ARGS, {'type': 'CAA', 'content': '0 issue "ca.example"', 'proxied': None}, 'access'),
+    ('cloudflare_delete_dns_record', RECORD_ARGS, {'type': 'NS', 'content': 'ns.example.net', 'proxied': None}, 'access'),
+    ('cloudflare_set_zone_setting', {**SSL, 'value': 'origin_pull'}, {}, ''),
+    ('cloudflare_set_zone_setting', SSL, {}, 'access'),
+    ('cloudflare_set_zone_setting', {**SSL, 'value': 'strict'}, {'value': 'something new'}, 'access'),
+    ('cloudflare_delete_worker', {**A, 'name': 'worker'}, {}, 'deletion'),
+    ('cloudflare_delete_pages_project', {**A, 'name': 'site'}, {}, 'deletion'),
+]
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize('operation, args, before, asks', SORTED, ids=[f'{i}-{c[0]}' for i, c in enumerate(SORTED)])
+def test_the_service_itself_sorts_what_waits_for_approval(box, operation, args, before, asks):
+    path = f'/zones/{ZONE}/dns_records/{RECORD}' if 'dns' in operation else f'/zones/{ZONE}/settings/ssl'
+    box.cloud.store[path] |= before
+    card = box.propose(operation, **args)
+    assert box.service.load(card['id'])['asks'] == asks
+    assert (card['status'], len(box.cloud.writes)) == (('pending', 0) if asks else ('done', 1)), card
+    if not asks:  # it is used up like an approved one
+        box.refused('approve', 'used', plan_id=card['id'], digest='0' * 64)
+        assert not box.service.applying.locked() and not box.service.running
+
+
+def test_only_named_changes_run_without_approval(box):
+    """A new operation asks until its code says otherwise."""
+    assert ops.Draft({}, {}, '', '', 'yes', '').asks == ops.ACCESS
+    for setting, (order, ranked) in ops.SETTINGS.items():
+        box.cloud.store[f'/zones/{ZONE}/settings/{setting}'] = {'id': setting, 'value': order[-1]}
+        card = box.propose('cloudflare_set_zone_setting', zone_id=ZONE, setting=setting, value=order[0])
+        assert (card['status'] == 'pending') == (setting in ops.GATES), setting
+        if card['status'] == 'pending':
+            box.ask('decline', plan_id=card['id'])
+    hsts = {'enabled': True, 'max_age': 100, 'include_subdomains': False, 'preload': False, 'nosniff': True}
+    for name, old, new, status in (('0rtt', 'off', 'on', 'pending'), ('ciphers', [], ['ECDHE-RSA-AES128-GCM-SHA256'], 'pending'), ('max_upload', 100, 200, 'done'),
+                                   ('security_header', {'strict_transport_security': hsts}, {'strict_transport_security': {**hsts, 'max_age': 5}}, 'pending'),
+                                   ('security_header', {'strict_transport_security': hsts}, {'strict_transport_security': {**hsts, 'max_age': 500}}, 'done')):
+        box.cloud.store[f'/zones/{ZONE}/settings/{name}'] = {'id': name, 'value': old}
+        assert box.propose('cloudflare_set_zone_setting', zone_id=ZONE, setting=name, value=new)['status'] == status, name
+
+
+def test_a_direct_change_never_waits_or_overtakes(box, monkeypatch):
+    args = {'operation': 'cloudflare_update_dns_record', 'args': {**RECORD_ARGS, 'content': '192.0.2.7'}}
+    with box.service.applying:
+        box.refused('propose', 'busy', **args)
+    assert box.service.plans() == [] and box.cloud.writes == []
+    path = f'/zones/{ZONE}/dns_records/{RECORD}'
+    box.cloud.answer[('PATCH', path)] = approver.cloud.Offline()
+    lost = box.propose(args['operation'], **args['args'])
+    assert lost['status'] == 'unknown' and 'may or may not' in lost['result']['text']
+    # the state changes between planning and sending, so that it would open access now: nothing is sent
+    box.cloud.answer.clear()
+    box.cloud.calls.clear()
+    fetch, seen = box.cloud.fetch, []
+
+    def switching(method, host, target, *rest):
+        if method == 'GET' and target.endswith(path):
+            seen.append(target)
+            if len(seen) == 2:
+                box.cloud.store[path] |= {'type': 'CNAME', 'content': TUNNEL_NAME}
+        return fetch(method, host, target, *rest)
+    monkeypatch.setattr(approver.cloud, 'fetch_all', switching)
+    late = box.propose(args['operation'], **args['args'])
+    assert late['status'] == 'refused' and box.cloud.writes == []
 
 
 def test_every_operation_is_covered_above():
@@ -641,8 +611,9 @@ def test_policy_undo_restores_the_exact_text_with_comments(box):
 def test_undo_restores_deleted_and_changed_objects(box):
     def round_trip(operation, **args):
         card = box.propose(operation, **args)
-        assert box.approve(card)['status'] == 'done'
-        assert box.approve(box.undo(card))['status'] == 'done'
+        for one in (card, None):
+            one = one or box.undo(card)
+            assert one['status'] == 'done' or box.approve(one)['status'] == 'done'
         return json.loads(box.cloud.writes[-1][2] or 'null'), box.cloud.writes[-1][:2]
     body, _ = round_trip('cloudflare_update_dns_record', zone_id=ZONE, record_id=RECORD, content='192.0.2.2', comment='new')
     assert body == {'type': 'A', 'name': 'www.example.com', 'content': '192.0.2.1', 'ttl': 1, 'proxied': True, 'comment': 'web'}
@@ -794,18 +765,19 @@ def test_no_error_detail_of_a_crash_and_no_process_argument_leaks(box, monkeypat
         raise RuntimeError(box.cloud.token)
     monkeypatch.setattr(ops.Planner, 'zone', crash)
     assert box.refused('propose', 'internal', operation='cloudflare_set_zone_setting', args=SSL) == 'Internal error (RuntimeError).'
-    source = (ROOT / 'scripts/cloud_approver.py').read_text() + (ROOT / 'scripts/cloud_operations.py').read_text() + (ROOT / 'scripts/cloud_webauthn.py').read_text()
+    source = (ROOT / 'scripts/cloud_approver.py').read_text() + (ROOT / 'scripts/cloud_operations.py').read_text()
     assert 'shell=True' not in source and 'os.system' not in source and 'environ' not in source
     assert 'virsh' not in re.sub(r'virsh list shows', '', source)
 
 
 def test_the_log_is_bounded_and_has_no_bodies(box, monkeypatch):
-    card = box.propose('cloudflare_add_dns_record', zone_id=ZONE, type='TXT', name='t.example.com', content='a very special text')
+    card = box.propose('cloudflare_add_dns_record', zone_id=ZONE, type='MX', name='t.example.com', content='special.example.net', priority=1)
     box.approve(card)
-    box.approve(box.undo(card))
+    box.undo(card)
     lines = [json.loads(line) for line in box.paths.log.read_text().splitlines()]
-    assert [e['event'] for e in lines if e['event'] != 'call'] == ['enrol_offered', 'proposed', 'approved', 'result', 'proposed', 'approved', 'result']
-    assert 'special text' not in box.paths.log.read_text() and lines[-1]['status'] == 'done'
+    assert [e['event'] for e in lines if e['event'] != 'call'] == ['proposed', 'approved', 'result', 'proposed', 'started', 'result']
+    assert [e['asks'] for e in lines if e['event'] == 'proposed'] == ['access', '']
+    assert 'special.example' not in box.paths.log.read_text() and lines[-1]['status'] == 'done'
     monkeypatch.setattr(approver, 'MAX_LOG', 2000)
     for _ in range(60):
         box.ask('card', plan_id='x')
@@ -832,8 +804,8 @@ def test_install_upgrade_and_uninstall_in_a_temporary_root(tmp_path):
     assert run('install') and 'needs --origin' in out[-1]
     for bad in ('http://main.example.ts.net', 'https://main.example.ts.net/path', 'https://127.0.0.1:1', 'https://localhost'):
         assert run('install', '--origin', bad)
-    assert run('install', '--origin', ORIGIN, '--rp-id', 'evil.example') and not paths.lib.exists()
-    assert run('install', '--origin', ORIGIN) == 0 and 'linko-cloud-approver enrol' in out[-1]
+    assert not paths.lib.exists()
+    assert run('install', '--origin', ORIGIN) == 0 and ORIGIN in out[-1]
     installed = {p.name for p in paths.lib.iterdir()}
     assert installed == {*approver.SOURCES, 'manifest.json'}
     manifest = json.loads(paths.manifest.read_text())
@@ -841,25 +813,60 @@ def test_install_upgrade_and_uninstall_in_a_temporary_root(tmp_path):
         assert hashlib.sha256((ROOT / source).read_bytes()).hexdigest() == digest
     assert (paths.lib.stat().st_mode & 0o777, paths.manifest.stat().st_mode & 0o777) == (0o755, 0o644)  # the app compares it for "outdated"
     assert {p.stat().st_mode & 0o777 for p in (paths.config_dir, paths.state, paths.store)} == {0o700} and paths.config.stat().st_mode & 0o777 == 0o600
-    assert json.loads(paths.config.read_text()) | {'user': '', 'uid': 0} == {'user': '', 'uid': 0, 'origin': ORIGIN, 'rp_id': RP}
+    assert json.loads(paths.config.read_text()) | {'user': '', 'uid': 0} == {'user': '', 'uid': 0, 'origin': ORIGIN, 'checkout': str(ROOT)}
     assert (old / 'linko_cloud.py').read_bytes() == (ROOT / 'scripts/linko_cloud.py').read_bytes() and (old / 'test_linko_cloud.py').is_file()
     backup = [p for p in paths.backup.rglob('linko_cloud.py')]
     assert [p.read_text() for p in backup] == ['# the installed key tool\n']
     assert wrapper.read_text() == '# the installed wrapper\n' and 'api tailscale "$@"' in (wrapper.parent / 'linko-tailscale').read_text()
-    assert not paths.passkeys.exists() and not list(paths.store.iterdir())
+    assert not list(paths.store.iterdir())
     assert run('install') == 0 and 'Already up to date' in out[-1]
     # the installed copy runs alone: no checkout, no virtual environment, isolated system python
     alone = subprocess.run(['/usr/bin/python3', '-I', str(paths.lib / 'cloud_approver.py'), '--root', str(root), 'status'], capture_output=True, text=True, timeout=60, cwd='/')
-    assert alone.returncode == 0 and ORIGIN in alone.stdout and 'No passkey' in alone.stdout and 'CHANGED' not in alone.stdout, alone.stderr
+    assert alone.returncode == 0 and ORIGIN in alone.stdout and 'CHANGED' not in alone.stdout, alone.stderr
     tool = subprocess.run(['/usr/bin/python3', '-I', str(old / 'test_linko_cloud.py')], capture_output=True, text=True, timeout=60, cwd='/')
     assert tool.returncode == 0, tool.stderr[-2000:]
     (paths.lib / 'risk.py').write_text('# old version\n')
-    paths.passkeys.write_text('[]')
-    assert run('install', '--origin', ORIGIN + '/') == 0 and 'Replaced files' in out[-1] and paths.passkeys.exists()
+    paths.targets.write_text('{}')
+    assert run('install', '--origin', ORIGIN + '/') == 0 and 'were saved in' in out[-1] and paths.targets.exists()
     (paths.store / 'cloudflare.json').write_text('{}')
-    assert run('uninstall') == 0 and not paths.lib.exists() and not paths.unit.exists() and not paths.command.exists() and paths.passkeys.exists()
+    assert run('uninstall') == 0 and not paths.lib.exists() and not paths.unit.exists() and not paths.command.exists() and paths.targets.exists()
     assert run('uninstall', '--purge') == 0 and not paths.config_dir.exists() and not paths.state.exists()
     assert (paths.store / 'cloudflare.json').exists() and (old / 'linko_cloud.py').exists()
+
+
+@pytest.mark.parametrize('was', ['absent', 'enrolled', 'required'])
+def test_an_upgrade_removes_the_passkey_files_and_keeps_everything_else(box, was):
+    """Over a version with passkeys, whatever their state: only its files go, after a backup."""
+    paths = box.paths
+    done = box.propose('cloudflare_set_zone_setting', **SSL)
+    box.approve(done)
+    waiting = box.propose('cloudflare_delete_access_rule', zone_id=ZONE, rule_id=RULE)
+    claim = paths.plans / f'{done["id"]}.claim'
+    paths.targets.write_text(json.dumps({'vm': {'domain': 'vm-one', 'uuid': 'u'}}))
+    config = json.loads(paths.config.read_text())
+    paths.config.write_text(json.dumps({k: v for k, v in config.items() if k != 'checkout'} | {'rp_id': HOST}))
+    manifest = json.loads(paths.manifest.read_text())
+    paths.manifest.write_text(json.dumps(manifest | {'files': manifest['files'] | {'scripts/cloud_webauthn.py': '0' * 64}}))
+    [unit.unlink() for unit in paths.update_units]
+    left = {paths.lib / 'cloud_webauthn.py': '# old'}
+    if was != 'absent':
+        claim.write_text(json.dumps(json.loads(claim.read_text()) | {'method': 'passkey', 'passkey': 'ab cd'}))
+        left |= {paths.config_dir / 'passkeys.json': '[{"id": "x"}]', paths.state / 'counters.json': '{}', paths.state / 'enrol.json': '{}',
+                 paths.state / 'enrol-candidate.json': '{}', paths.state / 'require-passkey.json': json.dumps({'require_passkey': was == 'required'})}
+    for path, text in left.items():
+        path.write_text(text)
+    kept = [paths.targets, paths.log, *paths.store.iterdir(), *paths.plans.iterdir()]
+    before = {p: p.read_bytes() for p in kept}
+    approver.install(paths, output=lambda *_: None)
+    assert not [p for p in left if p.exists()] and {p.name for p in paths.lib.iterdir()} == {*approver.SOURCES, 'manifest.json'}
+    assert all(unit.exists() for unit in paths.update_units)
+    saved = max(paths.backup.iterdir())
+    assert {p: (saved / str(p).lstrip('/')).read_text() for p in left} == left
+    assert {p: p.read_bytes() for p in kept} == before and json.loads(paths.config.read_text()) == config
+    box.start()
+    assert box.ask('card', plan_id=done['id'])['result']['status'] == 'done' and box.approve(waiting)['status'] == 'done'
+    assert box.undo(done)['status'] == 'done'
+    assert approver.install(paths, output=lambda *_: None) == []
 
 
 def test_the_unit_is_narrow_and_the_service_starts_alone():
@@ -882,7 +889,7 @@ def test_serve_answers_and_stops_cleanly(box, tmp_path, short):
         assert 'ready' in process.stderr.readline()
         reply = talk(approver.Paths(short / 'r').socket, b'{"action": "status", "args": {}}\n')
         assert reply['ok'], reply
-        assert reply['result']['keys'] == {'cloudflare': True, 'tailscale': True} and len(reply['result']['passkeys']) == 1
+        assert reply['result']['keys'] == {'cloudflare': True, 'tailscale': True}
         assert Path(f'/proc/{process.pid}/cmdline').read_text().count(box.cloud.token) == 0
         process.terminate()
         assert process.wait(20) == 0

@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-  Enrolls this Windows PC for Linko onboarding. Run in an elevated PowerShell; safe to re-run.
+  Prepares this Windows PC for Linko onboarding. Run in an elevated PowerShell; safe to re-run.
 .DESCRIPTION
   Needs Windows PowerShell 5.1 or newer (checked first). Installs Tailscale (joins with an auth key), OpenSSH Server (authorizes the management server key, SSH reachable only
   from the Tailscale range), and Syncthing (starts at logon). With -ManagerDeviceId/-FolderId/-WindowsFolder it also trusts
   the management Syncthing device and pre-creates the share, so no Syncthing GUI click is needed. With -ManagerUrl and
-  -EnrollmentToken it then reports hostname, Tailscale IP and Syncthing device ID to the manager over the tailnet (one
+  -JoinToken it then reports hostname, Tailscale IP and Syncthing device ID to the manager over the tailnet (one
   time); otherwise it prints them for `python -m ai_manager.provision add-user`. The owner UI's Add User screen embeds
   this very file in a one-line command; nothing else is downloaded. Only a single-use Tailscale auth key and a one-time
-  enrollment token are passed in - never an API key. Packages come from winget when `winget` exists; otherwise from the
+  join token are passed in - never an API key. Packages come from winget when `winget` exists; otherwise from the
   official direct downloads (Tailscale MSI from pkgs.tailscale.com, Syncthing zip from its GitHub release) over TLS 1.2.
   See docs/ONBOARDING.md.
 .EXAMPLE
@@ -21,7 +21,7 @@ param(
     [string]$ManagerUrl,
     [string]$ManagerDeviceId,
     [string]$FolderId,
-    [string]$EnrollmentToken
+    [string]$JoinToken
 )
 $ErrorActionPreference = 'Stop'
 
@@ -176,11 +176,11 @@ if ($ManagerDeviceId -and $FolderId -and $WindowsFolder) {
 
 # Report to the manager over the tailnet: one POST, authenticated by the one-time token, accepted once.
 $reported = $false
-if ($ManagerUrl -and $EnrollmentToken) {
-    $report = @{ token = $EnrollmentToken; hostname = ($env:COMPUTERNAME -replace '[^A-Za-z0-9-]', '-'); tailscale_ip = $tsIp; device_id = $deviceId } | ConvertTo-Json
+if ($ManagerUrl -and $JoinToken) {
+    $report = @{ token = $JoinToken; hostname = ($env:COMPUTERNAME -replace '[^A-Za-z0-9-]', '-'); tailscale_ip = $tsIp; device_id = $deviceId } | ConvertTo-Json
     for ($i = 0; $i -lt 10 -and -not $reported; $i++) {
         try {
-            Invoke-RestMethod -Method Post -Uri "$ManagerUrl/api/enroll/report" -ContentType 'application/json' -Body $report -TimeoutSec 20 | Out-Null
+            Invoke-RestMethod -Method Post -Uri "$ManagerUrl/api/join/report" -ContentType 'application/json' -Body $report -TimeoutSec 20 | Out-Null
             $reported = $true
         } catch { Start-Sleep -Seconds 6 }
     }

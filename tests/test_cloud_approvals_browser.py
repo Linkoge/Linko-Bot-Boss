@@ -1,8 +1,6 @@
-"""Real Chromium with its virtual authenticator: Tailscale and Cloudflare cards, the switch, "Require passkey" and the passkeys as
-the owner sees them. The service requires a passkey here unless a test switches that off.
+"""Real Chromium: Tailscale and Cloudflare cards and the project's switch as the owner sees them.
 
-The app and the root service (tests/test_cloud_approvals.py) run in this process with disposable data and fake APIs. The page is
-opened at http://localhost, where browsers allow passkeys without https.
+The app and the root service (tests/test_cloud_approvals.py) run in this process with disposable data and fake APIs.
 """
 import asyncio
 import json
@@ -13,11 +11,10 @@ import time
 
 import pytest
 import uvicorn
-from fake_cloud import Authenticator
 from fake_codex import FakeServer
 from playwright.sync_api import expect, sync_playwright
 from test_cloud_approvals import box, cloud_install, nothing_installed  # noqa: F401 -- fixtures
-from test_cloud_approver import ACL, RECORD, ZONE, approver
+from test_cloud_approver import ACL, RECORD, RULE, ZONE, approver
 
 from ai_manager import cloud_approvals
 from ai_manager.cloud_approvals import Approvals
@@ -68,15 +65,6 @@ class Owner:
     def __init__(self, page, service_box, app, url):
         self.page, self.box, self.db, self.url = page, service_box, app.state.db, url
         self.approvals = Approvals(self.db)
-        self.cdp = page.context.new_cdp_session(page)
-        self.cdp.send('WebAuthn.enable')
-        self.device = self.cdp.send('WebAuthn.addVirtualAuthenticator', {'options': {
-            'protocol': 'ctap2', 'transport': 'internal', 'hasResidentKey': True, 'hasUserVerification': True, 'isUserVerified': True,
-            'automaticPresenceSimulation': True}})['authenticatorId']
-
-    def verified(self, value):
-        """False: the owner's fingerprint is not accepted, so the prompt ends without a signature."""
-        self.cdp.send('WebAuthn.setUserVerified', {'authenticatorId': self.device, 'isUserVerified': value})
 
     def propose(self, operation, args, **kwargs):
         conversation = self.page.evaluate('()=>state.history.conversation.id')
@@ -106,49 +94,9 @@ class Owner:
         self.page.evaluate("()=>showView('settings')")
         expect(self.page.locator('#cloud-panel')).to_be_visible()
 
-    def count_prompts(self):
-        """window.prompts: how often the page asked for a passkey."""
-        self.page.evaluate("""()=>{const get=navigator.credentials.get.bind(navigator.credentials);window.prompts=0;
-            navigator.credentials.get=options=>{window.prompts++;return get(options);};}""")
-
-    def prompts(self):
-        return self.page.evaluate('()=>window.prompts')
-
     def fits(self):
         """Nothing is cut off or pushes the page sideways."""
         return self.page.evaluate('()=>document.documentElement.scrollWidth<=innerWidth')
-
-    def enrol(self, label='phone'):
-        """The owner at the terminal in one thread, the web page in this one."""
-        out, asked, answer = [], [], threading.Event()
-
-        def ask(text):
-            asked.append(text)
-            answer.wait(30)
-            return 'yes'
-
-        def terminal():
-            try:
-                approver.enrol(self.box.paths, label, ask=ask, tty=lambda: True, output=out.append, wait=lambda _: time.sleep(0.05),
-                               now=lambda: self.box.time)
-            except BaseException as exc:
-                out.append(repr(exc))
-        thread = threading.Thread(target=terminal, daemon=True)
-        thread.start()
-        button = self.page.get_by_role('button', name='Add passkey')
-        expect(button).to_be_enabled()
-        button.click()
-        shown = self.page.locator('#cloud-passkey-note .cloud-fingerprint')
-        expect(shown).to_be_visible()
-        fingerprint = shown.inner_text()
-        waiting = self.page.locator('#cloud-passkeys').inner_text()
-        while not asked and thread.is_alive():
-            time.sleep(0.02)
-        assert fingerprint in '\n'.join([*out, *asked]), out  # the same one in the terminal
-        answer.set()
-        thread.join(30)
-        assert not thread.is_alive()
-        return fingerprint, waiting
 
 
 @pytest.fixture
@@ -157,9 +105,8 @@ def owner(tmp_path, box):  # noqa: F811
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     url = f'http://localhost:{port}'
-    # `install` accepts only https; a test page is http on localhost. Nobody is enrolled yet.
-    box.paths.config.write_text(json.dumps({**json.loads(box.paths.config.read_text()), 'origin': url, 'rp_id': 'localhost'}))
-    box.paths.passkeys.write_text('[]')
+    # `install` accepts only https; a test page is http on localhost.
+    box.paths.config.write_text(json.dumps({**json.loads(box.paths.config.read_text()), 'origin': url}))
     box.server.close()
     box.time = int(time.time())
     box.start()
@@ -197,14 +144,12 @@ def owner(tmp_path, box):  # noqa: F811
         thread.join(15)
 
 
-def test_switch_and_passkey_enrolment(owner):
+def test_the_settings_block_has_the_switch_and_nothing_else(owner):
     page = owner.page
     owner.settings()
-    switch, note = page.locator('#cloud-switch'), page.locator('#cloud-passkey-note')
-    expect(page.locator('#cloud-problem')).to_contain_text('sudo linko-cloud-approver enrol')  # no passkey yet: the next step
-    expect(page.get_by_role('button', name='Add passkey')).to_be_disabled()  # only while the terminal waits
-    expect(note).to_contain_text('sudo linko-cloud-approver enrol')
-    assert 'phone' in page.locator('#cloud-panel').inner_text()
+    switch = page.locator('#cloud-switch')
+    expect(page.locator('#cloud-problem')).to_be_hidden()
+    assert page.locator('#cloud-panel :is(button,input,a)').count() == 1
     project = page.evaluate('()=>state.project')
     expect(switch).not_to_be_checked()
     switch.check()
@@ -216,12 +161,6 @@ def test_switch_and_passkey_enrolment(owner):
     owner.settings()
     expect(switch).to_be_checked()
 
-    fingerprint, before = owner.enrol('my phone')
-    assert 'None yet' in before and fingerprint not in before  # it does not count until the terminal said yes
-    expect(page.locator('#cloud-passkeys')).to_contain_text('my phone')
-    expect(page.locator('#cloud-passkeys')).to_contain_text(fingerprint)
-    expect(page.locator('#cloud-problem')).to_be_hidden()
-    assert page.locator('#cloud-panel button').count() == 1  # nothing here removes a passkey
     for width in (320, 393, 1280):
         page.set_viewport_size({'width': width, 'height': 851})
         assert owner.fits(), width
@@ -230,86 +169,71 @@ def test_switch_and_passkey_enrolment(owner):
     assert not cloud_approvals.enabled(owner.db, project)
 
 
-def test_approve_cancel_expiry_prepare_again_and_undo(owner):
+def test_approve_expiry_prepare_again_and_undo(owner):
     page, cloud = owner.page, owner.box.cloud
-    owner.settings()
-    owner.enrol()
-    page.evaluate("()=>showView('chat')")
-    ssl = f'/zones/{ZONE}/settings/ssl'
+    rule = f'/zones/{ZONE}/firewall/access_rules/rules/{RULE}'
 
-    # a prompt that is cancelled or not confirmed leaves the card waiting
-    card = owner.propose('cloudflare_set_zone_setting', SSL, warnings=['The message has <b>markup</b>'])
+    card = owner.propose('cloudflare_update_access_rule', {'zone_id': ZONE, 'rule_id': RULE, 'mode': 'challenge'}, warnings=['The message has <b>markup</b>'])
     expect(card).to_contain_text('Waiting for your approval until')
     expect(card.locator('.card-warning')).to_have_text('The message has <b>markup</b>')  # text, never markup
     expect(card).to_contain_text('Can be undone')
-    assert '"strict" to "full"' in card.inner_text() and '+  "ssl": "full"' in card.locator('pre').inner_text()
-    owner.verified(False)
-    card.get_by_role('button', name=APPROVE).click()
-    expect(page.locator('#notice')).to_contain_text('The card still waits')
-    expect(card).to_have_attribute('data-status', 'pending')
+    assert 'block -> challenge' in card.inner_text() and '+  "mode": "challenge"' in card.locator('pre').inner_text()
     assert cloud.writes == []
 
-    # confirmed: made once, then Undo is a card of its own that needs the passkey again
-    owner.verified(True)
+    # made once; taking it back also changes who can get in, so it is a card of its own
     card.get_by_role('button', name=APPROVE).click()
     expect(card).to_have_attribute('data-status', 'done')
-    assert cloud.store[ssl]['value'] == 'full' and len(cloud.writes) == 1
+    assert cloud.store[rule]['mode'] == 'challenge' and len(cloud.writes) == 1
     expect(card).to_have_class(re.compile('card-line'))  # it shrank by itself
     owner.opened(card).get_by_role('button', name='Undo').click()
     back = page.locator('#host-actions .host-action[data-status=pending]')
-    expect(back).to_contain_text('"full" to "strict"')
-    assert cloud.store[ssl]['value'] == 'full'
+    expect(back).to_contain_text('challenge -> block')
+    assert cloud.store[rule]['mode'] == 'challenge'
     back.get_by_role('button', name=APPROVE).click()
     expect(page.locator('#host-actions .host-action[data-status=pending]')).to_have_count(0)
     expect(card).to_contain_text('undone later')  # still open, as the owner left it
-    assert cloud.store[ssl]['value'] == 'strict' and len(cloud.writes) == 2
+    assert cloud.store[rule]['mode'] == 'block' and len(cloud.writes) == 2
 
     # expired: no Approve, and "Prepare it again" reads the live state into a new card
     record = f'/zones/{ZONE}/dns_records/{RECORD}'
-    old = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'})
+    cloud.store[record] |= {'type': 'MX', 'content': 'mail1.example.net', 'priority': 10, 'proxied': None}
+    old = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': 'mail7.example.net'})
     expect(old).to_have_attribute('data-status', 'pending')
     owner.box.time += 601
     page.evaluate('()=>refresh()')
     expect(old).to_have_attribute('data-status', 'expired')
     assert owner.opened(old).get_by_role('button').all_inner_texts() == ['–', 'Prepare it again']
-    cloud.store[record]['content'] = '192.0.2.50'
+    cloud.store[record]['content'] = 'mail5.example.net'
     old.get_by_role('button', name='Prepare it again').click()
     fresh = page.locator('#host-actions .host-action[data-status=pending]')
-    expect(fresh.locator('pre')).to_contain_text('192.0.2.50')
+    expect(fresh.locator('pre')).to_contain_text('mail5.example.net')
     expect(old.get_by_role('button')).to_have_count(1)  # only the minimize button
 
-    # changed since it was shown: nothing is applied, prepare again; No needs no passkey
-    cloud.store[record]['content'] = '192.0.2.51'
-    owner.verified(True)
+    # changed since it was shown: nothing is applied, prepare again
+    cloud.store[record]['content'] = 'mail6.example.net'
     fresh_id = fresh.get_attribute('data-id')
     fresh.get_by_role('button', name=APPROVE).click()
     expect(owner.card(fresh_id).locator('.card-state')).to_have_text('Not applied')
-    expect(owner.opened(owner.card(fresh_id))).to_contain_text('it changed since this card was shown')
+    expect(owner.opened(owner.card(fresh_id))).to_contain_text('it changed in the meantime')
     owner.card(fresh_id).get_by_role('button', name='Prepare it again').click()
     last = page.locator('#host-actions .host-action[data-status=pending]')
-    expect(last.locator('pre')).to_contain_text('192.0.2.51')
+    expect(last.locator('pre')).to_contain_text('mail6.example.net')
     last_id = last.get_attribute('data-id')
-    owner.verified(False)
     last.get_by_role('button', name='No', exact=True).click()
     expect(owner.card(last_id)).to_contain_text('Declined')
     assert len(cloud.writes) == 2
 
     # an unknown outcome never offers to try again
-    owner.verified(True)
-    cloud.answer[('DELETE', record)] = approver.cloud.Offline()
-    lost = owner.propose('cloudflare_delete_dns_record', {'zone_id': ZONE, 'record_id': RECORD})
+    cloud.answer[('DELETE', rule)] = approver.cloud.Offline()
+    lost = owner.propose('cloudflare_delete_access_rule', {'zone_id': ZONE, 'rule_id': RULE})
     lost.get_by_role('button', name=APPROVE).click()
     expect(lost).to_have_attribute('data-status', 'unknown')
     expect(lost).to_contain_text('Outcome unknown')
     expect(owner.opened(lost).get_by_role('button')).to_have_count(1)  # only the minimize button
 
 
-def test_long_changes_scroll_inside_the_card_and_foreign_passkeys_do_not_count(owner, tmp_path):
+def test_long_changes_scroll_inside_the_card_and_a_wrong_digest_does_not_count(owner):
     page = owner.page
-    owner.enrol_software = Authenticator(tmp_path, owner.url, 'localhost')
-    owner.settings()
-    owner.enrol()
-    page.evaluate("()=>showView('chat')")
     card = owner.propose('tailscale_set_policy', {'policy': LONG_ACL})
     diff = card.locator('pre')
     for width in (320, 393, 1280):
@@ -322,13 +246,12 @@ def test_long_changes_scroll_inside_the_card_and_foreign_passkeys_do_not_count(o
     diff.evaluate('d=>{d.scrollTop=200}')
     page.evaluate('()=>refresh()')
     assert diff.evaluate('d=>d.scrollTop') == 200
-    # a request from the page without a valid signature runs nothing
+    # a request from the page that does not name the shown plan runs nothing
     card_id = card.get_attribute('data-id')
-    forged = owner.enrol_software.get(owner.approvals.cards()[0]['public_key'])
-    answers = page.evaluate('''async([id,forged])=>{const out=[];for(const body of [{approve:true},{approve:true,assertion:forged}]){
+    answers = page.evaluate('''async id=>{const out=[];for(const body of [{approve:true},{approve:true,digest:'0'.repeat(64)}]){
       try{await api(`/api/admin/actions/${id}/decision`,{method:'POST',body:JSON.stringify(body)});out.push('ran');}catch(error){out.push(error.message);}}return out;}''',
-                            [card_id, forged])
-    assert 'passkey' in answers[0] and 'Not approved' in answers[1] and owner.box.cloud.writes == []
+                            card_id)
+    assert all('not the change that was shown' in answer for answer in answers) and owner.box.cloud.writes == []
     expect(card).to_have_attribute('data-status', 'pending')
     # the service stops: said with the next step, nothing can be approved
     page.evaluate("()=>showView('settings')")
@@ -338,24 +261,19 @@ def test_long_changes_scroll_inside_the_card_and_foreign_passkeys_do_not_count(o
     page.evaluate("()=>{showView('chat');return refresh();}")
     expect(page.locator('#host-actions .cloud-outdated')).to_contain_text('systemctl')
     expect(card.get_by_role('button', name=APPROVE)).to_be_disabled()
+    page.get_by_role('button', name='Open cloud settings').click()
+    panel = page.locator('#cloud-panel')
+    expect(panel.locator('#cloud-problem')).to_contain_text('does not answer')
+    assert panel.bounding_box()['y'] >= page.locator('.navigation').bounding_box()['height']
 
 
-def test_group_in_chat_guides_setup_rejects_and_approves_exact_atlas_plan(owner):
+def test_group_in_chat_rejects_and_approves_exact_atlas_plan(owner):
     from test_cloud_approvals import atlas_fixture
     page = owner.page
     atlas_fixture(owner.box)
     project = page.evaluate('()=>state.project')
     cloud_approvals.set_enabled(owner.db, project, True)
     page.evaluate('()=>refresh()')
-    page.get_by_role('button', name='Open cloud settings').click()
-    panel = page.locator('#cloud-panel')
-    expect(panel).to_be_visible()  # drawn once the state has been read
-    expect(panel.locator('#cloud-guide')).to_contain_text('Compare the entire fingerprint')
-    expect(panel.locator('#cloud-add-passkey')).to_be_disabled()
-    assert panel.bounding_box()['y'] >= page.locator('.navigation').bounding_box()['height']
-    owner.enrol()
-    expect(panel.locator('#cloud-problem')).to_be_hidden()
-    page.evaluate("()=>showView('chat')")
     for reject in (True, False):
         page.evaluate("""()=>api('/api/chat',{method:'POST',body:JSON.stringify({
             project_id:state.project,conversation_id:state.history.conversation.id,content:'Connect Atlas to Tailscale'})})""")
@@ -380,11 +298,6 @@ def test_group_in_chat_guides_setup_rejects_and_approves_exact_atlas_plan(owner)
             expect(page.get_by_text('Group result declined', exact=True)).to_be_visible(timeout=10000)
             assert owner.box.cloud.writes == []
             continue
-        owner.verified(False)
-        card.get_by_role('button', name='Approve all').click()
-        expect(page.locator('#notice')).to_contain_text('The card still waits')
-        assert owner.box.cloud.writes == []
-        owner.verified(True)
         card.get_by_role('button', name='Approve all').click()
         expect(card).to_have_attribute('data-status', 'done')
         expect(owner.opened(card)).to_contain_text('Undo step 1')
@@ -393,31 +306,35 @@ def test_group_in_chat_guides_setup_rejects_and_approves_exact_atlas_plan(owner)
 
 
 @pytest.mark.parametrize('width', [1280, 393])
-def test_by_default_a_press_approves_without_passkey_or_setup(owner, width):
+def test_a_press_approves_without_any_setup(owner, width):
     from test_cloud_approvals import atlas_fixture
     page, cloud = owner.page, owner.box.cloud
-    owner.box.require(False)
     page.set_viewport_size({'width': width, 'height': 851})
     atlas_fixture(owner.box)
     cloud_approvals.set_enabled(owner.db, page.evaluate('()=>state.project'), True)
     page.evaluate('()=>refresh()')
-    owner.count_prompts()
     owner.settings()
     panel = page.locator('#cloud-panel')
-    expect(panel.locator('#cloud-require')).not_to_be_checked()
-    for name in ('problem', 'guide', 'passkeys', 'add-passkey', 'passkey-note'):  # nothing asks for a passkey
-        expect(panel.locator(f'#cloud-{name}')).to_be_hidden()
+    expect(panel.locator('#cloud-problem')).to_be_hidden()
     page.evaluate("()=>showView('chat')")
     expect(page.locator('#host-actions .cloud-outdated')).to_have_count(0)
 
     card = owner.propose('cloudflare_set_zone_setting', SSL)
-    assert 'passkey' not in card.inner_text().lower() and owner.fits()
+    assert owner.fits()
     card.get_by_role('button', name=APPROVE).click()
     expect(card).to_have_attribute('data-status', 'done')
     owner.opened(card).get_by_role('button', name='Undo').click()
-    page.locator('#host-actions .host-action[data-status=pending]').get_by_role('button', name=APPROVE).click()
-    expect(card).to_contain_text('undone later')
+    expect(card).to_contain_text('undone later')  # stricter again: it opens nothing, so it ran at once
+    expect(page.locator('#host-actions .host-action[data-status=pending]')).to_have_count(0)
     assert len(cloud.writes) == 2
+
+    # an ordinary change never waits: its line shows the result, and it can be taken back
+    done = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'})
+    expect(done).to_have_attribute('data-status', 'done')
+    assert owner.opened(done).get_by_role('button').all_inner_texts() == ['–', 'Undo'] and owner.fits()
+    done.get_by_role('button', name='Undo').click()
+    expect(done).to_contain_text('undone later')
+    assert len(cloud.writes) == 4 and cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] == '192.0.2.1'
 
     # what is pressed is the plan on the card: another one behind the same card is refused
     card = owner.propose('cloudflare_set_zone_setting', SSL)
@@ -427,7 +344,7 @@ def test_by_default_a_press_approves_without_passkey_or_setup(owner, width):
     expect(card).to_have_attribute('data-status', 'pending')
     card.get_by_role('button', name='No', exact=True).click()
     expect(card).to_have_attribute('data-status', 'declined')
-    assert len(cloud.writes) == 2
+    assert len(cloud.writes) == 4
 
     page.evaluate("""()=>api('/api/chat',{method:'POST',body:JSON.stringify({
         project_id:state.project,conversation_id:state.history.conversation.id,content:'Connect Atlas to Tailscale'})})""")
@@ -435,63 +352,12 @@ def test_by_default_a_press_approves_without_passkey_or_setup(owner, width):
     expect(group).to_be_visible(timeout=10000)
     group.get_by_role('button', name='Approve all').click()
     expect(page.get_by_text('Group result done', exact=True)).to_be_visible(timeout=10000)
-    assert len(cloud.auth_keys) == 1 and owner.prompts() == 0
-
-
-@pytest.mark.parametrize('width', [1280, 393])
-def test_require_passkey_is_switched_on_after_enrolment_and_off_only_with_the_passkey(owner, width):
-    page, box = owner.page, owner.box  # noqa: F811
-    box.require(False)
-    page.set_viewport_size({'width': width, 'height': 851})
-    owner.count_prompts()
-    owner.settings()
-    switch, problem = page.locator('#cloud-require'), page.locator('#cloud-problem')
-    expect(switch).to_be_enabled()
-    expect(switch).not_to_be_checked()
-    switch.click()  # no passkey yet: it stays off and says what to do first
-    expect(problem).to_contain_text('stays off until a passkey is enrolled')
-    expect(problem).to_contain_text('sudo linko-cloud-approver enrol')
-    expect(page.locator('#cloud-guide')).to_be_visible()
-    expect(switch).not_to_be_checked()
-    assert approver.passkey_required(box.paths) is False and owner.fits()
-    owner.enrol()
-    expect(problem).to_be_hidden()
-    expect(page.locator('#cloud-passkey-note')).to_contain_text('Switch on Require passkey')
-    expect(switch).not_to_be_checked()
-    switch.click()
-    expect(switch).to_be_checked()
-    page.wait_for_function("()=>!cloudPanel.busy&&cloudPanel.state.passkey_setting==='on'")
-    assert approver.passkey_required(box.paths) is True and owner.prompts() == 0
-
-    page.evaluate("()=>showView('chat')")
-    card = owner.propose('cloudflare_set_zone_setting', SSL)
-    card.get_by_role('button', name=APPROVE).click()
-    expect(card).to_have_attribute('data-status', 'done')
-    assert owner.prompts() == 1 and len(box.cloud.writes) == 1
-
-    owner.settings()
-    owner.verified(False)
-    switch.click()
-    expect(page.locator('#notice')).to_contain_text('A passkey is still required')
-    expect(switch).to_be_checked()
-    assert approver.passkey_required(box.paths) is True
-    owner.verified(True)
-    switch.click()
-    expect(switch).not_to_be_checked()
-    page.wait_for_function("()=>!cloudPanel.busy&&cloudPanel.state.passkey_setting==='off'")
-    assert approver.passkey_required(box.paths) is False and owner.prompts() == 3 and owner.fits()
-    expect(page.locator('#cloud-passkeys')).to_contain_text('phone')  # still there for the next time
-
-    box.paths.requirement.write_text('damaged')
-    page.evaluate('()=>loadCloud()')
-    expect(problem).to_contain_text('sudo linko-cloud-approver passkey-off')
-    expect(switch).to_be_disabled()
+    assert len(cloud.auth_keys) == 1
 
 
 def test_a_question_about_a_waiting_group_is_answered_while_the_group_waits(owner):
     from test_cloud_approvals import atlas_fixture
     page = owner.page
-    owner.box.require(False)
     atlas_fixture(owner.box)
     cloud_approvals.set_enabled(owner.db, page.evaluate('()=>state.project'), True)
     page.evaluate('()=>refresh()')
@@ -518,7 +384,6 @@ def test_a_question_about_a_waiting_group_is_answered_while_the_group_waits(owne
 @pytest.mark.parametrize('width,height', [(1280, 900), (393, 851), (393, 420)])
 def test_cards_leave_half_of_the_chat_and_stay_as_the_owner_put_them(owner, width, height):
     page = owner.page
-    owner.box.require(False)
     page.set_viewport_size({'width': width, 'height': height})
     first = owner.propose('tailscale_set_policy', {'policy': LONG_ACL})
     second = owner.propose('cloudflare_set_zone_setting', SSL)
@@ -537,7 +402,7 @@ def test_cards_leave_half_of_the_chat_and_stay_as_the_owner_put_them(owner, widt
     second.locator('.card-minimize').click()
     first.locator('pre').evaluate('d=>{d.scrollTop=120}')
     page.evaluate("()=>{document.getElementById('host-actions').scrollTop=30}")
-    third = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'})
+    third = owner.propose('cloudflare_delete_access_rule', {'zone_id': ZONE, 'rule_id': RULE})
     expect(third).to_have_count(1)
     third.locator('.card-minimize').click()
     page.evaluate("()=>{document.getElementById('host-actions').scrollTop=30;return refresh();}")

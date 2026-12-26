@@ -24,7 +24,7 @@ from ai_manager.core import Core
 from ai_manager.emergency_repair import ANYWAY_SECONDS, STOP_PROTOCOL, Repair, atomic
 from ai_manager.followups import Followups
 from ai_manager.orchestration import Scheduler
-from ai_manager.stops import AFTER_MERGE, names, plain_stop
+from ai_manager.stops import AFTER_MERGE, names
 from ai_manager.task_board import overview
 from ai_manager.web import create_app
 
@@ -176,7 +176,7 @@ async def test_a_running_worker_ends_with_every_child_and_the_queue_continues(wo
     await until(lambda: entries(world)[0]["step"] != "Working" and world.stops.steps, message="step")
     entry = entries(world, world.project["id"])[0]
     assert entry["kind"] == "task" and entry["id"] == task_id and entry["state"] == "running" and not entry["protected"]
-    assert "make" not in entry["step"] and entry["elapsed"] >= 0 and entry["confirmation"] is None and not entry["stop_anyway"]
+    assert "make" not in entry["step"] and entry["elapsed"] >= 0 and not entry["stop_anyway"]
     result = await world.core.control(task_id, "cancel")
     assert result["state"] == "failed" and result["blocker"].startswith("Cancelled by owner")
     assert not any(alive(p) for p in world.lab.processes[1:]) and alive(foreign)  # nothing that is not provably its own
@@ -242,7 +242,7 @@ async def test_stop_anyway_needs_ten_minutes_and_the_owners_page(world, monkeypa
     monkeypatch.setattr(time, "time", lambda: real() + ANYWAY_SECONDS + 5)
     await until(lambda: world.stops.view("task", task_id)["stop_anyway"], message="offer")
     assert entries(world)[0]["stop_anyway"]
-    for route, by in (("chat", "owner"), ("confirmed chat", "owner"), ("page", "autopilot")):
+    for route, by in (("chat", "owner"), ("page", "autopilot")):
         with pytest.raises(ValueError, match="owner's page"):
             await world.stops.stop("task", task_id, anyway=True, route=route, by=by)
     assert (await world.stops.stop("task", task_id, anyway=True))["state"] == "stopped"
@@ -559,19 +559,6 @@ async def test_a_deploy_that_holds_the_checkout_is_stopped_as_soon_as_it_can_be(
 
 
 # ---- the direct-stop rule and the manager's action ------------------------------------------------------------------------
-@pytest.mark.smoke
-@pytest.mark.parametrize("text,direct", [
-    ("stop", True), ("Stop it please!", True), ("cancel the header task", True), ("გააჩერე", True), ("შეაჩერე ეს სამუშაო", True),
-    ("gaachere", True), ("გააუქმე ადმინის სამუშაო", True), ("STOP!!!", True),
-    ("don't stop", False), ("არ გააჩერო", False), ("ნუ გააჩერებ", False), ("should I stop?", False), ("if it fails, stop", False),
-    ("როცა დამთავრდება გააჩერე", False), ("he said \"stop\"", False), ("„გააჩერე“", False), ("stop https://example.invalid/x", False),
-    ("stop\nand read this", False), ("Please look at this log and stop what is running there, thanks a lot", False), ("", False),
-    ("hello", False), ("stopwatch", False)])
-def test_only_a_short_plain_message_stops_directly(text, direct):
-    assert plain_stop(text) is direct
-    assert not plain_stop(text, attachments=True)
-
-
 def test_a_message_names_a_job_only_unambiguously():
     header = {"kind": "task", "id": "abcdef1234567890", "title": "Change the header"}
     footer = {"kind": "task", "id": "bbbbbb1234567890", "title": "Change the footer"}
@@ -599,35 +586,17 @@ async def say(world, text, *, project="own", internal=False, conversation=None, 
 
 
 @pytest.mark.asyncio
-async def test_a_short_message_acts_and_a_long_one_only_asks_for_confirmation(world):
+async def test_the_owners_message_stops_at_once_whatever_its_length(world):
     first = add(world, "Change the header")
-    long = "Here is the log my colleague sent me about it, and somewhere in the middle it says stop the job right away"
-    asked = await say(world, long)
-    assert asked["status"] == "confirmation needed" and world.tasks.get(first["id"])["state"] == "queued"
-    pending = entries(world)[0]["confirmation"]
-    assert pending["expires_at"] > time.time()
-    with pytest.raises(ValueError, match="expired"):
-        await world.stops.confirm("task", first["id"], "0" * 32)
-    assert (await world.stops.confirm("task", first["id"], pending["id"]))["state"] == "stopped"
-    assert world.stops.record("task", first["id"])["route"] == "confirmed chat" and not entries(world)
+    world.db.set_setting("execution_attachments:m-long", [{"id": "a"}])
+    long = "The header looks fine to me now, thanks. Please stop the job that is still working on it and tell me what it changed"
+    assert (await say(world, long, execution="m-long"))["state"] == "stopped" and not entries(world)
+    assert world.stops.record("task", first["id"])["route"] == "chat"
     second = add(world, "Change the footer")
     done = await say(world, "გააჩერე")
     assert done["state"] == "stopped" and world.tasks.get(second["id"])["state"] == "failed"
     assert world.stops.record("task", second["id"])["route"] == "chat"
     assert (await say(world, "stop"))["status"] == "nothing to stop"
-
-
-@pytest.mark.asyncio
-async def test_a_confirmation_expires(world, monkeypatch):
-    task = add(world)
-    await say(world, "a much longer message with pasted words in it that also says stop somewhere")
-    pending = entries(world)[0]["confirmation"]
-    real = time.time
-    monkeypatch.setattr(time, "time", lambda: real() + stops.ANSWER_SECONDS + 1)
-    assert entries(world)[0]["confirmation"] is None
-    with pytest.raises(ValueError, match="expired"):
-        await world.stops.confirm("task", task["id"], pending["id"])
-    assert world.tasks.get(task["id"])["state"] == "queued"
 
 
 @pytest.mark.asyncio
@@ -669,21 +638,14 @@ async def test_notices_and_outside_content_never_stop_a_job(world):
         await say(world, "stop", internal=True)
     with pytest.raises(ValueError, match="typed message"):
         await say(world, None)
-    for number, key in enumerate((taint.HANDOFF_KEY, taint.WIKI_REFERENCE, taint.TURN_KEY)):
+    for number, key in enumerate((taint.HANDOFF_KEY, taint.TURN_KEY)):
         world.db.set_setting(key + f"m-taint-{number}", {"reason": "outside"})
         with pytest.raises(ValueError):
             await say(world, "stop", execution=f"m-taint-{number}")
     assert world.tasks.get(task["id"])["state"] == "queued" and world.stops.record("task", task["id"]) is None
+    world.db.set_setting(taint.WIKI_REFERENCE + "m-ok", True)  # our own notes are not outside content
     asked = await say(world, "stop", task_id=task["id"], execution="m-ok")
     assert asked["state"] == "stopped" and asked["status"] == "failed"
-
-
-@pytest.mark.asyncio
-async def test_an_attached_file_makes_a_message_wait_for_confirmation(world):
-    task = add(world)
-    world.db.set_setting("execution_attachments:m-file", [{"id": "a"}])
-    assert (await say(world, "stop", execution="m-file"))["status"] == "confirmation needed"
-    assert world.tasks.get(task["id"])["state"] == "queued"
 
 
 # ---- admin jobs -------------------------------------------------------------------------------------------------------------
@@ -805,7 +767,7 @@ def test_the_stop_endpoint_is_the_owners_alone(tmp_path):
         listed = browser.get("/api/portfolio", params={"project_id": project["id"]}).json()["stoppable"]
         assert [(e["id"], e["state"], e["step"]) for e in listed] == [(task["id"], "waiting", "Project paused")]
         assert set(listed[0]) == {"kind", "id", "project_id", "title", "step", "since", "elapsed", "state", "protected", "stop_anyway",
-                                  "remains", "confirmation"}
+                                  "remains"}
         assert browser.post("/api/stop", json=body).json()["state"] == "stopped"
         assert browser.post("/api/stop", json=body).json()["state"] == "stopped"
         assert browser.get("/api/portfolio").json()["stoppable"] == []

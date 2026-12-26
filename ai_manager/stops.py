@@ -14,7 +14,6 @@ import contextvars
 import json
 import logging
 import re
-import secrets
 import signal
 import threading
 import time
@@ -32,46 +31,22 @@ from .emergency_repair import (
     trim,
 )
 
-KEY, CONFIRM, OFFER = "stop:", "stop_confirm:", "stop_offer:"
+KEY, OFFER = "stop:", "stop_offer:"
 OPEN = ("stopping", "stopping_after_step")
 SETTLED = ("stopped", "could_not_stop", "finished")
 KINDS = ("task", "host", "deploy")
 WORKER_TAG = "LINKO_WORKER_TAG"  # the tag scripts/worker_launcher.py gives an isolated worker; same-user workers get it too
-ANSWER_SECONDS = 600  # a pending confirmation, or a question which job was meant, is good this long
+ANSWER_SECONDS = 600  # a question which job was meant is good this long
 RECHECK_SECONDS = 60
 GRACE_SECONDS = 10
 AFTER_MERGE_SECONDS = 30
 WHO = {"owner": "owner", "autopilot": "Autopilot"}
 AFTER_MERGE = "Stopped by owner after the merge; not deployed"
-NEEDS_CONFIRMATION = ("Nothing was stopped. The owner has to press the confirmation on their page, or send a short message with "
-                      "only the stop request. It expires in 10 minutes. Tell them that.")
 CHOOSE = "Several jobs match. Ask the owner which one; never choose yourself."
 
 RUN = contextvars.ContextVar("linko_run", default=None)  # the execution whose checks run in this thread (Core._run)
 ENDED = set()  # executions being stopped: no further check command starts for them
 log = logging.getLogger(__name__)
-
-# ---- the direct-stop rule -------------------------------------------------------------------------------------------------
-# The application cannot tell typed words from pasted ones inside one message. So only a message that is itself a stop
-# request acts at once: one line, at most 60 characters, a stop word, and no link, quotation, attachment, question or
-# negation. Everything else only prepares a confirmation for the owner's page.
-PLAIN_CHARS = 60
-STOP_WORD = re.compile(r"\b(?:stop|cancel|abort|halt|kill|terminate|end)\b|"
-                       r"(?:^|\W)(?:გააჩერ|შეაჩერ|გაჩერ|შეჩერ|შეწყვიტ|სტოპ|გააუქმ|გაუქმ|მოკალ)|"
-                       r"\b(?:ga?achere|she?achere|gacher|shecher|shetsqvit|shewyvit|gaauqm|gauqm|stopi)", re.I)
-NOT_PLAIN = re.compile(r"\w+://|www\.|[\"'`“”„«»<>{}\[\]|?]|[\n\r]|\b(?:do\s*n.?t|dont|not|never|without|unless|if|when|after|before|until)\b|"
-                       r"(?:^|\s)(?:არ|ნუ|არა|აღარ|არც|თუ|როცა|როდესაც|მერე|შემდეგ|სანამ|ar|nu|agar|aghar)(?:\s|$)", re.I)
-
-
-def short_plain(text, attachments=False):
-    text = (text or "").strip()
-    return bool(text) and not attachments and len(text) <= PLAIN_CHARS and not NOT_PLAIN.search(text)
-
-
-def plain_stop(text, attachments=False):
-    """True when an owner's message is nothing but a short stop request (English or Georgian)."""
-    return short_plain(text, attachments) and bool(STOP_WORD.search(text))
-
 
 def words(text):
     return {w for w in re.findall(r"[^\W\d_]{3,}", (text or "").casefold())} - {
@@ -235,7 +210,6 @@ class Stops:
             raise ValueError("Unknown job")
         if anyway and (by != "owner" or route != "page"):
             raise ValueError("Stop anyway is only available on the owner's page")
-        self.drop_confirmation(kind, job_id)
         if kind == "host":
             await self.stop_host(job_id, route, anyway)
         elif kind == "deploy":
@@ -680,35 +654,9 @@ class Stops:
                               "step": "Could not be ended", "since": record["requested_at"]})
         for entry in found:
             entry["elapsed"] = max(0, round(now - entry["since"])) if entry["since"] and entry["state"] != "waiting" else None
-            entry["confirmation"] = self.confirmation(entry["kind"], entry["id"])
         return found
 
     # ---- the manager's cancel action --------------------------------------------------------------------------------------
-    def confirmation_keys(self, kind, job_id):
-        """A deploy a task requested is one line with that task, so both names find the same confirmation."""
-        keys = [f"{CONFIRM}{kind}:{job_id}"]
-        if kind == "task" and (request := self.pending_deploy(job_id)):
-            keys.append(f"{CONFIRM}deploy:{request['id']}")
-        return keys
-
-    def confirmation(self, kind, job_id):
-        """The pending confirmation a longer chat message left for the owner's page, until it expires."""
-        for key in self.confirmation_keys(kind, job_id):
-            if (saved := self.db.setting(key)) and saved["expires_at"] > time.time():
-                return {"id": saved["id"], "expires_at": saved["expires_at"]}
-        return None
-
-    def drop_confirmation(self, kind, job_id):
-        for key in self.confirmation_keys(kind, job_id):
-            self.db.run("DELETE FROM settings WHERE key=?", (key,))
-
-    async def confirm(self, kind, job_id, confirmation):
-        """The owner pressed the confirmation on their page."""
-        pending = self.confirmation(kind, job_id)
-        if not pending or not isinstance(confirmation, str) or not secrets.compare_digest(pending["id"], confirmation):
-            raise ValueError("This confirmation has expired. Press Stop, or ask again")
-        return await self.stop(kind, job_id, route="confirmed chat")
-
     def candidates(self, conversation_id, restricted=False):
         """Jobs this chat started that have not ended."""
         found = [{"kind": "task", "id": row["id"], "title": trim(self.title(row), 80), "state": self.view("task", row["id"])["state"]}
@@ -758,10 +706,9 @@ class Stops:
                               (execution_id, conversation))
         from . import taint
         if (params.get("internal") or not message or taint.turn_untrusted(self.db, execution_id)
-                or self.db.setting(taint.HANDOFF_KEY + str(execution_id)) or self.db.setting(taint.WIKI_REFERENCE + str(execution_id))):
+                or self.db.setting(taint.HANDOFF_KEY + str(execution_id))):
             raise ValueError("Only the owner's own typed message can stop a job")
         text = message["content"]
-        attached = bool(self.db.setting("execution_attachments:" + str(execution_id)))
         own = self.candidates(conversation, restricted)
         offer = self.db.setting(OFFER + conversation) or {}
         offered = offer.get("jobs", []) if offer.get("at", 0) > time.time() - ANSWER_SECONDS and offer.get("execution") != execution_id else []
@@ -778,9 +725,6 @@ class Stops:
         if not (answered or len(own) == 1 and is_own or names(text, target, own)):
             view = self.view(target["kind"], target["id"])
             return self.offer(conversation, execution_id, own if is_own else [*own, {**target, "state": view["state"]}])
-        if self.view(target["kind"], target["id"])["state"] not in {"finished", "stopped", "could_not_stop"} and not (
-                plain_stop(text, attached) or answered and short_plain(text, attached)):
-            return self.ask(target, execution_id)
         self.db.run("DELETE FROM settings WHERE key=?", (OFFER + conversation,))
         state = await self.stop(target["kind"], target["id"], route="chat")
         context = self.core.tasks.context(self.core.tasks.get(target["id"])) if target["kind"] == "task" else {}
@@ -792,13 +736,3 @@ class Stops:
                          (OFFER + conversation, json.dumps({"at": time.time(), "execution": execution_id,
                                                             "jobs": [[j["kind"], j["id"]] for j in jobs]})))
         return {"status": "choose", "note": CHOOSE, "candidates": jobs}
-
-    def ask(self, target, execution_id):
-        pending = {"id": secrets.token_hex(16), "expires_at": time.time() + ANSWER_SECONDS, "execution_id": execution_id}
-        with self.db.transaction() as conn:
-            conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         (f"{CONFIRM}{target['kind']}:{target['id']}", json.dumps(pending)))
-            self.db.event(conn, "stop.confirmation", {"kind": target["kind"], "id": target["id"]}, None,
-                          target["id"] if target["kind"] == "task" else None, execution_id)
-        return {"status": "confirmation needed", "note": NEEDS_CONFIRMATION, "kind": target["kind"], "id": target["id"],
-                "title": target["title"], "expires_at": pending["expires_at"]}

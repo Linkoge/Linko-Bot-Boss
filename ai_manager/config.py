@@ -82,7 +82,7 @@ class Settings:
         default_factory=lambda: tuple(os.getenv("AI_MANAGER_TRUSTED_PROXIES", "127.0.0.1,::1").split(","))
     )
     # Allow-list of client addresses (IPs/CIDRs). Set: every other client gets 403 before auth (loopback health checks stay
-    # allowed); unset: no client restriction. The Add User step writes the enrolled PC's Tailscale IP here.
+    # allowed); unset: no client restriction. The Add User step writes the joined PC's Tailscale IP here.
     allowed_clients: tuple[str, ...] = field(
         default_factory=lambda: tuple(os.getenv("AI_MANAGER_ALLOWED_CLIENTS", "").split(","))
     )

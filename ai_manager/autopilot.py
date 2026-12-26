@@ -58,12 +58,13 @@ STATUSES = ("active", "paused", "waiting", "stopped", "done")
 APPROVAL = "NEEDS OWNER APPROVAL:"
 # Even on full autopilot these wait for the owner (rule 8). Everything inside this machine is the loop's own call.
 APPROVALS = (
+    "changing who can get in (accounts, passwords, keys, access rules, public exposure), and any use of the owner's real "
+    "accounts or secrets, of Main or of another machine",
     "spending money or using paid services",
-    "publishing or anything outward-facing (posts, emails, public repositories, releases)",
-    "touching Main or any other machine",
-    "the owner's real accounts or secrets",
-    "changing autopilot's own rules or limits (its env lines, the sudoers drop-in, budgets, this list)",
+    "sending or publishing anything as the owner (posts, emails, public repositories, releases)",
+    "permanently deleting what cannot be restored",
 )
+LIMITS = "Never change autopilot's own rules or limits (its env lines, the sudoers drop-in, budgets, the approval list)."
 # Backstop for the planner's own "risky" call: steps that can leave the machine unbootable or without a desktop.
 RISKY = re.compile(r"display manager|\b(gdm3?|lightdm|sddm|xorg|wayland|grub|initramfs|bootloader|boot config|"
                    r"kernel|fstab|systemd-boot)\b|\b(apt(-get)?|dpkg|snap|dnf|pacman)\s+(remove|purge|-r|autoremove)\b"
@@ -74,6 +75,7 @@ WORKER_RULES = (
     "Do exactly this one step, then report what you changed, what you observed and how to verify it.",
     f"Do NOT do any of the following; instead stop and write one line '{APPROVAL} <what and why>': "
     + "; ".join(APPROVALS) + ".",
+    LIMITS,
 )
 log = logging.getLogger(__name__)
 

@@ -1,6 +1,6 @@
 """Add User: onboarding records (name, email, state, receipt) and their route to the privileged host helper.
 
-One record is one state: pending -> enrolling -> provisioning -> done | failed (Retry: failed -> provisioning). The web app
+One record is one state: pending -> joining -> provisioning -> done | failed (Retry: failed -> provisioning). The web app
 never runs as root. Planning and applying are spooled to `<data>/onboarding/requests/<id>.json`; the user path unit
 installed by scripts/install_onboarding.py starts the root-owned copy of ai_manager/provision.py through its sudoers rule,
 which writes `<data>/onboarding/results/<id>.json`; `refresh()` folds results into the record. Runbook: docs/ONBOARDING.md.
@@ -15,11 +15,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import enrollment, tailnet_policy
+from . import pc_join, tailnet_policy
 from .config import CODE_ROOT
 from .provision import DEFAULT_CONFIG, HOST_CONFIG, ProvisionError, http_json, load_config, manager_port, validate_request
 
-STATES = ("pending", "enrolling", "provisioning", "done", "failed")
+STATES = ("pending", "joining", "provisioning", "done", "failed")
 PLAN_WAIT, APPLY_WAIT = 300, 3 * 3600
 INSTALL_HINT = ("The host helper is not installed. Once, as root: sudo python3 scripts/install_onboarding.py install; "
                 "then as the manager's user: python3 scripts/install_onboarding.py activate (docs/ONBOARDING.md).")
@@ -87,14 +87,14 @@ class Onboarding:
                 "steps": [{"title": t, "status": s, "detail": d} for t, s, d in steps], "error": row["error"],
                 "has_login": bool(row["login_secret"]), "created_at": row["created_at"], "updated_at": row["updated_at"],
                 "hostname": f"{row['name']}.{row['domain']}" if row["domain"] else "",
-                "url": instance_url(steps), "tag": enrollment.user_tag(row["name"]),
+                "url": instance_url(steps), "tag": pc_join.user_tag(row["name"]),
                 "policy": self.policy(row["name"], instance_port(steps))}
 
     def manager_ip(self):
         """The manager's tailnet IP for the snippet (cached once known; a failed lookup is retried at most every 30 seconds)."""
         if not self._manager_ip and (self._manager_ip_tried is None or self.now() - self._manager_ip_tried > 30):
             self._manager_ip_tried = self.now()
-            self._manager_ip = enrollment.manager_tailnet_ip(self.config())
+            self._manager_ip = pc_join.manager_tailnet_ip(self.config())
         return self._manager_ip
 
     def policy(self, name, port):
@@ -178,12 +178,12 @@ class Onboarding:
     def apply(self, identifier):
         self.refresh()
         row = self.row(identifier)
-        if row["state"] not in ("pending", "enrolling", "failed"):
+        if row["state"] not in ("pending", "joining", "failed"):
             raise ValueError("This user is already being provisioned or is done")
         if not row["device_id"]:
-            raise ValueError("Waiting for the PC: run the enrollment command on it first (or enter its Syncthing device ID)")
+            raise ValueError("Waiting for the PC: run the join command on it first (or enter its Syncthing device ID)")
         self.request(identifier, "apply")
-        # The enrollment token has done its job; nothing can change the device ID from here on.
+        # The join token has done its job; nothing can change the device ID from here on.
         self.update(identifier, state="provisioning", error="", token_hash=None, token_expires_at=None)
         return self.get(identifier)
 
@@ -243,40 +243,40 @@ class Onboarding:
         return ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", host["launcher"], "--data", host["data"], "service", action, name]
 
     # -- the PC reports in ---------------------------------------------------------------------------------------
-    def enrollment_command(self, identifier, auth_key=None, run=None):
+    def join_command(self, identifier, auth_key=None, run=None):
         row = self.row(identifier)
-        if row["state"] not in ("pending", "enrolling"):
-            raise ValueError("Enrollment is only possible before provisioning starts")
+        if row["state"] not in ("pending", "joining"):
+            raise ValueError("The command is only possible before provisioning starts")
         config = self.config()
         if auth_key:
-            if not enrollment.AUTH_KEY_RE.match(auth_key.strip()):
+            if not pc_join.AUTH_KEY_RE.match(auth_key.strip()):
                 raise ValueError("That does not look like a Tailscale auth key (tskey-auth-...)")
             auth_key = auth_key.strip()
         elif config.get("TAILSCALE_API_KEY") and config.get("TAILSCALE_TAILNET"):
-            auth_key = enrollment.mint_auth_key(config, row["name"], self.http)
+            auth_key = pc_join.mint_auth_key(config, row["name"], self.http)
         else:
             raise NeedsAuthKey("No Tailscale API key is configured: paste a single-use auth key instead")
-        token, hashed, expires = enrollment.new_token(self.now())
-        command = enrollment.build_command(
-            auth_key=auth_key, public_key=enrollment.management_public_key(config, Path.home()),
-            windows_folder=row["windows_folder"], url=enrollment.manager_url(config, run, self.settings.port),
-            manager_device=enrollment.syncthing_device_id(config, self.http), token=token, folder_id=f"linko-{row['name']}")
-        # A new command replaces any earlier token, so only the line on screen can enroll.
-        self.update(identifier, state="enrolling", token_hash=hashed, token_expires_at=expires)
+        token, hashed, expires = pc_join.new_token(self.now())
+        command = pc_join.build_command(
+            auth_key=auth_key, public_key=pc_join.management_public_key(config, Path.home()),
+            windows_folder=row["windows_folder"], url=pc_join.manager_url(config, run, self.settings.port),
+            manager_device=pc_join.syncthing_device_id(config, self.http), token=token, folder_id=f"linko-{row['name']}")
+        # A new command replaces any earlier token, so only the line on screen can report in.
+        self.update(identifier, state="joining", token_hash=hashed, token_expires_at=expires)
         return {"command": command, "expires_at": expires}
 
     def report(self, token, hostname, tailscale_ip, device_id):
-        """The enrolled PC's one report. Wrong, expired and reused tokens are indistinguishable (PermissionError)."""
-        hashed = enrollment.digest(token)
+        """The joined PC's one report. Wrong, expired and reused tokens are indistinguishable (PermissionError)."""
+        hashed = pc_join.digest(token)
         with self.db.transaction() as conn:
             # Finding and consuming the token is one atomic step (BEGIN IMMEDIATE): it works exactly once.
             row = conn.execute("SELECT id,auto_apply FROM onboarding WHERE token_hash=? AND token_expires_at>? "
-                               "AND state='enrolling'", (hashed, self.now())).fetchone()
+                               "AND state='joining'", (hashed, self.now())).fetchone()
             if row:
                 conn.execute("UPDATE onboarding SET token_hash=NULL, token_expires_at=NULL, device_id=?, pc_hostname=?, "
                              "tailscale_ip=?, updated_at=? WHERE id=?", (device_id, hostname, tailscale_ip, self.now(), row["id"]))
         if not row:
-            raise PermissionError("Invalid or expired enrollment token")
+            raise PermissionError("Invalid or expired join token")
         if row["auto_apply"]:
             try:
                 self.apply(row["id"])

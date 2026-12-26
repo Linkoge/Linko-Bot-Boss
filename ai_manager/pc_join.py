@@ -1,8 +1,8 @@
-"""Windows enrollment: the single PowerShell line an owner pastes on the new PC.
+"""Joining a Windows PC: the single PowerShell line an owner pastes on the new PC.
 
 The line carries the repository's own deploy/windows/Linko-Setup.ps1 (gzip + base64, so there is no download and no
 public endpoint) and exactly these values: a single-use Tailscale auth key, the management server's SSH *public* key,
-the Windows folder, the manager's tailnet URL (with its port), its Syncthing device ID (public) and a one-time enrollment token.
+the Windows folder, the manager's tailnet URL (with its port), its Syncthing device ID (public) and a one-time join token.
 Cloudflare, Syncthing and Tailscale API keys never appear in it. Runbook: docs/ONBOARDING.md.
 """
 import base64
@@ -136,15 +136,15 @@ def build_command(*, auth_key, public_key, windows_folder, url, manager_device, 
     if not AUTH_KEY_RE.match(auth_key or ""):
         raise ProvisionError("the Tailscale auth key must look like tskey-auth-...")
     if not PUBKEY_RE.match(public_key or "") or not URL_RE.match(url or "") or not DEVICE_RE.match(manager_device or ""):
-        raise ProvisionError("invalid enrollment parameters")
+        raise ProvisionError("invalid join parameters")
     if not FOLDER_RE.match(windows_folder or "") or not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", token) \
             or not re.fullmatch(r"linko-[a-z0-9-]{2,31}", folder_id):
-        raise ProvisionError("invalid enrollment parameters")
+        raise ProvisionError("invalid join parameters")
     text = script if script is not None else SCRIPT.read_text(encoding="utf-8")
     packed = base64.b64encode(gzip.compress(text.encode("utf-8"), mtime=0)).decode()
     unpack = ("[scriptblock]::Create((New-Object IO.StreamReader((New-Object IO.Compression.GZipStream("
               f"(New-Object IO.MemoryStream(,[Convert]::FromBase64String('{packed}'))),"
               "[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8)).ReadToEnd())")
     arguments = {"TailscaleAuthKey": auth_key, "ManagementPublicKey": public_key, "WindowsFolder": windows_folder,
-                 "ManagerUrl": url, "ManagerDeviceId": manager_device, "FolderId": folder_id, "EnrollmentToken": token}
+                 "ManagerUrl": url, "ManagerDeviceId": manager_device, "FolderId": folder_id, "JoinToken": token}
     return f"& ({unpack}) " + " ".join(f"-{name} {ps_quote(value)}" for name, value in arguments.items())

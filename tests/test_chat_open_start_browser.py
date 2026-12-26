@@ -209,16 +209,13 @@ def test_selection_add_delete_and_archive_stay_in_their_own_tab(page, browser_co
         page.locator(f'#{view}-list input').check()
         expect(page.locator(f'#{view}-delete')).to_be_enabled()
     # Both are ticked; deleting ideas leaves the To-Do and its tick alone.
-    asked = []
-    page.once('dialog', lambda dialog: (asked.append(dialog.message), dialog.accept()))
+    # They go to the archive below the list, so nothing asks.
     page.locator('#todo-ideas-delete').click()
     expect(page.locator('#todo-ideas-list article')).to_have_count(0)
-    assert asked == ['Delete 1 selected idea?']
     page.locator('.tabs [data-view=todo]').click()
     expect(page.locator('#todo-list article')).to_have_count(1)
     expect(page.locator('#todo-list input')).to_be_checked()
     expect(page.locator('#todo-extra details')).to_have_count(0)  # the archived idea is not offered here
-    page.once('dialog', lambda dialog: dialog.accept())
     page.locator('#todo-delete').click()
     expect(page.locator('#todo-extra summary')).to_have_text('Archive (1)')
     page.locator('.tabs [data-view=todo-ideas]').click()

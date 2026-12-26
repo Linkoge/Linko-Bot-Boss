@@ -251,21 +251,19 @@ async def test_full_review_scoped_tools_usage_failure_cancel_restart(system, pro
         return ProviderServer(settings, backends={provider: chosen, other: Unavailable(settings)}, active=lambda: other)
 
     reviews = MemoryReviews(memory, settings, factory)
-    with pytest.raises(ValueError, match="Explicitly"):
-        reviews.start(project, False)
-    ref = reviews.start(project, True)["review"]
+    ref = reviews.start(project)["review"]
     await asyncio.gather(*list(reviews.jobs.values()))
     result = memory.get(project, ref)
     assert result["status"] == "candidate" and result["usage"]["turn"]["inputTokens"] == 50
     assert "file:app.py" in result["sources"] and "project:durable_state" in result["sources"]
     assert memory.snapshot(project)["active"] == old["active"]
     ReviewServer.mode = "bad"
-    ref = reviews.start(project, True)["review"]
+    ref = reviews.start(project)["review"]
     await asyncio.gather(*list(reviews.jobs.values()))
     assert memory.get(project, ref)["status"] == "failed"
     assert memory.snapshot(project)["active"] == old["active"]
     ReviewServer.mode = "hang"
-    ref = reviews.start(project, True)["review"]
+    ref = reviews.start(project)["review"]
     await asyncio.sleep(0.02)
     await reviews.cancel(project, ref)
     assert memory.get(project, ref)["status"] == "cancelled"
@@ -290,10 +288,9 @@ def test_review_http_auth_scope_apply_rollback(client):
     browser, app, settings = client
     project = app.state.registry.add(settings.project_roots[0] / "one")["id"]
     assert browser.get(f"/api/projects/{project}/brief").status_code == 401
-    assert browser.post(f"/api/projects/{project}/brief/review", json={"confirmed": True}).status_code == 401
+    assert browser.post(f"/api/projects/{project}/brief/review").status_code == 401
     sign_in(browser, app, settings)
     old = browser.get(f"/api/projects/{project}/brief").json()
-    assert browser.post(f"/api/projects/{project}/brief/review", json={"confirmed": False}).status_code == 409
     ref = app.state.memory.begin(project)
     brief = {**old["brief"], "state": ["Candidate feature"]}
     app.state.memory.candidate(project, ref, brief, [], ["file:app.py"])
@@ -460,7 +457,7 @@ async def test_review_end_to_end_with_mocked_model_respects_limit(system, wrap):
             return {}
 
     reviews = MemoryReviews(memory, system[3], Server)
-    ref = reviews.start(project, True)["review"]
+    ref = reviews.start(project)["review"]
     await asyncio.gather(*list(reviews.jobs.values()))
     result = memory.get(project, ref)
     assert result["status"] == "candidate", result.get("error")

@@ -134,6 +134,12 @@ async def test_delegating_an_untrusted_task_never_routes_it_to_haiku(world):
     ("bash -c 'passwd root'", sensitive.ACCOUNTS), ("timeout 30 sudo -u root usermod -L bob", sensitive.ACCOUNTS),
     ("echo hi | mail -s hello boss@example.com", sensitive.SEND), ("sendmail -t < msg", sensitive.SEND),
     ("msmtp a@example.com < m", sensitive.SEND), ("curl https://api.stripe.com/v1/charges -d amount=5", sensitive.PAYMENT),
+    ("rm -rf ~/projects/site", sensitive.DELETION), ("find . -name '*.db' -delete", sensitive.DELETION),
+    ("ls | xargs rm", sensitive.DELETION), ("rm /tmp/../home/bob/a", sensitive.DELETION),
+    ("sudo mkfs.ext4 /dev/sdb1", sensitive.DELETION), ("sqlite3 a.db 'DROP TABLE users'", sensitive.DELETION),
+    ("docker compose down -v", sensitive.DELETION), ("git push --force origin main", sensitive.DELETION),
+    ("git push origin +main", sensitive.DELETION), ("gh repo delete o/r --yes", sensitive.DELETION),
+    ("gh issue comment 4 -b hello", sensitive.SEND), ("gh repo edit --visibility public", sensitive.ACCOUNTS),
     ("eval \"$(echo cGFzc3dkCg== | base64 -d)\"", sensitive.UNCLEAR),
 ])
 def test_sensitive_shell_commands_are_classified(command, category):
@@ -141,7 +147,10 @@ def test_sensitive_shell_commands_are_classified(command, category):
 
 
 @pytest.mark.parametrize("command", ["ls -la /etc", "git status", "pytest -q", "cat /etc/passwd", "tailscale status",
-                                     "gh repo view", "ufw status", "python3 -m pip install requests", "df -h"])
+                                     "gh repo view", "ufw status", "python3 -m pip install requests", "df -h",
+                                     "sudo systemctl restart nginx", "git push origin main", "rm -rf /tmp/build",
+                                     "docker compose down", "gh auth status", "gh pr list", "docker run --rm x ls",
+                                     "curl https://api.github.com/repos/o/r"])
 def test_ordinary_commands_are_not_on_the_always_ask_list(command):
     assert sensitive.classify_command(command) == []
 
@@ -149,7 +158,8 @@ def test_ordinary_commands_are_not_on_the_always_ask_list(command):
 @pytest.mark.parametrize("text,category", [
     ("Book a flight to Tbilisi for Friday", sensitive.PAYMENT), ("Buy the domain linko.dev", sensitive.PAYMENT),
     ("Send an email to the landlord about the rent", sensitive.SEND),
-    ("Fill out the visa application form with my passport number", sensitive.PERSONAL),
+    ("Fill out the visa application form with my passport number", sensitive.SEND),
+    ("Drop the production database", sensitive.DELETION), ("Permanently delete the old uploads", sensitive.DELETION),
     ("Change the root password", sensitive.ACCOUNTS), ("Add a deploy key to the repo", sensitive.ACCOUNTS),
     ("Update the Tailscale ACLs to allow the new laptop", sensitive.ACCOUNTS)])
 def test_intended_actions_in_words_are_classified(text, category):
@@ -182,8 +192,11 @@ async def test_full_machine_access_never_runs_a_sensitive_command_without_the_ow
     write = await machine.call("machine_write_file", {"path": str(tmp_path / ".ssh/authorized_keys"),
                                                       "content": "ssh-ed25519 AAAA"}, ctx)
     assert write["status"] == "waiting_for_owner" and not (tmp_path / ".ssh").exists()
+    gone = await machine.call("machine_shell", {"command": "rm -rf /srv/photos"}, ctx)
+    assert gone["status"] == "waiting_for_owner" and "deletes something for good" in gone["note"] and machine.shell.ran == []
+    await machine.decide(gone["card_id"], False)
     assert (await machine.call("machine_shell", {"command": "ls"}, ctx))["output"] == "ok"  # ordinary work runs
-    cards = sensitive.MachineActions(world.db).list(world.conversation)
+    cards = sensitive.MachineActions(world.db).list(world.conversation)[:2]
     assert [c["status"] for c in cards] == ["pending", "pending"]
     declined = await machine.decide(cards[1]["id"], False)
     assert declined["status"] == "declined" and not (tmp_path / ".ssh").exists()
@@ -224,7 +237,7 @@ def test_machine_cards_show_in_the_portfolio_and_the_owner_decides(tmp_path):
         card = sensitive.MachineActions(app.state.db).propose("machine_shell", {"command": "sudo passwd bob"},
                                                               [sensitive.ACCOUNTS], "c1")
         listed = browser.get("/api/portfolio").json()["machine_actions"]
-        assert [c["id"] for c in listed] == [card["id"]] and "changes passwords" in listed[0]["description"]
+        assert [c["id"] for c in listed] == [card["id"]] and "changes who can get in" in listed[0]["description"]
         no = browser.post(f"/api/machine-actions/{card['id']}/decision", json={"approve": False})
         assert no.status_code == 200 and no.json()["status"] == "declined"
         assert browser.post(f"/api/machine-actions/{card['id']}/decision", json={"approve": True}).status_code == 400
@@ -339,7 +352,7 @@ async def test_admin_propose_and_autopilot_goal_refuse_a_result_notice_turn(worl
             "conversation_id": world.conversation, "harness": admin_api.HARNESS,
             "arguments": {"action": "admin", "admin": {"op": "propose", "name": "github_protect_branch", "args": {}}}})
     with pytest.raises(ValueError, match="owner's own message"):
-        await world.act("host_helper", manager, host={"op": "propose", "name": "x"})
+        await world.act("host_helper", manager, host={"op": "repair", "name": "x"})
 
 
 # Rule 17: new dependencies are listed --------------------------------------------------------------------------------------

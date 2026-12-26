@@ -136,7 +136,6 @@ async function refresh(loadChat=true){
   if(version!==refreshVersion||selection!==state.selection||project!==state.project||$('app').hidden)return false;
   watchActivity();
   preserveChatPosition(()=>{state.portfolio=portfolio;noteStops(portfolio);renderProjects();renderTasks();renderQuestions();renderHostAgent();});
-  offerStop();
   // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
   const current=portfolio.projects.find(p=>p.id===state.project);
   if(state.project&&(!current||current.visible===false)){await selectProject(null,state.project);return false;}
@@ -325,7 +324,7 @@ function renderProjectMenu(){
     const tier=selected?.github_tier||'personal',offline=tier==='offline';
     if(state.project&&!offline){const pull=element('button','Pull updates now');pull.dataset.project='github-pull';pull.onclick=action(async()=>{pull.disabled=true;try{const result=await api(`/api/projects/${state.project}/pull`,{method:'POST'});notice(result.reason);await refresh(false);}finally{pull.disabled=false;}});actions.append(pull);}
     if(state.project&&!offline&&selected?.repository){const push=element('button','Push to GitHub now');push.dataset.project='github-push';push.title='Pushes main without waiting for the full tests';
-      push.onclick=action(async()=>{if(!confirm('This pushes main without waiting for the full tests. Continue?'))return;push.disabled=true;const project=state.project;
+      push.onclick=action(async()=>{push.disabled=true;const project=state.project;
         try{const result=await api(`/api/projects/${project}/push`,{method:'POST'});state.pushResult={project,ok:result.state==='synced',text:pushText(result)};}
         catch(error){state.pushResult={project,ok:false,text:`GitHub push failed: ${error.message}`};}
         finally{push.disabled=false;}
@@ -831,6 +830,13 @@ function confirmChatReset(archive,keepLast=0){
   closeChatMenu(true);
   if(!state.history?.messages.length)return;
   const project=state.project,selection=state.selection,history=state.history;
+  const run=async()=>{
+    const result=await api(archive?'/api/chat/archive':'/api/chat/clear',{method:'POST',body:JSON.stringify({project_id:project,conversation_id:history.conversation.id,last_message_id:history.messages.at(-1).id,confirmed:true,title:archive?$('chat-archive-name').value:'',...(archive?{keep_last:keepLast}:{})})});
+    if($('chat-confirm').open)$('chat-confirm').close();
+    $('chat-notice').textContent=result.message;$('chat-notice').hidden=false;clearTimeout(state.chatNoticeTimer);state.chatNoticeTimer=setTimeout(()=>$('chat-notice').hidden=true,NOTICE_MS);
+    if(selection===state.selection){state.source?.close();state.source=null;state.execution=null;$('stop-chat').hidden=true;$('send').disabled=false;await loadHistory(selection);}
+  };
+  if(!archive&&!history.trash)return action(run)();  // Restore brings it back; only replacing an earlier trash loses something
   $('chat-confirm-title').textContent=keepLast?'Archive part 10?':archive?'Archive all?':'Clear this chat?';
   $('chat-confirm-description').textContent=keepLast?`Save earlier messages in a searchable archive and keep the latest 10 messages in the active ${projectName(project)} chat (about 5 owner and 5 AI messages).`:archive?`Save the entire ${projectName(project)} conversation in a searchable archive and start a fresh chat.`:`Move the current ${projectName(project)} chat to the single trash slot? It replaces the previous trash. Restore swaps with a nonempty current chat. Archives, tasks and recovery evidence are preserved.`;
   $('chat-archive-label').hidden=!archive;
@@ -840,9 +846,7 @@ function confirmChatReset(archive,keepLast=0){
   $('chat-confirm-form').onsubmit=async event=>{
     event.preventDefault();const button=$('chat-confirm-submit');if(button.disabled)return;button.disabled=true;
     try{
-      const result=await api(archive?'/api/chat/archive':'/api/chat/clear',{method:'POST',body:JSON.stringify({project_id:project,conversation_id:history.conversation.id,last_message_id:history.messages.at(-1).id,confirmed:true,title:archive?$('chat-archive-name').value:'',...(archive?{keep_last:keepLast}:{})})});
-      $('chat-confirm').close();$('chat-notice').textContent=result.message;$('chat-notice').hidden=false;clearTimeout(state.chatNoticeTimer);state.chatNoticeTimer=setTimeout(()=>$('chat-notice').hidden=true,NOTICE_MS);
-      if(selection===state.selection){state.source?.close();state.source=null;state.execution=null;$('stop-chat').hidden=true;$('send').disabled=false;await loadHistory(selection);}
+      await run();
     }catch(error){$('chat-confirm-error').textContent=error.message;}finally{button.disabled=false;}
   };
   $('chat-confirm').showModal();
@@ -850,23 +854,28 @@ function confirmChatReset(archive,keepLast=0){
 $('archive-part-chat').onclick=()=>confirmChatReset(true,10);
 $('archive-chat').onclick=()=>confirmChatReset(true);$('clear-chat').onclick=()=>confirmChatReset(false);
 $('chat-confirm-cancel').onclick=()=>$('chat-confirm').close();
-function confirmTrash(restore){
+function changeTrash(restore){
   closeChatMenu(true);const history=state.history;if(!history?.trash)return;
   const project=state.project,selection=state.selection;
-  $('chat-confirm-title').textContent=restore?'Restore Trash?':'Empty Trash?';
-  $('chat-confirm-description').textContent=restore?'Restore the cleared chat. If this chat has messages, it moves to trash so you can swap back. Your unsent text stays in the composer.':'Remove the cleared chat from the recoverable trash slot? Conversation and task evidence remains retained internally.';
-  $('chat-archive-label').hidden=true;$('chat-confirm-submit').textContent=restore?'Restore Trash':'Empty Trash';
-  $('chat-confirm-submit').className=restore?'primary':'danger';$('chat-confirm-error').textContent='';
+  const run=async()=>{
+    if(selection!==state.selection||audioState.session||(restore&&(attachmentDraft(project).length||attachmentState.uploads.has(project)||submissions.has(project))))throw new Error('Chat or draft attachments changed. Try again.');
+    const result=await api('/api/chat/trash/'+(restore?'restore':'empty'),{method:'POST',body:JSON.stringify({project_id:project,conversation_id:history.conversation.id,last_message_id:history.messages.at(-1)?.id||null,trash_id:history.trash.conversation_id,confirmed:true})});
+    if($('chat-confirm').open)$('chat-confirm').close();
+    notice(result.message);if(selection===state.selection)await loadHistory(selection);
+  };
+  if(restore)return action(run)();  // it swaps back
+  $('chat-confirm-title').textContent='Empty Trash?';
+  $('chat-confirm-description').textContent='Remove the cleared chat from the recoverable trash slot? Conversation and task evidence remains retained internally.';
+  $('chat-archive-label').hidden=true;$('chat-confirm-submit').textContent='Empty Trash';
+  $('chat-confirm-submit').className='danger';$('chat-confirm-error').textContent='';
   $('chat-confirm-form').onsubmit=async event=>{
     event.preventDefault();const button=$('chat-confirm-submit');if(button.disabled)return;button.disabled=true;
     try{
-      if(selection!==state.selection||audioState.session||(restore&&(attachmentDraft(project).length||attachmentState.uploads.has(project)||submissions.has(project))))throw new Error('Chat or draft attachments changed. Confirm again.');
-      const result=await api('/api/chat/trash/'+(restore?'restore':'empty'),{method:'POST',body:JSON.stringify({project_id:project,conversation_id:history.conversation.id,last_message_id:history.messages.at(-1)?.id||null,trash_id:history.trash.conversation_id,confirmed:true})});
-      $('chat-confirm').close();notice(result.message);if(selection===state.selection)await loadHistory(selection);
+      await run();
     }catch(error){$('chat-confirm-error').textContent=error.message;}finally{button.disabled=false;}
   };$('chat-confirm').showModal();
 }
-$('restore-trash').onclick=()=>confirmTrash(true);$('empty-trash').onclick=()=>confirmTrash(false);
+$('restore-trash').onclick=()=>changeTrash(true);$('empty-trash').onclick=()=>changeTrash(false);
 function historyQuery(){const query=new URLSearchParams();if(state.project)query.set('project_id',state.project);return query;}
 async function searchHistory(append=false){
   const request=state.historyRequest=(state.historyRequest||0)+1,query=historyQuery(),offset=append?state.historyOffset||0:0;
@@ -1316,13 +1325,11 @@ function editTodo(kind,entry=null){
     await loadTodos(selection);
   },false);
 }
-for(const [view,{kind,name}] of Object.entries(todoViews)){
+for(const [view,{kind}] of Object.entries(todoViews)){
   $(view+'-add').onclick=()=>editTodo(kind);
   $(view+'-delete').onclick=action(async()=>{
     const project=state.project,selection=state.selection,selected=[...state.todoSelection[kind]];
     if(!selected.length)return;
-    if(!confirm(`Delete ${selected.length} selected ${name}${selected.length===1?'':'s'}?`))return;
-    if(selection!==state.selection||project!==state.project)return;
     await api('/api/todos/archive',{method:'POST',body:JSON.stringify({project_id:project,selected})});
     if(selection===state.selection){state.todoSelection[kind].clear();await loadTodos(selection);}
   });

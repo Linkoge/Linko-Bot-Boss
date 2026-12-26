@@ -55,22 +55,24 @@ def test_a_restart_ends_cards_left_running_but_not_those_of_the_root_service(db)
     for prefix in cards.PREFIXES:
         put(db, prefix, prefix + 'cut', 'running')
         put(db, prefix, prefix + 'waits', 'pending')
+    put(db, 'machine_action:', 'note', 'pending', categories=['lesson'])
     put(db, 'admin_action:', 'plan', 'running', plan_id='p1')
     cards.start(db)
     found = {c['id']: c for prefix in cards.PREFIXES for c in admin_api.Admin(db)._rows(prefix)}
     for prefix in cards.PREFIXES:
         assert found[prefix + 'cut']['status'] == 'unknown' and 'Look before repeating' in found[prefix + 'cut']['error']
-        assert found[prefix + 'waits']['status'] == 'pending'
+        # a repair of the host needs no approval, so an old card for one is over
+        assert found[prefix + 'waits']['status'] == ('expired' if prefix == 'host_action:' else 'pending')
+    assert found['note']['status'] == 'expired' and 'Ask for it in the chat' in found['note']['error']
     assert found['plan']['status'] == 'running'
 
 
 def test_an_unexpected_error_never_leaves_an_approved_card_running(db, monkeypatch):
     def broken(*args):
         raise RuntimeError('odd answer')
-    put(db, 'host_action:', 'h', 'pending', action='restart_service', args={})
-    assert host_helper.HostHelper(db, broken).decide('h', True)['status'] == 'unknown'
-    put(db, 'host_action:', 'h2', 'pending', action='restart_service', args={})
-    assert host_helper.HostHelper(db, lambda *a: None).decide('h2', True)['status'] == 'unknown'
+    db.run("INSERT INTO conversations(id,context,created_at) VALUES('c','all',1)")
+    for caller in (broken, lambda *a: None):
+        assert host_helper.HostHelper(db, caller).run('restore_git_owner', {}, 'c')['status'] == 'unknown'
     monkeypatch.setattr(admin_api, 'require_main', lambda: None)
     put(db, 'admin_action:', 'a', 'pending', op='github_protect_branch', args={})
     admin = admin_api.Admin(db, SimpleNamespace(env={}))
