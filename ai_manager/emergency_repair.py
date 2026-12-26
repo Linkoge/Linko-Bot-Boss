@@ -25,6 +25,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+VERSION = '2026.12.26.1'
 FINAL = {'succeeded', 'failed'}
 DEFAULT_TURN_SECONDS = 7200
 HOST_HOME = Path('/var/lib/linko-host-repair')
@@ -424,14 +425,13 @@ def sum_usage(items):
 def turn_usage(raw):
     if not isinstance(raw, dict):
         return {}
-    counts = {key: raw[key] for key in ('input_tokens', 'cached_input_tokens', 'output_tokens')
+    counts = {key: raw[key] for key in ('input_tokens', 'cached_input_tokens', 'cache_creation_input_tokens',
+                                       'output_tokens')
               if type(raw.get(key)) is int and raw[key] >= 0}
-    total, cached = counts.get('input_tokens'), counts.get('cached_input_tokens')
-    if total is not None and cached is not None:
-        if total >= cached:
-            counts['uncached_input_tokens'] = total - cached
-        else:
-            counts.pop('cached_input_tokens')
+    total = counts.get('input_tokens')
+    cache = counts.get('cached_input_tokens', 0) + counts.get('cache_creation_input_tokens', 0)
+    if total is not None and cache <= total:
+        counts['uncached_input_tokens'] = total - cache
     return counts
 
 
@@ -1546,6 +1546,8 @@ class Repair:
 
     def save(self, row):
         row['updated_at'] = time.time()
+        if row.get('status') == 'succeeded':
+            row.setdefault('completed_at', row['updated_at'])
         atomic(self.root / 'requests' / (row['id'] + '.json'), row)
 
     def notice(self, row, text):
@@ -2287,7 +2289,7 @@ class Repair:
 
     def outcome(self, row, log, output, returncode, *, timed_out=False):
         text, error, completed = '', {}, False
-        usage, usage_source, messages = {}, None, {}
+        usage, usage_source, messages, model_usage = {}, None, {}, {}
         rejected, diagnostic = {}, ''
         try:
             fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -2310,7 +2312,8 @@ class Repair:
                     row['session'] = event['thread_id']
                 if isinstance(event.get('session_id'), str) and not event.get('parent_tool_use_id'):
                     row['session'] = event['session_id']
-                if kind == 'system' and event.get('subtype') == 'init' and isinstance(event.get('model'), str):
+                if (kind == 'thread.started' or (kind == 'system' and event.get('subtype') == 'init')) and isinstance(
+                        event.get('model'), str):
                     self.execution_status(row, reported_model=event['model'])
                 if kind == 'rate_limit_event':
                     info = event.get('rate_limit_info')
@@ -2319,7 +2322,8 @@ class Repair:
                 if kind == 'assistant':
                     message = event.get('message')
                     if isinstance(message, dict) and isinstance(message.get('id'), str):
-                        counts = messages.setdefault(message['id'], {})
+                        old_model, counts = messages.setdefault(message['id'], ('', {}))
+                        messages[message['id']] = message.get('model') or old_model, counts
                         for key, value in claude_usage(message.get('usage')).items():
                             counts[key] = max(value, counts.get(key, 0))
                 if kind in {'result', 'turn.completed'}:
@@ -2334,7 +2338,10 @@ class Repair:
                 if kind == 'result':
                     text = event.get('result') or ''
                     models = event.get('modelUsage')
-                    counts = sum_usage(claude_usage(m, model=True) for m in models.values()) if isinstance(models, dict) else {}
+                    if isinstance(models, dict):
+                        model_usage = {name: part for name, raw in models.items()
+                                       if (part := claude_usage(raw, model=True))}
+                    counts = sum_usage(model_usage.values())
                     counts = counts or claude_usage(event.get('usage'))
                     if counts:
                         usage, usage_source = counts, 'run_total'
@@ -2346,10 +2353,12 @@ class Repair:
                         error = {**event, **(child if isinstance(child, dict) else {'message': child or event.get('message')})}
                     elif kind == 'turn.failed' and not error:
                         error = {'message': 'Provider turn failed'}
-        if not usage and (counts := sum_usage(messages.values())):
+        if not usage and (counts := sum_usage(part for _, part in messages.values())):
             usage, usage_source = counts, 'observed_messages'
+            for name, part in messages.values():
+                model_usage[name] = sum_usage((model_usage.get(name, {}), part))
         if usage:
-            self.execution_status(row, usage=usage, usage_source=usage_source)
+            self.execution_status(row, usage=usage, usage_source=usage_source, model_usage=model_usage)
         self.save(row)
         failed = returncode or error or not completed
         diagnostics = str(error.get('message') or diagnostic or 'Provider returned no final result')
@@ -2586,6 +2595,7 @@ def main(argv=None):
         sys.exit(protect(argv[1], argv[3:]))
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', action='version', version=VERSION)
     parser.add_argument('--data', type=Path, default=Path(os.getenv(
         'AI_MANAGER_DATA', '~/.local/share/linko-bot-manager')).expanduser())
     commands = parser.add_subparsers(dest='command', required=True)

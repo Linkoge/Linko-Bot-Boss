@@ -28,6 +28,7 @@ from . import chat_memory
 from .db import new_id
 from .model_settings import manager_route
 from .providers import provider_of, resolve_route, start_for
+from .usage_transport import start_helper
 
 META = "office_chat:"
 PARKED = "chat:"
@@ -56,7 +57,7 @@ def clean_title(text):
 
 
 async def ask(server, workspace, instructions, text, route, timeout, images=(), *, no_tools=False,
-              max_output=20000):
+              max_output=20000, project_id=None):
     """One model turn without application tool handlers. Explicitly disable built-in tools when requested."""
     thread = turn_id = None
     done = False
@@ -68,9 +69,12 @@ async def ask(server, workspace, instructions, text, route, timeout, images=(), 
         thread = await server.thread(workspace, instructions, None, route["model"], **kwargs)
         queue = asyncio.Queue()
         server.queues[thread] = queue
-        turn = await server.request("turn/start", {"threadId": thread, "input": [{"type": "text", "text": text}, *(
-            {"type": "localImage", "path": str(path)} for path in images)],
-                                                   **route, "serviceTierForTurn": "default"})
+        turn = await start_helper(server, {
+            "threadId": thread,
+            "input": [{"type": "text", "text": text}, *(
+                {"type": "localImage", "path": str(path)} for path in images)],
+            **route, "serviceTierForTurn": "default",
+        }, project_id)
         turn_id, output = turn["turn"]["id"], ""
         while True:
             event = await queue.get()
@@ -279,7 +283,7 @@ class OfficeChats:
             server = self.chat.server
             route = await resolve_route(server, manager_route(self.db, project_id))
             reply = await ask(server, self.chat.compactor.workspace, TITLE_INSTRUCTIONS,
-                              "First message:\n" + message[:4000], route, self.title_timeout)
+                              "First message:\n" + message[:4000], route, self.title_timeout, project_id=project_id)
             title = clean_title(chat_memory.scrub(reply))
             if not title:
                 raise ValueError("empty title")

@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import json
+import logging
 import os
 import re
 import signal
@@ -13,6 +14,7 @@ from pathlib import Path
 from . import safe_env, scratch
 from .config import Settings, provider_binary
 from .tool_content import ImageResult
+from .usage_transport import UsageTransport
 
 _RULES_SOURCE = (Path(__file__).resolve().parents[1] / "RULES.md").read_text()
 _MANAGER_START, _MANAGER_END = "<!-- manager-only:start -->", "<!-- manager-only:end -->"
@@ -123,6 +125,8 @@ class AppServer:
         self.process_identity = None
         self.pending = {}
         self.queues = {}
+        self.usage_transport = UsageTransport(settings.data_dir, self.provider)
+        self.usage_requests = {}
         self.serial = 0
         self.reader = None
         self.stderr_reader = None
@@ -311,11 +315,17 @@ class AppServer:
         request_id = self.serial
         future = asyncio.get_running_loop().create_future()
         self.pending[request_id] = future
+        if method == "turn/start":
+            try:
+                self.usage_requests[request_id] = self.usage_transport.start(params)
+            except (OSError, ValueError, KeyError, TypeError):
+                logging.getLogger(__name__).warning("Local usage counter could not start a turn")
         try:
             await self.send({"id": request_id, "method": method, "params": params})
             return await asyncio.wait_for(future, timeout)
         finally:
             self.pending.pop(request_id, None)
+            self.usage_requests.pop(request_id, None)
 
     async def _read(self, process):
         try:
@@ -358,7 +368,10 @@ class AppServer:
                                 CodexError(str(message["error"].get("message", "RPC failed")), message["error"])
                             )
                         else:
-                            future.set_result(message.get("result", {}))
+                            result = message.get("result", {})
+                            if isinstance(result, dict) and (observation := self.usage_requests.get(message["id"])):
+                                observation.turn_id = (result.get("turn") or {}).get("id")
+                            future.set_result(result)
                 else:
                     params = message.get("params", {})
                     if message.get("method") == "account/rateLimits/updated":
@@ -370,6 +383,12 @@ class AppServer:
                         self.catalog_at, self.catalog_retry_at = 0.0, 0.0
                         if invalidate := getattr(self, "usage_invalidate", None):
                             invalidate()
+                    if message.get("method") in {"turn/started", "turn/completed", "model/rerouted",
+                                                  "thread/tokenUsage/updated"}:
+                        try:
+                            self.usage_transport.observe(message["method"], params)
+                        except (OSError, ValueError, KeyError, TypeError):
+                            logging.getLogger(__name__).warning("Local usage observation could not be recorded")
                     thread_id = params.get("threadId") or params.get("thread_id")
                     if thread_id in self.queues:
                         self.queues[thread_id].put_nowait(message)
@@ -377,6 +396,7 @@ class AppServer:
             reason = type(error).__name__
         else:
             reason = "connection closed"
+        self.usage_transport.reset()
         if self.initializing:
             try:
                 await asyncio.wait_for(process.wait(), 1)
@@ -439,7 +459,9 @@ class AppServer:
                 # Codex requires one format per request. Copy the specs to preserve manager thread fingerprints.
                 dynamic_tools = [{"type": "function", **tool} for tool in dynamic_tools]
             result = await self.request("thread/start", {**params, "ephemeral": False, "dynamicTools": dynamic_tools})
-        return result["thread"]["id"]
+        actual_thread = result["thread"]["id"]
+        self.usage_transport.routes[actual_thread] = (model, result.get("model"))
+        return actual_thread
 
     async def _tool_call(self, message):
         params = message.get("params", {})

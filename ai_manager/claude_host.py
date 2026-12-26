@@ -60,6 +60,13 @@ def scrubbed_env():
     return {**safe_env.scrub(), 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'}
 
 
+def has_token_counts(usage, fields):
+    return isinstance(usage, dict) and any(type(usage.get(field)) is int and usage[field] >= 0 for field in fields)
+
+
+TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
+
+
 def usage_counts(usage):
     cached = usage.get('cache_read_input_tokens', 0) or 0
     created = usage.get('cache_creation_input_tokens', 0) or 0
@@ -98,21 +105,24 @@ def sum_counts(items):
     return total
 
 
-def result_usage(result):
-    """Counts for the whole run from a stream-json `result` event: modelUsage (all models, sub-agents included) when
-    present, else its summed `usage`; None when it reports nothing."""
+def model_usage(result):
     models = result.get('modelUsage')
-    if isinstance(models, dict) and models:
-        parts = [usage_counts({
-            'input_tokens': m.get('inputTokens'), 'output_tokens': m.get('outputTokens'),
-            'cache_read_input_tokens': m.get('cacheReadInputTokens'),
-            'cache_creation_input_tokens': m.get('cacheCreationInputTokens')}) for m in models.values() if isinstance(m, dict)]
-        found = sum_counts(parts)
-    elif isinstance(result.get('usage'), dict):
-        found = usage_counts(result['usage'])
-    else:
-        return None
-    return found if found.get('totalTokens') else None
+    if not isinstance(models, dict):
+        return {}
+    return {name: usage_counts({
+        'input_tokens': raw.get('inputTokens'), 'output_tokens': raw.get('outputTokens'),
+        'cache_read_input_tokens': raw.get('cacheReadInputTokens'),
+        'cache_creation_input_tokens': raw.get('cacheCreationInputTokens'),
+    }) for name, raw in models.items() if has_token_counts(
+        raw, ('inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'))}
+
+
+def result_usage(result):
+    """The whole run, including sub-agents, when the session reports a provider total."""
+    if models := model_usage(result):
+        return sum_counts(models.values())
+    raw = result.get('usage')
+    return usage_counts(raw) if has_token_counts(raw, TOKEN_FIELDS) else None
 
 
 def failure(result, rejected=None):
@@ -553,6 +563,8 @@ class Host:
         process.stdin.write(text.encode())
         process.stdin.close()
         self.running[thread_id] = {'turn': turn_id, 'process': process, 'interrupted': False}
+        await self.notify('turn/started', {'threadId': thread_id, 'usageAttempt': 2 if retried else 1,
+                                           'turn': {'id': turn_id, 'status': 'inProgress'}})
         asyncio.create_task(self.pump(thread_id, turn_id, process, token or login, (text, params, retried)))
 
     async def rpc_turn_interrupt(self, params):
@@ -586,6 +598,15 @@ class Host:
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
         per_message, final, rejected = {}, None, None
+        attempt = 2 if again and again[2] else 1
+        reported_model = ''
+
+        def observed_models():
+            parts = {}
+            for (identified, _), (name, usage) in per_message.items():
+                if identified:
+                    parts.setdefault(name, []).append(usage)
+            return {name: sum_counts(usages) for name, usages in parts.items()}
         try:
             async for line in process.stdout:
                 try:
@@ -596,6 +617,7 @@ class Host:
                 if self.native and kind in {'assistant', 'user'}:
                     await self.steps(event, ids)
                 if kind == 'system' and event.get('subtype') == 'init':
+                    reported_model = event.get('model') or reported_model
                     thread = self.load(thread_id)
                     if not thread['session']:
                         thread['session'] = True
@@ -617,19 +639,24 @@ class Host:
                             await self.notify('item/agentMessage/delta', {**ids, 'itemId': turn_id, 'delta': delta})
                     elif inner.get('type') == 'content_block_stop' and block_is_text:
                         separate, block_is_text = True, False
-                elif kind == 'assistant' and not event.get('parent_tool_use_id'):
+                elif kind == 'assistant':
                     message = event.get('message') or {}
-                    texts += [c['text'] for c in message.get('content', []) if c.get('type') == 'text' and c.get('text')]
-                    if message.get('usage'):
-                        # One API message arrives as several events (one per content block) repeating its usage:
-                        # count each message id once, keeping the largest figures seen for it.
+                    child = event.get('parent_tool_use_id')
+                    if not child:
+                        texts += [c['text'] for c in message.get('content', []) if c.get('type') == 'text' and c.get('text')]
+                    if has_token_counts(message.get('usage'), TOKEN_FIELDS):
+                        message_id = message.get('id')
+                        key = (bool(message_id), message_id or len(per_message))
+                        # One API message can arrive in multiple content blocks.
                         last = usage_counts(message['usage'])
-                        key = message.get('id') or f'event-{len(per_message)}'
-                        old = per_message.get(key, {})
-                        per_message[key] = {k: max(v, old.get(k, 0)) for k, v in last.items()}
-                        totals = sum_counts(per_message.values())
+                        name = message.get('model') or (reported_model if not child else '')
+                        old_name, old = per_message.get(key, ('', {}))
+                        per_message[key] = name or old_name, {k: max(v, old.get(k, 0)) for k, v in last.items()}
+                        models = observed_models()
                         await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
-                            'total': totals, 'last': last, 'modelContextWindow': None}})
+                            'total': sum_counts(part for _, part in per_message.values()), 'last': last,
+                            'modelContextWindow': None, 'modelUsage': models, 'runCumulative': True,
+                            'usageAttempt': attempt, 'noStableMessages': not models}})
                 elif kind == 'rate_limit_event':
                     info = event.get('rate_limit_info') or {}
                     if isinstance(info, dict):
@@ -637,11 +664,13 @@ class Host:
                     await self.limits(info)
                 elif kind == 'result':
                     result = event
+                    reported_model = event.get('model') or reported_model
                     final = result_usage(event)
             await process.wait()
             if final:  # the CLI's own run total (every step and sub-agent) replaces the per-message sum
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
-                    'total': final, 'last': final, 'final': True, 'modelContextWindow': None}})
+                    'total': final, 'last': final, 'final': True, 'modelContextWindow': None,
+                    'model': reported_model, 'modelUsage': model_usage(result), 'usageAttempt': attempt}})
         finally:
             state = self.running.pop(thread_id, {})
             if process.returncode is None:

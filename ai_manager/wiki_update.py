@@ -333,7 +333,7 @@ class WikiUpdates:
             raise ValueError(f"the time limit was reached at {payload['part']}. Retry continues from there")
         route = await self.route(project_id)
         return await ask(self.chat.server, self.chat.compactor.workspace, INSTRUCTIONS,
-                         json.dumps(payload, ensure_ascii=False), route, left, no_tools=True, max_output=200000)
+                         json.dumps(payload, ensure_ascii=False), route, left, no_tools=True, max_output=200000, project_id=project_id)
 
     async def plan(self, job, chat, place, deadline, redo=None):
         """Ask the model for edits until its answer is usable and names only pages it has read."""

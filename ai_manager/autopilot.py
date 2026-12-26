@@ -737,7 +737,7 @@ class Engine:
         self.workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
         from .office_chats import ask
         instructions = {"plan": PLAN, "verify": VERIFY, "confirm": CONFIRM, "triage": TRIAGE, "stuck": STUCK}[purpose]
-        reply = await ask(self.server, self.workspace, instructions, text, route, CHECK_TIMEOUT, images)
+        reply = await ask(self.server, self.workspace, instructions, text, route, CHECK_TIMEOUT, images, project_id=project_id)
         return reply, route.get("model", ""), route.get("effort", effort)
 
     async def call(self, goal, loop, purpose, effort, facts, images=()):

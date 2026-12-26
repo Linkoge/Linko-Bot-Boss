@@ -36,6 +36,7 @@ from .model_settings import (
 )
 from .providers import provider_of, route_provider, start_for
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, USERINFO
+from .usage_transport import start_helper
 
 ACTIVE, ARCHIVE = "chat_memory", "chat_memory_archive"
 NAMES = (ACTIVE, ARCHIVE)
@@ -498,8 +499,10 @@ class Compactor:
             thread = await server.thread(self.workspace, instructions(items), None, chosen["model"])
             queue = asyncio.Queue()
             server.queues[thread] = queue
-            turn = await server.request("turn/start", {"threadId": thread, "input": [{"type": "text",
-                                        "text": encode(prompt)}], **chosen, "serviceTierForTurn": "default"})
+            turn = await start_helper(server, {
+                "threadId": thread, "input": [{"type": "text", "text": encode(prompt)}],
+                **chosen, "serviceTierForTurn": "default",
+            }, project_id)
             turn_id, output = turn["turn"]["id"], ""
             while True:
                 event = await queue.get()
