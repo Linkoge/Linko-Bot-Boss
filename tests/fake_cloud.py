@@ -78,6 +78,8 @@ class FakeCloud:
         self.answer = {}        # (method, path) -> (status, body) or an exception to raise
         self.before_write = None
         self.policy_problem = None
+        self.readback = lambda text: text  # what a GET of the policy shows, such as another layout or an older text
+        self.after_policy = lambda: None   # runs once a policy was saved
 
     @property
     def etag(self):
@@ -151,13 +153,14 @@ class FakeCloud:
         if path == '/tailnet/-/acl/validate':
             return 200, {}, json.dumps({'message': self.policy_problem} if self.policy_problem else {}).encode()
         if path == '/tailnet/-/acl' and method == 'GET':
-            return 200, {'etag': self.etag}, self.policy.encode()
+            return 200, {'etag': self.etag}, self.readback(self.policy).encode()
         if path == '/tailnet/-/acl':
             if self.before_write:
                 self.before_write()
             if headers.get('If-Match') != self.etag:
                 return 412, {}, b'{"message": "precondition failed"}'
             self.policy, self.version = body.decode(), self.version + 1
+            self.after_policy()
             return 200, {'etag': self.etag}, body
         if path == '/tailnet/-/keys' and method == 'POST':
             self.auth_keys.append(f'tskey-auth-{rnd(12)}CNTRL-{rnd(32)}')

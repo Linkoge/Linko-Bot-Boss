@@ -819,11 +819,11 @@ GROWN = """// Tailnet of Alice
 """
 PEER = {'name': 'alice-pc.example.ts.net', 'nodeId': 'n9CNTRL', 'addresses': ['100.70.0.9', 'fd7a:115c:a1e0::9'], 'authorized': True,
         'user': 'alice@example.com'}
-MAIN = {'login': 'alice@example.com', 'peers': {'n2CNTRL': ['100.70.0.1'], 'n9CNTRL': PEER['addresses']}}
+USED = {'100.70.0.1', *PEER['addresses']}
 
 
 def extended(text):
-    return approver.groups.atlas_policy(text, MAIN, approver.operations)
+    return approver.groups.atlas_policy(text, 'alice@example.com', USED, approver.operations)
 
 
 def test_atlas_keeps_a_grown_policy_exactly_and_the_card_tells_the_truth(db, box):
@@ -919,6 +919,254 @@ def test_atlas_needs_a_person_who_owns_main(db, box, change, said):
     assert not box.cloud.writes and not Approvals(db).list()
 
 
+# The Atlas card survives what is only layout, delay or somebody else's device, and names everything else.
+OWN_TAG, OWN_GRANT = {'tag:atlas': ['autogroup:admin']}, {'src': ['alice@example.com'], 'dst': ['tag:atlas'], 'ip': ['tcp:8787']}
+
+
+def atlas_card(db, box, policy=None):
+    if policy:
+        box.cloud.policy = policy
+    waiting = Waiting(db, box, {'recipe': 'atlas'})
+    return Approvals(db), waiting.card
+
+
+def reformatted(text):
+    """The same rules in another layout: other order of names, other spacing, other comments."""
+    def turned(value):
+        return {k: turned(value[k]) for k in reversed(value)} if isinstance(value, dict) else [turned(v) for v in value] if isinstance(value, list) else value
+    return '// saved by Tailscale\n' + json.dumps(turned(approver.operations.hujson(text)), indent=7) + ' /* end */\n'
+
+
+def sent(box):
+    return [c[1] for c in box.cloud.writes]
+
+
+def test_atlas_accepts_the_saved_policy_in_another_layout(db, box):
+    atlas_fixture(box).append(PEER)
+    approvals, card = atlas_card(db, box, GROWN)
+    box.cloud.after_policy = lambda: setattr(box.cloud, 'readback', reformatted)
+    result = approve(box, approvals, card)
+    assert result['status'] == 'done', result
+    assert sent(box) == ['/tailnet/-/acl', '/tailnet/-/keys'] and box.time == 1_800_000_000  # nothing to wait for
+
+
+def test_atlas_waits_for_a_late_policy_and_a_late_device(db, box):
+    rows = atlas_fixture(box)
+    approvals, card = atlas_card(db, box)
+    saved, listed = [], []
+
+    def late_policy():
+        saved.append(box.time)
+        box.cloud.readback = lambda text: ACL if box.time < saved[0] + 25 else text
+    box.cloud.after_policy = late_policy
+    original = box.cloud.tailscale
+
+    def late_device(method, path, headers, body):
+        if path.startswith('/tailnet/-/devices') and len(rows) == 2:
+            listed.append(box.time)
+            if len(listed) == 1:
+                raise approver.cloud.Offline()
+            if box.time < listed[0] + 25:
+                return 200, {}, json.dumps({'devices': rows[:1] if box.time < listed[0] + 10 else [rows[0], rows[1] | {'tags': None, 'addresses': []}]}).encode()
+        return original(method, path, headers, body)
+    box.cloud.tailscale = late_device
+    result = approve(box, approvals, card)
+    assert result['status'] == 'done', result
+    assert 50 <= box.time - saved[0] <= 60 and sent(box) == ['/tailnet/-/acl', '/tailnet/-/keys']
+
+
+@pytest.mark.parametrize('stop', ['never', 'expired', 'cancelled'])
+def test_atlas_stops_when_the_saved_policy_never_shows(db, box, stop):
+    atlas_fixture(box)
+    approvals, card = atlas_card(db, box)
+    start = box.time
+
+    def never():
+        box.cloud.readback = lambda _: ACL
+        if stop == 'expired':
+            box.time += 470
+        if stop == 'cancelled':
+            sleep = box.service.sleep
+            box.service.sleep = lambda seconds: (db.run('UPDATE executions SET stop_requested=1'), sleep(seconds))
+    box.cloud.after_policy = never
+    result = approve(box, approvals, card)
+    assert result['status'] == 'partial' and result['rollback'] == [1] and not box.cloud.auth_keys, result
+    if stop == 'never':
+        assert box.time == start + 30
+        for part in ('Stopped at step 2', 'The live policy differs from the plan in "grants": expected', 'tcp:8787', 'found nothing', '30 seconds'):
+            assert part in result['error'], result
+    else:
+        assert box.time < start + 485 and ('expired' if stop == 'expired' else 'job ended') in result['error']
+
+
+def device_change(rows, kind):
+    if kind == 'added':
+        rows.append({'name': 'new.example.ts.net', 'nodeId': 'n8CNTRL', 'authorized': False, 'tags': None})  # not even an address yet
+    if kind == 'removed':
+        rows.remove(next(r for r in rows if r['nodeId'] == 'n9CNTRL'))
+    if kind in ('renamed', 'moved'):
+        peer = next(r for r in rows if r['nodeId'] == 'n9CNTRL')
+        peer |= {'name': 'other.example.ts.net'} if kind == 'renamed' else {'addresses': ['100.70.0.44']}
+
+
+@pytest.mark.parametrize('when', ['before', 'during'])
+@pytest.mark.parametrize('kind', ['added', 'removed', 'renamed', 'moved'])
+def test_atlas_ignores_other_devices(db, box, kind, when):
+    rows = atlas_fixture(box)
+    rows.append(dict(PEER))
+    # Without its device this destination could be Atlas: that changes a warning, not the plan.
+    policy = ACL.replace('"tag:server:22"]', '"tag:server:22", "100.70.0.9:443"]')
+    approvals, card = atlas_card(db, box, policy)
+    if when == 'before':
+        device_change(rows, kind)
+    else:
+        box.cloud.after_policy = lambda: device_change(rows, kind)
+    result = approve(box, approvals, card)
+    assert result['status'] == 'done' and len(box.cloud.auth_keys) == 1, result
+
+
+@pytest.mark.parametrize('when', ['before', 'during', 'joining'])
+@pytest.mark.parametrize('kind,said', [
+    ('freed', ['rule 4 in "acls"', '"alice-pc"', 'could include Atlas and let it start connections']),
+    ('rule', ['rule 1 in "acls"', '"*"', 'could include Atlas and let it start connections']),
+    ('tag', ['Another device already has tag:atlas', '"spare.example.ts.net"', 'n7CNTRL']),
+    ('owner', ["Main's owner changed", 'alice@example.com', 'mallory@example.net']),
+    ('main', ["Main's device changed", 'n2CNTRL', 'n6CNTRL']),
+    ('vm', ['VM target atlas changed', '11111111-2222', '99999999-2222'])])
+def test_atlas_still_stops_and_says_what_differs(db, box, kind, said, when):
+    rows = atlas_fixture(box)
+    rows.append(dict(PEER))
+    approvals, card = atlas_card(db, box, GROWN)
+
+    def change():
+        if kind == 'freed':
+            device_change(rows, 'removed')
+        if kind == 'rule':
+            box.cloud.policy = box.cloud.policy.replace('"acls": [', f'"acls": [{json.dumps(rule("*"))},')
+        if kind == 'tag':
+            rows.append({'name': 'spare.example.ts.net', 'nodeId': 'n7CNTRL', 'tags': ['tag:atlas'], 'addresses': ['100.70.0.7']})
+        if kind == 'owner':
+            rows[0]['user'] = 'mallory@example.net'
+        if kind == 'main':
+            rows[0]['nodeId'] = 'n6CNTRL'
+        if kind == 'vm':
+            box.paths.targets.write_text(box.paths.targets.read_text().replace('11111111', '99999999'))
+    if when == 'before':
+        change()
+    elif when == 'during':
+        box.cloud.after_policy = change
+    else:
+        join = box.service.guests.join
+        box.service.guests.join = lambda *args: (join(*args), change())[0]
+    result = approve(box, approvals, card)
+    assert result['status'] == {'before': 'refused', 'during': 'partial', 'joining': 'unknown'}[when], result
+    assert all(part in result['error'] for part in said), result
+    assert len(box.cloud.auth_keys) == (when == 'joining')
+    if when == 'joining':
+        assert box.cloud.writes[-1][0] == 'DELETE' and 'revoked' in result['error']
+
+
+def test_a_rule_changed_by_someone_else_is_named(db, box):
+    atlas_fixture(box)
+    approvals, card = atlas_card(db, box)
+    box.cloud.policy = ACL.replace('tag:server:22', 'tag:server:23')
+    result = approve(box, approvals, card)
+    assert result['status'] == 'refused' and not box.cloud.writes
+    assert 'rule 1 in "acls": expected {"dst": ["tag:server:22"]}, found {"dst": ["tag:server:23"]}' in result['error']
+
+
+@pytest.mark.parametrize('layout', ['as saved', 'reformatted'])
+def test_atlas_resumes_after_the_policy_was_saved(db, box, layout):
+    rows = atlas_fixture(box)
+    rows.append(dict(PEER))
+    approvals, first = atlas_card(db, box, GROWN)
+    box.cloud.after_policy = lambda: setattr(box.cloud, 'readback', lambda _: GROWN)
+    assert approve(box, approvals, first)['status'] == 'partial'
+    box.cloud.readback = reformatted if layout == 'reformatted' else lambda text: text
+    before = box.cloud.policy
+    approvals, card = atlas_card(db, box)
+    steps = card['steps']
+    assert len(steps) == 3 and 'policy is already in place' in steps[0] and 'alice@example.com' in steps[0]
+    assert 'tailscale_set_policy' not in card['diff'] and 'Step 2 · tailscale_create_auth_key' in card['diff'] and card['undoable'] == 'no'
+    assert any('Rule 1 in "acls" already lets alice@example.com reach Atlas' in note for note in card['drawbacks'])
+    device_change(rows, 'renamed')
+    result = approve(box, approvals, card)
+    assert result['status'] == 'done' and result['rollback'] == [], result
+    assert sent(box) == ['/tailnet/-/acl', '/tailnet/-/keys'] and box.cloud.policy == before
+    # The first card can still take its policy step back.
+    box.cloud.readback = lambda text: text
+    assert approve(box, approvals, approvals.undo(first['id'], 'c1', step=1))['status'] == 'done' and box.cloud.policy == GROWN
+
+
+@pytest.mark.parametrize('change,said', [
+    ({'tagOwners': {'tag:atlas': ['alice@example.com']}}, ['"tag:atlas" in "tagOwners"', 'alice@example.com', 'autogroup:admin']),
+    ({'tagOwners': {'tag:atlas': ['autogroup:admin', 'autogroup:member']}}, ['"tag:atlas" in "tagOwners"', 'autogroup:member']),
+    ({'tagOwners': {**OWN_TAG, 'tag:other': ['tag:atlas']}}, ['"tag:other" in "tagOwners"']),
+    ({'grants': [{**OWN_GRANT, 'src': ['bob@example.org']}]}, ['rule 1 in "grants"', 'bob@example.org']),
+    ({'grants': [{**OWN_GRANT, 'ip': ['*']}]}, ['rule 1 in "grants"', '"ip": ["*"]']),
+    ({'grants': [OWN_GRANT, {**OWN_GRANT, 'ip': ['tcp:22']}]}, ['rule 2 in "grants"', 'tcp:22']),
+    ({'grants': [OWN_GRANT, OWN_GRANT]}, ['rule 2 in "grants"', 'once each']),
+    ({'grants': []}, ['"tagOwners"', 'counterpart in "grants" is missing', 'tcp:8787']),
+    ({'tagOwners': {}}, ['"grants"', 'counterpart in "tagOwners" is missing', 'autogroup:admin']),
+    ({'acls': [rule('bob@example.org', 'tag:atlas:22')]}, ['rule 1 in "acls"', 'bob@example.org']),
+    ({'ssh': [{**rule('bob@example.org', 'TAG:Atlas'), 'users': ['root']}]}, ['rule 1 in "ssh"']),
+    ({'tests': [{'src': 'tag:atlas', 'accept': ['tag:server:22']}]}, ['rule 1 in "tests"']),
+])
+def test_atlas_resumes_only_over_its_own_two_pieces(db, box, change, said):
+    atlas_fixture(box)
+    box.cloud.policy = json.dumps({'tagOwners': OWN_TAG, 'grants': [OWN_GRANT], 'acls': [rule('alice@example.com')]} | change)
+    with pytest.raises(admin_api.Refused) as refused:
+        act(db, 'group', harness_id='admin', execution=manager_job(db, box), recipe='atlas')
+    assert all(part in str(refused.value) for part in ['already mentions tag:atlas', *said]), refused.value
+    assert not box.cloud.writes and not Approvals(db).list()
+
+
+@pytest.mark.parametrize('failure,said', [('join', 'VM "vm-one" did not join'), ('unlisted', 'does not list the joined Atlas device (node id n3CNTRL)'),
+                                          ('silent', 'VM "vm-one" does not report a running Tailscale'), ('rights', 'other rights than planned'),
+                                          ('taken', 'already belongs to a tailnet')])
+def test_atlas_revokes_the_key_and_names_why_joining_failed(db, box, failure, said):
+    atlas_fixture(box)
+    approvals, card = atlas_card(db, box)
+    original = box.cloud.tailscale
+
+    def change(method, path, headers, body):
+        status, reply_headers, raw = original(method, path, headers, body)
+        if failure == 'unlisted' and path.startswith('/tailnet/-/devices'):
+            raw = json.dumps({'devices': json.loads(raw)['devices'][:1]}).encode()
+        if method == 'POST' and path == '/tailnet/-/keys':
+            if failure == 'rights':
+                raw = raw.replace(b'"reusable": false', b'"reusable": true')
+            if failure == 'taken':
+                box.vm.state = 'Running'
+        return status, reply_headers, raw
+    box.cloud.tailscale = change
+    if failure == 'join':
+        box.vm.join = 1
+    if failure == 'silent':
+        box.vm.self_id = None
+    result = approve(box, approvals, card)
+    assert result['status'] == 'unknown' and said in result['error'] and 'revoked.' in result['error'], result
+    assert 'No key was created' not in result['error'] and box.cloud.writes[-1][0] == 'DELETE'
+    assert not any(k in box.everything_written() + dump(db) for k in box.cloud.secrets())
+
+
+def test_atlas_accepts_a_key_answer_without_the_fields_that_say_no(db, box):
+    atlas_fixture(box)
+    approvals, card = atlas_card(db, box)
+    original = box.cloud.tailscale
+
+    def short(method, path, headers, body):
+        reply = original(method, path, headers, body)
+        if method == 'POST' and path == '/tailnet/-/keys':
+            key = json.loads(reply[2])
+            del key['keyType']
+            key['capabilities']['devices']['create'] = {'preauthorized': True, 'tags': ['tag:atlas']}
+            return 200, {}, json.dumps(key).encode()
+        return reply
+    box.cloud.tailscale = short
+    assert approve(box, approvals, card)['status'] == 'done'
+
+
 @pytest.mark.parametrize('cause', ['expired', 'cancelled', 'declined', 'stale', 'tampered', 'concurrent'])
 def test_group_job_lifetime_signature_and_atomic_claim(db, box, cause):
     waiting = Waiting(db, box)
@@ -941,7 +1189,8 @@ def test_group_job_lifetime_signature_and_atomic_claim(db, box, cause):
         cause = 'declined'
     if cause == 'stale':
         box.cloud.store[f'/zones/{ZONE}/dns_records/{RECORD}']['content'] = '192.0.2.201'
-        assert approvals.decide(card['id'], True, signature)['status'] == 'refused'
+        stale = approvals.decide(card['id'], True, signature)
+        assert stale['status'] == 'refused' and '"content" in "record": expected "192.0.2.1", found "192.0.2.201"' in stale['error']
         cause = 'refused'
     if cause == 'concurrent':
         from concurrent.futures import ThreadPoolExecutor

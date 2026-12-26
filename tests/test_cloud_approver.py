@@ -69,9 +69,14 @@ class Box:
         self.fill()
         self.replies = []
 
+    def sleep(self, seconds):
+        """The service waits: only this box's clock moves."""
+        self.time += seconds
+
     def start(self):
         """What a restart of the service does."""
-        self.service = approver.Approver(self.paths, approver.Guests(self.vm, wait=lambda _: None), now=lambda: self.time)
+        self.service = approver.Approver(self.paths, approver.Guests(self.vm, wait=lambda _: None), now=lambda: self.time,
+                                         clock=lambda: self.time, sleep=self.sleep)
         return self.service
 
     def require(self, required):

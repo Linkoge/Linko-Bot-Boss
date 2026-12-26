@@ -49,6 +49,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+VERSION = '2026.12.26.1'  # the installed copy runs outside the repository: bump on every change
 HERE = Path(__file__).resolve().parent
 UNIT_NAME = 'linko-cloud-approver.service'
 PYTHON, SYSTEMCTL = '/usr/bin/python3', '/usr/bin/systemctl'
@@ -326,8 +327,8 @@ def hide(value, variables=False):
 
 
 class Approver:
-    def __init__(self, paths, guests=None, now=time.time):
-        self.paths, self.guests, self.now = paths, guests or Guests(), now
+    def __init__(self, paths, guests=None, now=time.time, clock=time.monotonic, sleep=time.sleep):
+        self.paths, self.guests, self.now, self.clock, self.sleep = paths, guests or Guests(), now, clock, sleep
         self.config = read_json(paths.config)
         if not self.config:
             raise SystemExit(f'{paths.config} is missing or damaged: install again')
@@ -567,7 +568,7 @@ class Approver:
         now, plan_id = int(self.now()), secrets.token_hex(16)
         plan = {'v': 2, 'purpose': 'linko cloud approver: approve all in order', 'kind': 'group', 'id': plan_id,
                 'origin': self.config['origin'], 'job_id': job_id, 'operation': 'group', 'spec': spec, **details,
-                'undoable': 'partly', 'undo_of': None, 'created_at': now, 'expires_at': now + groups.SECONDS}
+                'undo_of': None, 'created_at': now, 'expires_at': now + groups.SECONDS}
         with self.planning:
             self.prune()
             if len(self.jobs) >= 3 or sum(self.status_of(p) == 'pending' for p in self.plans()) >= MAX_PENDING:
@@ -1262,6 +1263,7 @@ def show_status(paths, run=subprocess.run, output=print):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--root', default='/', help=argparse.SUPPRESS)  # tests: everything under a temporary folder
+    parser.add_argument('--version', action='version', version=VERSION)
     commands = parser.add_subparsers(dest='command', required=True)
     add = commands.add_parser('install')
     add.add_argument('--origin', help='exact https address of Bot Boss in the browser (kept on later installs)')

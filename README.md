@@ -1937,9 +1937,9 @@ first, to fit the manager tool timeout. There is no continuing grant.
 The manager waits on the original proposal socket. The root service challenges that connection periodically and before
 each write or key delivery. The app answers only for the running owner turn while access remains enabled. A stop,
 disconnect or restart cuts off further steps. A request already sent may still complete. A separate approval is always
-required even if an app process keeps a connection open. The service claims a plan once before execution, re-derives the
-entire plan, rechecks targets and records progress on disk. It stops at the first mismatch or failure. Check the card for
-the last completed step and inspect the provider after an unknown result. Never retry a group blindly. **Undo step**
+required even if an app process keeps a connection open. The service claims a plan once before execution, re-derives its
+steps, rechecks targets and records progress on disk. It stops at the first mismatch or failure and names what differed, with
+the expected and the found value. Check the card for the last completed step and inspect the provider after an unknown result. Never retry a group blindly. **Undo step**
 uses the saved inverse of a completed change and needs a new approval. There is no automatic rollback.
 
 Two group forms are available.
@@ -1956,20 +1956,31 @@ Two group forms are available.
     `autogroup:self` as a destination. A tagged device has no user, so member and login rules never include Atlas.
   * *Refused, naming the rule*: a source that could be Atlas (`*`, or an address or range, also behind a host name or
     group, that overlaps `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unless it is one address that another device of the
-    tailnet holds), a node attribute whose target could be Atlas, a tag Atlas could take, an earlier mention of
-    `tag:atlas`, and every other section, field or selector.
+    tailnet holds now), a node attribute whose target could be Atlas, a tag Atlas could take, any mention of `tag:atlas`
+    other than the recipe's own two pieces, and every other section, field or selector.
   * *Said on the card*: every existing rule whose destination includes Atlas, with its people and ports. For
     `autogroup:shared` it says that Tailscale limits those people to devices
     [shared with them](https://tailscale.com/kb/1084/sharing): Atlas joins unshared, but sharing it later would let them in.
 
-  The service validates the new policy, backs up the old one, writes conditionally and checks the exact live text,
-  Main, its owner, guest and inventory before issuing and delivering a fresh five-minute, one-use, preauthorized
-  tagged key.
-  No old enrollment link is used. The final check matches the running guest's node ID to the sole authorized Atlas
-  device, checks that its address is a Tailscale address no other device holds, and rechecks policy and inventory.
-  This checks control-plane state, not application reachability. A failed enrollment triggers attempted key revocation.
-  A joined device must be removed separately. If the policy was already applied, inspect or undo that change before
-  another attempt. External administrators can still change policy between reads or reassign an address or tag later.
+  The service validates the new policy, backs up the old one and writes conditionally. Then it checks the live state, before
+  it issues and delivers a fresh five-minute, one-use, preauthorized tagged key, and again after the guest joined:
+  * the live policy means the same as planned (layout, comments and the order of names in an object do not count);
+  * Main and its owner are the ones on the card, and so is the registered VM;
+  * no device has `tag:atlas` yet; at the end only the one whose node ID the guest itself reports, at an address of its own;
+  * no rule lets Atlas start connections, judged by the live rules and the addresses other devices hold at that moment.
+
+  Other devices may come, go, or change name or address meanwhile, unless that frees an address which a rule has as a
+  source. A policy or a joined device that Tailscale shows late is read again for up to 30 seconds per check, within the
+  limits of the job.
+
+  **Resume**: when the policy already has exactly the recipe's own tag owner (`tag:atlas` owned by `autogroup:admin`) and
+  exactly its own grant (Main's owner to `tag:atlas` on TCP 8787), a new card says so, leaves the policy alone and goes
+  straight to checking and joining Atlas. So after a stop between saving and joining, ask for a new card. Only one of the two,
+  a second grant or another owner is refused by name.
+
+  No old enrollment link is used. This checks control-plane state, not application reachability. A failed enrollment
+  triggers attempted key revocation. A joined device must be removed separately. External administrators can still change
+  policy between reads or reassign an address or tag later.
 
 **Undo** is a new plan with its own approval, made from the root-only saved state (the last 100 plans are kept). The
 Tailscale policy is handled as its original HuJSON text, comments included, and written with `If-Match`. Cloudflare has no
