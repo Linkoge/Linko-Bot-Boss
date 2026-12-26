@@ -53,7 +53,7 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, browser_agent, browser_driver, cloud_approvals, flaky, host_helper, host_incidents, sensitive
+from . import admin_api, browser_agent, browser_driver, cards as approval_cards, cloud_approvals, flaky, host_helper, host_incidents, sensitive
 from .wiki import INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
 from .wiki_update import WikiUpdates
 from .todos import Todos
@@ -343,6 +343,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     worker_factory = worker_factory or provider_factory
     chat = Chat(db, registry, server or provider_factory(settings))
     wiki = Wiki(db, chat, settings)
+    approval_cards.start(db)  # after Wiki, which closes its own old cards first
     chat.wiki = wiki
     wiki_updates = chat.wiki_updates = WikiUpdates(chat, wiki)
     # Send the exclusion through the existing protocol, including to an older installed Browser driver.
@@ -714,6 +715,16 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             return host_helper.HostHelper(db, record_result=record).decide(card_id, body.get('approve'))
 
         return await asyncio.to_thread(decide)
+
+    @app.post('/api/cards/{card_id}/hide', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def hide_card(card_id: str):
+        """The x on a finished approval card of any kind: gone from the chat page, kept in the records."""
+        found = next((c for c in [*host_helper.HostHelper(db).list(), *sensitive.MachineActions(db).list(),
+                                  *cloud_approvals.Approvals(db).list()] if c['id'] == card_id), None)
+        status = found and found['status']
+        if status == 'pending' and found.get('expires_at', time.time() + 1) <= time.time():
+            status = 'expired'  # also while the root service cannot be asked
+        return approval_cards.hide(db, card_id, status)
 
     # Machine access on the always-ask list (ai_manager/sensitive.py, RULES.md rule 14): a card until Approve.
     @app.post('/api/machine-actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1700,10 +1711,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "activity": activity,
             "stoppable": core.stops.jobs(cards, activity, project_id, restricted),
             "host_agent": agent,
-            "host_actions": [] if restricted else host_helper.HostHelper(db).list()[-20:],
-            "machine_actions": [] if restricted else sensitive.MachineActions(db).list()[-20:],
+            "host_actions": [] if restricted else approval_cards.on_page(db, host_helper.HostHelper(db).list()),
+            "machine_actions": [] if restricted else approval_cards.on_page(db, sensitive.MachineActions(db).list()),
             "host_helper": None if restricted else host_helper.status(),
-            "admin_actions": cloud_approvals.Approvals(db).cards() if admin_api.available(restricted) else [],
+            "admin_actions": cloud_approvals.Approvals(db).cards(page=True) if admin_api.available(restricted) else [],
             "cloud": cloud_approvals.summary(db, project_id, None if restricted else cloud_harness(project_id), restricted),
             "questions": db.all(
                 "SELECT q.*,e.project_id,e.task_id FROM questions q JOIN executions e ON e.id=q.execution_id WHERE q.status='pending'"

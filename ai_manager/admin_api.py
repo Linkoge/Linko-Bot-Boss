@@ -33,6 +33,7 @@ import urllib.parse
 import urllib.request
 
 from . import risk, safe_env
+from .cards import UNCLEAR, on_page, surplus
 from .db import new_id
 from .dns_rules import Refused, check_bool
 from .push_diagnosis import redact
@@ -488,11 +489,12 @@ class Admin:
         self._trim()
         return {**public(card), 'note': 'Shown to the owner as an Approve card; it runs only if they approve'}
 
-    def cards(self):
-        """The chat's recent cards, each with whether its change can still be undone (or what to do by hand)."""
+    def cards(self, page=False):
+        """The recent cards (page: those the chat page shows), each with whether its change can still be undone (or what to do by hand)."""
+        found = on_page(self.db, self.list()) if page else self.list()[-20:]
         undo = {e['id']: e for e in self.undo_entries()}
         return [{'undo_status': (undo.get(c.get('undo_id')) or {}).get('status'),
-                 'undo_manual': (undo.get(c.get('undo_id')) or {}).get('manual', ''), **public(c)} for c in self.list()[-20:]]
+                 'undo_manual': (undo.get(c.get('undo_id')) or {}).get('manual', ''), **public(c)} for c in found]
 
     def _rows(self, prefix):
         pattern = prefix.replace('_', '\\_') + '%'
@@ -506,9 +508,7 @@ class Admin:
         return self._rows(UNDO_PREFIX)
 
     def _trim(self):
-        cards = self.list()
-        final = [c for c in cards if c['status'] not in ('pending', 'running')]
-        for card in final[:max(0, len(cards) - KEEP)]:
+        for card in surplus(self.list(), KEEP):
             self.db.run('DELETE FROM settings WHERE key=?', (PREFIX + card['id'],))
 
     def _put(self, conn, prefix, value):
@@ -556,6 +556,8 @@ class Admin:
             result, status, error = None, 'refused', str(failure)
         except ApiError as failure:
             result, status, error = None, 'failed', str(failure)
+        except Exception as failure:  # never leave an approved card running
+            result, status, error = None, 'unknown', UNCLEAR + str(failure)[:500]
         card.update(status=status, finished_at=time.time(), result=scrub(result, self.client.env),
                     error=scrub(error, self.client.env)[-1000:])
         with self.db.transaction() as conn:

@@ -29,6 +29,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import browser_driver, risk, sensitive, taint
 from .browser_driver import Refused
+from .cards import UNCLEAR
 from .tool_content import ImageResult
 
 HARNESS = "browser"
@@ -565,4 +566,6 @@ class Browser:
             result = await self.send(card["tool"].removeprefix(PREFIX), approved=True, **card["args"])
         except Refused as error:
             return actions.finish(card, False, None, str(error))
+        except Exception as error:  # never leave an approved card running
+            return actions.finish(card, False, None, UNCLEAR + str(error)[:500], unclear=True)
         return actions.finish(card, True, taint.wrap(result))

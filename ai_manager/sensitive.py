@@ -19,6 +19,7 @@ import re
 import shlex
 import time
 
+from .cards import surplus
 from .db import new_id
 
 PAYMENT, SEND, PERSONAL, ACCOUNTS, UNCLEAR = "payment", "send_as_owner", "personal_data", "accounts_keys", "unclear"
@@ -248,9 +249,7 @@ class MachineActions:
         return [c for c in cards if conversation_id is None or c["conversation_id"] == conversation_id]
 
     def _trim(self):
-        cards = self.list()
-        final = [c for c in cards if c["status"] not in ("pending", "running")]
-        for card in final[:max(0, len(cards) - KEEP)]:
+        for card in surplus(self.list(), KEEP):
             self.db.run("DELETE FROM settings WHERE key=?", (PREFIX + card["id"],))
 
     def _save(self, conn, card):
@@ -273,8 +272,8 @@ class MachineActions:
                           {"id": card["id"], "tool": card["tool"]})
         return card
 
-    def finish(self, card, ok, result=None, error=""):
-        card.update(status="done" if ok else "failed", finished_at=time.time(), result=result, error=str(error)[-1000:])
+    def finish(self, card, ok, result=None, error="", unclear=False):
+        card.update(status="unknown" if unclear else "done" if ok else "failed", finished_at=time.time(), result=result, error=str(error)[-1000:])
         with self.db.transaction() as conn:
             self._save(conn, card)
             self.db.event(conn, "machine.result", {"id": card["id"], "status": card["status"],

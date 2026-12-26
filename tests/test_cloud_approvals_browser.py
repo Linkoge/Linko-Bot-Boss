@@ -33,13 +33,23 @@ LONG_ACL = ACL.replace('  "acls": [', '  "acls": [\n' + '\n'.join(
 class GroupManager(FakeServer):
     """Exercise the installed manager tool through the actual chat job and its owner origin."""
 
+    async def thread(self, cwd, instructions, thread_id=None, model=None, dynamic_tools=None):
+        self.threads = getattr(self, 'threads', 0) + (not thread_id)
+        return thread_id or f'thread-{self.threads}'
+
     async def request(self, method, params, timeout=30):
         if method != 'turn/start':
             return await super().request(method, params, timeout)
-        thread = params['threadId']
+        thread, prompt = params['threadId'], params['input'][0]['text']
+        self.prompts.append(prompt)
 
         async def ask():
             try:
+                if thread not in self.tool_handlers:  # the call about a waiting card has no tools
+                    about = json.loads(prompt)
+                    raise ValueError(f'It has {len(about["card"]["steps"])} steps.' if '?' in about['owner_message'] else 'LATER')
+                if 'Connect Atlas' not in json.loads(prompt)['message']:
+                    raise ValueError('Usual answer')
                 result = await self.tool_handlers[thread]({
                     'tool': 'manager_action', 'arguments': {'action': 'cloud', 'cloud': {'op': 'group', 'recipe': 'atlas'}}})
                 text = 'Group result ' + result['status']
@@ -76,6 +86,21 @@ class Owner:
 
     def card(self, card_id):
         return self.page.locator(f'#host-actions .host-action[data-id="{card_id}"]')
+
+    def opened(self, card):
+        """The same card after a tap on its line."""
+        expect(card).to_have_class(re.compile('card-line'))
+        card.locator('.card-open').click()
+        expect(card.locator('.card-minimize')).to_be_focused()
+        return card
+
+    def group(self):
+        self.page.evaluate("""()=>api('/api/chat',{method:'POST',body:JSON.stringify({
+            project_id:state.project,conversation_id:state.history.conversation.id,content:'Connect Atlas to Tailscale'})})
+            .then(()=>loadHistory())""")
+        pending = self.page.locator('#host-actions .cloud-action[data-status=pending]')
+        expect(pending).to_be_visible(timeout=10000)
+        return self.card(pending.get_attribute('data-id'))
 
     def settings(self):
         self.page.evaluate("()=>showView('settings')")
@@ -229,13 +254,14 @@ def test_approve_cancel_expiry_prepare_again_and_undo(owner):
     card.get_by_role('button', name=APPROVE).click()
     expect(card).to_have_attribute('data-status', 'done')
     assert cloud.store[ssl]['value'] == 'full' and len(cloud.writes) == 1
-    card.get_by_role('button', name='Undo').click()
+    expect(card).to_have_class(re.compile('card-line'))  # it shrank by itself
+    owner.opened(card).get_by_role('button', name='Undo').click()
     back = page.locator('#host-actions .host-action[data-status=pending]')
     expect(back).to_contain_text('"full" to "strict"')
     assert cloud.store[ssl]['value'] == 'full'
     back.get_by_role('button', name=APPROVE).click()
     expect(page.locator('#host-actions .host-action[data-status=pending]')).to_have_count(0)
-    expect(card).to_contain_text('undone later')
+    expect(card).to_contain_text('undone later')  # still open, as the owner left it
     assert cloud.store[ssl]['value'] == 'strict' and len(cloud.writes) == 2
 
     # expired: no Approve, and "Prepare it again" reads the live state into a new card
@@ -245,19 +271,20 @@ def test_approve_cancel_expiry_prepare_again_and_undo(owner):
     owner.box.time += 601
     page.evaluate('()=>refresh()')
     expect(old).to_have_attribute('data-status', 'expired')
-    assert old.get_by_role('button').all_inner_texts() == ['Prepare it again']
+    assert owner.opened(old).get_by_role('button').all_inner_texts() == ['–', 'Prepare it again']
     cloud.store[record]['content'] = '192.0.2.50'
     old.get_by_role('button', name='Prepare it again').click()
     fresh = page.locator('#host-actions .host-action[data-status=pending]')
     expect(fresh.locator('pre')).to_contain_text('192.0.2.50')
-    expect(old.get_by_role('button')).to_have_count(0)
+    expect(old.get_by_role('button')).to_have_count(1)  # only the minimize button
 
     # changed since it was shown: nothing is applied, prepare again; No needs no passkey
     cloud.store[record]['content'] = '192.0.2.51'
     owner.verified(True)
     fresh_id = fresh.get_attribute('data-id')
     fresh.get_by_role('button', name=APPROVE).click()
-    expect(owner.card(fresh_id)).to_contain_text('it changed since this card was shown')
+    expect(owner.card(fresh_id).locator('.card-state')).to_have_text('Not applied')
+    expect(owner.opened(owner.card(fresh_id))).to_contain_text('it changed since this card was shown')
     owner.card(fresh_id).get_by_role('button', name='Prepare it again').click()
     last = page.locator('#host-actions .host-action[data-status=pending]')
     expect(last.locator('pre')).to_contain_text('192.0.2.51')
@@ -274,7 +301,7 @@ def test_approve_cancel_expiry_prepare_again_and_undo(owner):
     lost.get_by_role('button', name=APPROVE).click()
     expect(lost).to_have_attribute('data-status', 'unknown')
     expect(lost).to_contain_text('Outcome unknown')
-    expect(lost.get_by_role('button')).to_have_count(0)
+    expect(owner.opened(lost).get_by_role('button')).to_have_count(1)  # only the minimize button
 
 
 def test_long_changes_scroll_inside_the_card_and_foreign_passkeys_do_not_count(owner, tmp_path):
@@ -360,7 +387,7 @@ def test_group_in_chat_guides_setup_rejects_and_approves_exact_atlas_plan(owner)
         owner.verified(True)
         card.get_by_role('button', name='Approve all').click()
         expect(card).to_have_attribute('data-status', 'done')
-        expect(card).to_contain_text('Undo step 1')
+        expect(owner.opened(card)).to_contain_text('Undo step 1')
         expect(page.get_by_text('Group result done', exact=True)).to_be_visible(timeout=10000)
         assert len(owner.box.cloud.auth_keys) == 1
 
@@ -387,7 +414,7 @@ def test_by_default_a_press_approves_without_passkey_or_setup(owner, width):
     assert 'passkey' not in card.inner_text().lower() and owner.fits()
     card.get_by_role('button', name=APPROVE).click()
     expect(card).to_have_attribute('data-status', 'done')
-    card.get_by_role('button', name='Undo').click()
+    owner.opened(card).get_by_role('button', name='Undo').click()
     page.locator('#host-actions .host-action[data-status=pending]').get_by_role('button', name=APPROVE).click()
     expect(card).to_contain_text('undone later')
     assert len(cloud.writes) == 2
@@ -459,3 +486,62 @@ def test_require_passkey_is_switched_on_after_enrolment_and_off_only_with_the_pa
     page.evaluate('()=>loadCloud()')
     expect(problem).to_contain_text('sudo linko-cloud-approver passkey-off')
     expect(switch).to_be_disabled()
+
+
+def test_a_question_about_a_waiting_group_is_answered_while_the_group_waits(owner):
+    from test_cloud_approvals import atlas_fixture
+    page = owner.page
+    owner.box.require(False)
+    atlas_fixture(owner.box)
+    cloud_approvals.set_enabled(owner.db, page.evaluate('()=>state.project'), True)
+    page.evaluate('()=>refresh()')
+    card = owner.group()
+    card.locator('.card-minimize').click()
+    expect(card.locator('.card-state')).to_have_text('Waits for your approval')
+    for question in ('What is this card about?', 'Then tidy the notes.'):
+        page.locator('#message-input').fill(question)
+        page.locator('#send').click()
+        expect(page.locator('.message.user').last).to_contain_text(question)
+    expect(page.locator('.message.assistant').filter(has_text='It has 4 steps.')).to_be_visible()  # by itself, below the question
+    expect(page.locator('.message.assistant').last.locator('.badge')).to_have_text('queued')  # the other one keeps its place
+    expect(card).to_have_attribute('data-status', 'pending')
+    assert owner.box.cloud.writes == [] and len(owner.box.cloud.auth_keys) == 0
+    assert owner.db.one("SELECT count(*) AS n FROM executions WHERE finished_at IS NULL")['n'] == 2
+    # the job was still open all the time: the same card can be approved and applied, and then the queue goes on
+    owner.opened(card).get_by_role('button', name='Approve all').click()
+    expect(card).to_have_attribute('data-status', 'done')
+    expect(page.get_by_text('Group result done', exact=True)).to_be_visible(timeout=10000)
+    expect(page.get_by_text('Usual answer', exact=True)).to_be_visible(timeout=10000)
+    assert len(owner.box.cloud.auth_keys) == 1
+
+
+@pytest.mark.parametrize('width,height', [(1280, 900), (393, 851), (393, 420)])
+def test_cards_leave_half_of_the_chat_and_stay_as_the_owner_put_them(owner, width, height):
+    page = owner.page
+    owner.box.require(False)
+    page.set_viewport_size({'width': width, 'height': height})
+    first = owner.propose('tailscale_set_policy', {'policy': LONG_ACL})
+    second = owner.propose('cloudflare_set_zone_setting', SSL)
+    room = """()=>{const h=id=>document.getElementById(id).getBoundingClientRect(),cards=h('host-actions'),messages=h('messages'),
+        form=h('chat-form');return {cards:cards.height,messages:messages.height,inside:form.bottom<=innerHeight+1}}"""
+    page.wait_for_function('()=>getComputedStyle(document.getElementById("view-chat")).getPropertyValue("--cards-height")')
+    found = page.evaluate(room)
+    assert 40 < found['cards'] <= found['messages'] + 60 and found['messages'] >= 40 and found['inside'] and owner.fits(), found
+    expect(page.locator('#host-actions')).to_have_class('cards-more')
+    # every button can be reached by scrolling the area
+    approve = first.get_by_role('button', name=APPROVE)
+    approve.scroll_into_view_if_needed()
+    assert page.evaluate("""b=>{const r=b.getBoundingClientRect(),a=document.getElementById('host-actions').getBoundingClientRect();
+        return r.top>=a.top-1&&r.bottom<=a.bottom+1}""", approve.element_handle())
+    # polling changes neither the places nor what is open, also when another card changes and all are drawn again
+    second.locator('.card-minimize').click()
+    first.locator('pre').evaluate('d=>{d.scrollTop=120}')
+    page.evaluate("()=>{document.getElementById('host-actions').scrollTop=30}")
+    third = owner.propose('cloudflare_update_dns_record', {'zone_id': ZONE, 'record_id': RECORD, 'content': '192.0.2.77'})
+    expect(third).to_have_count(1)
+    third.locator('.card-minimize').click()
+    page.evaluate("()=>{document.getElementById('host-actions').scrollTop=30;return refresh();}")
+    assert first.locator('pre').evaluate('d=>d.scrollTop') == 120
+    assert page.evaluate("()=>document.getElementById('host-actions').scrollTop") == 30
+    expect(second).to_have_class(re.compile('card-line'))
+    expect(first.locator('.card-minimize')).to_have_count(1)

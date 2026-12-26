@@ -28,6 +28,7 @@ import time
 
 from . import risk, taint
 from .admin_api import HARNESS, PREFIX, Admin, ApiError, Refused, on_main, require_main
+from .cards import ATTENTION
 from .db import new_id
 from .host_helper import REPO, _sha
 
@@ -344,15 +345,15 @@ class Approvals(Admin):
             raise
         return self._finish(card, plan, 'admin.approved')
 
-    def cards(self):
+    def cards(self, page=False):
         """For the page: waiting cards straight from the service, with the digest and what a required passkey has to sign."""
         found, silent, now = [], False, time.time()
-        for card in super().cards():
+        for card in super().cards(page):
             if card.get('plan_id'):
                 if card['status'] in OPEN or card.get('unconfirmed'):
                     card = card | {'unreachable': True} if silent else self._live(card)
                     silent = silent or bool(card.get('unreachable'))
-                elif now - card.get('finished_at', card['created_at']) > 3600:
+                elif card['status'] not in ATTENTION and now - card.get('finished_at', card['created_at']) > 3600:
                     card = {**card, 'diff': ''}  # no longer on the page; the saved card keeps it
                 card = shown(card)
             found.append(card)

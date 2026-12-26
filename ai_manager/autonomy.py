@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 from . import autonomy_fs, cloud_approvals, sensitive
+from .cards import UNCLEAR
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, redact
 from .safe_env import without_admin_keys
 from .tool_content import ImageResult
@@ -438,3 +439,5 @@ class Autonomy:
             return actions.finish(card, True, result)
         except (ValueError, PermissionError, OSError) as error:
             return actions.finish(card, False, None, str(error))
+        except Exception as error:  # never leave an approved card running
+            return actions.finish(card, False, None, UNCLEAR + str(error)[:500], unclear=True)

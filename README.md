@@ -1823,8 +1823,8 @@ A small fixed set of host checks and repairs that would otherwise mean the owner
   network, firewall or Tailscale exposure, or reads or writes secrets.
 - **Chat**: only where the helper is installed and reachable, the manager gets the extra tool action `host_helper`
   (`{op: check|propose|list}`) and a `host_helper` context entry. `propose`
-  (owner's own message only) creates a pending card with a plain-English line and Approve / No; nothing runs before
-  Approve. API: `GET /api/host-helper`, `POST /api/host-helper/checks/NAME`, `POST /api/host-helper/actions`,
+  (owner's own message only) creates a pending [approval card](#approval-cards) with a plain-English line and Approve / No;
+  nothing runs before Approve. API: `GET /api/host-helper`, `POST /api/host-helper/checks/NAME`, `POST /api/host-helper/actions`,
   `POST /api/host-helper/actions/ID/decision`. Every check, request, decision and result is an event
   (`host.check`, `host.requested`, `host.approved`/`host.declined`, `host.result`); the helper also logs each request
   to its journal.
@@ -1843,6 +1843,32 @@ A small fixed set of host checks and repairs that would otherwise mean the owner
   socket at all. Restricted instances never offer it.
 
 Permanent coverage: `tests/test_host_helper.py`, `tests/test_host_incidents.py` and `tests/test_host_helper_browser.py`.
+
+
+## Approval cards
+
+Every change that waits for the owner is a card above the messages of its chat: host helper repairs, GitHub, Tailscale and
+Cloudflare changes (grouped plans too), machine access and Browser actions. `static/host-helper.js` draws them all through one
+wrapper (`drawCard`, `decideCard`); `ai_manager/cards.py` decides which finished ones the page still gets.
+
+- **Minimize** (–, top right) shrinks a card to one line with its title and status; a tap or Enter on the line opens it again.
+  A waiting line says "Waits for your approval". Approving needs the open card and its button.
+- **After the press** the card shrinks by itself and the line follows the outcome (Applying…, Done, Failed). Declined and
+  expired cards shrink too. Undo, errors, results and "Prepare it again" are in the opened card.
+- **×** on the line of a finished card removes it from the chat (`POST /api/cards/ID/hide`, refused while it is pending or
+  running). That only hides it, on every device: the card's row and events stay.
+- Failed, refused, partly applied and unknown outcomes stay as a marked line until ×. Others leave after an hour.
+- All cards together take at most half of the room above the composer, also with a phone keyboard open, and scroll inside it.
+  What is open or minimized and the scroll places survive the regular updates; a reload starts with waiting cards open.
+- A restart while a host, GitHub, machine or Browser card is running ends it as "Outcome unknown". A Tailscale or Cloudflare
+  card follows its root service.
+- **Asking about a waiting card** works in the same chat. The turn that made a single card has ended, so the manager answers as
+  usual. The turn of a grouped plan is still waiting for the decision. Then one separate model call without any tools
+  (`Chat.aside`) gets the card's texts and the message. It answers a question about the card and leaves every other message
+  in the queue until the decision. It never touches the card, the waiting turn or its open connection. The manager's own
+  thread does not contain that answer.
+
+Permanent coverage: `tests/test_cards.py`, `tests/test_host_helper_browser.py` and `tests/test_cloud_approvals_browser.py`.
 
 
 ## Root cloud approver

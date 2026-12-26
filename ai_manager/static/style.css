@@ -451,12 +451,26 @@ body:not(.office) .office-only{display:none!important}
 #humanize-file-results{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
 #humanize-file-results li{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;overflow-wrap:anywhere}
 #humanize-file-results a{flex:none}
-/* Root host helper approval cards (host-helper.js) */
+/* Approval cards (host-helper.js): the area scrolls inside its share of the chat; a minimized card is one line */
+#host-actions{flex:none;max-height:var(--cards-height,35vh);overflow-y:auto;overscroll-behavior:contain}
+#host-actions.cards-more{border-bottom:2px solid var(--accent-border)}
+#host-actions .card-minimize,#host-actions .card-close{flex:none;align-self:flex-start;min-width:44px;min-height:44px;margin:-8px -8px -8px 0;padding:0;border-color:transparent;background:transparent;color:var(--muted);font-size:18px;line-height:1}
+#host-actions .card-line{flex-wrap:nowrap;gap:0;margin:4px 0;padding:0}
+#host-actions .card-line .card-close{margin:0}
+#host-actions .card-open{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 12px;border-color:transparent;background:transparent;text-align:left;font-size:13px}
+#host-actions .card-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#host-actions .card-state{flex:none;color:var(--muted)}
+#host-actions .card-line[data-status=pending]{border-color:var(--accent-border)}
+#host-actions .card-line[data-status=pending] .card-state{color:var(--accent);font-weight:600}
+#host-actions .card-line:is([data-status=failed],[data-status=refused],[data-status=partial],[data-status=unknown]){border-color:var(--danger)}
+#host-actions .card-line:is([data-status=failed],[data-status=refused],[data-status=partial],[data-status=unknown]) .card-state{color:var(--danger);font-weight:600}
+#host-actions button:focus-visible{outline:2px solid var(--accent-focus);outline-offset:-2px}
 #host-actions .host-action{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.5rem 0}
-#host-actions .host-action strong{flex:1 1 100%}
+#host-actions .host-action strong{flex:1 1 calc(100% - 60px);min-width:0;overflow-wrap:anywhere}
+#host-actions .host-action-status{flex:1 1 100%}
 #host-actions .host-action-error{flex:1 1 100%;white-space:pre-wrap;color:var(--danger,#c0392b)}
 #host-actions .host-helper-outdated{margin:.5rem 0;font-size:.9em}
-#host-actions .admin-diff{flex:1 1 100%;max-height:16rem;overflow:auto;margin:0;font-size:.8em;white-space:pre}
+#host-actions .admin-diff{flex:1 1 100%;max-height:min(16rem,calc(var(--cards-height,35vh)*.7));overflow:auto;margin:0;font-size:.8em;white-space:pre}
 #host-actions .admin-undo-manual{flex:1 1 100%}
 #host-actions .card-risk,#host-actions .card-alternative{flex:1 1 100%}
 #host-actions .card-risk{color:var(--danger,#c0392b);font-weight:600}
@@ -465,7 +479,7 @@ body:not(.office) .office-only{display:none!important}
 #host-actions .cloud-action strong{overflow-wrap:anywhere;font-weight:600}
 #host-actions .cloud-action small{flex:1 1 100%;overflow-wrap:anywhere}
 #host-actions .cloud-action :is(.host-action-status,.cloud-lines,.cloud-undo-text,.cloud-result,.admin-undo-manual){color:var(--muted)}
-#host-actions .cloud-action .admin-diff{padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere}
+#host-actions .cloud-action .admin-diff{padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere}
 #host-actions .cloud-action .admin-diff>div{padding-left:4ch;text-indent:-4ch}
 #host-actions .cloud-steps,#host-actions .cloud-changes{flex:1 1 100%;min-width:0;margin:0;font-size:.9em;overflow-wrap:anywhere}
 #host-actions .cloud-steps{padding-left:1.6em}

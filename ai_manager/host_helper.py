@@ -16,6 +16,7 @@ import socket
 import time
 from pathlib import Path
 
+from .cards import UNCLEAR, surplus
 from .db import new_id
 
 SOCKET_ENV, DIR_ENV = 'AI_MANAGER_HOST_HELPER_SOCKET', 'AI_MANAGER_HOST_HELPER_DIR'
@@ -178,9 +179,7 @@ class HostHelper:
         return [c for c in cards if conversation_id is None or c['conversation_id'] == conversation_id]
 
     def _trim(self):
-        cards = self.list()
-        final = [c for c in cards if c['status'] not in ('pending', 'running')]
-        for card in final[:max(0, len(cards) - KEEP)]:
+        for card in surplus(self.list(), KEEP):
             self.db.run('DELETE FROM settings WHERE key=?', (PREFIX + card['id'],))
 
     def _save(self, conn, card):
@@ -203,14 +202,19 @@ class HostHelper:
                                                                                  'args': card['args']})
         if not approve:
             return card
+        unclear = False
         try:
             reply = self.call(card['action'], card['args'], ACTION_SECONDS)
+            if not isinstance(reply, dict):
+                raise TypeError('The host helper gave no clear answer')
         except ValueError as error:
             reply = {'ok': False, 'error': str(error)}
+        except Exception as error:  # never leave an approved card running
+            reply, unclear = {'ok': False, 'error': UNCLEAR + str(error)[:500]}, True
         result = reply.get('result') if isinstance(reply.get('result'), dict) else {}
         ok = bool(reply.get('ok')) and result.get('ok', True) is not False  # apply_instance_adapter reports its exit
         error = '' if ok else str(reply.get('error') or result.get('stderr') or result.get('stdout') or 'failed')
-        card.update(status='done' if ok else 'refused' if reply.get('refused') else 'failed', finished_at=time.time(),
+        card.update(status='unknown' if unclear else 'done' if ok else 'refused' if reply.get('refused') else 'failed', finished_at=time.time(),
                     result=reply.get('result'), error=error[-1000:])
         with self.db.transaction() as conn:
             self._save(conn, card)
