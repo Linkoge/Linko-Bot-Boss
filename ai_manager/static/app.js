@@ -1016,12 +1016,12 @@ async function sendSubmission(bound=null,parallel=false,fast=false){
   const project=bound?bound.project_id:state.project,selection=state.selection;
   if(state.pending.has(project))return;
   let submission=submissions.get(project);
-  if(!submission){submission={request_id:crypto.randomUUID(),project_id:project,content:bound?bound.content:$('message-input').value,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}}
+  if(!submission){submission={request_id:crypto.randomUUID(),project_id:project,content:bound?bound.content:$('message-input').value,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(typeof opusOn==='function'&&opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}}
   state.pending.add(project);$('send').disabled=true;renderAttachments();
   let accepted=false;
   try{
     await submitWithModelSelection(submission);
-    accepted=true;if(submission.opus)setOpusNext(false);clearSentAttachments(project,submission.attachment_ids||[]);
+    accepted=true;if(submission.opus&&typeof setOpusNext==='function')setOpusNext(false);clearSentAttachments(project,submission.attachment_ids||[]);
     submissions.delete(project);saveSubmissions();
     if(state.drafts.get(project)===submission.content)state.drafts.set(project,'');saveDrafts();
     if(selection===state.selection){if($('message-input').value===submission.content)$('message-input').value='';await loadHistory(selection);}

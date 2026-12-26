@@ -61,3 +61,8 @@ Do: freeze the page clock (override its now function) before starting, as `test_
 When: you change the parameters of a module function that tests monkeypatch (such as `suite` or `execute` in `ai_manager/core.py`).
 Symptom: turn checks pass, then the full suite fails with `positional arguments but`.
 Do: grep all of `tests/` for `setattr(<module>, '<name>'` (either quote style) and run those files too.
+
+### app.js also runs without its companion scripts (last helped 2026-12-26)
+When: `ai_manager/static/app.js` calls a function defined in another static script.
+Symptom: `test_provider_usage_display_and_send_independence` fails with `CalledProcessError` from `node -e`; browser tests pass.
+Do: guard the call with `typeof name==='function'` and run the non-browser tests that start `node`.
