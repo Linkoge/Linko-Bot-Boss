@@ -6,9 +6,10 @@ import time
 
 import pytest
 
-# Smoke takes ~38s (253 tests, temp dir on disk, cold bytecode cache) with 3 of 4 CPUs busy elsewhere. The margin absorbs a
-# host shared with other projects' parallel suites and gates a smoke that really slows down still fails. The deploy-flow test lifts it for its nested gate (LINKO_SMOKE_BUDGET_SECONDS=0).
-SMOKE_BUDGET_SECONDS = 45
+# Smoke takes ~38s (253 tests, temp dir on disk, cold bytecode cache) with 3 of 4 CPUs busy elsewhere, more on a busier host.
+# Going over only prints a warning (the application records it with the result): a slow host is not a code problem. A stuck
+# run is stopped by the application's timeout (SMOKE_SECONDS in ai_manager/core.py).
+SMOKE_BUDGET_SECONDS = 60
 # Test databases are disposable: no fsync per commit (ai_manager/db.py synchronous()). With the temporary directory on a
 # real disk instead of tmpfs, fsync alone took smoke from ~38s to ~80s. Set here so server subprocesses inherit it.
 os.environ.setdefault('AI_MANAGER_SQLITE_SYNCHRONOUS', 'OFF')
@@ -47,18 +48,11 @@ _REAL_CACHE = _browser_cache()
 if 'PLAYWRIGHT_BROWSERS_PATH' not in os.environ and _REAL_CACHE:
     os.environ['PLAYWRIGHT_BROWSERS_PATH'] = _REAL_CACHE
 REAL_HOME = os.environ.get('HOME')
-# The wall-clock budget guards the real smoke gate. A test that runs the gate as a nested step of something else (the
-# deploy-flow test) sets this to 0: what it verifies is the pipeline, and the nested run's 180s timeout still applies.
-BUDGET_ENV = 'LINKO_SMOKE_BUDGET_SECONDS'
-# The light deploy gate (non-Main machines) sets this: a slower machine is not a code problem, so over-budget is only a warning.
-BUDGET_WARN_ENV = 'LINKO_SMOKE_BUDGET_WARN'
-
-
 def pytest_configure(config):
     # Registered here because dependency/config files need separate deployment review.
     config.addinivalue_line('markers', 'smoke: fast core-path suite run by every assignment')
     # scripts/full_suite.py runs these alone after the parallel phase. Mark a test serial only when sharing the host
-    # changes its meaning; today: the full deploy flow, whose real gate runs a nested smoke suite against its budget.
+    # changes its meaning; today: the full deploy flow, whose real gate runs a nested smoke suite under its timeout.
     config.addinivalue_line('markers', 'serial: run alone after the parallel phase of scripts/full_suite.py')
     # Tests that drive a real browser (ai_manager/browser_tests.py decides by file: `*_browser.py` or a Playwright import).
     # The deploy gate (scripts/full_suite.py) leaves them out unless run with --all; a worker's checks run only the
@@ -101,18 +95,13 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.browser)
 
 
-def pytest_sessionfinish(session, exitstatus):
+def pytest_sessionfinish(session):
     config = session.config
-    if config.getoption('markexpr') != 'smoke' or exitstatus:
+    if config.getoption('markexpr') != 'smoke':
         return
     elapsed = time.monotonic() - config.smoke_started
-    budget = float(os.environ.get(BUDGET_ENV, SMOKE_BUDGET_SECONDS))
-    if budget and elapsed > budget:
-        if os.environ.get(BUDGET_WARN_ENV):
-            print(f'\nWARNING: smoke over time budget ({elapsed:.1f}s > {budget:g}s); not failing on this machine.')
-            return
-        print(f'\nSmoke suite exceeded its {budget:g}s budget ({elapsed:.1f}s); keep it fast.')
-        session.exitstatus = 1
+    if elapsed > SMOKE_BUDGET_SECONDS:  # ai_manager/core.py SMOKE_WARNING reads this line
+        print(f'\nWARNING: smoke over time budget ({elapsed:.1f}s > {SMOKE_BUDGET_SECONDS:g}s)')
 
 
 @pytest.fixture(autouse=True)

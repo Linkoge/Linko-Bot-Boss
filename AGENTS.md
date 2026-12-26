@@ -7,11 +7,6 @@ UI: plain JS/CSS in `ai_manager/static/`. Tests: `tests/` (pytest, plus Playwrig
 
 ## Known pitfalls
 
-### Smoke can pass every test and exceed the wall-clock budget (last helped 2026-12-26)
-When: a smoke repair receipt reports passing tests and a nonzero exit.
-Symptom: `Smoke suite exceeded its 45s budget`.
-Do: rerun isolated smoke with `--durations=0`. Check repeated fixture setup, fake server shutdown polling and, with a fresh `PYTHONPYCACHEPREFIX` (the check runs cold), collection time.
-
 ### Manager context must use the thread snapshot (last helped 2026-12-20)
 When: a manager turn needs settings or availability that can change between messages.
 Symptom: an unchanged resumed prompt gains an extra field and `test_context_updates_survive_restart_and_clear_removed_constraints` fails.

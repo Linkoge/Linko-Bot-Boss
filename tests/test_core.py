@@ -1018,6 +1018,38 @@ def test_every_check_has_a_timeout_and_a_hung_suite_is_a_failure_not_a_hang(tmp_
     assert core_module.PROBE_SECONDS == 60
 
 
+def test_a_stuck_smoke_run_fails_at_the_timeout(tmp_path, monkeypatch):
+    repo, base = make_checked_repo(tmp_path)
+    (repo / "tests" / "test_smoke.py").write_text(
+        "import time, pytest\n\n@pytest.mark.smoke\ndef test_stuck():\n    time.sleep(60)\n")
+    git(repo, "commit", "-qam", "stuck")
+    monkeypatch.setattr(core_module, "SMOKE_SECONDS", 2)
+    result = run_gate(repo, git(repo, "rev-parse", "HEAD"))
+    assert not result["ok"] and result["checks"] == ["smoke"] and result["failures"] == ["smoke: timed out after 2s"]
+
+
+def test_gate_passes_an_over_budget_smoke_run_and_returns_its_warning(tmp_path):
+    repo, base = make_checked_repo(tmp_path)
+    (repo / "tests" / "conftest.py").write_text(
+        "def pytest_configure(config):\n    config.addinivalue_line('markers', 'smoke: s')\n\n"
+        "def pytest_sessionfinish(session):\n    print('\\nWARNING: smoke over time budget (61.0s > 60s)')\n")
+    git(repo, "commit", "-qam", "slow")
+    result = run_gate(repo, git(repo, "rev-parse", "HEAD"))
+    assert result["ok"] and result["warnings"] == ["WARNING: smoke over time budget (61.0s > 60s)"]
+
+
+@pytest.mark.asyncio
+async def test_a_smoke_time_warning_is_recorded_with_the_result(world):
+    warning = "WARNING: smoke over time budget (61.0s > 60s)"
+    world.lab.results = [{**PASS, "warnings": [warning]}]
+    world.tasks.add(world.project["id"], "slow but green")
+    done = await run_next(world)
+    assert done["state"] == "done" and done["rounds"] == 0
+    assert world.db.one("SELECT output FROM executions WHERE task_id=?", (done["id"],))["output"].endswith(warning)
+    checks = world.db.all("SELECT payload FROM events WHERE task_id=? AND kind='task.check'", (done["id"],))
+    assert [json.loads(row["payload"]).get("warnings") for row in checks] == [[warning]]
+
+
 def test_gate_reports_unresolved_merge_conflicts_and_projects_without_tests_pass(tmp_path):
     repo, base = make_checked_repo(tmp_path)
     (repo / "f.txt").write_text("base\n")

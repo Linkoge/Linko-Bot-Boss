@@ -64,6 +64,7 @@ DEFAULT_POLICY = "light"
 WORKER_INSTRUCTIONS = builtin("coding").instructions()  # the default worker harness: harnesses/coding/prompt.md
 DOC_FILE = re.compile(r"(\.(md|txt|rst)$|^docs/|^AGENTS-archive\.md$)", re.I)
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
+SMOKE_WARNING = re.compile(r"^WARNING: smoke over time budget .*$", re.M)  # printed by tests/conftest.py
 log = logging.getLogger(__name__)
 
 
@@ -119,8 +120,11 @@ def secret_check(root, base):
                       "the check scans every commit in base..HEAD, so rewrite the branch history (e.g. squash) if needed."}
 
 
-def suite(name, argv, root, env, timeout):
+def suite(name, argv, root, env, timeout, warnings=None):
+    """The failing check, or None. warnings: collects the smoke suite's over-budget line, which never fails it."""
     code, output, timed_out = execute(argv, root, env, timeout)
+    if warnings is not None:
+        warnings += SMOKE_WARNING.findall(output)[-1:]
     if code in (0, 5):  # 5: nothing collected, so nothing to fail
         return None
     found = re.findall(r"^(?:FAILED|ERROR) (\S+)(?: - (.*))?$", output, re.M)
@@ -195,10 +199,10 @@ def related_tests(root, base):
 def run_gate(root, base, tier="light"):
     """Fixed smoke suite plus related tests (tier "light") or the project's whole suite without browser tests (tier "full"),
     plus the related browser tests when the branch changed front-end files.
-    Returns {ok, checks, failures, count, output}."""
+    Returns {ok, checks, failures, count, output}, plus `warnings` when the smoke suite ran over its time budget."""
     root = Path(root)
     env = {**os.environ, "PYTHONPATH": str(root), "AI_MANAGER_SECURE_COOKIE": "0"}
-    failed = [secret_check(root, base)]
+    failed, warnings = [secret_check(root, base)], []
     if docs_only(root, base):
         return outcome([f for f in failed if f])  # no code to test: only the secret check (merge state is checked by Tasks.check)
     scratch_base = scratch.prepare(environ=env) if scratch.env(environ=env) else None
@@ -208,7 +212,7 @@ def run_gate(root, base, tier="light"):
         env["AI_MANAGER_DATA"] = data  # disposable runtime data; the real database is never reachable
         base_argv = [interpreter(root), "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider"]
         if (root / "tests").is_dir() or (root / "test").is_dir():
-            failed.append(suite("smoke", [*base_argv, "-m", "smoke"], root, env, SMOKE_SECONDS))
+            failed.append(suite("smoke", [*base_argv, "-m", "smoke"], root, env, SMOKE_SECONDS, warnings))
         if tier == "full":
             # The project's own full-suite script keeps its flaky-test rerun/journal behaviour; otherwise plain pytest.
             script = root / "scripts" / "full_suite.py"
@@ -225,13 +229,13 @@ def run_gate(root, base, tier="light"):
         browsers = related_browser_tests(root, base)
         if browsers:
             failed.append(suite("browser", [*base_argv, *browsers], root, env, SUITE_SECONDS))
-    return outcome([f for f in failed if f])
+    return outcome([f for f in failed if f], warnings)
 
 
-def outcome(failed):
+def outcome(failed, warnings=()):
     failures = [line for f in failed for line in f["failures"]]
     return {"ok": not failed, "checks": [f["check"] for f in failed], "failures": failures[:30], "count": len(failures),
-            "output": "\n".join(f["output"] for f in failed)[-3000:]}
+            "output": "\n".join(f["output"] for f in failed)[-3000:], **({"warnings": list(warnings)} if warnings else {})}
 
 
 def repair_diagnostics(result):
@@ -754,7 +758,7 @@ class Core:
                 self.event(task, eid, "task.check_started", {"round": task["rounds"]})
                 turn_tier = "full" if self.check_policy(task["project_id"]) == "full" else "light"
                 result = await asyncio.to_thread(self.check, root, task["workspace_base"], turn_tier)
-                self.event(task, eid, "task.check", {k: result[k] for k in ("ok", "checks", "count", "failures")})
+                self.record_check(task, eid, result)
                 if not result["ok"]:
                     if stop := self.next_round(task["id"], result):
                         return self.end(eid, "failed", stop, text + "\n\nChecks failed:\n" + result["output"])
@@ -1107,6 +1111,10 @@ class Core:
             return outcome([blocked])
         return unresolved(root) or self.run_tier(root, base, tier)
 
+    def record_check(self, task, eid, result):
+        self.event(task, eid, "task.check", {k: result[k] for k in ("ok", "checks", "count", "failures", "warnings")
+                                             if k in result})
+
     def passed(self, task_id, root):
         """Checks passed: commit whatever the worker left, record the pass in the history, move to the merge stage."""
         with permissions.git_lock(root):
@@ -1188,6 +1196,8 @@ class Core:
             if head != before or full_due:  # main brought changes (or the pre-merge full run): the result must pass
                 result = await asyncio.to_thread(self.check, root, task["workspace_base"], "full" if full_due else "light")
                 full_due = False
+                if result.get("warnings"):
+                    self.record_check(task, eid, result)
                 if not result["ok"]:
                     return {"outcome": result}
             try:
@@ -1260,6 +1270,14 @@ class Core:
                     reason = stops.blocker(record)
                 if record["by"] == "owner":
                     delivery_state = "delivered"
+            if output is not None:  # check warnings are part of the reported result
+                # This run's latest check; a merge-only retry ran no worker turn, so the task's latest one then.
+                checked = conn.execute("""SELECT payload FROM events WHERE task_id=? AND kind='task.check' AND (execution_id=?
+                    OR NOT EXISTS(SELECT 1 FROM events WHERE execution_id=? AND kind='worker.started'))
+                    ORDER BY seq DESC LIMIT 1""", (task["id"], eid, eid)).fetchone()
+                for warning in json.loads(checked["payload"]).get("warnings", []) if checked else []:
+                    if warning not in output:
+                        output += "\n\n" + warning
             conn.execute("""UPDATE executions SET status=?,output=COALESCE(?,output),error=?,finished_at=?,delivery=?
                 WHERE id=?""", ("completed" if state == "done" else "failed", output, reason, now, delivery_state, eid))
             conn.execute("""UPDATE tasks SET state=?,blocker=?,lease_owner=NULL,retry_at=NULL,connection_waits=0,merge=COALESCE(?,merge),

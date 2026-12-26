@@ -84,15 +84,12 @@ def gate_kind(role, target, origin_main):
 
 
 def smoke_reason(output, limit=600):
-    """Short reason for a failed smoke run: the pytest summary's failing node ids with their error line, or the time
-    budget; never a warning line."""
-    budget = re.search(r'Smoke suite exceeded its (\S+)s budget \((\S+)s\)', output)
+    """Short reason for a failed smoke run: the pytest summary's failing node ids with their error line; never a warning
+    line."""
     lines = [line.strip() for line in output.splitlines()]
     failed = [line for line in lines if re.match(r'(FAILED|ERROR) \S+', line)]
     if failed:
         return '; '.join(failed)[:limit]
-    if budget:
-        return f'smoke over time budget ({budget.group(2)}s > {float(budget.group(1)):g}s)'
     tail = [line for line in lines if line and not re.search(r'warning|^\s*(from|import|return)\b|^-- Docs:', line, re.I)
             and not line.startswith(('/', 'tests/', '  '))]
     return (tail[-1] if tail else 'no pytest summary in the output')[:limit]

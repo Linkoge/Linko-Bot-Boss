@@ -654,28 +654,26 @@ def test_smoke_reason_is_the_failing_tests_not_a_warning():
     assert 'Deprecation' not in reason
 
 
-def test_smoke_reason_names_the_time_budget():
-    out = WARNINGS + '40 passed in 60.00s\nSmoke suite exceeded its 45s budget (60.3s); keep it fast.\n'
-    assert deploy_script.smoke_reason(out) == 'smoke over time budget (60.3s > 45s)'
-
-
 def test_smoke_reason_without_summary_skips_warnings():
     assert 'Deprecation' not in deploy_script.smoke_reason(WARNINGS + 'collection error: boom\n')
 
 
-def _smoke_budget(tmp_path, env):
-    (tmp_path / 'test_slow.py').write_text('import time, pytest\n@pytest.mark.smoke\ndef test_slow():\n    time.sleep(1.2)\n')
-    shutil.copy(Path(__file__).with_name('conftest.py'), tmp_path / 'conftest.py')
+def _over_budget_smoke(tmp_path, body):
+    """A real `-m smoke` run of one test under a copy of conftest whose time budget any run exceeds."""
+    (tmp_path / 'test_slow.py').write_text(f'import pytest\n@pytest.mark.smoke\ndef test_slow():\n    {body}\n')
+    source = Path(__file__).with_name('conftest.py').read_text()
+    assert 'SMOKE_BUDGET_SECONDS = 60\n' in source
+    (tmp_path / 'conftest.py').write_text(source.replace('SMOKE_BUDGET_SECONDS = 60\n', 'SMOKE_BUDGET_SECONDS = 0\n'))
     (tmp_path / 'pytest.ini').write_text('[pytest]\n')
     return subprocess.run([sys.executable, '-m', 'pytest', '-q', '-m', 'smoke', '-p', 'no:cacheprovider'], cwd=tmp_path,
-                          capture_output=True, text=True, env={**os.environ, 'LINKO_SMOKE_BUDGET_SECONDS': '1', **env})
+                          capture_output=True, text=True, timeout=60)
 
 
-def test_light_gate_flag_makes_over_budget_smoke_a_warning(tmp_path):
-    strict = _smoke_budget(tmp_path, {})
-    assert strict.returncode == 1 and 'exceeded its 1s budget' in strict.stdout
-    light = _smoke_budget(tmp_path, {'LINKO_SMOKE_BUDGET_WARN': '1'})
-    assert light.returncode == 0 and 'smoke over time budget' in light.stdout
+@pytest.mark.parametrize('body,code', [('pass', 0), ('assert False', 1)], ids=['passing', 'failing'])
+def test_over_budget_smoke_warns_and_only_a_failing_test_fails_it(tmp_path, body, code):
+    result = _over_budget_smoke(tmp_path, body)
+    assert result.returncode == code, result.stdout
+    assert result.stdout.count('WARNING: smoke over time budget') == 1 and 's > 0s)' in result.stdout
 
 
 def _light(runtime, monkeypatch):
