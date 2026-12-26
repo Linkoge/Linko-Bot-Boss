@@ -126,7 +126,7 @@ $('usage-close').onclick=()=>$('usage-dialog').close();
 $('usage-dialog').addEventListener('close',()=>$('usage-button').focus({preventScroll:true}));
 $('usage-dialog').addEventListener('keydown',event=>{
   if(event.key!=='Tab')return;
-  const buttons=[...$('usage-dialog').querySelectorAll('button:not(:disabled)')];
+  const buttons=[...$('usage-dialog').querySelectorAll('a[href],button:not(:disabled)')];
   const first=buttons[0],last=buttons[buttons.length-1];
   if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
   else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}

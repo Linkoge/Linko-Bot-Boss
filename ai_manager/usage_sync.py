@@ -429,7 +429,8 @@ def combined_view(data_dir, config, start=None, end=None, now=None):
     return view(sorted(rows), [sources[key] for key in sorted(sources)], models, now, partial=partial,
                 collected_at=state["collected_at"], archive_status="conflict" if conflicts else state["archive_error"],
                 archive_read_day=state["archive_day"] or None, archive_publish_day=state["publish_day"] or None,
-                pricing_refresh_day=state["pricing_day"] or None, pending_documents=len(state["pending"]))
+                pricing_refresh_day=state["pricing_day"] or None, pending_documents=len(state["pending"]),
+                archive_configured=bool(config.repo), archive_publish_enabled=config.publish)
 
 
 def local_view(data_dir, config, start=None, end=None, now=None):

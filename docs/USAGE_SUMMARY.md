@@ -4,6 +4,32 @@ Each Bot Boss installation has its own usage source. An unrestricted Main collec
 SSH sources on startup and every 15 minutes. A collection runs in a bounded background process independent of the
 project queues. Dates are Tbilisi calendar days. The owner-only local API is also available on other installations.
 
+## Usage dashboard
+
+Open **Account usage → Usage dashboard ↗** on any installation. The dashboard opens in a separate tab.
+Unrestricted Main uses its combined cache, including configured, pending and retained archive sources.
+Other installations read their own data. Account usage continues to show provider subscription limits.
+
+The dashboard opens on all-time recorded activity with Models sorted by token share. The **Group by**
+selector also offers Projects, Machines and Agents. Agents use the recorded worker type, with Manager
+as its own row. Machines opens a list of installations on the selected host. Select an installation
+to carry its filter into other groupings. Machine, installation and project labels use the aliases
+from daily accounting. Select a row to filter the chart and breakdown, and use **Reset filters** to
+clear the selection. Column headings sort the breakdown in either direction.
+
+The chart supports percentage of recorded tokens, token counts, and API estimates in USD. Day,
+Week, Month and Year select the most recent 1, 7, 30 or 365 Tbilisi calendar days including today.
+Drag either range handle, or adjust it with the arrow keys. Focus the chart and use the arrow keys
+to read individual time buckets. Undated activity is included in totals for every range and appears
+in the coverage disclosure. The chart uses dated activity.
+
+The breakdown includes fresh input, cached tokens, output, completed jobs, repair attempts and
+elapsed run time. Summed run times can overlap and include time spent in tools. Elapsed time is
+attributed to the agent, project and installation. Unknown durations are identified in the breakdown.
+Open the coverage disclosure for historical gaps, stale or pending sources, and archive status.
+API estimates use historical standard prices and display the known subtotal when coverage is partial.
+Unknown prices remain visible and subscription charges are separate.
+
 ## Install and configure
 
 Run the script with the Bot Boss Python environment and the host's standard `timeout` utility. Start the upgraded
@@ -103,6 +129,7 @@ distinct. Keep the original Main cache when resolving an archive conflict so the
 
 `GET /api/usage/local` reads the current installation. `GET /api/usage/combined` reads Main's staged or archived
 view, with per-source availability and freshness, last collection and archive dates, and staged document count.
+The combined response also reports whether an archive is configured and publication is enabled.
 Both support optional inclusive `start` and `end` in `YYYY-MM-DD` form. Responses include `columns` for the
 positional rows, numeric worker type labels, model resolution, and per-row and overall API-equivalent values.
 The separate account usage endpoint continues to expose provider subscription windows. Shared subscription

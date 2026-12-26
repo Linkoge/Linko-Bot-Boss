@@ -2593,6 +2593,10 @@ Provider caches/listeners stay isolated (one concurrent, throttled read per prov
 falls back to the other's readings. The response includes the effective manager pair; changing selection
 while a read is in flight discards that compact reading.
 
+Select **Usage dashboard ↗** in Account usage to open recorded Bot Boss activity in a separate tab.
+Main shows combined usage across configured installations. Other installations show their own usage.
+See [Daily usage accounting](docs/USAGE_SUMMARY.md#usage-dashboard) for dashboard controls and data coverage.
+
 The upper bar is the five-hour allowance; the lower bar is weekly. Opening the widget always shows **OpenAI / Codex** and
 **Claude** together, regardless of the selected manager, each with its own Unavailable states and **Credits & resets**.
 Missing, expired, failed or stale readings display **unavailable**

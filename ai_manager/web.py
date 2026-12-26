@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -1642,6 +1642,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def index():
         return HTMLResponse(index_html)
 
+    @app.get("/usage")
+    def usage_dashboard(request: Request):
+        if not auth.session(request.cookies.get("ai_manager_session")):
+            return RedirectResponse("/", status_code=303)
+        scope = "combined" if admin_api.available(restricted) else "local"
+        return HTMLResponse(pages["usage-dashboard.html"].replace('data-scope="local"', f'data-scope="{scope}"'))
+
     @app.get("/api/project-ideas", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def project_idea_list():
         return {"entries": ProjectIdeas(db).list()}
@@ -2105,7 +2112,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     static = Path(__file__).parent / "static"
     # Pin content and URLs to this process/release; never cache mutable aliases.
     assets = {}
-    index_html = (static / "index.html").read_text()
+    pages = {name: (static / name).read_text() for name in ("index.html", "usage-dashboard.html")}
     for path in static.rglob("*"):
         if path.suffix not in {".js", ".css"}:
             continue
@@ -2113,9 +2120,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         content = path.read_bytes()
         digest = hashlib.sha256(content).hexdigest()
         assets[(digest, name)] = content
-        index_html = index_html.replace(f'"/static/{name}"', f'"/static/assets/{digest}/{name}"')
+        for page, html in pages.items():
+            pages[page] = html.replace(f'"/static/{name}"', f'"/static/assets/{digest}/{name}"')
     asset_build = hashlib.sha256("\n".join(sorted(f"{name}:{digest}" for digest, name in assets)).encode()).hexdigest()[:16]
-    index_html = index_html.replace("<head>", f'<head><meta name="asset-build" content="{asset_build}">', 1)
+    index_html = pages["index.html"].replace("<head>", f'<head><meta name="asset-build" content="{asset_build}">', 1)
 
     @app.get("/manifest.webmanifest")
     def manifest():
