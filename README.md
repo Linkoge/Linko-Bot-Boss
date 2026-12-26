@@ -98,7 +98,8 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    the project shared checkout's `.venv/bin/python` when available. To keep the smoke suite within its 45 s budget,
    `tests/conftest.py` sets `AI_MANAGER_SQLITE_SYNCHRONOUS=OFF` (the app honours it only for a database in the system temp
    directory and uses `synchronous=FULL` everywhere else) and `AI_MANAGER_TEST_WEAK_PASSWORD_HASH=1` (minimal argon2
-   parameters for test passwords; the app itself always uses argon2's defaults).
+   parameters for test passwords; the app itself always uses argon2's defaults), makes `os.fsync` inside the test process a
+   no-op, and lets `-m smoke` import only the files that contain `mark.smoke`, so write the marker exactly like that.
    A code worker's opening prompt includes an optional self-check command using the manager installation's interpreter
    and absolute script path, so it also works from other projects. Use focused tests during development and use the
    command to reproduce the light gate when needed:

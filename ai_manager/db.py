@@ -347,6 +347,12 @@ class Database:
         row = self.one("SELECT value FROM settings WHERE key=?", (key,))
         return json.loads(row["value"]) if row else default
 
+    def settings(self, keys) -> dict:
+        """The saved ones of several settings, read over one connection."""
+        keys = list(keys)
+        rows = self.all(f"SELECT key,value FROM settings WHERE key IN ({','.join('?' * len(keys))})", keys)
+        return {row["key"]: json.loads(row["value"]) for row in rows}
+
     def set_setting(self, key: str, value):
         with self.transaction() as conn:
             conn.execute(

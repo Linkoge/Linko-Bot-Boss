@@ -172,26 +172,27 @@ class Registry:
         )
         for project in projects:
             project["visible"] = json.loads(project.pop("visibility"))
-            project["github_backup"] = self.db.setting("github_backup:" + project["id"], {})
-            project["github_tier"] = self.db.setting("github_tier:" + project["id"])
-            project["repo_visibility"] = self.repo_visibility(project["id"], project["github_tier"])
+            self.add_github(project)
         return projects
 
     def get(self, project_id):
         project = self.db.one("SELECT * FROM projects WHERE id=?", (project_id,))
         if not project:
             raise ValueError("Unknown project")
-        project["visible"] = self.db.setting("project_visible:" + project_id, True)
-        project["github_backup"] = self.db.setting("github_backup:" + project_id, {})
-        project["github_tier"] = self.db.setting("github_tier:" + project_id)
-        project["repo_visibility"] = self.repo_visibility(project_id, project["github_tier"])
+        saved = self.add_github(project)
+        project["visible"] = saved.get("project_visible:" + project_id, True)
         return project
 
-    def repo_visibility(self, project_id, tier):
-        """'offline', cached 'public'/'private', or None when unknown. Never a live GitHub call."""
-        if tier == OFFLINE:
-            return OFFLINE
-        return (self.db.setting("github_visibility:" + project_id) or {}).get("value")
+    def add_github(self, project):
+        """Add the saved GitHub facts. repo_visibility: 'offline', cached 'public'/'private', or None when unknown;
+        never a live GitHub call. Returns the project's saved settings."""
+        saved = self.db.settings(name + ":" + project["id"] for name in
+                                 ("project_visible", "github_backup", "github_tier", "github_visibility"))
+        project["github_backup"] = saved.get("github_backup:" + project["id"], {})
+        project["github_tier"] = saved.get("github_tier:" + project["id"])
+        project["repo_visibility"] = (OFFLINE if project["github_tier"] == OFFLINE
+                                      else (saved.get("github_visibility:" + project["id"]) or {}).get("value"))
+        return saved
 
     def cache_repo_visibility(self, project_id, value):
         if value not in {"public", "private"}:

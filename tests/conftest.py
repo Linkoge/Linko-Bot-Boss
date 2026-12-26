@@ -1,16 +1,22 @@
 """Smoke suite: python -m pytest -q -m smoke. Contract: README.md."""
+import gc
 import os
 import sys
 import time
 
 import pytest
 
-# Smoke takes ~23s idle (119 tests, temp dir on disk) and ~53s with all 4 CPUs busy elsewhere. The ~2x margin absorbs a
+# Smoke takes ~38s (253 tests, temp dir on disk, cold bytecode cache) with 3 of 4 CPUs busy elsewhere. The margin absorbs a
 # host shared with other projects' parallel suites and gates a smoke that really slows down still fails. The deploy-flow test lifts it for its nested gate (LINKO_SMOKE_BUDGET_SECONDS=0).
 SMOKE_BUDGET_SECONDS = 45
 # Test databases are disposable: no fsync per commit (ai_manager/db.py synchronous()). With the temporary directory on a
 # real disk instead of tmpfs, fsync alone took smoke from ~38s to ~80s. Set here so server subprocesses inherit it.
 os.environ.setdefault('AI_MANAGER_SQLITE_SYNCHRONOUS', 'OFF')
+# The same for files written in this process: no test loses power, and one fsync takes ~10 ms or more on a loaded disk (smoke
+# makes ~250). A wrong descriptor still fails. Tests of a failing fsync patch it themselves (tests/test_wiki_saves.py).
+os.fsync = lambda fd: os.fstat(fd) and None
+# Fewer passes of the garbage collector over the thousands of objects pytest keeps: ~8% of the suite's CPU time.
+gc.set_threshold(200_000, 20, 100)
 # Test passwords protect nothing: minimal argon2 parameters (ai_manager/auth.py password_hasher()) instead of ~85 ms of
 # CPU and 64 MiB per hash, the suite's largest fixed cost after fsync and the part that slows most on a loaded host.
 os.environ.setdefault('AI_MANAGER_TEST_WEAK_PASSWORD_HASH', '1')
@@ -59,6 +65,14 @@ def pytest_configure(config):
     # related ones when the branch changed front-end files (ai_manager/core.py).
     config.addinivalue_line('markers', 'browser: drives a real browser; not part of the deploy gate unless --all')
     config.smoke_started = time.monotonic()
+
+
+def pytest_ignore_collect(collection_path, config):
+    """`-m smoke` imports only files that mark a smoke test: importing the others, only to deselect all their tests, takes
+    ~8 s in a fresh worktree. A file named on the command line is always collected."""
+    if config.getoption('markexpr') != 'smoke' or not collection_path.name.startswith('test_') or collection_path.suffix != '.py':
+        return None
+    return True if b'mark.smoke' not in collection_path.read_bytes() else None
 
 
 def _browser_detector():

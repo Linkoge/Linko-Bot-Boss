@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -68,6 +69,22 @@ def test_the_gate_selects_no_browser_tests_but_everything_else(tmp_path):
     assert collected('not serial and not browser') == ['tests/test_unit.py']
     assert collected('not serial') == ['tests/test_page_browser.py', 'tests/test_shots.py', 'tests/test_unit.py']
     assert collected('browser') == ['tests/test_page_browser.py', 'tests/test_shots.py']
+
+
+def test_smoke_imports_only_files_that_mark_a_smoke_test(tmp_path):
+    (tmp_path / 'tests').mkdir()
+    (tmp_path / 'tests' / 'conftest.py').write_text((ROOT / 'tests' / 'conftest.py').read_text())
+    (tmp_path / 'tests' / 'test_core.py').write_text('import pytest\n@pytest.mark.smoke\ndef test_x():\n    pass\n\ndef test_y():\n    pass\n')
+    (tmp_path / 'tests' / 'test_other.py').write_text('print("IMPORTED")\ndef test_z():\n    pass\n')
+
+    def collect(*args):
+        return subprocess.run([sys.executable, '-m', 'pytest', '--collect-only', '-q', '-s', '-p', 'no:cacheprovider', *args],
+                              cwd=tmp_path, capture_output=True, text=True, timeout=60).stdout
+    smoke = collect('-m', 'smoke')
+    assert 'test_core.py::test_x' in smoke and 'test_y' not in smoke and 'IMPORTED' not in smoke
+    assert 'IMPORTED' in collect('-m', 'smoke', 'tests/test_other.py')  # named on the command line: always collected
+    everything = collect()
+    assert all(name in everything for name in ('test_x', 'test_y', 'test_z'))
 
 
 def test_a_failing_phase_fails_the_suite_and_is_named_last(monkeypatch, capsys):
