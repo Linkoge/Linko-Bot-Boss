@@ -2,13 +2,16 @@
 
 A worker running as another user may leave files the gate cannot read (mode 600) or git objects the shared repository's
 other writers cannot use. After each worker turn, before the checks, `normalize` repairs what the service can already
-change: files it owns get owner rw and group/other read (execute where the owner has it). Nothing is chowned and no
-privilege is used. `unreadable` is the pre-flight: changed files that are still unreadable are named, and the failure
-carries `free` so it does not use a repair round (the worker can fix its own files). `git_lock` serializes writers of
+change: files it owns get owner rw and group/other read (execute where the owner has it). `restore` then has the worker
+user put the gate's named ACL entry back on its own files that lost it (`sed -i` and other tools replace the file).
+Nothing is chowned and no privilege is used. `unreadable` is the pre-flight: changed files that are still unreadable are
+named, and the failure carries `free` so it does not use a repair round (the worker can fix its own files). `git_lock` serializes writers of
 the shared .git across processes."""
 import contextlib
 import fcntl
 import os
+import pwd
+import shlex
 import stat
 import subprocess
 import time
@@ -17,6 +20,7 @@ from pathlib import Path
 from .fsmode import acl_entries
 
 LOCK_WAIT = 60
+RESTORE_SECONDS = 30
 SKIP = {'.git'}
 FREE_LIMIT = 3  # permission pre-flight failures per task that cost no repair round
 
@@ -77,9 +81,20 @@ def changed_paths(root, base):
     return sorted(n for n in names if n)
 
 
+def closed_directories(root):
+    """Directories the gate cannot enter, except Git-ignored ones. Git silently leaves out the files below them."""
+    found = []
+    for current, dirs, _ in os.walk(root):
+        if Path(current) == Path(root):
+            dirs[:] = [d for d in dirs if d not in SKIP]
+        paths = [os.path.join(current, d) for d in dirs]
+        found += [os.path.relpath(p, root) for p in paths if not os.path.islink(p) and not readable(p)]
+    return [name for name in found if not _git(root, 'check-ignore', '--', './' + name + '/')]
+
+
 def unreadable(root, base):
     """Changed (or new) files, plus their directories, the gate user cannot read."""
-    bad = []
+    bad = closed_directories(root)
     for name in changed_paths(root, base):
         path = Path(root) / name
         if not os.path.lexists(path) or path.is_symlink():
@@ -89,12 +104,34 @@ def unreadable(root, base):
     return bad
 
 
+def restore(root, base, worker, seconds=RESTORE_SECONDS):
+    """Have the worker user (isolation.Isolation) reopen its unreadable files to the gate. Repeats while it helps:
+    opening a directory can reveal more, and a long list goes in parts. Whatever is left is the pre-flight's to name."""
+    until, previous = time.monotonic() + seconds, None
+    while (bad := unreadable(root, base)) and bad != previous and (left := until - time.monotonic()) > 0:
+        if not worker.repair_access(root, bad, left):
+            return
+        previous = bad
+
+
+def advice(root, name):
+    """The command that reopens name, for its owner: chmod cannot restore a lost named entry when the gate user is in the
+    file's group, because the group entry then decides."""
+    path = Path(root)
+    for part in Path(name).parts:
+        path /= part
+        if not readable(path):
+            break
+    return f'setfacl -m u:{pwd.getpwuid(os.geteuid()).pw_name}:rwX -- {shlex.quote(str(path.relative_to(root)))}'
+
+
 def preflight(root, base):
     """None when every changed file is readable, else a failing result that costs no repair round."""
     bad = unreadable(root, base)
     if not bad:
         return None
-    failures = [f'permissions: {name} is not readable by the checks (owner/mode); run chmod u+rw,go+r on it' for name in bad[:20]]
+    failures = [f'permissions: {name} is not readable by the checks; as its owner run {advice(root, name)}'
+                for name in bad[:20]]
     return {'check': 'permissions', 'free': True, 'failures': failures,
             'output': '\n'.join(failures) + '\nThe checks run as another user and cannot read these files, so they were not run. '
                       'This does not count as a repair round.'}

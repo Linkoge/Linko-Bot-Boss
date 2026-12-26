@@ -10,9 +10,12 @@ import json
 import os
 import pwd
 import re
+import select
+import signal
 import stat
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +28,8 @@ SOCKET_CLIENT = Path('/usr/local/lib/linko/worker-socket.py')
 WARNING = ("Workers run with your user's rights: the separate worker user is not installed "
            "(run scripts/install_worker_user.py install as root; see README \"How work runs\").")
 SIGNAL_SECONDS, ACL_SECONDS = 15, 600
+EXIT_SECONDS = 5
+REQUEST_BYTES = 40_000  # file names per repair request; a whole request stays below the 64 KiB a pipe takes at once
 # `sudo -l` lines granting every command without a password, e.g. "(ALL : ALL) NOPASSWD: ALL".
 BLANKET = re.compile(r'^\s*\(\s*(ALL|root)\s*(:\s*\w+\s*)?\)\s*NOPASSWD:\s*ALL\s*$', re.M)
 
@@ -88,6 +93,65 @@ class Isolation:
             return count if type(count) is int else None
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             return None
+
+    def repair_access(self, root, names, seconds):
+        """As the worker user, restore this service user's ACL entry on its files `names` below root (acl_repair.py).
+
+        The installed launcher starts only codex or claude, so the fixed script goes through the Codex App Server's
+        `command/exec`: no model, thread or login is involved. True when it ran; never raises, bounded by `seconds`."""
+        until = time.monotonic() + seconds
+        try:
+            command = [PYTHON, '-I', '-c', Path(__file__).with_name('acl_repair.py').read_text(),
+                       str(pwd.getpwnam(self.service_user).pw_uid), os.fsencode(root).hex()]
+            size = 0
+            for name in names:
+                command.append(os.fsencode(name).hex())
+                size += len(command[-1]) + 4
+                if size > REQUEST_BYTES:
+                    break
+            tag = 'acl-' + uuid.uuid4().hex
+            process = subprocess.Popen(self.wrap('codex', ['app-server', '--listen', 'stdio://'], tag), bufsize=0,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except (OSError, KeyError):
+            return False
+        try:
+            self.app_server_call(process, until, 1, 'initialize', {
+                'clientInfo': {'name': 'linko_bot_manager', 'version': '1'}, 'capabilities': {'experimentalApi': True}})
+            result = self.app_server_call(process, until, 2, 'command/exec', {
+                'command': command, 'cwd': '/', 'timeoutMs': max(1, int((until - time.monotonic()) * 1000)),
+                'sandboxPolicy': {'type': 'dangerFullAccess'}})  # as every worker turn: the worker user is the boundary
+            return result.get('exitCode') == 0
+        except (OSError, ValueError, AttributeError):
+            return False
+        finally:
+            process.stdin.close()  # the App Server exits at end of input
+            try:
+                process.wait(EXIT_SECONDS if time.monotonic() < until else 0)
+            except subprocess.TimeoutExpired:
+                self.signal(tag, signal.SIGKILL, wait=False)
+                try:
+                    process.wait(EXIT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
+            process.stdout.close()
+
+    @staticmethod
+    def app_server_call(process, until, number, method, params):
+        process.stdin.write((json.dumps({'id': number, 'method': method, 'params': params}) + '\n').encode())
+        data = b''
+        while True:
+            if not select.select([process.stdout], [], [], max(0, until - time.monotonic()))[0]:
+                raise TimeoutError('The worker did not answer in time')
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk or len(data) > 1_000_000:
+                raise ValueError('The worker stopped without an answer')
+            *lines, data = (data + chunk).split(b'\n')
+            for line in lines:
+                message = json.loads(line)
+                if message.get('id') == number and 'method' not in message:
+                    if 'result' not in message:
+                        raise ValueError('The worker refused the request')
+                    return message['result']
 
     # -- workspace access: the service user changes ACLs on its own files; no root needed ---------------------------
     def setfacl(self, *args):

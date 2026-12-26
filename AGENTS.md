@@ -7,15 +7,10 @@ UI: plain JS/CSS in `ai_manager/static/`. Tests: `tests/` (pytest, plus Playwrig
 
 ## Known pitfalls
 
-### Gate user ACL after file replacement (last helped 2026-12-26)
-When: a worker-owned file loses the gate user's named ACL after an edit or merge (`sed -i` replaces the file; edit in place).
-Symptom: `not readable by the checks (owner/mode)` recurs after chmod adds other-read.
-Do: compare `getfacl` with a readable worker-owned sibling and restore the gate user's named entry with `setfacl`.
-
-### Smoke can pass every test and exceed the wall-clock budget (last helped 2026-12-23)
+### Smoke can pass every test and exceed the wall-clock budget (last helped 2026-12-26)
 When: a smoke repair receipt reports passing tests and a nonzero exit.
 Symptom: `Smoke suite exceeded its 45s budget`.
-Do: rerun the same isolated smoke command with `--durations` to identify a slow test or a transient timing overrun.
+Do: rerun isolated smoke with `--durations=0`. Check repeated fixture setup and fake server shutdown polling as well as slow calls.
 
 ### Manager context must use the thread snapshot (last helped 2026-12-20)
 When: a manager turn needs settings or availability that can change between messages.

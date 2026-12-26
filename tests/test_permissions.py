@@ -1,11 +1,16 @@
+import importlib.util
 import os
+import pwd
+import shutil
 import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
-from ai_manager import permissions
+from ai_manager import acl_repair, fsmode, isolation, permissions
 from ai_manager.pipeline import git
 
 
@@ -97,3 +102,213 @@ def test_pipeline_git_writes_shared_group_mode(repo):
     assert all(p.stat().st_mode & 0o070 == 0o070 for p in new if p.is_dir())
 
 
+# ---- files the worker replaced: the worker user restores the gate's named ACL entry -------------------------------
+# One real user stands in for the worker; the gate is `nobody`, whose access is read from the ACL. The stand-in launcher
+# answers as the Codex App Server does and really runs the command it is given.
+GATE = pwd.getpwnam('nobody')
+APP_SERVER = '''
+import json, subprocess, sys, time
+assert sys.argv[1:3] == ['run', '--tag'] and sys.argv[4:] == ['codex', '--', 'app-server', '--listen', 'stdio://'], sys.argv
+mode = %r
+if mode == 'silent':
+    time.sleep(60)
+for line in sys.stdin:
+    message = json.loads(line)
+    if message['method'] == 'initialize':
+        print(json.dumps({'method': 'some/notification', 'params': {}}), flush=True)
+        reply = {'result': {}}
+    elif mode == 'refuses':
+        reply = {'error': {'message': 'no'}}
+    else:
+        done = subprocess.run(message['params']['command'], cwd=message['params']['cwd'], capture_output=True, text=True)
+        reply = {'result': {'exitCode': done.returncode, 'stdout': done.stdout, 'stderr': done.stderr}}
+    print(json.dumps({'id': message['id'], **reply}), flush=True)
+'''
+
+
+class StandIn(isolation.Isolation):
+    def __init__(self, folder, mode='works'):
+        super().__init__(pwd.getpwuid(os.getuid()).pw_name, str(folder / 'launcher.py'), GATE.pw_name)
+        Path(self.launcher).write_text(APP_SERVER % mode)
+        object.__setattr__(self, 'started', [])
+
+    def prefix(self):
+        return [sys.executable, '-I', self.launcher]
+
+    def wrap(self, *args, **kwargs):
+        self.started.append(args)
+        return super().wrap(*args, **kwargs)
+
+    def signal(self, tag, sig, wait=True):
+        return subprocess.run(['pkill', f'-{int(sig)}', '-f', tag]).returncode == 0
+
+
+def entry(path, attribute=fsmode.ACCESS):
+    """The gate's effective rights through its named entry."""
+    entries = fsmode.acl_entries(path, attribute, follow_symlinks=False) or []
+    mask = next((perm for tag, perm, _ in entries if tag == fsmode.MASK), 7)
+    return next((perm & mask for tag, perm, who in entries if tag == fsmode.USER and who == GATE.pw_uid), 0)
+
+
+@pytest.fixture
+def workspace(repo, monkeypatch):
+    """A worker-owned worktree whose files the gate reads only through its named entry."""
+    root, base = repo
+    if not shutil.which('setfacl') or subprocess.run(
+            ['setfacl', '-R', '-m', f'u:{GATE.pw_uid}:rwX', str(root)], capture_output=True).returncode:
+        pytest.skip('needs setfacl and a file system with ACLs')
+    monkeypatch.setattr(permissions, 'readable', lambda path: entry(path) & 4 and (not os.path.isdir(path) or entry(path) & 1))
+    monkeypatch.setattr(permissions, '_fix', lambda *a, **k: False)  # nothing here belongs to the gate
+    return root, base
+
+
+def replace(path, text, mode):
+    """What `sed -i` does: a new file takes the name and the gate's entry is gone."""
+    fresh = path.with_name('fresh')
+    fresh.write_text(text)
+    subprocess.run(['setfacl', '-b', str(fresh)], check=True)
+    fresh.chmod(mode)
+    fresh.replace(path)
+
+
+def test_a_replaced_file_is_restored_with_content_and_executable_bit_intact(workspace, tmp_path):
+    root, base = workspace
+    replace(root / 'a.txt', 'uncommitted work', 0o750)
+    replace(root / 'plain "odd"\nname', 'x', 0o600)
+    before = (root / 'a.txt').stat()
+    assert permissions.unreadable(root, base) == ['a.txt', 'plain "odd"\nname']
+    worker = StandIn(tmp_path)
+    permissions.restore(root, base, worker)
+    assert permissions.preflight(root, base) is None
+    after = (root / 'a.txt').stat()
+    assert (after.st_ino, after.st_mtime_ns, after.st_uid) == (before.st_ino, before.st_mtime_ns, before.st_uid)
+    assert (root / 'a.txt').read_text() == 'uncommitted work'
+    assert after.st_mode & 0o7707 == 0o700  # executable kept, nothing for others
+    assert entry(root / 'a.txt') == 7 and entry(root / 'plain "odd"\nname') == 6
+    assert not (root / 'plain "odd"\nname').stat().st_mode & 0o111
+    assert len(worker.started) == 1
+    permissions.restore(root, base, worker)
+    assert len(worker.started) == 1  # nothing to repair: no process
+
+
+def test_a_masked_entry_is_restored_without_waking_the_others_it_hid(workspace, tmp_path):
+    root, base = workspace
+    path = root / 'a.txt'
+    path.write_text('changed')
+    subprocess.run(['setfacl', '-m', 'g::rwx,u:1:rwx', str(path)], check=True)
+    path.chmod(0o600)  # masks every named entry
+    permissions.restore(root, base, StandIn(tmp_path))
+    entries = {(tag, who): perm for tag, perm, who in fsmode.acl_entries(path)}
+    assert entry(path) == 6
+    assert entries[fsmode.USER, 1] == entries[fsmode.GROUP_OBJ, acl_repair.NO_ID] == entries[fsmode.OTHER, acl_repair.NO_ID] == 0
+
+
+def test_a_closed_directory_and_the_files_it_hid_are_restored(workspace, tmp_path):
+    root, base = workspace
+    (root / 'made' / 'deep').mkdir(parents=True)
+    (root / 'made' / 'deep' / 'file.py').write_text('x')
+    subprocess.run(['setfacl', '-R', '-b', '-k', str(root / 'made')], check=True)
+    assert 'made' in permissions.unreadable(root, base)
+    permissions.restore(root, base, StandIn(tmp_path))
+    assert permissions.preflight(root, base) is None
+    assert entry(root / 'made' / 'deep' / 'file.py') == 6
+    for path in (root / 'made', root / 'made' / 'deep'):  # the next run's grant_tree requires both default entries
+        assert entry(path) == entry(path, 'system.posix_acl_default') == 7
+        assert isolation.Isolation.named_access(path, os.getuid(), 7, 'system.posix_acl_default')
+
+
+def test_a_git_ignored_closed_directory_is_left_alone(workspace, tmp_path):
+    root, base = workspace
+    (root / '.git' / 'info' / 'exclude').write_text('cache/\n')
+    (root / 'cache').mkdir()
+    subprocess.run(['setfacl', '-b', '-k', str(root / 'cache')], check=True)
+    worker = StandIn(tmp_path)
+    permissions.restore(root, base, worker)
+    assert permissions.preflight(root, base) is None and not worker.started and not entry(root / 'cache')
+
+
+def test_symlinks_hard_links_and_outside_paths_are_left_alone(workspace, tmp_path):
+    root, _ = workspace
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    for name in ('secret', 'linked'):
+        (outside / name).write_text('s')
+        (outside / name).chmod(0o600)
+    (root / 'link').symlink_to(outside / 'secret')
+    (root / 'folder').symlink_to(outside)  # as if a directory was swapped for a link after the names were listed
+    os.link(outside / 'linked', root / 'hard')
+    replace(root / 'a.txt', 'x', 0o600)
+    names = ['link', 'folder/secret', '../outside/secret', str(outside / 'secret'), 'hard', '.git/config', 'gone', 'a.txt']
+    subprocess.run(['setfacl', '-b', str(root / '.git' / 'config')], check=True)
+    assert StandIn(tmp_path).repair_access(root, names, 20)
+    assert entry(root / 'a.txt') == 6  # the rest of the list is still served
+    for path in (outside, outside / 'secret', outside / 'linked', root / '.git' / 'config'):
+        assert fsmode.acl_entries(path) is None
+    assert (outside / 'secret').stat().st_mode & 0o777 == 0o600
+
+
+def test_a_path_swapped_after_opening_cannot_redirect_the_repair(workspace, tmp_path, monkeypatch):
+    root, _ = workspace
+    secret = tmp_path / 'secret'
+    secret.write_text('s')
+    secret.chmod(0o600)
+    replace(root / 'a.txt', 'x', 0o600)
+    real = acl_repair.repair
+
+    def swap(fd, service):
+        (root / 'a.txt').rename(root / 'moved')
+        (root / 'a.txt').symlink_to(secret)
+        real(fd, service)
+
+    monkeypatch.setattr(acl_repair, 'repair', swap)
+    fd = os.open(root, os.O_PATH)
+    try:
+        acl_repair.visit(fd, 'a.txt', GATE.pw_uid)
+    finally:
+        os.close(fd)
+    assert entry(root / 'moved') == 6 and fsmode.acl_entries(secret) is None
+
+
+@pytest.mark.parametrize('mode', ['refuses', 'silent', 'missing'])
+def test_a_failed_repair_falls_through_to_the_preflight_with_working_advice(workspace, tmp_path, mode):
+    root, base = workspace
+    replace(root / 'a.txt', 'work', 0o640)
+    worker = StandIn(tmp_path, mode)
+    if mode == 'missing':
+        Path(worker.launcher).unlink()
+    started = time.monotonic()
+    permissions.restore(root, base, worker, seconds=1 if mode == 'silent' else 20)
+    assert time.monotonic() - started < 10
+    result = permissions.preflight(root, base)
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    assert result['free'] and 'chmod' not in result['output']
+    assert result['failures'] == [
+        f'permissions: a.txt is not readable by the checks; as its owner run setfacl -m u:{me}:rwX -- a.txt']
+    assert (root / 'a.txt').read_text() == 'work'
+
+
+def test_the_advice_names_the_directory_that_is_closed(workspace):
+    root, _ = workspace
+    (root / 'my dir').mkdir()
+    (root / 'my dir' / 'f').write_text('x')
+    subprocess.run(['setfacl', '-b', str(root / 'my dir')], check=True)
+    assert permissions.advice(root, 'my dir/f').endswith("-- 'my dir'")
+
+
+def test_a_long_list_is_repaired_in_parts(workspace, tmp_path, monkeypatch):
+    root, base = workspace
+    monkeypatch.setattr(isolation, 'REQUEST_BYTES', 10)
+    for name in ('one', 'two', 'three'):
+        replace(root / name, name, 0o600)
+    worker = StandIn(tmp_path)
+    permissions.restore(root, base, worker)
+    assert permissions.preflight(root, base) is None and len(worker.started) > 1
+
+
+def test_the_repair_command_is_accepted_by_the_worker_socket(tmp_path):
+    spec = importlib.util.spec_from_file_location('worker_socket', Path(__file__).parents[1] / 'scripts' / 'worker_socket.py')
+    socket = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(socket)
+    worker = isolation.Isolation('w', '/launcher', GATE.pw_name, socket_client=('client',))
+    argv = worker.wrap('codex', ['app-server', '--listen', 'stdio://'], 'acl-1')
+    socket.validate(argv[1:], {'data': str(tmp_path)}, tmp_path)

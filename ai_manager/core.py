@@ -1100,6 +1100,8 @@ class Core:
 
     def check(self, root, base, tier="light"):
         permissions.normalize(root, base)  # modes the service can fix: before the gate reads anything
+        if worker := isolation.detect():
+            permissions.restore(root, base, worker)  # files the worker replaced: only their owner can reopen them
         if blocked := permissions.preflight(root, base):  # a named file, not a confusing test failure
             return outcome([blocked])
         return unresolved(root) or self.run_tier(root, base, tier)

@@ -55,7 +55,7 @@ Other components worth knowing:
 | Web server and API (FastAPI) | `ai_manager/web.py`, `auth.py` |
 | Database and migrations | `ai_manager/db.py`, `history.py` |
 | Settings and paths | `ai_manager/config.py`, `model_settings.py` |
-| Worker isolation (separate Linux user) | `ai_manager/isolation.py`, `fence.py` |
+| Worker isolation (separate Linux user) | `ai_manager/isolation.py`, `acl_repair.py`, `fence.py` |
 | Auto mode and follow-ups | `auto_mode.py`, `followups.py` |
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |

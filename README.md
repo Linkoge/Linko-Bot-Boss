@@ -113,8 +113,13 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    exit status. Tests include modified and untracked test files. It does not commit, merge or modify queue
    state. The application runs its own checks after worker turns and again after syncing main if needed.
    **File permissions** (`ai_manager/permissions.py`): before the checks the application makes every file it owns in the
-   worktree (and the git objects/refs it wrote) readable by the gate, never chowns or uses sudo, and names any changed
-   file still unreadable (a `permissions` failure that costs no repair round, at most 3 times per task). Merges also hold
+   worktree (and the git objects/refs it wrote) readable by the gate. With worker isolation, a file the worker replaced
+   (`sed -i`) can lack the service user's named ACL entry, which only its owner can restore: the application runs the
+   fixed `ai_manager/acl_repair.py` as the worker user, through the installed launcher and the Codex App Server's
+   `command/exec` (no model or login; needs the `codex` program configured), for at most 30 seconds. It changes only ACL
+   entries of worker-owned files and directories in that worktree and follows no symlink. The application never chowns
+   and names any changed file or directory still unreadable, with the `setfacl` command that reopens it (a `permissions`
+   failure that costs no repair round, at most 3 times per task). Merges also hold
    a `linko-write.lock` in the shared `.git`, and git runs with `core.sharedRepository=group`.
 3. **Repair rounds** (a counter on the task row, never reset by retry, restart or continue). A failing check goes back to
    the same worker as a repair round, at most 5 times; the task then stops with a plain reason and the manager reports it.
@@ -291,7 +296,8 @@ error output); injected instructions must not reach root, keys or the host agent
   no task is running: a native thread started before the switch belongs to the other user's provider history.
 - **Checks.** `doctor` reports the worker user, the launchers matching this checkout, a live isolation probe (env file,
   `~/.ssh`, database and spool unreachable), the repair timer using the root launcher, and no blanket `NOPASSWD: ALL`
-  for the service user. Permanent coverage: `tests/test_worker_isolation.py` (mocked sudo/setfacl, no real users).
+  for the service user. Permanent coverage: `tests/test_worker_isolation.py` (mocked sudo/setfacl, no real users)
+  and `tests/test_permissions.py` (restoring lost access, with a stand-in launcher and one real user).
   Its opt-in probe `LINKO_ISOLATION_PROBE=1 python -m pytest tests/test_worker_isolation.py -k installed` checks a real
   installation.
 

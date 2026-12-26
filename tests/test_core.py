@@ -1175,7 +1175,8 @@ def test_check_makes_restrictive_files_readable_before_the_gate(world, tmp_path)
 
 
 def test_check_reports_the_unreadable_file_by_name_without_running_the_gate(world, monkeypatch):
-    from ai_manager import permissions
+    from ai_manager import isolation, permissions
+    monkeypatch.setattr(isolation, "detect", lambda: None)
     root = world.app
     (root / "locked.txt").write_text("x")
     base = git(root, "rev-parse", "HEAD")
@@ -1183,6 +1184,25 @@ def test_check_reports_the_unreadable_file_by_name_without_running_the_gate(worl
     world.core.gate = lambda r, b: pytest.fail("the gate must not run")
     result = world.core.check(root, base)
     assert not result["ok"] and result["checks"] == ["permissions"] and "locked.txt" in result["failures"][0]
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+def test_check_restores_replaced_files_only_with_worker_isolation(world, monkeypatch, isolated):
+    from ai_manager import isolation, permissions
+    root, closed, calls = world.app, ["locked.txt"], []
+    base = git(root, "rev-parse", "HEAD")
+
+    class Worker:
+        def repair_access(self, where, names, seconds):
+            calls.append((where, names))
+            closed.clear()
+            return True
+
+    monkeypatch.setattr(isolation, "detect", lambda: Worker() if isolated else None)
+    monkeypatch.setattr(permissions, "unreadable", lambda r, b: list(closed))
+    world.core.gate = lambda r, b: outcome([])
+    assert world.core.check(root, base)["ok"] is isolated
+    assert calls == ([(root, ["locked.txt"])] if isolated else [])
 
 
 async def commit_only(root, prompt):
