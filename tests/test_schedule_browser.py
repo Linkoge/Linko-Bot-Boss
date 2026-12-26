@@ -129,7 +129,6 @@ def test_todo_start_in_then_reschedule_start_now_and_cancel(device, browser_cont
     confirm(page)
     expect(card.locator('.task-chip')).to_have_text('Scheduled')
     card.get_by_role('button', name='Stop', exact=True).click()
-    page.locator('#stop-confirm').click()
     expect(card.locator('.task-chip')).to_have_text('Stopped')
     page.locator('#stop-keep').click()
     Todos(db).reconcile()
