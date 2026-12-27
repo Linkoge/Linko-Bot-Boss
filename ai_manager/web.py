@@ -29,6 +29,7 @@ from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
 from . import chat_memory, memory_page, provider_settings, writing
+from . import harness as harnesses
 from .chat import Chat
 from .chat_memory import NOTICE as COMPACTION_NOTICE
 from .codex import CodexError
@@ -1640,7 +1641,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if not task:
             if start_at is not None:
                 start_at = Tasks.start_time(start_at)
-            from .model_settings import delegation, start_worker
+            from .model_settings import start_worker, task_delegation
 
             entry = db.one("SELECT * FROM todos WHERE id=? AND archived_at IS NULL", (entry_id,))
             if not entry:
@@ -1655,9 +1656,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 if registry.get(project_id)["status"] == "removed":
                     raise ValueError("Restore this To-Do's project before starting")
                 Todos.require_ready(entry)
-                route = delegation(db, chat.server, project_id=project_id)
                 details = entry["details"]
                 objective = entry["title"] + ("\n\n" + details if details else "")
+                route = task_delegation(db, chat.server, project_id, objective,
+                                        harness_id=harnesses.default_worker(db, project_id))
                 task = tasks.add(project_id, objective, chat.conversation(project_id)["id"],
                                  request_key="todo-start:" + entry_id + (f":{tries}" if (tries := db.setting("todo_tries:" + entry_id, 0)) else ""), model_route=route, todos=[entry_id],
                                  selected={"selected_context": "To-Do " + entry_id + ": " + entry["title"]},

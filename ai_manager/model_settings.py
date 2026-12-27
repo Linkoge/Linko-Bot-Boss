@@ -473,7 +473,8 @@ def update_default(db, revision, provider=None, *, reset=(), project_id=None, ev
 
 LARGE_WORDS = re.compile(r"\b(security|secur\w*|credential\w*|password\w*|auth\w*|permission\w*|migrat\w*|schema|database|"
                          r"deploy\w*|rollback|architecture|refactor\w*|rewrite|redesign|concurren\w*|race condition|"
-                         r"injection|encrypt\w*|privacy|data loss|backup\w*)\b", re.I)
+                         r"injection|encrypt\w*|privacy|data loss|backup\w*|approval\w*|privileg\w*|"
+                         r"root (?:host|service|access|script|helper|agent)|host repair|git merg\w*|recovery)\b", re.I)
 SMALL_WORDS = re.compile(r"\b(typo|rename|reconcil\w*|merge conflict|conflict markers|bump|version bump|comment|wording|"
                          r"docs?|readme|copy change|label|spelling|whitespace|format\w*|lint)\b", re.I)
 LARGE_CHARS, SMALL_CHARS = 2500, 500
@@ -569,6 +570,15 @@ def delegation(db, server, model=None, effort=None, project_id=None, brief=None)
                 if model is not None and effort is not None:
                     raise  # Explicit unsupported combinations are never silently replaced.
     raise ValueError(f'No supported execution pair in the automatic worker pool: {pool}')
+
+
+def task_delegation(db, server, project_id, objective, acceptance='', *, harness_id=None, selected=None,
+                    model=None, effort=None, untrusted=False):
+    """The pair for a new ordinary task, sized from its brief. Every caller that has a task's text uses this."""
+    from . import taint
+    return delegation(db, server, model, effort, project_id, brief={
+        'objective': objective, 'acceptance': acceptance,
+        'haiku_ok': not untrusted and taint.haiku_ok(objective, harness_id, selected)})
 
 
 def fast_delegation(db, server, project_id=None):
@@ -732,8 +742,14 @@ def assignment_route(db, server, task):
     selected = pinned_assignment(db, task)
     if not selected:
         try:
-            choose = fast_delegation if task.get('fast') else delegation
-            selected = choose(db, server, project_id=task['project_id'])
+            if task.get('fast'):
+                selected = fast_delegation(db, server, project_id=task['project_id'])
+            else:  # a task queued without a pair (such as the app's own deploy setup task)
+                from . import harness as harnesses, taint
+                selected = task_delegation(
+                    db, server, task['project_id'], task.get('description'), task.get('acceptance'),
+                    harness_id=(harnesses.task_choice(db, task['id']) or {}).get('id'),
+                    untrusted=bool(taint.reasons(db, task['id'])))
         except ValueError as error:
             raise RouteBlocked(str(error)) from error
         with db.transaction() as conn:

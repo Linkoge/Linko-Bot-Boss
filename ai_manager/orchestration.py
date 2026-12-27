@@ -340,7 +340,7 @@ class Scheduler:
         if action == "delegate":
             if args.get("task_id"):
                 raise ValueError("Use continue to add instructions to an existing task")
-            from .model_settings import delegation, effective_worker_provider, fast_delegation, start_worker, tier_route
+            from .model_settings import effective_worker_provider, fast_delegation, start_worker, task_delegation, tier_route
             await start_worker(self.db, self.chat.server, project_id)
             quick = fast and not (args.get("model") or args.get("effort"))
             writes = (self.restricted and not args.get("model")
@@ -351,9 +351,9 @@ class Scheduler:
             elif writes:  # office mode: the Office worker writes on Opus; its chunk reader is a cheaper model (Core.stream)
                 route = tier_route(self.chat.server, "claude", args.get("effort") or "low", top=True)
             else:
-                route = fast_delegation(self.db, self.chat.server, project_id) if quick else delegation(self.db, self.chat.server, args.get("model"), args.get("effort"), project_id, brief={
-                    "objective": args["objective"], "acceptance": args.get("acceptance", ""),
-                    "haiku_ok": taint.haiku_ok(args["objective"], args.get("harness"), selected)})
+                route = fast_delegation(self.db, self.chat.server, project_id) if quick else task_delegation(
+                    self.db, self.chat.server, project_id, args["objective"], args.get("acceptance", ""),
+                    harness_id=args.get("harness"), selected=selected, model=args.get("model"), effort=args.get("effort"))
             task = self.tasks.add(
                 project_id, args["objective"], params["conversation_id"],
                 f"{params['manager_execution_id']}:{project_id}:{hashlib.sha256(args['objective'].encode()).hexdigest()[:12]}",

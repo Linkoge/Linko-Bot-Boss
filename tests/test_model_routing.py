@@ -1,8 +1,12 @@
 """Size-based automatic worker model picks (deterministic; never Haiku for untrusted work)."""
 import pytest
+from test_web import sign_in
 
 from ai_manager import taint
-from ai_manager.model_settings import job_size, size_order
+from ai_manager.model_settings import assignment_route, current, job_size, save, size_order
+from ai_manager.todos import Todos
+
+pytest_plugins = ["test_web"]
 
 POOL = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
 EFFORTS = ["low", "medium", "high"]
@@ -43,3 +47,57 @@ def test_haiku_is_off_for_outside_content_and_the_office_harness():
     assert taint.haiku_ok("Fix a typo")
     assert not taint.haiku_ok("Summarise https://example.org/page")
     assert not taint.haiku_ok("Fix a typo", "office")
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("brief", [
+    "Change what may start root host repair and approval boundaries",
+    "Change Git merge, delivery and recovery",
+])
+def test_changes_to_host_repair_approvals_and_delivery_are_large(brief):
+    assert job_size(brief) == "large"
+
+
+def claude_project(client):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    browser.portal.call(app.state.scheduler.close)
+    project = app.state.registry.add(settings.project_roots[0] / "one")["id"]
+    db, server = app.state.db, app.state.chat.server
+    for model in POOL:
+        server.catalog.append({**server.catalog[0], "model": model, "isDefault": False,
+                               "supportedReasoningEfforts": [{"reasoningEffort": e} for e in EFFORTS]})
+    save(db, server, {**current(db, server), "worker": {"model": POOL[1], "effort": "medium"}})
+    return browser, app, project
+
+
+@pytest.mark.parametrize("title,details,model,effort", [
+    ("Fix the typo in the README", "", "claude-haiku-5-5", "low"),
+    ("Add a task list filter", "Add a filter and a test for it.", "claude-sonnet-5-5", "medium"),
+    ("Change merge and recovery", "Change Git merge, delivery and recovery.", "claude-opus-5-5", "high"),
+    ("Fix a typo", "As shown on https://example.org/page", "claude-sonnet-5-5", "low"),
+])
+def test_starting_a_todo_picks_the_same_pair_as_the_manager(client, title, details, model, effort):
+    browser, app, project = claude_project(client)
+    todos, scheduler = Todos(app.state.db), app.state.scheduler
+    todo = todos.save(project, title, details)
+    response = browser.post(f"/api/todos/{todo['id']}/start")
+    assert response.status_code == 200, response.text
+    objective = title + ("\n\n" + details if details else "")
+    delegated = browser.portal.call(scheduler.manager_action, project, {
+        "tool": "manager_action", "manager_execution_id": "fixture-manager", "callId": "fixture",
+        "conversation_id": app.state.chat.conversation(project)["id"],
+        "arguments": {"action": "delegate", "objective": objective}})
+    pairs = [scheduler.tasks.get(i)["worker_route"] for i in (response.json()["task_id"], delegated["id"])]
+    assert pairs == [{"model": model, "effort": effort}] * 2
+
+
+@pytest.mark.parametrize("objective,model", [
+    ("Change Git merge, delivery and recovery", "claude-opus-5-5"),
+    ("Fix a typo shown on https://example.org/page", "claude-sonnet-5-5"),
+])
+def test_a_task_queued_without_a_pair_is_sized_at_dispatch(client, objective, model):
+    _, app, project = claude_project(client)
+    tasks = app.state.scheduler.tasks
+    task = tasks.get(tasks.add(project, objective)["id"])
+    assert assignment_route(app.state.db, app.state.chat.server, task)["model"] == model

@@ -36,7 +36,7 @@ import time
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from . import sensitive, taint
+from . import harness as harnesses, sensitive, taint
 from .db import new_id
 from .model_settings import manager_route, start_worker
 from .providers import route_provider, start_for
@@ -910,12 +910,12 @@ class Engine:
 
     async def queue_step(self, goal, step, acceptance, request_key):
         from .core import Tasks
-        from .model_settings import delegation
+        from .model_settings import task_delegation
         route = None
         if self.server is not None:
             await start_worker(self.db, self.server, goal["project_id"])
-            route = delegation(self.db, self.server, project_id=goal["project_id"],
-                               brief={"objective": step, "acceptance": acceptance})
+            route = task_delegation(self.db, self.server, goal["project_id"], step, acceptance,
+                                    harness_id=harnesses.default_worker(self.db, goal["project_id"]))
         objective = f"Autopilot goal: {goal['title']}\n\nThis step: {step}"
         task = await asyncio.to_thread(
             Tasks(self.db).add, goal["project_id"], objective[:8000], None, request_key, acceptance=acceptance[:12000],

@@ -566,9 +566,11 @@ link or mount in place of either folder. [Wiki security boundaries](docs/SECURIT
   sub-agent (Haiku, Sonnet for untrusted or outside-content work; read-only tools plus Bash) the worker may use for broad
   searches and long test runs (optional; it reports tool errors first); `--settings` sets `ENABLE_PROMPT_CACHING_1H=1` so the cache outlives long test runs;
   `--disable-slash-commands` drops the skills listing (about 6k tokens a step). The manager never gets these.
-- **Automatic model picks** (`model_settings.job_size`, `size_order`): when the manager delegates to Claude and
-  names no model, small routine edits start on the lowest Claude tier (Haiku, low effort), normal work on Sonnet and
-  large or safety-critical work on Opus (high effort), subject to installed tiers and efforts. Haiku is never picked for untrusted or
+- **Automatic model picks** (`model_settings.task_delegation`, `job_size`, `size_order`): when a task is queued on
+  Claude and no model is named (manager delegation, a To-Do started from the page, an Autopilot step, a task the app
+  queues itself), its text decides: small routine edits start on the lowest Claude tier (Haiku, low effort), normal work
+  on Sonnet and large or safety-critical work on Opus (high effort), subject to installed tiers and efforts. The fast
+  lane keeps its quick tier. Haiku is never picked for untrusted or
   outside-content work (rule 13). Permanent coverage: `tests/test_model_routing.py`, `tests/test_usage_accounting.py`.
 
 ## Harnesses
