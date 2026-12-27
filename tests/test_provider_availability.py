@@ -68,10 +68,11 @@ async def test_main_health_and_claude_worker_with_missing_codex(tmp_path, monkey
         assert failed["state"] == "failed" and failed["worker_route"] == CODEX
         assert f"Codex unavailable: cannot execute {binary}" in failed["blocker"]
         assert "AI_MANAGER_CODEX" in failed["blocker"]
-        for task in (pinned, manual):
+        # A pinned pair is kept; an unpinned task is sized from its brief, and a normal one takes medium effort.
+        for task, route in ((pinned, CLAUDE), (manual, {**CLAUDE, "effort": "medium"})):
             finished = tasks.get(task["id"])
             assert finished["state"] == "done", finished["blocker"]
-            assert finished["worker_route"] == CLAUDE
+            assert finished["worker_route"] == route
 
 
 @pytest.mark.asyncio
