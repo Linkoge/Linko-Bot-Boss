@@ -77,6 +77,34 @@ def usage_counts(usage):
             'reasoningOutputTokens': thinking, 'totalTokens': fresh + cached + created + output}
 
 
+# Equal to usage_base.CONTEXT_EDGES (tests compare them): this host runs alone and cannot import the package.
+CONTEXT_EDGES = (100_000, 200_000, 272_000)
+
+
+def request_details(messages):
+    """What a run's total hides: per model, each request's tokens by prompt size (context band) and cache lifetime.
+
+    {model: {band: [fresh, cache read, cache write (unknown lifetime), 5-minute write, 1-hour write, output]}}"""
+    found = {}
+    for name, usage, (short, long) in messages:
+        prompt = usage['inputTokens']
+        band = 0 if prompt in CONTEXT_EDGES else 1 + sum(prompt > edge for edge in CONTEXT_EDGES)
+        read, write = usage['cachedInputTokens'], usage['cacheCreationInputTokens']
+        if short + long > write:
+            short = long = 0
+        part = (prompt - read - write, read, write - short - long, short, long, usage['outputTokens'])
+        total = found.setdefault(name, {}).setdefault(str(band), [0] * len(part))
+        total[:] = [a + b for a, b in zip(total, part)]
+    return found
+
+
+def cache_lifetimes(usage):
+    split = usage.get('cache_creation')
+    split = split if isinstance(split, dict) else {}
+    return tuple(value if type(value) is int and value >= 0 else 0 for value in (
+        split.get('ephemeral_5m_input_tokens'), split.get('ephemeral_1h_input_tokens')))
+
+
 STALE_LOGIN = "Worker Claude login is stale on this machine; re-sync failed"
 STALE_MARKERS = ('oauth', 'could not be refreshed', 'session expired', 'token has expired', 'invalid_grant',
                  'authentication_error', 'failed to authenticate', 'invalid api key', '/login')
@@ -623,15 +651,29 @@ class Host:
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
         per_message, final, rejected = {}, None, None
+        open_messages = {}  # sub-agent or main thread -> the message its stream is writing
         attempt = 2 if again and again[2] else 1
         reported_model = ''
 
         def observed_models():
             parts = {}
-            for (identified, _), (name, usage) in per_message.items():
+            for (identified, _), (name, usage, _) in per_message.items():
                 if identified:
                     parts.setdefault(name, []).append(usage)
             return {name: sum_counts(usages) for name, usages in parts.items()}
+
+        def observe(message_id, usage, name=''):
+            """Merge one of the several reports of an API message; counts only ever grow."""
+            key = (bool(message_id), message_id or len(per_message))
+            last = usage_counts(usage)
+            old_name, old, lifetimes = per_message.get(key, ('', {}, (0, 0)))
+            merged = {k: max(v, old.get(k, 0)) for k, v in last.items()}
+            merged['totalTokens'] = merged['inputTokens'] + merged['outputTokens']
+            per_message[key] = name or old_name, merged, tuple(map(max, lifetimes, cache_lifetimes(usage)))
+            return last
+
+        def details():
+            return request_details(value for (identified, _), value in per_message.items() if identified)
         try:
             async for line in process.stdout:
                 try:
@@ -647,7 +689,15 @@ class Host:
                     if not thread['session']:
                         thread['session'] = True
                         self.save(thread)
-                elif kind == 'stream_event' and not event.get('parent_tool_use_id'):
+                if kind == 'stream_event':
+                    # The end of a message carries its real output count. It goes out with the next report.
+                    inner, parent = event.get('event') or {}, event.get('parent_tool_use_id')
+                    if inner.get('type') == 'message_start':
+                        open_messages[parent] = (inner.get('message') or {}).get('id')
+                    elif inner.get('type') == 'message_delta' and (True, open_messages.get(parent)) in per_message:
+                        if has_token_counts(inner.get('usage'), TOKEN_FIELDS):
+                            observe(open_messages[parent], inner['usage'])
+                if kind == 'stream_event' and not event.get('parent_tool_use_id'):
                     inner = event.get('event') or {}
                     if inner.get('type') == 'content_block_start':
                         block = inner.get('content_block') or {}
@@ -670,17 +720,13 @@ class Host:
                     if not child:
                         texts += [c['text'] for c in message.get('content', []) if c.get('type') == 'text' and c.get('text')]
                     if has_token_counts(message.get('usage'), TOKEN_FIELDS):
-                        message_id = message.get('id')
-                        key = (bool(message_id), message_id or len(per_message))
                         # One API message can arrive in multiple content blocks.
-                        last = usage_counts(message['usage'])
-                        name = message.get('model') or (reported_model if not child else '')
-                        old_name, old = per_message.get(key, ('', {}))
-                        per_message[key] = name or old_name, {k: max(v, old.get(k, 0)) for k, v in last.items()}
+                        last = observe(message.get('id'), message['usage'],
+                                       message.get('model') or (reported_model if not child else ''))
                         models = observed_models()
                         await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
-                            'total': sum_counts(part for _, part in per_message.values()), 'last': last,
-                            'modelContextWindow': None, 'modelUsage': models, 'runCumulative': True,
+                            'total': sum_counts(part for _, part, _ in per_message.values()), 'last': last,
+                            'modelContextWindow': None, 'modelUsage': models, 'requests': details(), 'runCumulative': True,
                             'usageAttempt': attempt, 'noStableMessages': not models}})
                 elif kind == 'rate_limit_event':
                     info = event.get('rate_limit_info') or {}
@@ -695,7 +741,8 @@ class Host:
             if final:  # the CLI's own run total (every step and sub-agent) replaces the per-message sum
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                     'total': final, 'last': final, 'final': True, 'modelContextWindow': None,
-                    'model': reported_model, 'modelUsage': model_usage(result), 'usageAttempt': attempt}})
+                    'model': reported_model, 'modelUsage': model_usage(result), 'requests': details(),
+                    'usageAttempt': attempt}})
         finally:
             state = self.running.pop(thread_id, {})
             if process.returncode is None:

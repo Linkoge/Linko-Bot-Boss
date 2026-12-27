@@ -1,12 +1,14 @@
-"""Fixed public price inputs and USD estimates for aggregates with no request-level tiers."""
+"""Fixed public price inputs, the observed price history with its corrections, and USD estimates."""
 
 import re
 import time
+from bisect import bisect_right
+from collections import namedtuple
 from decimal import Decimal
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
-from .usage_protocol import array, calendar, fields, number, require
-from .usage_summary import day, model_id
+from .usage_base import CONTEXT_EDGES, minute, model_id
+from .usage_protocol import array, fields, number, require
 
 URLS = {
     "openai": "https://developers.openai.com/api/docs/pricing.md",
@@ -15,7 +17,10 @@ URLS = {
 PRICE_BYTES = 256 * 1024
 MAX_RATE = 1_000_000_000_000  # microdollars per million tokens
 STALE_SECONDS = 2 * 86400
-# Each rate vector is input, read, short-write, long-write, output.
+# Each rate vector is input, read, short-write, long-write, output. A model has one vector, or two when the price
+# depends on the prompt size: `over` is then the largest prompt at the first price (0 when the page does not state it).
+RATE_NAMES = ("input", "cache_read", "cache_write_short", "cache_write_long", "output")
+Price = namedtuple("Price", "rates over")
 OPENAI_FLAT = ["Model", "Input", "Output", "Cached input"]
 OPENAI_TIERS = ["Model", *(f"{tier} context {field}" for tier in ("Short", "Long")
                            for field in ("input", "output", "cached input", "30m write", "12h write"))]
@@ -23,6 +28,11 @@ CLAUDE = ["Model", "Base input tokens", "5m cache writes", "1h cache writes", "C
 CLAUDE_ID = r"claude-(?:opus|sonnet|haiku|fable|mythos)-[0-9]{1,2}(?:-[0-9]{1,2})?(?:-[0-9]{8})?"
 OPENAI_ID = r"(?:gpt|o[1-9]|codex)[a-z0-9.-]{0,79}"
 MODEL_PATTERNS = {"openai": OPENAI_ID, "anthropic": CLAUDE_ID}
+DATED = {"openai": re.compile(r"(.+)-([0-9]{4}-[0-9]{2}-[0-9]{2})"), "anthropic": re.compile(r"(.+)-([0-9]{8})")}
+DATE_FORMATS = {"openai": "%Y-%m-%d", "anthropic": "%Y%m%d"}
+NOT_UNDERSTOOD = "row not understood"
+MAX_HISTORY = 4096
+LATEST = 253402286399  # the last Tbilisi second of the year 9999
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -52,7 +62,7 @@ def table_rows(lines, headers):
         cells = [value.strip() for value in line[1:-1].split("|")]
         if cells in headers:
             current = cells
-        elif current and len(cells) == len(current) and not all(re.fullmatch(r":?-+:?", c) for c in cells):
+        elif current and not all(re.fullmatch(r":?-+:?", c) for c in cells):
             yield current, cells
 
 
@@ -65,107 +75,270 @@ def rate(cell, provider):
     return number(int(Decimal(match[1]) * 1_000_000), high=MAX_RATE)
 
 
+def openai_row(header, cells):
+    """(model, tiers): no tiers for a label with unknown wording, None for unreadable cells."""
+    label, *cells = cells
+    if not (found := re.match(OPENAI_ID, label)):
+        return None, None
+    match = re.fullmatch(f"({OPENAI_ID})(?: \\(<([1-9][0-9]{{0,4}})K context length\\))?", label)
+    if not match:
+        return found[0], []
+    if len(cells) != len(header) - 1:
+        return match[1], None
+    try:
+        prices = [rate(v, "openai") for v in cells]
+    except ValueError:
+        return match[1], None
+    if header == OPENAI_FLAT:
+        i, o, r = prices
+        return match[1], [("flat", 0, [i, r, None, None, o])]
+    # "<272K" is a strict bound, so the largest prompt at the first price is one token less.
+    over = int(match[2]) * 1000 - 1 if match[2] else 0
+    tiers = []
+    for offset, tier in ((0, "short"), (5, "long")):
+        i, o, r, short, long = prices[offset:offset + 5]
+        if any(v is not None for v in (i, o, r, short, long)):
+            tiers.append((tier, over, [i, r, short, long, o]))
+    return match[1], tiers
+
+
 def openai_tables(text):
     before, sep, block = text.partition("### Standard pricing data\n")
     require(sep and re.search(r"(?m)^\s*Prices per 1M tokens\.\s*$", before))
-    for header, (label, *cells) in table_rows(block.split("\n\n", 1)[0].splitlines(), [OPENAI_FLAT, OPENAI_TIERS]):
-        match = re.fullmatch(f"({OPENAI_ID})(?: \\(<272K context length\\))?", label)
-        if not match:
-            continue
-        model = match[1]
-        prices = [rate(v, "openai") for v in cells]
-        if header == OPENAI_FLAT:
-            i, o, r = prices
-            yield model, "flat", [i, r, None, None, o]
-        else:
-            for offset, tier in ((0, "short"), (5, "long")):
-                i, o, r, short, long = prices[offset:offset + 5]
-                if any(v is not None for v in (i, o, r, short, long)):
-                    yield model, tier, [i, r, short, long, o]
+    for header, cells in table_rows(block.split("\n\n", 1)[0].splitlines(), [OPENAI_FLAT, OPENAI_TIERS]):
+        yield openai_row(header, cells)
+
+
+def anthropic_row(header, cells):
+    label, *cells = cells
+    # The first-party ID naming convention for these table labels is exact. No family fallback is applied.
+    found = re.match(r"Claude (Opus|Sonnet|Haiku|Fable|Mythos) ([0-9]{1,2}(?:\.[0-9]{1,2})?)(?![0-9.])", label)
+    if not found:
+        return None, None
+    model = f"claude-{found[1].lower()}-{found[2].replace('.', '-')}"
+    tier = re.fullmatch(r"(?: \(for prompts (up to|over) ([1-9][0-9]{0,2}(?:,[0-9]{3})+) tokens\))?", label[found.end():])
+    if not tier:
+        return model, []
+    if len(cells) != len(header) - 1:
+        return model, None
+    try:
+        i, short, long, r, o = (rate(v, "anthropic") for v in cells)
+    except ValueError:
+        return model, None
+    over = int(tier[2].replace(",", "")) if tier[2] else 0
+    return model, [({"up to": "short", "over": "long", None: "flat"}[tier[1]], over, [i, r, short, long, o])]
 
 
 def anthropic_tables(text):
     before, sep, block = text.partition("## Model pricing\n")
     require(sep and "All prices are in USD." in before and "MTok:** Million tokens." in block)
-    for _, (label, *cells) in table_rows(block.split("\n## ", 1)[0].splitlines(), [CLAUDE]):
-        match = re.fullmatch(r"Claude (Opus|Sonnet|Haiku|Fable|Mythos) ([0-9]{1,2}(?:\.[0-9]{1,2})?)"
-                             r"(?: \(for prompts (up to|over) 100,000 tokens\))?", label)
-        if not match:
-            continue
-        # The first-party ID naming convention for these table labels is exact. No family,
-        # date-suffix or tier fallback is applied to an observed model ID.
-        model = f"claude-{match[1].lower()}-{match[2].replace('.', '-')}"
-        i, short, long, r, o = (rate(v, "anthropic") for v in cells)
-        yield model, {"up to": "short", "over": "long", None: "flat"}[match[3]], [i, r, short, long, o]
+    for header, cells in table_rows(block.split("\n## ", 1)[0].splitlines(), [CLAUDE]):
+        yield anthropic_row(header, cells)
 
 
 def parse(provider, raw):
+    """({model: Price}, {model: why its row was skipped}). One bad row costs only its own model.
+
+    A page without the known structure and units, or with more unreadable rows than good ones, is rejected as a whole."""
     require(len(raw) <= PRICE_BYTES)
     parser = {"openai": openai_tables, "anthropic": anthropic_tables}[provider]
-    found = {}
-    for model, tier, vector in parser(raw.decode("utf-8")):
-        tiers = found.setdefault(model, {})
-        require(tier not in tiers and vector[0] is not None and vector[4] is not None)
-        tiers[tier] = vector
-    require(0 < len(found) <= 512)
-    for tiers in found.values():
-        require(set(tiers) in ({"flat"}, {"short", "long"}))
-    return {model: [tiers[t] for t in ("flat", "short", "long") if t in tiers] for model, tiers in found.items()}
+    found, skipped, unreadable = {}, {}, 0
+    for model, tiers in parser(raw.decode("utf-8")):
+        if model is None:
+            continue  # another product, not one of the models this page prices per token
+        kept = found.setdefault(model, {})
+        unreadable += tiers is None
+        if not re.fullmatch(MODEL_PATTERNS[provider], model) or not tiers:
+            skipped[model] = NOT_UNDERSTOOD
+        for tier, over, vector in tiers or ():
+            if tier in kept or vector[0] is None or vector[4] is None:
+                skipped[model] = NOT_UNDERSTOOD
+            kept[tier] = over, vector
+    prices = {}
+    for model, tiers in found.items():
+        if model in skipped:
+            continue
+        if set(tiers) not in ({"flat"}, {"short", "long"}) or len({over for over, _ in tiers.values()}) > 1:
+            skipped[model] = NOT_UNDERSTOOD
+            continue
+        prices[model] = Price([tiers[t][1] for t in ("flat", "short", "long") if t in tiers],
+                              next(iter(tiers.values()))[0])
+    require(prices and len(prices) >= unreadable and len(found) <= 512)
+    return prices, skipped
+
+
+def undated(provider, name):
+    """The official undated name that a dated model ID extends, or nothing."""
+    match = DATED[provider].fullmatch(name)
+    if match:
+        try:
+            time.strptime(match[2], DATE_FORMATS[provider])
+            return match[1]
+        except ValueError:
+            pass
+    return ""
+
+
+def check_price(rates, over):
+    number(over, high=10**9)
+    require(array(rates, 2) and (len(rates) == 2 or not over))
+    for vector in rates:
+        require(len(array(vector, 5)) == 5 and vector[0] is not None and vector[4] is not None)
+        for value in vector:
+            if value is not None:
+                number(value, high=MAX_RATE)
 
 
 def validate_model(doc, key):
-    fields(doc, {"provider", "model", "history", "verified_at", "verified"})
+    fields(doc, {"provider", "model", "priced_as", "history", "corrections", "verified_at", "verified"})
     provider, model = doc["provider"], doc["model"]
     require(type(provider) is str and provider in URLS and type(model) is str
             and re.fullmatch(MODEL_PATTERNS[provider], model) and model_id(provider, model) == key)
-    verified = number(doc["verified_at"], high=253402286399)  # latest Tbilisi timestamp in year 9999
+    require(doc["priced_as"] in ("", undated(provider, model)))
+    verified = number(doc["verified_at"], high=LATEST)
     require(type(doc["verified"]) is bool)
     previous = 0
-    for entry in array(doc["history"], 4096):
-        fields(entry, {"effective_day", "rates"})
-        effective = calendar(entry["effective_day"])
-        require(effective > previous)
-        previous = effective
-        rates = array(entry["rates"], 2)
-        require(rates)
-        for vector in rates:
-            require(len(array(vector, 5)) == 5 and vector[0] is not None and vector[4] is not None)
-            for value in vector:
-                if value is not None:
-                    number(value, high=MAX_RATE)
-    require(bool(previous) == bool(verified) and previous <= day(verified) and (not doc["verified"] or verified))
+    for entry in array(doc["history"], MAX_HISTORY):
+        fields(entry, {"at", "source", "rates", "over"})
+        require(number(entry["at"], 1, LATEST) > previous and entry["source"] == URLS[provider])
+        previous = entry["at"]
+        check_price(entry["rates"], entry["over"])
+    require(bool(previous) == bool(verified) and previous <= verified and (not doc["verified"] or verified))
+    recorded = 0
+    for entry in array(doc["corrections"], MAX_HISTORY):
+        fields(entry, {"at", "from", "until", "reason", "rates", "over"})
+        require(number(entry["at"], 1, LATEST) >= recorded)
+        recorded = entry["at"]
+        start, until = number(entry["from"], 1, LATEST), number(entry["until"], high=LATEST)
+        require(not until or start < until)
+        require(type(entry["reason"]) is str and entry["reason"] == clean_reason(entry["reason"]) != "")
+        check_price(entry["rates"], entry["over"])
+
+
+def clean_reason(text):
+    return "".join(char for char in " ".join(text.split()) if char.isprintable())[:200].strip()
 
 
 def model_doc(provider, name):
-    return {"provider": provider, "model": name, "history": [], "verified_at": 0, "verified": False}
+    return {"provider": provider, "model": name, "priced_as": "", "history": [], "corrections": [],
+            "verified_at": 0, "verified": False}
 
 
-def record(doc, rates, today, now):
+def record(doc, price, now, priced_as=""):
+    """Note a verified page price. Every change is a new entry with its own time, also within one day."""
     history = list(doc["history"])
-    if history and (today < history[-1]["effective_day"] or now < doc["verified_at"]):
+    if now < doc["verified_at"]:
         return doc
-    if not history or history[-1]["rates"] != rates:
-        entry = {"effective_day": today, "rates": rates}
-        if history and today == history[-1]["effective_day"]:
-            history[-1] = entry
-        else:
-            history.append(entry)
-    return {**doc, "history": history, "verified_at": now, "verified": True}
+    rates, over = price
+    if not history or history[-1]["rates"] != rates or over != history[-1]["over"] != 0:
+        if history and now <= history[-1]["at"]:
+            return doc
+        require(len(history) < MAX_HISTORY)
+        history.append({"at": now, "source": URLS[doc["provider"]], "rates": rates, "over": over})
+    elif over != history[-1]["over"]:
+        history[-1] = {**history[-1], "over": over}  # the same price; only the size of its first tier was unknown
+    return {**doc, "history": history, "priced_as": priced_as, "verified_at": now, "verified": True}
 
 
-def estimate(doc, when, tokens, now):
+def correct(doc, price, start, until, reason, now):
+    """Append a correction. Nothing already recorded is changed."""
+    reason = clean_reason(reason)
+    require(reason and start < (until or LATEST) and len(doc["corrections"]) < MAX_HISTORY)
+    check_price(*price)
+    entry = {"at": max(now, *(old["at"] for old in doc["corrections"]), 1), "from": start, "until": until,
+             "reason": reason, "rates": price.rates, "over": price.over}
+    return {**doc, "corrections": [*doc["corrections"], entry]}
+
+
+def correction_end(doc, entry):
+    """An open correction holds until the page shows a different price than it did when the correction was made."""
+    return entry["until"] or next((seen["at"] for seen in doc["history"]
+                                   if seen["at"] > max(entry["at"], entry["from"])), 0)
+
+
+Applied = namedtuple("Applied", "entry assumed corrected")
+
+
+class Timeline:
+    """Which price applies at a minute: the newest correction covering it, else the last price observed by then.
+
+    Usage before the first known price takes that price and is marked as assumed."""
+
+    def __init__(self, doc):
+        self.stale_after = doc["verified_at"] + STALE_SECONDS if doc["verified"] else 0
+        history, corrections = doc["history"], doc["corrections"]
+        changes = {0, *(minute(entry["at"]) for entry in history)}
+        spans = []
+        for entry in reversed(corrections):
+            start, end = minute(entry["from"]), correction_end(doc, entry)
+            end = minute(end) if end else 10**12
+            spans.append((start, end, entry))
+            changes |= {start, end}
+        self.starts, self.applied = sorted(changes), []
+        first = history[0] if history else min(corrections, key=lambda entry: entry["from"], default=None)
+        for at in self.starts:
+            entry = next((entry for start, end, entry in spans if start <= at < end), None)
+            if entry:
+                applied = Applied(entry, False, True)
+            else:
+                seen = next((entry for entry in reversed(history) if minute(entry["at"]) <= at), None)
+                applied = Applied(seen or first, seen is None, False)
+            self.applied.append(applied if applied.entry else None)
+
+    def at(self, when):
+        return self.applied[bisect_right(self.starts, when) - 1]
+
+
+def tier(entry, band):
+    """The rate vectors that can apply to a request of this context band."""
+    rates, over = entry["rates"], entry["over"]
+    if len(rates) == 2 and band and over:
+        low = 0 if band == 1 else CONTEXT_EDGES[band - 2]
+        high = CONTEXT_EDGES[band - 1] if band <= len(CONTEXT_EDGES) else None
+        # Band edges themselves are recorded as unknown, so one token around a limit decides nothing here.
+        if high is not None and high - 1 <= over:
+            return rates[:1]
+        if low >= over:
+            return rates[1:]
+    return rates
+
+
+def estimate(timeline, when, tokens, now, *, band=0, short=0, long=0):
+    """USD for one group of tokens at its minute, or None without tokens. A single figure unless details are unknown."""
     if not any(tokens):
         return None
-    rates = next((p["rates"] for p in reversed(doc["history"]) if p["effective_day"] <= when), None) if doc else None
-    stale = bool(doc and doc["history"] and (not doc["verified"] or now - doc["verified_at"] >= STALE_SECONDS))
-    if not rates:
-        return {"usd_low": None, "usd_high": None, "stale": stale}
-    # Aggregation discarded the cache write TTL and per-request context sizes. Bound the
-    # equivalent standard API estimate across all applicable published rates.
-    columns = [[v[0] for v in rates], [v[1] for v in rates],
-               [value for v in rates for value in v[2:4]], [v[4] for v in rates]]
-    if any(n and None in options for n, options in zip(tokens, columns)):
-        return {"usd_low": None, "usd_high": None, "stale": stale}
-    low = sum(n * min(options) for n, options in zip(tokens, columns) if n)
-    high = sum(n * max(options) for n, options in zip(tokens, columns) if n)
-    return {"usd_low": low / 10**12, "usd_high": high / 10**12, "stale": stale}
+    applied = timeline.at(when) if timeline else None
+    if not applied:
+        return {"usd_low": None, "usd_high": None, "stale": False, "assumed": False}
+    entry, assumed, _ = applied
+    flags = {"stale": now >= timeline.stale_after, "assumed": assumed}
+    fresh, read, write, output = tokens
+    low = high = 0
+    for amount, columns in ((fresh, (0,)), (read, (1,)), (short, (2,)), (long, (3,)),
+                            (write - short - long, (2, 3)), (output, (4,))):
+        if amount:
+            options = [vector[column] for vector in tier(entry, band) for column in columns]
+            if None in options:
+                return {"usd_low": None, "usd_high": None, **flags}
+            low += amount * min(options)
+            high += amount * max(options)
+    return {"usd_low": low / 10**12, "usd_high": high / 10**12, **flags}
+
+
+def dollars(vector):
+    return {name: None if value is None else value / 10**6 for name, value in zip(RATE_NAMES, vector)}
+
+
+def described(doc):
+    """The whole history for the owner's API, oldest first. Corrected entries stay visible."""
+    entries = [{"kind": "observed", "from": entry["at"], "until": None, "recorded_at": entry["at"],
+                "source": entry["source"], "reason": None, **shown(entry)} for entry in doc["history"]]
+    entries += [{"kind": "correction", "from": entry["from"], "until": correction_end(doc, entry) or None,
+                 "recorded_at": entry["at"], "source": None, "reason": entry["reason"], **shown(entry)}
+                for entry in doc["corrections"]]
+    return sorted(entries, key=lambda entry: entry["recorded_at"])
+
+
+def shown(entry):
+    return {"rates": dollars(entry["rates"][0]), "long_context_rates": dollars(entry["rates"][1]) if entry["rates"][1:] else None,
+            "long_context_over": entry["over"] or None}

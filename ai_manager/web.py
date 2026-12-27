@@ -437,6 +437,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 incident_watcher = asyncio.create_task(incidents.run())
             if not restricted and admin_api.on_main():
                 usage_watcher = asyncio.create_task(usage_cli.schedule(settings.data_dir, os.getenv(usage_sync.CONFIG_ENV)))
+            else:
+                usage_watcher = asyncio.create_task(usage_cli.schedule(settings.data_dir, None, mode="refresh",
+                                                                       delay=usage_cli.REFRESH_DELAY))
             yield
         finally:
             if usage_watcher:
@@ -652,34 +655,46 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     local_usage_lock = asyncio.Lock()
 
-    @app.get("/api/usage/local", dependencies=[Depends(require_owner)])
-    async def local_usage(start: str | None = None, end: str | None = None):
+    async def usage_report(reader, start, end, begin, stop, bucket):
+        """Run one bounded usage reading. `chosen` ranges are checked first, so their mistakes are explained."""
+        chosen = {"begin": begin, "stop": stop, "bucket": bucket}
         try:
-            usage_sync.selected_days(start, end)
-        except ValueError:
-            raise HTTPException(422, "Invalid usage date range") from None
+            usage_sync.Range(start, end, **chosen, now=time.time())
+        except usage_sync.RangeError as error:
+            raise HTTPException(422, str(error)) from None
+        try:
+            config = usage_sync.read_config(os.getenv(usage_sync.CONFIG_ENV))
+            return await asyncio.to_thread(reader, settings.data_dir, config, start, end, **chosen)
+        except usage_sync.ERRORS:
+            raise HTTPException(503, "Usage is unavailable") from None
+
+    @app.get("/api/usage/local", dependencies=[Depends(require_owner)])
+    async def local_usage(start: str | None = None, end: str | None = None, begin: str | None = Query(None, alias="from"),
+                          to: str | None = None, bucket: int | None = None):
+        async with local_usage_lock:
+            return await usage_report(usage_sync.local_view, start, end, begin, to, bucket)
+
+    @app.get("/api/usage/combined", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def combined_usage(start: str | None = None, end: str | None = None,
+                             begin: str | None = Query(None, alias="from"), to: str | None = None,
+                             bucket: int | None = None):
+        if not admin_api.on_main():
+            raise HTTPException(403, "Combined usage is available on Main")
+        data = await usage_report(usage_sync.combined_view, start, end, begin, to, bucket)
+        return data | {"names": await asyncio.to_thread(usage_sync.read_names, os.getenv(usage_sync.CONFIG_ENV))}
+
+    @app.get("/api/usage/weekly", dependencies=[Depends(require_owner)])
+    async def weekly_usage():
+        """Both providers' weekly allowance beside the usage recorded in it. Reads account metadata only."""
+        names = [name for name in ("codex", "claude") if name in account_usage]
+        views = dict(zip(names, await asyncio.gather(*(account_usage[name].read() for name in names))))
+        combined = not restricted and admin_api.on_main()
         try:
             config = usage_sync.read_config(os.getenv(usage_sync.CONFIG_ENV))
             async with local_usage_lock:
-                return await asyncio.to_thread(usage_sync.local_view, settings.data_dir, config, start, end)
+                return await asyncio.to_thread(usage_sync.weekly, settings.data_dir, config, views, combined=combined)
         except usage_sync.ERRORS:
-            raise HTTPException(503, "Local usage unavailable") from None
-
-    @app.get("/api/usage/combined", dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def combined_usage(start: str | None = None, end: str | None = None):
-        if not admin_api.on_main():
-            raise HTTPException(403, "Combined usage is available on Main")
-        try:
-            usage_sync.selected_days(start, end)
-        except ValueError:
-            raise HTTPException(422, "Invalid usage date range") from None
-        try:
-            config_path = os.getenv(usage_sync.CONFIG_ENV)
-            config = usage_sync.read_config(config_path)
-            data = await asyncio.to_thread(usage_sync.combined_view, settings.data_dir, config, start, end)
-            return data | {"names": await asyncio.to_thread(usage_sync.read_names, config_path)}
-        except usage_sync.ERRORS:
-            raise HTTPException(503, "Combined usage unavailable") from None
+            raise HTTPException(503, "Usage is unavailable") from None
 
     @app.get("/api/flaky", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def flaky_tests():

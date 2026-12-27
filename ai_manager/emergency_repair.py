@@ -25,7 +25,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = '2026.12.26.1'
+VERSION = '2026.12.27.1'
 FINAL = {'succeeded', 'failed'}
 DEFAULT_TURN_SECONDS = 7200
 HOST_HOME = Path('/var/lib/linko-host-repair')
@@ -421,6 +421,32 @@ def sum_usage(items):
         for key, count in item.items():
             counts[key] = counts.get(key, 0) + count
     return counts
+
+
+# Equal to usage_base.CONTEXT_EDGES (tests compare them): this service runs alone and cannot import the package.
+CONTEXT_EDGES = (100_000, 200_000, 272_000)
+
+
+def request_details(messages):
+    """Each request's tokens by prompt size and cache lifetime, in the form of claude_host.request_details."""
+    found = {}
+    for name, counts, (short, long) in messages:
+        fresh, read, write, output = (counts.get(key, 0) for key in (
+            'uncached_input_tokens', 'cached_input_tokens', 'cache_creation_input_tokens', 'output_tokens'))
+        prompt = fresh + read + write
+        band = 0 if prompt in CONTEXT_EDGES else 1 + sum(prompt > edge for edge in CONTEXT_EDGES)
+        if short + long > write:
+            short = long = 0
+        total = found.setdefault(name, {}).setdefault(str(band), [0] * 6)
+        total[:] = [a + b for a, b in zip(total, (fresh, read, write - short - long, short, long, output))]
+    return found
+
+
+def cache_lifetimes(raw):
+    split = raw.get('cache_creation') if isinstance(raw, dict) else None
+    split = split if isinstance(split, dict) else {}
+    return tuple(value if type(value) is int and value >= 0 else 0 for value in (
+        split.get('ephemeral_5m_input_tokens'), split.get('ephemeral_1h_input_tokens')))
 
 
 def turn_usage(raw):
@@ -2292,7 +2318,7 @@ class Repair:
 
     def outcome(self, row, log, output, returncode, *, timed_out=False):
         text, error, completed = '', {}, False
-        usage, usage_source, messages, model_usage = {}, None, {}, {}
+        usage, usage_source, messages, lifetimes, model_usage = {}, None, {}, {}, {}
         rejected, diagnostic = {}, ''
         try:
             fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -2329,6 +2355,8 @@ class Repair:
                         messages[message['id']] = message.get('model') or old_model, counts
                         for key, value in claude_usage(message.get('usage')).items():
                             counts[key] = max(value, counts.get(key, 0))
+                        lifetimes[message['id']] = tuple(map(max, lifetimes.get(message['id'], (0, 0)),
+                                                             cache_lifetimes(message.get('usage'))))
                 if kind in {'result', 'turn.completed'}:
                     completed = True
                     error = {}
@@ -2361,7 +2389,8 @@ class Repair:
             for name, part in messages.values():
                 model_usage[name] = sum_usage((model_usage.get(name, {}), part))
         if usage:
-            self.execution_status(row, usage=usage, usage_source=usage_source, model_usage=model_usage)
+            self.execution_status(row, usage=usage, usage_source=usage_source, model_usage=model_usage,
+                                  requests=request_details((*messages[key], lifetimes[key]) for key in messages))
         self.save(row)
         failed = returncode or error or not completed
         diagnostics = str(error.get('message') or diagnostic or 'Provider returned no final result')

@@ -4,11 +4,12 @@ import logging
 import time
 from contextvars import ContextVar
 
-from .usage_summary import Turn, change_helper, count, day, model_key, model_name, obj
+from .usage_base import Totals, count, minute, model_key, model_name, obj
+from .usage_ledger import change_helper
+from .usage_summary import Turn
 
-# Only one-shot helpers use the file. Manager/worker turns and project memory reviews already have durable records.
+# Only one-shot helpers use the ledger's counters. Manager/worker turns and project memory reviews already have durable records.
 helper_project = ContextVar("usage_helper_project", default=False)
-EMPTY = (0, {}, 0)
 log = logging.getLogger(__name__)
 
 
@@ -28,11 +29,17 @@ class Observation:
         self.attempts = {}
         self.started = {}
         self.saved = {}
-        self.when = day(time.time())
+        self.when = minute(time.time())
 
-    def save(self, data_dir, attempt, snapshot):
-        change_helper(data_dir, self.project, self.saved.get(attempt, EMPTY), snapshot)
-        self.saved[attempt] = snapshot
+    def save(self, data_dir, attempt):
+        """Record the attempt's current usage in the minutes of its reports, replacing what was saved before."""
+        current, meter = Totals(), self.attempts.get(attempt)
+        if meter and meter.models:
+            meter.add(current, self.project, 7)
+        else:
+            current.add(self.started.get(attempt, self.when), self.project, missing=1, category=7)
+        change_helper(data_dir, self.saved.get(attempt), current)
+        self.saved[attempt] = current
 
 
 class UsageTransport:
@@ -61,11 +68,7 @@ class UsageTransport:
         if observation.project is False or not observation.turn_id:
             return
         for attempt in observation.started.keys() | observation.attempts.keys() or {0}:
-            meter = observation.attempts.get(attempt)
-            if meter and meter.models:
-                observation.save(self.data_dir, attempt, (meter.when, meter.models.copy(), 0))
-            else:
-                observation.save(self.data_dir, attempt, (observation.started.get(attempt, observation.when), {}, 1))
+            observation.save(self.data_dir, attempt)
 
     def reset(self):
         active, self.active = self.active, {}
@@ -93,7 +96,7 @@ class UsageTransport:
         if turn_id != observation.turn_id:
             return
         if method == "turn/started" and (attempt := count(params.get("usageAttempt"))):
-            observation.started.setdefault(attempt, day(time.time()))
+            observation.started.setdefault(attempt, minute(time.time()))
         if method == "model/rerouted":
             observation.model = model_name(params.get("toModel") or params.get("to")) or observation.model
         if method == "thread/tokenUsage/updated" and isinstance(usage := params.get("tokenUsage"), dict):
@@ -102,8 +105,9 @@ class UsageTransport:
             if observation.project is not False:
                 attempt = count(usage.get("usageAttempt"))
                 meter = observation.attempts.setdefault(attempt, Turn())
-                meter.update(usage, model_key(self.provider, reported), day(time.time()))
-                observation.save(self.data_dir, attempt, (meter.when, meter.models.copy(), 0))
+                meter.update(usage, model_key(self.provider, reported), minute(time.time()))
+                if meter.models:
+                    observation.save(self.data_dir, attempt)
         if method == "turn/completed":
             self.active.pop(thread, None)
             self.finalize(observation)

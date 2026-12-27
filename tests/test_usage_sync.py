@@ -11,11 +11,11 @@ from test_web import sign_in
 from ai_manager import usage_archive, usage_cli, usage_prices, usage_sync
 from ai_manager.config import Settings
 from ai_manager.db import Database
-from ai_manager.usage_protocol import WIRE_BYTES, decode, snapshot
-from ai_manager.usage_summary import daily_summary, day, model_id
+from ai_manager.usage_base import day, minute, model_id
+from ai_manager.usage_protocol import WIRE_BYTES, decode, export, snapshot
 from ai_manager.web import create_app
 
-NOW = int(datetime(2026, 12, 26, 12, tzinfo=timezone.utc).timestamp())
+NOW = int(datetime(2026, 12, 28, 12, tzinfo=timezone.utc).timestamp())
 OPENAI = b"""# Pricing
 
 Prices per 1M tokens.
@@ -79,8 +79,8 @@ def add_turn(db, name, when, *, role="manager", model="gpt-next", amount=10, pro
                 VALUES(?,?,?,?,?,?)""", (method, project, task, name, json.dumps(payload), at))
 
 
-def inputs(path, checkpoint=0):
-    return daily_summary(path, checkpoint=checkpoint)
+def inputs(path, checkpoint=0, days=(), now=NOW):
+    return export(path, checkpoint, days, now=now)
 
 
 def totals(view):
@@ -102,10 +102,10 @@ def test_multisource_publish_restore_offline_rename_and_later_resolution(tmp_pat
     calls = []
     tables = dict(PROVIDER_DOCS)
 
-    def pull(alias, checkpoint):
+    def pull(alias, checkpoint, days):
         if alias not in locations:
             raise OSError("offline")
-        return inputs(locations[alias], checkpoint)
+        return inputs(locations[alias], checkpoint, days)
 
     def fetch(provider):
         calls.append(provider)
@@ -166,7 +166,7 @@ def test_multisource_publish_restore_offline_rename_and_later_resolution(tmp_pat
     assert rebuild["models"][int(unseen)]["resolved"]
     assert rebuild["partial"] and not (restored / "manager.sqlite3").exists()
     assert all("SECRET" not in json.dumps(doc) and "/private" not in json.dumps(doc) for doc in files.values())
-    assert files[f"models/{unseen}.json"]["history"][0]["effective_day"] == day(later)
+    assert files[f"models/{unseen}.json"]["history"][0]["at"] == later + 60
 
 
 def test_duplicate_ids_database_copies_and_diverged_endpoint_are_quarantined(tmp_path):
@@ -179,8 +179,8 @@ def test_duplicate_ids_database_copies_and_diverged_endpoint_are_quarantined(tmp
     destinations = {"vm": vm}
     config = usage_sync.Config((usage_sync.Source(1, 10), usage_sync.Source(2, 20, "vm")))
 
-    def pull(alias, checkpoint):
-        return inputs(destinations[alias], checkpoint)
+    def pull(alias, checkpoint, days):
+        return inputs(destinations[alias], checkpoint, days)
 
     def cycle(cfg, now=NOW):
         return usage_sync.cycle(main, cfg, pull=pull, fetch=PROVIDER_DOCS.__getitem__, now=now)
@@ -235,7 +235,7 @@ def test_failed_publish_keeps_stage_and_non_fast_forward_never_overwrites(tmp_pa
     def race(argv, **kwargs):
         if argv[0] == "git" and "push" in argv:
             git(tmp_path, "clone", "-q", remote.url, str(temp))
-            (temp / "format.json").write_text('{"version":2}\n')
+            (temp / "format.json").write_text('{"version":3}\n')
             git(temp, "add", "format.json")
             git(temp, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-qm", "Concurrent")
             git(temp, "push", "-q", "origin", "HEAD:refs/heads/main")
@@ -266,7 +266,7 @@ def test_unseen_remote_day_wins_over_saved_pending_version(tmp_path):
     path = f"days/1/{day(NOW)}.json"
 
     def advance(files):
-        files[path]["rows"][-1][3] += 999
+        files[path]["rows"][-1][4] += 999
         return files
 
     remote.transact(lambda current: advance(copy.deepcopy(current)))
@@ -302,7 +302,10 @@ def test_publisher_opt_in_and_private_repository_check(tmp_path):
     lambda d: d.update(command="ignore"),
     lambda d: d["rows"][0].__setitem__(3, True),
     lambda d: d["rows"][0].__setitem__(3, 2**53),
-    lambda d: d["rows"][0].__setitem__(0, 20260230),
+    lambda d: d["rows"][0].__setitem__(0, 20270230),
+    lambda d: d["rows"][0].__setitem__(0, 20261226),
+    lambda d: d["rows"][0].__setitem__(0, 0),
+    lambda d: d["rows"][0].__setitem__(16, 1),
     lambda d: d["rows"][0].append(0),
     lambda d: d["rows"].append(d["rows"][0]),
     lambda d: d["ids"][0].__setitem__(1, "arbitrary text"),
@@ -325,10 +328,11 @@ def test_wire_and_forced_command_fail_closed(tmp_path):
         with pytest.raises(ValueError):
             decode(raw, WIRE_BYTES)
     argv = [sys.executable, "-m", "ai_manager.usage_cli", "--data", str(tmp_path), "export-ssh"]
-    good = usage_archive.bounded(argv, env={**os.environ, "SSH_ORIGINAL_COMMAND": "usage-export-v2 0"})
+    good = usage_archive.bounded(argv, env={**os.environ, "SSH_ORIGINAL_COMMAND": "usage-export-v3 0 20261228"})
     assert decode(good, WIRE_BYTES) == inputs(tmp_path)
     assert not (tmp_path / "usage").exists()
-    for command in ("usage-export-v2 0; echo 2", "usage-export-v2 -1", "export /tmp", ""):
+    for command in ("usage-export-v3 0; echo 2", "usage-export-v3 -1", "usage-export-v3 0 2026-12-28",
+                    "usage-export-v2 0 20261228", "export /tmp", ""):
         with pytest.raises(OSError):
             usage_archive.bounded(argv, env={**os.environ, "SSH_ORIGINAL_COMMAND": command})
 
@@ -340,21 +344,34 @@ def test_price_history_exact_units_tiers_changed_and_stale(tmp_path):
     add_turn(db, "openai", NOW, amount=1_000_000)
     add_turn(db, "dated", NOW, model="gpt-next-2026-12-26")
     add_turn(db, "claude", NOW, model="claude-haiku-5-5")
-    a = usage_prices.parse("anthropic", CLAUDE)["claude-haiku-5-5"]
-    assert a == [[100000, 10000, 125000, 200000, 500000], [500000, 50000, 625000, 1000000, 2500000]]
+    prices, skipped = usage_prices.parse("anthropic", CLAUDE)
+    assert skipped == {} and prices["claude-haiku-5-5"] == (
+        [[100000, 10000, 125000, 200000, 500000], [500000, 50000, 625000, 1000000, 2500000]], 100_000)
     with pytest.raises(ValueError):
         usage_prices.parse("anthropic", CLAUDE.replace(b"/ MTok", b"/ KTok"))
     with pytest.raises(ValueError):
         usage_prices.parse("openai", OPENAI.replace(b"per 1M", b"per 100"))
     openai_tiers = (" | ".join(usage_prices.OPENAI_TIERS)).encode()
     new_table = (b"Prices per 1M tokens.\n### Standard pricing data\n| " + openai_tiers +
-                 b" |\n| gpt-context | $1 | $2 | $0.1 | $0.2 | $0.3 | $4 | $8 | $0.4 | $0.5 | $0.6 |\n")
-    context = usage_prices.parse("openai", new_table)["gpt-context"]
-    assert context == [[1000000, 100000, 200000, 300000, 2000000], [4000000, 400000, 500000, 600000, 8000000]]
-    doc = usage_prices.record(usage_prices.model_doc("openai", "gpt-context"), context, day(NOW), NOW)
-    assert usage_prices.estimate(doc, day(NOW), [1_000_000, 0, 1_000_000, 0], NOW) == {
-        "usd_low": 1.2, "usd_high": 4.6, "stale": False}
-    assert usage_prices.estimate(doc, day(NOW - 86400), [1, 0, 0, 0], NOW)["usd_low"] is None
+                 b" |\n| gpt-context (<272K context length) | $1 | $2 | $0.1 | $0.2 | $0.3 | $4 | $8 | $0.4 | $0.5 | $0.6 |\n")
+    context = usage_prices.parse("openai", new_table)[0]["gpt-context"]
+    assert context == ([[1000000, 100000, 200000, 300000, 2000000], [4000000, 400000, 500000, 600000, 8000000]], 271_999)
+    doc = usage_prices.record(usage_prices.model_doc("openai", "gpt-context"), context, NOW)
+    line = usage_prices.Timeline(doc)
+
+    def dollars(when, *tokens, **details):
+        found = usage_prices.estimate(line, minute(when), tokens, NOW, **details)
+        assert not found["stale"]
+        return pytest.approx(found["usd_low"]), pytest.approx(found["usd_high"]), found["assumed"]
+
+    # A range covers exactly what is unknown. Every reported detail narrows it, and all of them give one figure.
+    million = 1_000_000
+    assert dollars(NOW, million, 0, million, 0) == (1.2, 4.6, False)
+    assert dollars(NOW, million, 0, million, 0, band=3) == (1.2, 1.3, False)
+    assert dollars(NOW, million, 0, million, 0, short=million) == (1.2, 4.5, False)
+    assert dollars(NOW, million, 0, million, 0, band=4, long=million) == (4.6, 4.6, False)
+    # Usage before the first observed price takes that price and says so.
+    assert dollars(NOW - 86400, million, 0, 0, 0, band=1) == (1, 1, True)
 
     usage_sync.cycle(main, config, fetch=PROVIDER_DOCS.__getitem__, now=NOW)
     changed = {**PROVIDER_DOCS, "openai": OPENAI.replace(b"$2.5", b"$4")}
@@ -363,14 +380,18 @@ def test_price_history_exact_units_tiers_changed_and_stale(tmp_path):
     usage_sync.cycle(main, config, fetch=fail.__getitem__, now=NOW + 2 * 86400)
     view = usage_sync.combined_view(main, config, now=NOW + 2 * 86400)
     models = view["models"]
-    assert not models[model_id("openai", "gpt-next-2026-12-26")]["resolved"]
+    # The dated release has no price of its own, so it takes the one of its exact undated name, and says so.
+    dated = models[model_id("openai", "gpt-next-2026-12-26")]
+    assert dated["priced_as"] == "gpt-next" and dated["price_history"]
     key = model_id("openai", "gpt-next")
+    assert models[key]["priced_as"] is None
     state = usage_sync.load(main)
     current = usage_sync.effective(state)[0][f"models/{key}.json"]
-    assert [record["rates"][0][0] for record in current["history"]] == [2500000, 4000000]
+    assert [(record["at"], record["rates"][0][0]) for record in current["history"]] == [
+        (NOW, 2500000), (NOW + 86400, 4000000)]
     quoted, = [row[-1] for row in view["rows"] if row[3] == key]
-    assert quoted["stale"] and quoted["usd_low"] == pytest.approx(2.500018)
-    assert view["api_equivalent"]["partial"]
+    assert quoted["stale"] and quoted["usd"] == pytest.approx(2.500018)
+    assert not view["api_equivalent"]["partial"]
 
 
 def test_owner_usage_api_separates_local_from_main_cache(tmp_path, monkeypatch):
@@ -385,7 +406,7 @@ def test_owner_usage_api_separates_local_from_main_cache(tmp_path, monkeypatch):
     assert browser.get("/api/usage/combined").status_code in (401, 403)
     sign_in(browser, app, settings)
     assert totals(browser.get("/api/usage/local").json()) == (10, 2000)
-    assert totals(browser.get("/api/usage/combined?start=2026-12-26&end=2026-12-26").json()) == (10, 2000)
+    assert totals(browser.get("/api/usage/combined?start=2026-12-28&end=2026-12-28").json()) == (10, 2000)
     assert browser.get("/api/usage/local?start=bad").status_code == 422
     monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
     assert browser.get("/api/usage/combined").status_code == 403
@@ -452,11 +473,11 @@ def test_names_reach_only_the_owner_combined_response(tmp_path, monkeypatch, cap
     monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
     assert "Zanzibar" not in browser.get("/api/usage/combined").text
     for mode in ("export", "export-ssh"):
-        monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "usage-export-v2 0")
+        monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "usage-export-v3 0 20261228")
         monkeypatch.setattr(sys, "argv", ["usage", "--data", str(data), mode])
         usage_cli.main()
         exported = capsysbinary.readouterr().out
-        assert snapshot(decode(exported, WIRE_BYTES)) and b"Zanzibar" not in exported
+        assert decode(exported, WIRE_BYTES)["ids"] and b"Zanzibar" not in exported
     assert b"Zanzibar" not in usage_sync.state_path(data).read_bytes()
     published = git(remote.url, "log", "-p", "--all")
     assert b"days/1/" in published and b"Zanzibar" not in published
@@ -486,48 +507,55 @@ def test_restart_after_push_before_acknowledgment(tmp_path):
     assert totals(usage_sync.combined_view(main, cfg, now=NOW + 60)) == (10, 2000)
 
 
+def trimmed(path, checkpoint, days, first):
+    """The snapshot of an installation whose records before `first` are gone."""
+    doc = inputs(path, checkpoint, days)
+    rows = [row for row in doc["rows"] if row[0] >= first]
+    used = {doc[key] for key in ("instance_id", "lineage", "counter_lineage")} | {key for row in rows for key in row[1:3]}
+    return {**doc, "rows": rows, "ids": [item for item in doc["ids"] if item[0] in used],
+            "detail": {when: digest for when, digest in doc["detail"].items() if int(when) >= first}, "minutes": []}
+
+
 def test_partial_history_and_counter_copies_preserve_accepted_rows(tmp_path):
-    from ai_manager.usage_summary import change_helper
+    from test_usage_summary import helper
 
     main, vm, other = (tmp_path / name for name in ("main", "vm", "other"))
     Database(main / "manager.sqlite3")
     Database(other / "manager.sqlite3")
     db = Database(vm / "manager.sqlite3")
-    change_helper(vm, None, (0, {}, 0), (day(NOW), {("openai", "gpt-next"): (1, 0, 0, 0)}, 0))
+    helper(vm, None, minute(NOW), {("openai", "gpt-next"): (1, 0, 0, 0)})
     add_turn(db, "older", NOW - 86400)
     add_turn(db, "recent", NOW, amount=20)
     cfg = usage_sync.Config((usage_sync.Source(1, 1), usage_sync.Source(2, 2, "vm")))
-    usage_sync.cycle(main, cfg, pull=lambda alias, n: inputs(vm, n), fetch=PROVIDER_DOCS.__getitem__, now=NOW)
+    usage_sync.cycle(main, cfg, pull=lambda alias, n, days: inputs(vm, n, days), fetch=PROVIDER_DOCS.__getitem__, now=NOW)
     add_turn(db, "catch-up", NOW + 86400, amount=30)
-    cutoff = "2026-12-27"
-    reduced = usage_sync.cycle(main, cfg, pull=lambda alias, n: daily_summary(vm, start=cutoff, checkpoint=n),
+    reduced = usage_sync.cycle(main, cfg, pull=lambda alias, n, days: trimmed(vm, n, days, day(NOW + 86400)),
                                fetch=PROVIDER_DOCS.__getitem__, now=NOW + 86400)
     assert reduced["statuses"]["2"]["state"] == "retained_gap"
     assert totals(usage_sync.combined_view(main, cfg, now=NOW + 86400)) == (61, 6000)
     (other / "usage").mkdir()
-    (other / "usage/daily-v1.json").write_bytes((vm / "usage/daily-v1.json").read_bytes())
+    (other / "usage/ledger-v3.sqlite3").write_bytes((vm / "usage/ledger-v3.sqlite3").read_bytes())
     cfg = usage_sync.Config((*cfg.sources, usage_sync.Source(3, 2, "other")))
-    duplicate = usage_sync.cycle(main, cfg, pull=lambda alias, n: inputs(vm if alias == "vm" else other, n),
+    duplicate = usage_sync.cycle(main, cfg, pull=lambda alias, n, days: inputs(vm if alias == "vm" else other, n, days),
                                  fetch=PROVIDER_DOCS.__getitem__, now=NOW + 86400)
     assert duplicate["statuses"]["3"]["state"] == "ambiguous"
     assert totals(usage_sync.combined_view(main, cfg, now=NOW + 86400)) == (61, 6000)
 
 
-def test_main_lifespan_starts_and_cancels_usage_scheduler(tmp_path, monkeypatch):
+@pytest.mark.parametrize("role, work", [("main", {}), ("vm", {"mode": "refresh", "delay": usage_cli.REFRESH_DELAY})])
+def test_every_installation_starts_and_cancels_its_usage_scheduler(tmp_path, monkeypatch, role, work):
     import asyncio
     import threading
 
     from fake_codex import FakeServer
 
-    from ai_manager import usage_cli
-
-    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "main")
+    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", role)
     monkeypatch.delenv(usage_sync.CONFIG_ENV, raising=False)
     started = threading.Event()
     stopped = threading.Event()
 
-    async def run(data_dir, config_path):
-        assert data_dir == tmp_path and config_path is None
+    async def run(data_dir, config_path, **chosen):
+        assert data_dir == tmp_path and config_path is None and chosen == work
         started.set()
         try:
             await asyncio.Future()
@@ -544,8 +572,8 @@ def test_main_lifespan_starts_and_cancels_usage_scheduler(tmp_path, monkeypatch)
 
 def test_restore_rejects_unknown_archive_paths_and_timeouts_are_bounded(tmp_path):
     git(tmp_path, "init", "-q")
-    (tmp_path / "format.json").write_text('{"version":2}\n')
-    (tmp_path / "unexpected.json").write_text('{"version":2}\n')
+    (tmp_path / "format.json").write_text('{"version":3}\n')
+    (tmp_path / "unexpected.json").write_text('{"version":3}\n')
     git(tmp_path, "add", "format.json", "unexpected.json")
     git(tmp_path, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-qm", "Unexpected")
     with pytest.raises(ValueError):

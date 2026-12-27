@@ -6,14 +6,15 @@ from playwright.sync_api import expect, sync_playwright
 from test_model_picker_browser import PROGRAM, serving
 from test_usage_sync import PROVIDER_DOCS, add_turn, inputs
 
-from ai_manager import usage_sync
+from ai_manager import usage_base, usage_sync
 from ai_manager.db import Database
 
 DAY = 86400
 PROGRAM = PROGRAM.replace(
     'uvicorn.run(create_app(s, server, CatalogServer)',
-    """from ai_manager import usage_cli
+    """from ai_manager import usage_base, usage_cli
 import os
+usage_base.START_DAY = 20200101  # the fixture's month of history can begin before the real start of statistics
 async def idle(*args):
     pass
 usage_cli.schedule = idle  # read the staged fixture only, with no live SSH, archive or price refresh
@@ -23,6 +24,7 @@ uvicorn.run(create_app(s, server, CatalogServer)""",
 
 
 def seed_usage(root, monkeypatch):
+    monkeypatch.setattr(usage_base, 'START_DAY', 20200101)
     now = int(datetime.now(timezone.utc).timestamp())
     main, office, visual = [root / name for name in ('data', 'office', 'visual')]
     databases = [Database(path / 'manager.sqlite3') for path in (main, office, visual)]
@@ -47,7 +49,7 @@ def seed_usage(root, monkeypatch):
             add_turn(visual_db, f'visual-{offset}', stamp, role='secret-visual', amount=390_000,
                      project='visual', task='visual')
     add_turn(main_db, 'historical', now - 27 * DAY, amount=280_000)
-    add_turn(main_db, 'new-model', now, model='gpt-future-preview', amount=550_000)
+    add_turn(visual_db, 'new-model', now, model='gpt-future-preview', amount=550_000)
     with office_db.transaction() as conn:
         conn.execute("""UPDATE events SET created_at=created_at+730
                         WHERE kind='turn/completed' AND execution_id LIKE 'office-manager-%'""")
@@ -62,11 +64,13 @@ def seed_usage(root, monkeypatch):
         for kind, payload in [('worker.finished', {'status': 'done'}), ('task.round', {'rounds': 2})]:
             conn.execute("""INSERT INTO events(kind,project_id,task_id,payload,created_at)
                             VALUES(?,'office','office',?,?)""", (kind, json.dumps(payload), now))
+    add_turn(office_db, 'unpriced-day', now - 25 * DAY, role='private-worker', model='gpt-office-preview', project='office',
+             task='office')
     main_db.run("""INSERT INTO executions(id,agent_id,thread_id,turn_id,model,status,started_at)
                    VALUES('gap','manager','gap','turn','gpt-next','completed',?)""", (now - DAY,))
 
-    def pull(alias, checkpoint):
-        return inputs({'office': office, 'visual': visual}[alias], checkpoint)
+    def pull(alias, checkpoint, days):
+        return inputs({'office': office, 'visual': visual}[alias], checkpoint, days, now)
 
     usage_sync.cycle(main, usage_sync.Config(config.sources[:-1]), pull=pull,
                      fetch=PROVIDER_DOCS.__getitem__, now=now)

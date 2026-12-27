@@ -34,10 +34,16 @@ from .usage_protocol import (
 
 FORMAT = "format.json"
 SOURCE = re.compile(r"sources/([1-9][0-9]{0,15})\.json")
-DAILY = re.compile(r"days/([1-9][0-9]{0,15})/(0|[1-9][0-9]{7})\.json")
+DAILY = re.compile(r"days/([1-9][0-9]{0,15})/([1-9][0-9]{7})\.json")
 MODEL = re.compile(r"models/([1-9][0-9]{0,15})\.json")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 MAX_FILES = 30_000
+
+
+class CommandFailed(OSError):
+    def __init__(self, status):
+        super().__init__("Usage command failed")
+        self.status = status
 
 
 def digest(value):
@@ -63,8 +69,8 @@ def bounded(argv, *, cwd=None, seconds=12, limit=WIRE_BYTES, env=None):
                     break
                 data.extend(chunk)
                 require(len(data) <= limit)
-            if process.wait(max(0, deadline - time.monotonic())):
-                raise OSError("Usage command failed")
+            if status := process.wait(max(0, deadline - time.monotonic())):
+                raise CommandFailed(status)
             return bytes(data)
         finally:
             if process.poll() is None:
@@ -100,7 +106,7 @@ def validate(files):
                     used.add(value)
         elif match := DAILY.fullmatch(path):
             require(f"sources/{match[1]}.json" in files)
-            when = calendar(int(match[2]), undated=True)
+            when = calendar(int(match[2]))
             fields(doc, {"rows", "ids"})
             require(doc["rows"])
             merge_witnesses(known, witnesses(doc["ids"], rows(doc["rows"], when)))

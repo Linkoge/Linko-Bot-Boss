@@ -11,12 +11,23 @@ from ai_manager.db import Database
 from ai_manager.history import pack
 from ai_manager.office_chats import ask
 from ai_manager.providers import ClaudeServer
-from ai_manager.usage_summary import daily_summary, identity, local_model_catalog, model_id
+from ai_manager.usage_base import Totals, identity, model_id
+from ai_manager.usage_ledger import change_helper
+from ai_manager.usage_summary import daily_summary, local_model_catalog
 from ai_manager.usage_transport import UsageTransport, helper_project
 
 
 def utc(hour):
-    return datetime(2026, 12, 25, hour, tzinfo=timezone.utc).timestamp()
+    return datetime(2026, 12, 28, hour, tzinfo=timezone.utc).timestamp()
+
+
+def helper(path, project, when, models, before=None):
+    """Record one helper report the way the transport does. Returns it, to be corrected by a later one."""
+    report = Totals()
+    for key, tokens in models.items():
+        report.add(when, project, key, tokens, category=7)
+    change_helper(path, before, report)
+    return report
 
 
 def by_dimension(summary):
@@ -67,7 +78,7 @@ def test_backfill_uses_retained_turns_and_counts_jobs_and_rounds_once(tmp_path):
                                  ("same-replayed-turn", (100, 65, 20)), ("same-replayed-turn", (143, 92, 37))]:
             report = {"threadId": "w", "turnId": "w1", "tokenUsage": {
                 "total": native_usage(*total), "last": native_usage(100, 65, 20),
-                "accountingProvider": "openai", "accountingModel": "gpt-rerouted-2026-12-25"}}
+                "accountingProvider": "openai", "accountingModel": "gpt-rerouted-2026-12-28"}}
             event(conn, "thread/tokenUsage/updated", utc(20), report, execution=execution)
         # A stored row is a fallback only. Its deliberately larger total must not be added to events.
         conn.execute("UPDATE executions SET usage=? WHERE id='worker'",
@@ -81,18 +92,18 @@ def test_backfill_uses_retained_turns_and_counts_jobs_and_rounds_once(tmp_path):
     assert "PRIVATE" not in json.dumps(snapshot) and "gpt-" not in json.dumps(snapshot)
     project = identity("project", "retired")[0]
     manager = model_id("openai", "gpt-future")
-    worker = model_id("openai", "gpt-rerouted-2026-12-25")
+    worker = model_id("openai", "gpt-rerouted-2026-12-28")
     assert by_dimension(snapshot) == {
-        (20261225, 0, manager): (5, 15, 0, 7, 0, 0, 0, 0),
-        (20261226, 0, manager): (5, 15, 0, 7, 0, 0, 0, 0),
-        (20261226, project, worker): (51, 92, 0, 37, 0, 0, 0, 0),
-        (20261225, project, 0): (0, 0, 0, 0, 1, 1, 1, 0),
-        (20261226, project, 0): (0, 0, 0, 0, 0, 1, 0, 0),
+        (20261228, 0, manager): (5, 15, 0, 7, 0, 0, 0, 0),
+        (20261229, 0, manager): (5, 15, 0, 7, 0, 0, 0, 0),
+        (20261229, project, worker): (51, 92, 0, 37, 0, 0, 0, 0),
+        (20261228, project, 0): (0, 0, 0, 0, 1, 1, 1, 0),
+        (20261229, project, 0): (0, 0, 0, 0, 0, 1, 0, 0),
     }
-    filtered = daily_summary(tmp_path, start="2026-12-26", end="2026-12-26")
+    filtered = daily_summary(tmp_path, start="2026-12-29", end="2026-12-29")
     assert filtered["instance_id"] == snapshot["instance_id"]
-    assert all(row[0] == 20261226 for row in filtered["rows"])
-    assert local_model_catalog(tmp_path)[worker] == ("openai", "gpt-rerouted-2026-12-25")
+    assert all(row[0] == 20261229 for row in filtered["rows"])
+    assert local_model_catalog(tmp_path)[worker] == ("openai", "gpt-rerouted-2026-12-28")
 
 
 def test_fallback_review_and_emergency_receipts(tmp_path):
@@ -114,16 +125,15 @@ def test_fallback_review_and_emergency_receipts(tmp_path):
         "execution_attempts": [attempt, attempt, {"attempt": 2, "provider": "codex", "started_at": utc(20)}]}))
     summary = daily_summary(tmp_path)
     assert by_dimension(summary) == {
-        (0, 0, 0): (0, 0, 0, 0, 0, 1, 1, 0),
-        (20261225, 0, 0): (0, 0, 0, 0, 0, 1, 0, 0),
-        (20261225, 0, model_id("anthropic", "claude-next")): (5, 8, 20, 15, 0, 0, 0, 0),
-        (20261225, 0, model_id("anthropic", "claude-another")): (7, 0, 0, 1, 0, 0, 0, 0),
-        (20261226, 0, 0): (2, 2, 0, 7, 1, 1, 0, 1),
-        (20261226, 0, model_id("openai", "")): (0, 0, 0, 0, 0, 0, 1, 0),
-        (20261226, 0, model_id("openai", "gpt-legacy")): (10, 15, 0, 3, 0, 0, 0, 0),
+        (20261228, 0, 0): (0, 0, 0, 0, 0, 1, 0, 0),
+        (20261228, 0, model_id("anthropic", "claude-next")): (5, 8, 20, 15, 0, 0, 0, 0),
+        (20261228, 0, model_id("anthropic", "claude-another")): (7, 0, 0, 1, 0, 0, 0, 0),
+        (20261229, 0, 0): (2, 2, 0, 7, 1, 1, 0, 1),
+        (20261229, 0, model_id("openai", "")): (0, 0, 0, 0, 0, 0, 1, 0),
+        (20261229, 0, model_id("openai", "gpt-legacy")): (10, 15, 0, 3, 0, 0, 0, 0),
     }
     assert "PRIVATE RECEIPT" not in json.dumps(summary)
-    assert daily_summary(tmp_path, start="2026-12-27")["rows"] == [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 8, 0, 1]]
+    assert daily_summary(tmp_path, start="2026-12-30")["rows"] == []
 
 
 def test_transport_without_a_data_directory_still_annotates_usage(monkeypatch):
@@ -167,9 +177,9 @@ def test_transport_keeps_partial_usage_across_restart_and_ignores_replayed_updat
     transport.observe("thread/tokenUsage/updated", {**ids, "tokenUsage": report})
     transport.observe("turn/completed", ids)
     row, = daily_summary(tmp_path)["rows"]
-    assert row[1:] == [identity("project", "project")[0], model_id("openai", "gpt-next"), 2, 2, 0, 2, 0, 0, 0, 0, 7, 0, 0]
-    state = (tmp_path / "usage" / "daily-v1.json").read_text()
-    assert '"thread"' not in state and '"active"' not in state
+    assert row[1:] == [identity("project", "project")[0], model_id("openai", "gpt-next"), 2, 2, 0, 2, 0, 0, 0, 0, 7, 0, 0, 1, 0, 0]
+    state = (tmp_path / "usage" / "ledger-v3.sqlite3").read_bytes()
+    assert b"thread" not in state and b"active" not in state
 
 
 @pytest.mark.asyncio
@@ -192,22 +202,22 @@ async def test_helper_through_claude_transport_uses_authoritative_per_model_tota
         await server.close()
     summary = daily_summary(settings.data_dir)
     assert {row[2]: row[3:] for row in summary["rows"]} == {
-        model_id("anthropic", "claude-opus-5-5"): [15, 600, 40, 3000, 0, 0, 0, 0, 7, 0, 0],
-        model_id("anthropic", "claude-haiku-5-5"): [1, 0, 0, 1000, 0, 0, 0, 0, 7, 0, 0],
+        model_id("anthropic", "claude-opus-5-5"): [15, 600, 40, 3000, 0, 0, 0, 0, 7, 0, 0, 1, 0, 0],
+        model_id("anthropic", "claude-haiku-5-5"): [1, 0, 0, 1000, 0, 0, 0, 0, 7, 0, 0, 1, 0, 0],
     }
-    assert "PRIVATE" not in (settings.data_dir / "usage" / "daily-v1.json").read_text()
+    assert b"PRIVATE" not in (settings.data_dir / "usage" / "ledger-v3.sqlite3").read_bytes()
     other = tmp_path / "another-installation"
     Database(other / "manager.sqlite3")
     assert daily_summary(other)["instance_id"] != summary["instance_id"]
 
 
 def test_identity_collision_is_reported(tmp_path, monkeypatch):
-    from ai_manager import usage_summary
+    from ai_manager import usage_base
 
     Database(tmp_path / "manager.sqlite3")
-    original = usage_summary.identity
-    monkeypatch.setattr(usage_summary, "identity", lambda kind, *parts: (1, original(kind, *parts)[1]))
-    usage_summary.change_helper(tmp_path, "project", (0, {}, 0), (20261225, {}, 1))
+    original = usage_base.identity
+    monkeypatch.setattr(usage_base, "identity", lambda kind, *parts: (1, original(kind, *parts)[1]))
+    helper(tmp_path, "project", 202612281200, {("", ""): (1, 0, 0, 0)})
     with pytest.raises(ValueError, match="identity collision"):
         daily_summary(tmp_path)
 
@@ -231,8 +241,8 @@ def test_claude_attempts_replace_provisional_usage_and_keep_missing_attempts(tmp
                            "modelUsage": {"claude-actual-v2": values}}}
                 event(conn, "thread/tokenUsage/updated", utc(19), payload, execution="m")
     assert by_dimension(daily_summary(tmp_path)) == {
-        (20261225, 0, model_id("anthropic", "claude-actual-v2")): (19, 15, 0, 8, 0, 0, 0, 0),
-        (20261225, 0, 0): (0, 0, 0, 0, 0, 0, 1, 0),
+        (20261228, 0, model_id("anthropic", "claude-actual-v2")): (19, 15, 0, 8, 0, 0, 0, 0),
+        (20261228, 0, 0): (0, 0, 0, 0, 0, 0, 1, 0),
     }
 
 
@@ -240,17 +250,16 @@ def test_concurrent_helpers_and_cli_share_the_same_daily_counters(tmp_path, monk
     from concurrent.futures import ThreadPoolExecutor
 
     from ai_manager.cli import main
-    from ai_manager.usage_summary import change_helper
 
     Database(tmp_path / "manager.sqlite3")
 
     def record(_):
-        change_helper(tmp_path, "stored-project", (0, {}, 0), (20261225, {("anthropic", "claude-new"): (2, 3, 4, 5)}, 0))
+        helper(tmp_path, "stored-project", 202612281200, {("anthropic", "claude-new"): (2, 3, 4, 5)})
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(record, range(12)))
     monkeypatch.setenv("AI_MANAGER_DATA", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["cli", "usage-summary", "--end", "2026-12-25"])
+    monkeypatch.setattr(sys, "argv", ["cli", "usage-summary", "--end", "2026-12-28"])
     main()
     output = capsys.readouterr().out
     summary = json.loads(output)
@@ -259,22 +268,51 @@ def test_concurrent_helpers_and_cli_share_the_same_daily_counters(tmp_path, monk
     assert "claude-new" not in output and "stored-project" not in output
 
 
-def test_migrates_legacy_identity_and_helpers_without_recounting(tmp_path):
+def earlier_counter(path, rows, revision=5):
+    """The helper counter file of the version before minute detail: {(day, project, model): tokens}."""
+    ids, models, out = {}, {}, []
+    for (when, project, model), tokens in rows.items():
+        (project_id, project_witness), (key, witness) = identity("project", project), identity("model", *model)
+        ids.update({project_id: project_witness, key: witness})
+        models[key] = model
+        out.append([when, project_id, key, *tokens, 0, 0, 0, 0])
+    (path / "usage").mkdir(exist_ok=True)
+    target = path / "usage" / "daily-v1.json"
+    target.write_text(json.dumps({"installation": "earlier-installation", "rows": sorted(out), "ids": sorted(ids.items()),
+                                  "models": sorted(models.items()), "revision": revision}))
+    return target
+
+
+def test_earlier_counters_keep_their_identity_and_lose_pre_start_and_undated_rows(tmp_path):
     from ai_manager.usage_protocol import encode
     from ai_manager.usage_protocol import snapshot as validate
-    from ai_manager.usage_summary import INSTANCE_KEY, change_helper
+    from ai_manager.usage_summary import INSTANCE_KEY, maintain
+
+    model = ("openai", "gpt-next")
     db = Database(tmp_path / "manager.sqlite3")
-    change_helper(tmp_path, "project", (0, {}, 0), (20261225, {("openai", "gpt-next"): (12, 3, 4, 5)}, 0))
-    counter = tmp_path / "usage" / "daily-v1.json"
+    counter = earlier_counter(tmp_path, {
+        (0, "project", model): (900, 0, 0, 0), (20261226, "old project", model): (800, 0, 0, 0),
+        (20261227, "project", model): (12, 3, 4, 5)})
     raw = counter.read_bytes()
-    installation = json.loads(raw)["installation"]
     db.run("DELETE FROM settings WHERE key=?", (INSTANCE_KEY,))
     Database(db.path)
-    summary = daily_summary(tmp_path)
-    assert summary["instance_id"] == identity("machine", installation)[0]
-    assert counter.read_bytes() == raw
-    assert summary["rows"][0][3:] == [12, 3, 4, 5, 0, 0, 0, 0, 7, 0, 0]
-    validate(json.loads(encode(summary)))
+    before = daily_summary(tmp_path)
+    assert before["instance_id"] == identity("machine", "earlier-installation")[0]
+    assert counter.read_bytes() == raw  # reading for an export changes nothing
+    maintain(tmp_path, utc(12))
+    assert not counter.exists()
+    after = daily_summary(tmp_path)
+    assert after == before and after["counter_revision"] == 5
+    assert [row[0] for row in after["rows"]] == [20261227]
+    assert after["rows"][0][3:] == [12, 3, 4, 5, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0]
+    assert identity("project", "old project")[0] not in {item[0] for item in after["ids"]}
+    # The same file again, as after an interrupted import, counts nothing twice. A changed one is a real addition.
+    counter.write_bytes(raw)
+    maintain(tmp_path, utc(12))
+    assert daily_summary(tmp_path) == before
+    helper(tmp_path, "project", 202612281200, {model: (1, 0, 0, 0)})
+    assert daily_summary(tmp_path)["counter_revision"] == 6
+    validate({**json.loads(encode(daily_summary(tmp_path))), "detail": {}, "minutes": []})
 
 
 def test_backfill_pairs_execution_boundaries_and_keeps_time_off_model_rows(tmp_path):
@@ -312,7 +350,7 @@ def test_backfill_pairs_execution_boundaries_and_keeps_time_off_model_rows(tmp_p
               execution="manager")
         event(conn, "turn/completed", start + 45, ids, project="p", execution="manager")
     rows = daily_summary(tmp_path)["rows"]
-    assert {row[11]: row[12:] for row in rows if row[2] == 0} == {0: [0, 1], 1: [10000, 0], 3: [40000, 0]}
-    assert sorted((row[3], row[11:]) for row in rows if row[2]) == [(8, [1, 0, 0]), (12, [1, 0, 0])]
+    assert {row[11]: row[12:14] for row in rows if row[2] == 0} == {0: [0, 1], 1: [10000, 0], 3: [40000, 0]}
+    assert sorted((row[3], row[11:14]) for row in rows if row[2]) == [(8, [1, 0, 0]), (12, [1, 0, 0])]
     visual, = (row for row in rows if row[11] == 3)
     assert visual[7:9] == [1, 1]

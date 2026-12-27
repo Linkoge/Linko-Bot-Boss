@@ -1,8 +1,15 @@
-# Daily usage accounting
+# Usage accounting
 
 Each Bot Boss installation has its own usage source. An unrestricted Main collects its own source and any configured
-SSH sources on startup and every 15 minutes. A collection runs in a bounded background process independent of the
-project queues. Dates are Tbilisi calendar days. The owner-only local API is also available on other installations.
+SSH sources on startup and every 15 minutes. Every other installation maintains its own data and price list on the same
+schedule. This runs in a bounded background process independent of the project queues. All dates and times are
+Asia/Tbilisi. The owner-only local API is available on every installation.
+
+**Statistics begin on 27 December 2026 at 00:00.** The one constant is `START_DAY` in `ai_manager/usage_base.py`. Earlier
+and undated usage is never counted, exported, cached or published. Main also discards it when an installation that is not
+yet updated sends it. Chats, tasks, executions and events stay as they are; accounting ignores their older token counts.
+A growing token counter that crosses the start counts only what was reported after it, and a run counts only the
+minutes after it.
 
 ## Usage dashboard
 
@@ -21,8 +28,7 @@ clear the selection. Column headings sort the breakdown in either direction.
 The chart supports percentage of recorded tokens, token counts, and API estimates in USD. Day,
 Week, Month and Year select the most recent 1, 7, 30 or 365 Tbilisi calendar days including today.
 Drag either range handle, or adjust it with the arrow keys. Focus the chart and use the arrow keys
-to read individual time buckets. Undated activity is included in totals for every range and appears
-in the coverage disclosure. The chart uses dated activity.
+to read individual time buckets.
 
 The breakdown includes fresh input, cached tokens, output, completed jobs, repair attempts and
 elapsed run time. Summed run times can overlap and include time spent in tools. Elapsed time is
@@ -31,21 +37,55 @@ Open the coverage disclosure for historical gaps, stale or pending sources, and 
 API estimates use historical standard prices and display the known subtotal when coverage is partial.
 Unknown prices remain visible and subscription charges are separate.
 
+## Minutes and days
+
+The last 30 days can be filtered to the minute. Only minutes with activity are stored, per project, model, worker type and
+context band. Older minutes are pruned automatically and their daily totals are kept forever. A daily total is always
+the sum of its minutes plus usage whose time of day is unknown, each counted once.
+
+- **Tokens** belong to the minute in which the provider reported them. A long job reports as it goes, so a turn across a
+  chosen time is split at its reports, but a provider that reports late puts the tokens in that late minute. When a final
+  total is smaller than the running one, the newest minutes give way first. When only the split between models or tiers
+  changes, the minutes stay.
+- **Elapsed time** is divided over the minutes the run covers. A short range therefore shows only the time spent in it. A
+  run of unknown duration counts as one gap in its first minute.
+- **Completed jobs and repairs** belong to the minute of their event.
+- **Helper usage** (compaction, Wiki updates and other one-shot work) is counted in the minute of its reports, and a later
+  report replaces the earlier one minute by minute. Helper usage recorded before minutes existed has only a day. It stays in
+  whole-day totals, is left out of ranges that cover part of its day, and is returned as `unknown_time`.
+- Everything else is rebuilt from the timestamps of retained records, so minutes exist from the first day of statistics.
+
+Every installation keeps a small ledger at `DATA/usage/ledger-v3.sqlite3`: helper usage, and the finished days already
+reduced from application records. A day is folded in after two further full days, once nothing that started on it still
+runs. Later reads then only reduce recent records. Late facts, such as a replay or another repair round, are still judged
+against the full history of their turn or task. The first run imports the counter file of an earlier version
+(`usage/daily-v1.json`), drops its pre-start and undated rows and removes it. The installation keeps its identity.
+
 ## Install and configure
 
 Run the script with the Bot Boss Python environment and the host's standard `timeout` utility. Start the upgraded
 app once per installation to establish its identity. The script version is available with `--version`.
 
 ```sh
-python scripts/usage_sync.py --data /path/to/instance-data export --start 2026-12-01 --end 2026-12-31
+python scripts/usage_sync.py --data /path/to/instance-data export --start 2026-12-27 --end 2026-12-31
 python scripts/usage_sync.py pull
-python scripts/usage_sync.py combine
+python scripts/usage_sync.py refresh
+python scripts/usage_sync.py combine --from 2026-12-27T10:00 --to 2026-12-27T18:30
 ```
 
-`export` reads the existing SQLite database and local aggregate counter file. It accepts optional inclusive ISO
-dates. The existing `python -m ai_manager.cli usage-summary` also returns the local snapshot. `pull` runs one
-collection on Main. `combine` reads its cache without contacting sources, the archive, or providers. The script uses
-`AI_MANAGER_DATA` when `--data` is absent. Day 0 is undated and appears in every date range.
+`export` reads this installation's daily totals with optional inclusive ISO dates. The existing
+`python -m ai_manager.cli usage-summary` returns the same. `pull` runs one collection on Main. `refresh` maintains the
+ledger and price list of an installation that collects from nobody. `combine` reads Main's cache without contacting
+sources, the archive or providers. The script uses `AI_MANAGER_DATA` when `--data` is absent.
+
+### Updating installations
+
+Update Main first and the others in any order later. Keys, forced commands, SSH and usage configuration stay as they are.
+Main asks for the current protocol. An installation that does not know it refuses, and is then asked for daily totals in
+its own protocol. It is shown as `daily only, needs update` and ranges take its days whole. After its update, the next
+collections fill in its minutes from 27 December 2026 without counting anything twice. Emergency repairs report prompt
+sizes and cache lifetimes once the [root-owned launcher](../README.md#emergency-host-repair) is refreshed; until then
+their cost can be a range.
 
 Point `AI_MANAGER_USAGE_CONFIG` at an owner-managed JSON file on Main or pass `--config` before the script mode.
 The default configuration collects only Main's local installation. An example with two independent installations
@@ -73,8 +113,8 @@ on one VM follows.
   `/path/to/python /path/to/scripts/usage_sync.py --data /path/to/instance-data export-ssh`.
   Give the export command the same read access to the instance's database, WAL and usage files that it needs
   for an ordinary local export. Pin the paths in the forced command and keep the command and its code
-  under trusted control. The export parses only a fixed protocol version and a bounded numeric checkpoint from
-  `SSH_ORIGINAL_COMMAND`. It reads the database in SQLite read-only mode and creates no application files.
+  under trusted control. The export parses only a fixed protocol version, a bounded numeric checkpoint and a bounded list
+  of days from `SSH_ORIGINAL_COMMAND`. It reads the databases in SQLite read-only mode and creates no application files.
   Main initiates every connection. The remote needs no credentials or route into Main.
 - For archival, supply a dedicated **private** GitHub repository, initially empty or containing only an existing
   usage archive on `main`. Configure existing GitHub CLI authentication for the service user so Main can verify
@@ -101,7 +141,7 @@ text on one line. Main trims them, removes unprintable characters and keeps the 
 unreadable or malformed file, or a missing or unusable name, leaves the numbered label. A file is limited to 64 KiB. Names
 appear only in the owner's combined API response. They never enter VM exports, the Main cache or the archive.
 
-Keep `manager.sqlite3` and `usage/daily-v1.json` with the installation when moving or restoring it as the same
+Keep `manager.sqlite3` and `usage/ledger-v3.sqlite3` with the installation when moving or restoring it as the same
 source. The durable identity lives in the existing database and adopts a pre-upgrade counter file's installation
 alias when present. Independent installations use independent data. Main pins a slot to its first accepted identity and
 checks for duplicate IDs, database origins and helper-counter origins across online and cached sources. It also
@@ -110,21 +150,45 @@ counter revision. Ambiguous or regressed sources keep the previous accepted tota
 operating alone with the same identity and an intact accepted prefix is observationally the same source. Do
 not enroll working copies of a live installation as independent sources.
 
-## Staging, publication and restore
+## Collection, publication and restore
+
+A snapshot holds all daily totals, one digest per day of minute detail, and the minutes of the days Main asks for. Main
+always asks for today, compares the digests with what it holds, and then asks only for days that differ, newest first.
+The first collection therefore transfers the month once, later ones transfer today, and a correction of an older day
+transfers that day again. A slow source is continued on the next collection; its daily totals are complete meanwhile.
 
 Main replaces one source's daily aggregate with its latest accepted capture, including corrections and older days
 discovered after reconnection. Repeating a capture is idempotent. Main preserves previously captured days when a
 source is offline. If previously captured days disappear, Main retains existing overlapping figures and can still
 accept new days. This is a partial source until its history is available again. The protocol rejects unknown fields,
-incorrect dimensions, duplicate rows, mismatched identity witnesses and values outside its integer bounds. It
-accepts at most 8 MiB and 75,000 rows per capture, 32 configured sources in total, and a 64 MiB Main cache.
-A source exceeding these bounds stays at its last accepted snapshot and is reported unavailable or invalid.
+incorrect dimensions, duplicate rows, mismatched identity witnesses, minutes that do not match their day, and values
+outside its integer bounds. A source exceeding a bound stays at its last accepted snapshot and is reported unavailable
+or invalid.
 
-The private atomic cache at `DATA/usage/main-v2.json` stores the last remote view, staged changes, collection
-freshness and pending publication. Keep it in a Main data backup to preserve data collected since the last
+| Limit | Value |
+| --- | --- |
+| One reply | 8 MiB, of which up to 4 MiB of minutes, within 17 s |
+| Daily rows, and minute rows of one day | 75,000 and 60,000 |
+| One source per collection | up to 9 replies; none is started after 60 s |
+| Main's cache of days, metadata and prices | 64 MiB |
+| Configured sources | 32 |
+
+Measured with a synthetic load of 31 days with three workers running around the clock, 150 manager turns and 300 helper
+reports a day (434,000 minute rows per installation): the ledger takes 19 MB. An export of today takes 3 s and
+0.6 MB, the largest reply 4.3 MB (about a tenth of that on the wire). Five such installations take 111 MB of minutes and
+0.6 MB of daily totals on Main. The first collection of all of them completes within two runs of 71 s and 39 s, later
+ones take 9 s. A dashboard request takes 0.2 s for a day or a month, and 1.1 s for a week by the hour.
+
+Main keeps minutes in `DATA/usage/main-minutes-v3.sqlite3`. They are never published, and a missing or damaged file is
+filled again from the sources. Until then ranges take whole days and say so.
+
+The private atomic cache at `DATA/usage/state-v3.json` stores the last remote view, staged changes, collection
+freshness, pending publication and the price history. The first run imports an earlier version's cache without its
+pre-start and undated days and removes it. Keep it in a Main data backup to preserve data collected since the last
 successful push. Git is authoritative for published aggregates. A commit contains changes to compact files under
-`days/<slot>/<day>.json`, the anonymous source metadata, safe model catalog and price history. Archive refresh and
-publication follow a daily Tbilisi cadence, with failures retried on subsequent collections.
+`days/<slot>/<day>.json`, the anonymous source metadata, safe model catalog and price history with its corrections. It
+never contains minutes. Archive refresh and publication follow a daily Tbilisi cadence, with failures retried on
+subsequent collections.
 A compare with the last seen remote version detects conflicting changes to the same file. Git rejects a concurrent
 non-fast-forward push. A conflict shows the archive view and retains the staged data for reconciliation.
 
@@ -147,22 +211,35 @@ distinct. Keep the original Main cache when resolving an archive conflict so the
 view, with per-source availability and freshness, last collection and archive dates, and staged document count.
 The combined response also reports whether an archive is configured and publication is enabled, and includes
 `names` with the `machines` and `installations` display names.
-Both support optional inclusive `start` and `end` in `YYYY-MM-DD` form. Responses include `columns` for the
-positional rows, numeric worker type labels, model resolution, and per-row and overall API-equivalent values.
-The separate account usage endpoint continues to expose provider subscription windows. Shared subscription
-percentages never enter or contribute to these aggregates.
 
-The numeric VM export is version 2. In addition to rows it contains the instance ID, anonymous origin and
-checkpoint metadata, and `ids`, a set of identity witnesses encoded as arrays of bounded integers. Every
-nonzero dimension ID has a witness. No project or host names, paths, agent IDs, raw logs, prompts, messages,
-provider model strings, or per-execution records are sent by the VM. Main supplies the machine grouping and
+Choose either whole days with optional inclusive `start` and `end` (`YYYY-MM-DD`), or minutes with optional `from`
+(included) and `to` (not included) as Tbilisi time `YYYY-MM-DDTHH:MM`, for example `from=2026-12-27T10:00`. `bucket` sets
+the size of time buckets of a minute range to 1, 5, 15, 60 or 1440 minutes, up to 400 buckets; by default the finest size
+that gives at most 200. A reversed, mixed or malformed range is answered with 422 and a plain reason in `detail`.
+
+| Response field | Meaning |
+| --- | --- |
+| `range` | What was applied: `requested`, `timezone`, `precision` (`minute` or `day`), `from`, `to` (null when open, `to_is_exclusive`), `statistics_start`, `minute_detail_from`, `bucket_minutes`. |
+| `range.exact`, `range.whole_days` | `exact` is false when days had to be taken whole. Each entry has `slot`, `first`, `last` and `reason`: `older_than_minute_detail`, `daily_only_source` or `minute_detail_not_collected`. |
+| `unknown_time` | `tokens` left out of this range because their time of day is unknown, and `days` with `slot`, `day`, `included`, token columns and USD. `included` is true for days taken whole. |
+| `columns`, `rows` | Positional rows. `bucket_minute` is the first minute of the day of the bucket, or null for a day. `api_equivalent` has `usd` (null for a range), `usd_low`, `usd_high`, `stale`, `assumed`. |
+| `sources` | Per installation also `slot`, `status`, `stale`, `last_ok`, `protocol`, `detail` (`minute` or `daily`), `needs_update` and `note`. |
+| `models` | Per model ID `provider`, `model`, `resolved`, `priced_as`, `price_verified_at` and `price_history`. |
+| `api_equivalent` | Overall `usd`, `usd_low`, `usd_high`, `known_usd_low`, `known_usd_high`, `unpriced_rows`, `stale`, `assumed`, `partial`. |
+| `pricing` | Per provider `source`, `last_success_at`, `last_attempt_at`, `error`, `skipped_models`. |
+| `unpriced_models` | `model_id`, `provider`, `model`, `reason`: `fetch failed`, `not on the price page`, `row not understood`, `unknown name` or `not checked yet`. |
+
+The numeric VM export is version 3. In addition to rows it contains the instance ID, anonymous origin and
+checkpoint metadata, day digests and requested minutes, and `ids`, a set of identity witnesses encoded as arrays of
+bounded integers. Every nonzero dimension ID has a witness. No project or host names, paths, agent IDs, raw logs, prompts,
+messages, provider model strings, or per-execution records are sent by the VM. Main supplies the machine grouping and
 resolves model names locally. The project alias is derived from its stored project ID. The model alias derives
-from the exact provider and model pair. Public Python helpers include `daily_summary` and `model_id`
-in `ai_manager.usage_summary`.
+from the exact provider and model pair. `daily_summary` in `ai_manager.usage_summary` and `model_id` in
+`ai_manager.usage_base` are public Python helpers.
 
 | Column | Meaning |
 | --- | --- |
-| `day` | Tbilisi date as `YYYYMMDD`, or 0 for undated. |
+| `day` | Tbilisi date as `YYYYMMDD`. |
 | `project_id` | Anonymous project ID. 0 is unscoped. |
 | `model_id` | Provider/model ID. 0 is unknown or a turn/job-level measure. |
 | `fresh_input`, `cache_read`, `cache_write`, `output` | Reported tokens by tier. Output includes provider-reported reasoning where applicable. |
@@ -170,10 +247,12 @@ in `ai_manager.usage_summary`.
 | `missing_usage`, `unattributed_models` | Missing turn usage and contributions with incomplete model attribution. |
 | `worker_type` | 0 Unknown, 1 Manager, 2 Coding, 3 Visual, 4 Office, 5 Zero, 6 Humanizer, 7 Helper, 8 Emergency repair, 9 Other worker. |
 | `elapsed_ms`, `missing_elapsed` | Sum of reliable elapsed execution milliseconds and count of attempts with unknown duration. |
+| `context_band` | Prompt size of the requests: 1 below 100,000 tokens, 2 up to 200,000, 3 up to 272,000, 4 above, 0 unknown. Export only. |
+| `cache_write_short`, `cache_write_long` | The parts of `cache_write` whose lifetime was reported: 5 minutes (short) and 1 hour (long). |
 
 Pinned task harness metadata identifies worker types during backfill. Model/token rows carry their worker type.
 Elapsed time goes to the category and project with model 0, once per matched runtime attempt, including repair
-attempts. The date is the attempt's start date. Turn boundaries exclude job queue time, waits between attempts,
+attempts. Turn boundaries exclude job queue time, waits between attempts,
 separate checks, merges and deployments. Claude's internal retry attempts use process boundaries. Retained
 legacy timestamps that include unrelated work or lack a reliable pair leave an elapsed gap. Provider-reported
 sub-agent tokens can appear under several model IDs and share the parent attempt's single duration.
@@ -185,17 +264,64 @@ host-repair attempts when available. Historic helpers with no retained counters 
 usage report can leave gaps. Tokens outside Bot Boss and non-token usage such as audio duration are outside
 this accounting.
 
+## Weekly allowance
+
+`GET /api/usage/weekly` compares the weekly allowance of OpenAI and Claude. It reads both signed-in providers through the
+existing read-only account reading and its refresh limits, whichever is active. It never submits inference or switches a
+provider. Main counts the usage of all installations (`scope` is `combined`), others only their own (`local`).
+
+For each of `providers.openai` and `providers.anthropic`:
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `available`, `stale`, `last_known` (not readable now, the last reading is shown) or `unavailable`. |
+| `used_percent`, `observed_at`, `age_seconds` | The latest reading and its age. |
+| `resets_at`, `window_start`, `window_minutes` | The window starts one window length before its reset. |
+| `recorded` | `from`, `to`, `tokens`, the token columns, `usd`, `usd_low`, `usd_high`, `assumed`: usage from the window start up to the reading that is used, never later usage. |
+| `estimate` | The full weekly allowance = recorded amount / used percent: `status` (`ok`, `rough`, `unavailable`), `tokens`, `usd`, `usd_low`, `usd_high`, `reading_at`, `reading_percent` and `reasons` with `code` and `text`. |
+
+Main collects other installations every 15 minutes, so the estimate uses the newest reading that collection has already
+reached. The estimate is unavailable when the window began before the statistics, the percentage is below 1, nothing was
+recorded or no reading exists. It is rough below 5 percent, for an old reading or a finished window, when days
+had to be taken whole, or when a source is behind. Usage outside Bot Boss and machines signed in to a different account
+make it wrong; the response says so in `notice`. `DATA/usage/weekly-v1.json` keeps up to eight recent readings per
+provider: percentage, reset and observation time, and no account detail.
+
 ## API-equivalent pricing
 
-Main refreshes the fixed public provider tables daily and when it sees new model IDs. The parsers check the exact
-table, model, USD per million tokens, and cache-tier format. Requests use no provider credentials, proxies,
-redirects, source names, model IDs, or AI calls. See [OpenAI standard pricing](https://developers.openai.com/api/docs/pricing.md)
+Every installation refreshes the fixed public provider tables daily and when it sees new model IDs, for its own dashboard.
+Main's list also covers what it collects. The parsers check the exact table, USD per million tokens and the cache-tier
+format. A page with an unknown structure or unit is rejected. One unreadable row skips only its model and is reported. A
+failed provider is retried alone after 30 minutes. Requests use no provider credentials, proxies, redirects, source
+names, model IDs, or AI calls. See [OpenAI standard pricing](https://developers.openai.com/api/docs/pricing.md)
 and [Anthropic model pricing](https://platform.claude.com/docs/en/about-claude/pricing.md).
 
-Historical rates take effect on the Tbilisi day Main first verifies a rate. For tables without dated historical
-rates, usage before the first verification stays unpriced. Subsequent observed changes create a new daily price
-entry. The last verified rates remain available with a stale flag after a failed or incomplete refresh, or when
-verification is over two days old. Exact dated model suffixes and aliases need their own published rate.
-The estimates use the standard direct API price and may show a range when cache-write TTLs or prompt lengths
-change the rate. Aggregates lack per-request tier, region and plan detail. A missing applicable rate is unknown,
-and a partial overall estimate has null totals. These estimates are for comparison with direct API costs.
+Tokens and prices are stored apart, and every estimate is calculated when it is read.
+
+- Every observed change is kept with its time, source URL and rates, also several on one day. Usage takes the price in
+  effect in its minute. Usage before the first observed price of a model takes that price and is marked `assumed`.
+- A day without minutes takes the price in effect at the end of that day.
+- A dated model ID takes the price of its official undated model when the base name matches exactly and the dated ID has
+  no price of its own. `priced_as` names the model used. No other alias or family price is applied.
+- The last verified rates remain available with a stale flag after a failed refresh, or when verification is over two
+  days old. A missing applicable rate is unknown, and a partial overall estimate has null totals.
+- An estimate is a single figure when the size of the prompt and the lifetime of cache writes are known, and a range only
+  when they are not. Claude's own requests report both. Codex reports the prompt size of each request. A turn below
+  100,000 prompt tokens cannot contain a larger request. Older records without these details stay a range.
+
+To correct a wrong price, append a correction on the installation that shows it. Main and each installation have their
+own list.
+
+```sh
+python scripts/usage_sync.py --data /path/to/instance-data correct-price openai gpt-5.4-mini \
+  --rates 0.75 0.075 - - 4.5 --from 2026-12-27T00:00 --until 2026-12-28T12:00 --reason "Page showed the batch price"
+```
+
+`--rates` are USD per million tokens: input, cache read, 5-minute (short) cache write, 1-hour (long) cache write, output,
+with `-` for a price that does not exist. `--long-rates` and `--long-over TOKENS` add the prices of prompts above that
+size. Without `--until` the correction holds until the page shows a different price. Nothing recorded is changed: the
+original entry and the correction with its reason appear in `price_history` as `observed` and `correction`, and the
+newest correction of a minute applies. A later check that sees the same page price does not undo it. Corrections are
+published with the price history, so write a reason that may be read in the archive.
+
+These estimates use the standard direct API price and are for comparison with direct API costs.

@@ -1,44 +1,68 @@
-"""Main's durable staging, read-only collection and offline dashboard data."""
+"""Main's durable staging and read-only collection, each installation's price list, and offline dashboard data."""
 
 import fcntl
+import logging
 import re
 import sqlite3
 import tarfile
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import usage_archive as archive
+from . import usage_base as base
+from . import usage_detail as detail
+from . import usage_ledger as ledger
 from . import usage_prices as prices
+from .usage_base import VERSION, day, detail_digest, detail_floor, encode, epoch, from_row
 from .usage_protocol import (
+    DAILY_ONLY,
     MAX_ID,
     SOURCE_FIELDS,
     STATE_BYTES,
-    VERSION,
     WIRE_BYTES,
+    accept,
     array,
+    dated_witness,
+    day_sums,
     decode,
-    encode,
+    export,
     fields,
     merge_witnesses,
     model_witness,
     number,
     require,
-    snapshot,
     source_ids,
+    witness_parts,
 )
-from .usage_summary import COLUMNS, WORKER_TYPES, atomic, build_summary, date_key, day
+from .usage_summary import Capture, atomic, maintain
+from .usage_view import (  # noqa: F401  (RangeError is part of this API)
+    DAILY_SOURCE,
+    NOT_COLLECTED,
+    Range,
+    RangeError,
+    Report,
+    view,
+)
+from .usage_weekly import weekly_view
 
 INTERVAL = 15 * 60
 STALE = INTERVAL * 3
+PULL_SECONDS = 17  # one reply
+SOURCE_SECONDS = 60  # no further reply of the same source is asked for after this
+MAX_REPLIES = 8
+REFUSED = 1  # how an installation from before minute detail answers a request it does not know
+RETRY = 30 * 60
+DATED_DAYS = 4 * 366
 CONFIG_ENV = "AI_MANAGER_USAGE_CONFIG"
 NAME_KEY = re.compile(r"[1-9][0-9]{0,15}")
 NAME_LENGTH = 60
 SSH_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 ERRORS = (OSError, ValueError, sqlite3.Error, RecursionError, tarfile.TarError)
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -117,54 +141,149 @@ def read_names(config_path):
 
 
 def state_path(data_dir):
+    return Path(data_dir) / "usage" / "state-v3.json"
+
+
+def earlier_state_path(data_dir):
     return Path(data_dir) / "usage" / "main-v2.json"
 
 
+def new_state():
+    return {"base": {}, "pending": {}, "statuses": {}, "detail": {}, "pricing": {}, "repo": "", "archive_error": "",
+            "archive_day": 0, "publish_day": 0, "collected_at": 0}
+
+
+def saved_state(doc):
+    fresh = new_state()
+    require(type(doc) is dict and doc.keys() == fresh.keys()
+            and all(type(doc[key]) is type(value) for key, value in fresh.items()))
+    return doc
+
+
+def import_state(old):
+    """The accepted totals of the earlier cache, without pre-start and undated days. Nothing was published by it."""
+    state = {**new_state(), **{key: old[key] for key in ("statuses", "repo", "collected_at")}}
+    docs = {archive.FORMAT: {"version": VERSION}}
+    for path, doc in effective(old)[0].items():
+        if archive.SOURCE.fullmatch(path):
+            docs[path] = doc
+        elif match := archive.DAILY.fullmatch(path):
+            if int(match[2]) >= base.START_DAY:
+                docs[path] = {**doc, "rows": [[*row, 0, 0, 0] for row in doc["rows"]]}
+        elif archive.MODEL.fullmatch(path):
+            # Only the day of these observations was kept, so each counts from the start of its day.
+            docs[path] = {**prices.model_doc(doc["provider"], doc["model"]), "verified": doc["verified"],
+                          "verified_at": doc["verified_at"], "history": [
+                              {"at": epoch(entry["effective_day"]), "source": prices.URLS[doc["provider"]],
+                               "rates": entry["rates"], "over": 0} for entry in doc["history"]]}
+    if len(docs) > 1:
+        archive.validate(docs)
+        stage(state, docs)
+    return state
+
+
 def load(data_dir):
+    for path, prepare in ((state_path(data_dir), saved_state), (earlier_state_path(data_dir), import_state)):
+        try:
+            return prepare(read_json(path, STATE_BYTES))
+        except FileNotFoundError:
+            pass
+        except (KeyError, TypeError, AttributeError) as error:
+            raise ValueError("The usage cache is unreadable") from error
+    return new_state()
+
+
+_CACHED = {}
+
+
+def load_view(data_dir):
+    """load() for read-only dashboard requests, parsed again only when the atomic file was replaced."""
+    path = state_path(data_dir)
     try:
-        return read_json(state_path(data_dir), STATE_BYTES)
+        info = path.stat()
     except FileNotFoundError:
-        return {"base": {}, "pending": {}, "statuses": {}, "repo": "", "archive_error": "",
-                "archive_day": 0, "publish_day": 0, "pricing_day": 0, "pricing_seen": [], "collected_at": 0}
+        return load(data_dir)
+    mark = info.st_ino, info.st_mtime_ns, info.st_size
+    held = _CACHED.get(path)
+    if held is None or held[0] != mark:
+        _CACHED.clear()
+        held = _CACHED[path] = mark, load(data_dir)
+    return held[1]
 
 
 def save(data_dir, state):
     require(len(encode(state)) <= STATE_BYTES)
     atomic(state_path(data_dir), state)
+    earlier_state_path(data_dir).unlink(missing_ok=True)
 
 
 @contextmanager
-def writer(data_dir):
+def writer(data_dir, *, wait=False):
     path = state_path(data_dir)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (path.parent / "sync.lock").open("a") as lock:
         # CLI and scheduler share a cache. Readers always see one complete atomic file.
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield load(data_dir)
 
 
-def pull_ssh(alias, checkpoint):
-    # These aliases point to separately provisioned, pinned SSH endpoints with a forced
-    # export command. No instance path or shell fragment is accepted from a VM.
-    raw = archive.bounded(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-                           "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes",
-                           "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-                           alias, "usage-export-v2", str(checkpoint)], seconds=17)
+def pull_ssh(alias, checkpoint, days=()):
+    """One snapshot over a separately provisioned, pinned SSH endpoint with a forced export command.
+
+    An installation from before minute detail refuses the current request, and is then asked in its own protocol.
+    No instance path or shell fragment is accepted from a VM."""
+    ssh = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "Compression=yes",
+           "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes",
+           "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+           alias]
+    try:
+        raw = archive.bounded([*ssh, "usage-export-v3", str(checkpoint), *map(str, days)], seconds=PULL_SECONDS)
+    except archive.CommandFailed as error:
+        if error.status != REFUSED:
+            raise
+        raw = archive.bounded([*ssh, "usage-export-v2", str(checkpoint)], seconds=PULL_SECONDS)
     return decode(raw, WIRE_BYTES)
 
 
-def source_capture(data_dir, src, pull, checkpoint):
+def source_capture(data_dir, src, pull, checkpoint, held, now):
+    """Collect one source: ((document, digests), new minute days, status).
+
+    The first reply names every day's minute digest. Days that differ from what Main holds, such as the first
+    collection and late corrections, are then asked for, newest first, within a time limit. The rest follow next time."""
+    def ask(days):
+        if src.ssh:
+            result = pull(src.ssh, checkpoint, days)
+            require(len(encode(result)) <= WIRE_BYTES)
+        else:
+            result = export(data_dir, checkpoint, days, now=now, budget=2**40)
+        result = accept(result)
+        require(result[0]["checkpoint"] == checkpoint)
+        return result
+
     try:
-        result = (pull(src.ssh, checkpoint) if src.ssh
-                  else build_summary(data_dir, None, None, checkpoint=checkpoint)[0])
-        require(len(encode(result)) <= WIRE_BYTES)
-        snapshot(result)
-        require(result["checkpoint"] == checkpoint)
-        return result, "ok"
-    except (ValueError, RecursionError):
-        return None, "invalid"
+        deadline = time.monotonic() + SOURCE_SECONDS
+        doc, digests, minutes = ask((day(now),))
+        for _ in range(MAX_REPLIES):
+            wanted = [when for when, digest in sorted((digests or {}).items(), reverse=True)
+                      if digest != held.get(when) and when not in minutes]
+            if not wanted or time.monotonic() > deadline:
+                break
+            try:
+                latest, digests, more = ask(wanted)
+            except (OSError, sqlite3.Error):
+                break  # keep the complete first reply
+            require(digests is not None and ownership(latest) == ownership(doc))
+            doc = latest
+            # A day can grow between two replies. Only minutes that match the last daily totals are kept.
+            minutes = {when: entries for when, entries in {**minutes, **more}.items()
+                       if detail_digest(entries) == digests.get(when)}
+            if not more:
+                break
+        return (doc, digests), minutes, "ok"
+    except (ValueError, KeyError, RecursionError):
+        return None, {}, "invalid"
     except (OSError, sqlite3.Error):
-        return None, "offline"
+        return None, {}, "offline"
 
 
 def effective(state):
@@ -194,6 +313,7 @@ def reconcile(state, remote):
 
 
 def docs_for(slot, machine, result, current, now, past_days):
+    """The archive documents of one accepted snapshot: daily totals and source metadata only."""
     ids = {entry[0]: entry for entry in result["ids"]}
     by_day = defaultdict(list)
     for row in result["rows"]:
@@ -240,22 +360,24 @@ def collect(state, config, data_dir, pull, now):
             past[int(match[1])].add(int(match[2]))
         for entry in doc.get("ids", []):
             known[entry[0]] = tuple(entry[1:])
+    held = stored_digests(data_dir, config)
+
     def capture(src):
         checkpoint = history.get(src.slot, {}).get("event_watermark", 0)
-        return source_capture(data_dir, src, pull, checkpoint)
+        return source_capture(data_dir, src, pull, checkpoint, held.get(src.slot, {}), now)
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         captures = list(executor.map(capture, config.sources))
-    for src, (doc, _) in zip(config.sources, captures):
-        if doc:
-            for key in ownership(doc):
+    for src, (found, _, _) in zip(config.sources, captures):
+        if found:
+            for key in ownership(found[0]):
                 owners[key].add(src.slot)
     ambiguous = {slot for slots in owners.values() if len(slots) > 1 for slot in slots}
-    statuses = {}
-    updates = {}
-    for src, (doc, status) in zip(config.sources, captures):
+    statuses, updates, accepted = {}, {}, {}
+    for src, (found, minutes, status) in zip(config.sources, captures):
         slot = src.slot
         old = history.get(slot)
+        doc, digests = found or (None, None)
         if slot in ambiguous:
             status = "ambiguous"
         elif doc and old and (doc["instance_id"] != old["instance_id"] or doc["lineage"] != old["lineage"]
@@ -271,7 +393,7 @@ def collect(state, config, data_dir, pull, now):
             status = "archive_conflict"
         elif doc:
             try:
-                merge_witnesses(known, snapshot(doc))
+                merge_witnesses(known, {entry[0]: tuple(entry[1:]) for entry in doc["ids"]})
                 changed = docs_for(slot, src.machine, doc, old, now, past[slot])
                 if changed[f"sources/{slot}.json"]["retained_gap"]:
                     # A trimmed/replaced history can also contain incomplete days.
@@ -280,58 +402,166 @@ def collect(state, config, data_dir, pull, now):
                                if not archive.DAILY.fullmatch(path) or path not in current}
                     status = "retained_gap"
                 updates.update(changed)
+                accepted[slot] = changed, digests, minutes
             except (KeyError, ValueError):
                 status = "ambiguous"
         previous = state["statuses"].get(str(slot), {})
         statuses[str(slot)] = {"state": status, "checked_at": now,
                                "last_ok": now if status == "ok" else previous.get("last_ok", 0)}
+    store_minutes(state, data_dir, accepted, now)
     state.update(statuses=statuses, collected_at=now)
     stage(state, updates)
+
+
+def stored_digests(data_dir, config):
+    try:
+        with detail.writing(data_dir) as conn:
+            return {src.slot: detail.digests(conn, src.slot) for src in config.sources}
+    except (OSError, sqlite3.Error):
+        return {}
+
+
+def store_minutes(state, data_dir, accepted, now):
+    """Keep the accepted minutes on Main, and the digests that say which stored days match the daily totals."""
+    floor = detail_floor(now)
+    try:
+        with detail.writing(data_dir) as conn:
+            for slot, (_, digests, minutes) in accepted.items():
+                for when, entries in minutes.items():
+                    detail.replace(conn, slot, when, digests[when], entries)
+            detail.prune(conn, floor)
+    except (OSError, sqlite3.Error) as error:
+        # Daily totals never wait for minute detail. A damaged store is replaced and filled again from the sources.
+        if isinstance(error, sqlite3.DatabaseError) and not isinstance(error, sqlite3.OperationalError):
+            detail.path_of(data_dir).unlink(missing_ok=True)
+    for slot, (changed, digests, _) in accepted.items():
+        entry = state["detail"].setdefault(str(slot), {})
+        entry["protocol"] = DAILY_ONLY if digests is None else VERSION
+        days = {when: digest for when, digest in entry.get("days", {}).items() if int(when) >= floor}
+        for path in changed:
+            if (match := archive.DAILY.fullmatch(path)) and int(match[2]) >= floor:
+                # An empty digest: everything on this day is of unknown time.
+                days[match[2]] = "" if digests is None else digests.get(int(match[2]), "")
+        entry["days"] = {} if digests is None else days
+
+
+def refresh_prices(state, seen, known, names, fetch, now):
+    """Update the staged model documents. `known` and `names` are the witnesses and any names of the seen IDs."""
+    current, conflicts = effective(state)
+    if conflicts:
+        return
+    docs = {int(match[1]): doc for path, doc in current.items() if (match := archive.MODEL.fullmatch(path))}
+    for key, (provider, name) in names.items():
+        if provider in prices.URLS and re.fullmatch(prices.MODEL_PATTERNS[provider], name):
+            if known.get(key) == model_witness(provider, name)[1]:
+                docs.setdefault(key, prices.model_doc(provider, name))
+    # Public fetches are fixed per provider, never interpolated with a seen ID or name.
+    due = [provider for provider in prices.URLS
+           if (seen or docs) and check_due(state["pricing"].get(provider, {}), seen, now)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        captures = list(pool.map(lambda provider: price_capture(provider, fetch), due))
+    for provider, table in zip(due, captures):
+        check = state["pricing"].setdefault(provider, {"checked_at": 0, "skipped": {}, "seen": []})
+        check.update(attempted_at=now, error="" if table else "The price page could not be fetched or was not recognized")
+        if table:
+            found, skipped = table
+            check.update(checked_at=now, skipped=skipped, seen=sorted(seen))
+            apply_table(docs, provider, found, skipped, seen, known, now)
+        else:
+            for key, doc in docs.items():
+                if doc["provider"] == provider and doc["verified"]:
+                    docs[key] = {**doc, "verified": False}
+    stage(state, {f"models/{key}.json": doc for key, doc in docs.items()})
+
+
+def check_due(check, seen, now):
+    if check.get("error"):
+        # A failed provider alone is tried again soon, at most twice an hour.
+        return now - check["attempted_at"] >= RETRY
+    return day(check.get("checked_at", 0)) != day(now) or not seen.issubset(check["seen"])
 
 
 def price_capture(provider, fetch):
     try:
         return prices.parse(provider, fetch(provider))
     except ERRORS:
-        return {}
+        return None
 
 
-def refresh_prices(state, config, fetch, now):
-    current, conflicts = effective(state)
-    if conflicts or not current:
-        return
-    days = [doc for path, doc in current.items() if archive.DAILY.fullmatch(path)]
-    seen = {row[2] for doc in days for row in doc["rows"]} - {0}
-    known = {item[0]: tuple(item[1:]) for doc in days for item in doc["ids"] if item[0] in seen}
-    cutoff = day(now)
-    docs = {int(match[1]): doc for path, doc in current.items() if (match := archive.MODEL.fullmatch(path))}
-    # Public fetches are fixed per provider, never interpolated with a seen ID or name.
-    # Retry any unresolved ID on the next daily refresh, and coalesce discoveries within this collection.
-    refresh = (seen or docs) and (state["pricing_day"] != cutoff or not seen.issubset(state["pricing_seen"]))
-    if refresh:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            tables = dict(zip(prices.URLS, pool.map(lambda p: price_capture(p, fetch), prices.URLS)))
-        for provider, table in tables.items():
-            for name, rates in table.items():
-                key, witness = model_witness(provider, name)
-                if (key in seen or key in docs) and known.get(key, witness) == witness:
-                    old = docs.get(key, prices.model_doc(provider, name))
-                    if (old["provider"], old["model"]) == (provider, name):
-                        docs[key] = prices.record(old, rates, cutoff, now)
-            for key, doc in list(docs.items()):
-                if doc["provider"] == provider and doc["model"] not in table and doc["verified"]:
-                    docs[key] = {**doc, "verified": False}
-        state.update(pricing_day=cutoff, pricing_seen=sorted(seen))
-    for provider, name in config.catalog:
+def apply_table(docs, provider, found, skipped, seen, known, now):
+    wanted = seen | docs.keys()
+    for name in found:
         key, witness = model_witness(provider, name)
-        if known.get(key) == witness:
+        if key in wanted and known.get(key, witness) == witness:
             docs.setdefault(key, prices.model_doc(provider, name))
-    stage(state, {f"models/{key}.json": doc for key, doc in docs.items()})
+    for key, name in dated_names(provider, found, {key: known[key] for key in seen - docs.keys() if key in known}, now):
+        docs[key] = prices.model_doc(provider, name)
+    for key, doc in docs.items():
+        if doc["provider"] != provider:
+            continue
+        name = doc["model"]
+        base_name = "" if name in found or name in skipped else prices.undated(provider, name)
+        if price := found.get(base_name or name):
+            docs[key] = prices.record(doc, price, now, base_name)
+        elif doc["verified"]:
+            docs[key] = {**doc, "verified": False}
+
+
+def dated_names(provider, found, unknown, now):
+    """Recognize numeric IDs as dated releases of the page's own models, by their exact full witness.
+
+    Installations send numbers instead of names, so the possible release dates are tried for each official name."""
+    if unknown:
+        dates = [time.strftime(prices.DATE_FORMATS[provider], time.gmtime(now + 86400 * offset))
+                 for offset in range(-DATED_DAYS, 2)]
+        for base_name in found:
+            for text in dates:
+                key, digest = dated_witness(provider, f"{base_name}-{text}")
+                if key in unknown and unknown[key] == witness_parts(digest):
+                    yield key, f"{base_name}-{text}"
+
+
+def seen_models(files):
+    days = [doc for path, doc in files.items() if archive.DAILY.fullmatch(path)]
+    seen = {row[2] for doc in days for row in doc["rows"]} - {0}
+    return seen, {item[0]: tuple(item[1:]) for doc in days for item in doc["ids"] if item[0] in seen}
+
+
+def own_models(capture):
+    keys = set(capture.totals.models)
+    return keys, {key: witness_parts(capture.totals.ids[key]) for key in keys}, capture.totals.models
+
+
+def tidy(data_dir, now):
+    """Bound the installation's own ledger. A busy or damaged ledger never stops collection or prices."""
+    try:
+        maintain(data_dir, now)
+    except (*ERRORS, KeyError, TypeError):
+        log.warning("Local usage ledger maintenance failed")
+
+
+def local_capture(data_dir):
+    try:
+        return Capture(data_dir)
+    except (*ERRORS, KeyError, TypeError):
+        return None
+
+
+def refresh(data_dir, *, fetch=prices.fetch, now=None):
+    """The periodic work of an installation that collects from nobody: its own ledger and its own price list."""
+    now = int(time.time()) if now is None else now
+    tidy(data_dir, now)
+    with writer(data_dir) as state:
+        if capture := local_capture(data_dir):
+            refresh_prices(state, *own_models(capture), fetch, now)
+            save(data_dir, state)
+        return state
 
 
 def cycle(data_dir, config, *, pull=pull_ssh, fetch=prices.fetch, remote=None, now=None):
     now = int(time.time()) if now is None else now
     today = day(now)
+    tidy(data_dir, now)
     with writer(data_dir) as state:
         require(not state["repo"] or not config.repo or state["repo"] == config.repo)
         if config.repo:
@@ -350,7 +580,11 @@ def cycle(data_dir, config, *, pull=pull_ssh, fetch=prices.fetch, remote=None, n
         collect(state, config, data_dir, pull, now)
         # Checkpoint the accepted data before any price or publication operation.
         save(data_dir, state)
-        refresh_prices(state, config, fetch, now)
+        seen, known = seen_models(effective(state)[0])
+        names = {model_witness(*pair)[0]: pair for pair in config.catalog}
+        if capture := local_capture(data_dir):
+            names.update(capture.totals.models)
+        refresh_prices(state, seen, known, names, fetch, now)
         save(data_dir, state)
         if publish_due and not state["archive_error"]:
             try:
@@ -369,6 +603,22 @@ def cycle(data_dir, config, *, pull=pull_ssh, fetch=prices.fetch, remote=None, n
         return state
 
 
+def correct_price(data_dir, provider, name, price, start, until, reason, *, now=None):
+    """Append a price correction to this installation's list. Estimates follow, since tokens are stored without prices."""
+    now = int(time.time()) if now is None else now
+    require(provider in prices.URLS and re.fullmatch(prices.MODEL_PATTERNS[provider], name))
+    key, _ = model_witness(provider, name)
+    path = f"models/{key}.json"
+    with writer(data_dir, wait=True) as state:
+        current, conflicts = effective(state)
+        require(not conflicts)
+        doc = prices.correct(current.get(path) or prices.model_doc(provider, name), price, start, until, reason, now)
+        prices.validate_model(doc, key)
+        stage(state, {path: doc})
+        save(data_dir, state)
+    return doc
+
+
 def restore(data_dir, files, *, repo=""):
     archive.validate(files)
     with writer(data_dir) as state:
@@ -378,98 +628,139 @@ def restore(data_dir, files, *, repo=""):
         save(data_dir, state)
 
 
-def selected_days(start, end):
-    first, last = date_key(start, 0), date_key(end, 99991231)
-    require(first <= last)
-    return first, last
+def price_docs(files):
+    return {int(match[1]): doc for path, doc in files.items() if (match := archive.MODEL.fullmatch(path))}
 
 
-def model_info(key, doc):
-    names = {"provider": doc["provider"], "model": doc["model"]} if doc else {}
-    return {"model_id": key, **names, "price_verified_at": doc["verified_at"] if doc else None,
-            "resolved": bool(doc)}
+class Combined:
+    """One consistent reading of Main's cache, for any number of reports."""
 
-
-def view(rows, sources, models, now, *, partial, **status):
-    instances = {source["slot"]: source["instance_id"] for source in sources}
-    by_model = {}
-    result = []
-    total_low, total_high, unpriced, price_stale = 0, 0, 0, False
-    missing_usage = missing_elapsed = 0
-    for slot, row in rows:
-        key = row[2]
-        missing_usage += row[9]
-        missing_elapsed += row[13]
-        price = models.get(key)
-        estimated = prices.estimate(price, row[0], row[3:7], now)
-        if estimated:
-            price_stale |= estimated["stale"]
-            if estimated["usd_low"] is None:
-                unpriced += 1
-            else:
-                total_low += estimated["usd_low"]
-                total_high += estimated["usd_high"]
-        if key:
-            by_model[key] = model_info(key, price)
-        result.append([instances[slot], *row, estimated])
-    price_partial = partial or bool(missing_usage or unpriced)
-    return {"version": VERSION, "as_of": now, "columns": ["instance_id", *COLUMNS, "api_equivalent"],
-            "sources": sources, "worker_types": WORKER_TYPES, "models": by_model, "rows": result, "partial": partial,
-            "missing_elapsed": missing_elapsed, "missing_usage": missing_usage,
-            "api_equivalent": {"usd_low": None if price_partial else total_low,
-                               "usd_high": None if price_partial else total_high,
-                               "unpriced_rows": unpriced, "stale": price_stale, "partial": price_partial}, **status}
-
-
-def combined_view(data_dir, config, start=None, end=None, now=None):
-    now = int(time.time()) if now is None else now
-    first, last = selected_days(start, end)
-    state = load(data_dir)
-    files, conflicts = effective(state)
-    sources, rows, models, known = {}, [], {}, {}
-    for path, doc in files.items():
-        if match := archive.SOURCE.fullmatch(path):
-            slot = int(match[1])
-            sources[slot] = {key: doc[key] for key in ("instance_id", "machine_id", "observed_at", "retained_gap")}
-        if match := archive.DAILY.fullmatch(path):
-            slot, when = map(int, match.groups())
-            if not when or first <= when <= last:
-                rows.extend((slot, row) for row in doc["rows"])
+    def __init__(self, data_dir, config, now):
+        self.config, self.now, self.state = config, now, load_view(data_dir)
+        self.files, self.conflicts = effective(self.state)
+        self.models, self.sources, self.days, known = price_docs(self.files), {}, [], {}
+        for path, doc in self.files.items():
+            if match := archive.SOURCE.fullmatch(path):
+                self.sources[int(match[1])] = {key: doc[key] for key in
+                                               ("instance_id", "machine_id", "observed_at", "retained_gap")}
+            elif match := archive.DAILY.fullmatch(path):
+                self.days.append((int(match[1]), int(match[2]), doc["rows"]))
                 known.update((item[0], tuple(item[1:])) for item in doc["ids"])
-        if archive.MODEL.fullmatch(path):
-            key, witness = model_witness(doc["provider"], doc["model"])
-            models[key] = (doc, witness)
-    models = {key: doc for key, (doc, witness) in models.items() if known.get(key) == witness}
-    active = {src.slot: src.machine for src in config.sources}
-    status_map = state["statuses"]
-    for slot in sorted(active.keys() | sources.keys()):
-        saved = status_map.get(str(slot), {})
-        if slot not in sources:
-            sources[slot] = {"instance_id": None, "machine_id": active[slot], "observed_at": 0, "retained_gap": False}
-        meta = sources[slot]
-        last_ok = saved.get("last_ok") or meta["observed_at"]
-        status = saved.get("state", "cached" if meta["instance_id"] else "pending")
-        if slot not in active:
-            status = "archived"
-        stale = status != "ok" or now - last_ok >= STALE
-        meta.update(slot=slot, status=status, last_ok=last_ok, stale=stale)
-    partial = not files or any(sources[slot]["stale"] for slot in active) or bool(conflicts)
-    return view(sorted(rows), [sources[key] for key in sorted(sources)], models, now, partial=partial,
-                collected_at=state["collected_at"], archive_status="conflict" if conflicts else state["archive_error"],
-                archive_read_day=state["archive_day"] or None, archive_publish_day=state["publish_day"] or None,
-                pricing_refresh_day=state["pricing_day"] or None, pending_documents=len(state["pending"]),
-                archive_configured=bool(config.repo), archive_publish_enabled=config.publish)
+        self.models = {key: doc for key, doc in self.models.items()
+                       if known.get(key) == model_witness(doc["provider"], doc["model"])[1]}
+        self.days.sort(key=lambda item: item[:2])
+        self.active = {src.slot: src.machine for src in config.sources}
+        self.describe_sources()
+        # An archive conflict shows the published totals, which the minutes were not checked against.
+        self.expected = {} if self.conflicts else {
+            (int(slot), int(when)): digest for slot, entry in self.state["detail"].items()
+            for when, digest in entry["days"].items()}
+        self.reader = detail.Reader(data_dir, self.expected)
+
+    def describe_sources(self):
+        for slot in sorted(self.active.keys() | self.sources.keys()):
+            saved = self.state["statuses"].get(str(slot), {})
+            meta = self.sources.setdefault(slot, {"instance_id": None, "machine_id": self.active.get(slot), "observed_at": 0,
+                                                  "retained_gap": False})
+            last_ok = saved.get("last_ok") or meta["observed_at"]
+            status = saved.get("state", "cached" if meta["instance_id"] else "pending")
+            if slot not in self.active:
+                status = "archived"
+            protocol = self.state["detail"].get(str(slot), {}).get("protocol")
+            meta.update(slot=slot, status=status, last_ok=last_ok, stale=status != "ok" or self.now - last_ok >= STALE,
+                        protocol=protocol, detail={VERSION: "minute", DAILY_ONLY: "daily"}.get(protocol),
+                        needs_update=protocol == DAILY_ONLY,
+                        note="daily only, needs update" if protocol == DAILY_ONLY else None)
+        self.partial = not self.files or bool(self.conflicts) or any(self.sources[slot]["stale"] for slot in self.active)
+
+    def report(self, span):
+        report = Report(span, self.models, self.now)
+        for slot, when, rows in self.days:
+            if span.holds(when):
+                daily = {key[1:]: values for key, values in map(from_row, rows)}
+                reason = DAILY_SOURCE if self.sources[slot]["needs_update"] else NOT_COLLECTED
+                report.add_day(slot, when, daily, self.reader, reason)
+        return report
+
+    def described(self):
+        return [self.sources[key] for key in sorted(self.sources)]
+
+    def last_complete(self):
+        """The time up to which every configured source was read."""
+        return min((self.sources[slot]["last_ok"] for slot in self.active), default=0)
+
+    def close(self):
+        self.reader.close()
 
 
-def local_view(data_dir, config, start=None, end=None, now=None):
+class Local:
+    """One reading of this installation's own records, for any number of reports."""
+
+    conflicts, partial = (), False
+
+    def __init__(self, data_dir, config, now):
+        self.now, local = now, config.sources[0]
+        self.data_dir, self.capture = data_dir, (capture := Capture(data_dir))
+        self.slot, self.state = local.slot, load_view(data_dir)
+        self.models, self.names = price_docs(effective(self.state)[0]), capture.totals.models
+        self.days = defaultdict(dict)
+        for key, values in capture.daily().items():
+            self.days[key[0]][key[1:]] = tuple(values)
+        self.sources = {self.slot: {
+            "slot": self.slot, "instance_id": capture.source["instance_id"], "machine_id": local.machine, "observed_at": now,
+            "last_ok": now, "status": "ok", "stale": False, "protocol": VERSION, "detail": "minute", "needs_update": False,
+            "note": None}}
+
+    def report(self, span):
+        report = Report(span, self.models, self.now)
+        for when, daily in self.days.items():
+            report.add_day(self.slot, when, daily, self)
+        return report
+
+    def sums(self, _, when):
+        if when < detail_floor(self.now):
+            return None
+        if when >= self.capture.settled:
+            return {key[1:]: values for key, values in day_sums(self.capture.detail.get(when, [])).items()}
+        return {key[1:]: values for key, values in self.capture.ledger.sums.items() if key[0] == when}
+
+    def minutes(self, _, low, high, size):
+        if low // 10000 < self.capture.settled:
+            return ledger.minutes(self.data_dir, low, high, size)
+        return [(key, values) for key, values in self.capture.detail.get(low // 10000, []) if low <= key[0] < high]
+
+    def described(self):
+        return list(self.sources.values())
+
+    def last_complete(self):
+        return self.now
+
+    def close(self):
+        pass
+
+
+def combined_view(data_dir, config, start=None, end=None, now=None, **chosen):
     now = int(time.time()) if now is None else now
-    summary, observed = build_summary(data_dir, start, end)
-    local = config.sources[0]
-    files, _ = effective(load(data_dir))
-    models = {int(match[1]): doc for path, doc in files.items() if (match := archive.MODEL.fullmatch(path))}
-    for key, (provider, name) in observed.items():
-        if provider in prices.URLS and re.fullmatch(prices.MODEL_PATTERNS[provider], name):
-            models.setdefault(key, prices.model_doc(provider, name))
-    src = {"slot": local.slot, "instance_id": summary["instance_id"], "machine_id": local.machine, "observed_at": now,
-           "last_ok": now, "status": "ok", "stale": False}
-    return view([(local.slot, row) for row in summary["rows"]], [src], models, now, partial=False)
+    span = Range(start, end, **chosen, now=now)
+    with closing(Combined(data_dir, config, now)) as main:
+        state = main.state
+        return view(main.report(span), main.described(), main.models, state["pricing"], partial=main.partial,
+                    collected_at=state["collected_at"],
+                    archive_status="conflict" if main.conflicts else state["archive_error"],
+                    archive_read_day=state["archive_day"] or None, archive_publish_day=state["publish_day"] or None,
+                    pending_documents=len(state["pending"]),
+                    archive_configured=bool(config.repo), archive_publish_enabled=config.publish)
+
+
+def local_view(data_dir, config, start=None, end=None, now=None, **chosen):
+    now = int(time.time()) if now is None else now
+    span = Range(start, end, **chosen, now=now)
+    local = Local(data_dir, config, now)
+    return view(local.report(span), local.described(), local.models, local.state["pricing"], partial=False,
+                names=local.names)
+
+
+def weekly(data_dir, config, views, *, combined, now=None):
+    now = int(time.time()) if now is None else now
+    with closing((Combined if combined else Local)(data_dir, config, now)) as source:
+        return weekly_view(data_dir, source, views, now, "combined" if combined else "local")

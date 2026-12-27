@@ -71,6 +71,49 @@ async def test_claude_host_counts_each_message_once_and_reports_the_runs_full_ou
     assert updates[-1]["final"] and updates[-1]["last"]["outputTokens"] == 4000
 
 
+DETAILS = '''#!{python}
+import json, sys
+args = sys.argv[1:]
+sys.stdin.read()
+session = args[args.index('--resume') + 1] if '--resume' in args else args[args.index('--session-id') + 1]
+def out(event):
+    print(json.dumps(event), flush=True)
+def message(identity, fresh, read, short, long, output):
+    usage = {{'input_tokens': fresh, 'cache_read_input_tokens': read, 'cache_creation_input_tokens': short + long,
+             'cache_creation': {{'ephemeral_5m_input_tokens': short, 'ephemeral_1h_input_tokens': long}}, 'output_tokens': 1}}
+    out({{'type': 'stream_event', 'event': {{'type': 'message_start', 'message': {{'id': identity}}}}}})
+    out({{'type': 'assistant', 'message': {{'id': identity, 'model': 'claude-haiku-5-5',
+         'content': [{{'type': 'text', 'text': 'a'}}], 'usage': usage}}}})
+    out({{'type': 'stream_event', 'event': {{'type': 'message_delta', 'usage': {{'output_tokens': output}}}}}})
+out({{'type': 'system', 'subtype': 'init', 'session_id': session}})
+message('one', 10, 90000, 200, 0, 300)
+message('two', 20, 150000, 0, 400, 500)
+out({{'type': 'result', 'is_error': False, 'result': 'a', 'session_id': session, 'usage': {{'output_tokens': 800}},
+     'modelUsage': {{'claude-haiku-5-5': {{'inputTokens': 30, 'outputTokens': 800, 'cacheReadInputTokens': 240000,
+                                        'cacheCreationInputTokens': 600}}}}}})
+'''
+
+
+@pytest.mark.asyncio
+async def test_claude_host_reports_prompt_size_and_cache_lifetime_of_every_request(tmp_path):
+    fake = tmp_path / "claude"
+    fake.write_text(DETAILS.format(python=sys.executable))
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    settings = Settings(data_dir=tmp_path / "data", claude_bin=str(fake))
+    settings.prepare()
+    server = ClaudeServer(settings, native=True)
+    try:
+        await server.start()
+        thread = await server.thread(tmp_path, "x", None, "claude-haiku-5-5")
+        _, events = await run_turn(server, thread, "hello")
+    finally:
+        await server.close()
+    final = [e["params"]["tokenUsage"] for e in events if e["method"] == "thread/tokenUsage/updated"][-1]
+    # By context band: fresh, read, writes of unknown, 5-minute and 1-hour lifetime, and the real output counts.
+    assert final["final"] and final["requests"] == {"claude-haiku-5-5": {
+        "1": [10, 90000, 0, 200, 0, 300], "2": [20, 150000, 0, 0, 400, 500]}}
+
+
 def test_a_run_without_a_turn_does_not_mark_the_task_usage_estimated():
     exact = {"usage": json.dumps({"turn": {"inputTokens": 900, "outputTokens": 4000}}), "model": "m", "input": "", "output": "x"}
     idle = {"usage": "{}", "model": "m", "input": "", "output": ""}
