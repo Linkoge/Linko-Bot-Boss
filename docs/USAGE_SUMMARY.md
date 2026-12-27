@@ -13,8 +13,9 @@ Other installations read their own data. Account usage continues to show provide
 The dashboard opens on all-time recorded activity with Models sorted by token share. The **Group by**
 selector also offers Projects, Machines and Agents. Agents use the recorded worker type, with Manager
 as its own row. Machines opens a list of installations on the selected host. Select an installation
-to carry its filter into other groupings. Machine, installation and project labels use the aliases
-from daily accounting. Select a row to filter the chart and breakdown, and use **Reset filters** to
+to carry its filter into other groupings. Project labels use the aliases from daily accounting. Main shows
+the owner's [display names](#display-names) for machines and installations, or `Machine N` and
+`Installation N` where a name is absent. Select a row to filter the chart and breakdown, and use **Reset filters** to
 clear the selection. Column headings sort the breakdown in either direction.
 
 The chart supports percentage of recorded tokens, token counts, and API estimates in USD. Day,
@@ -85,6 +86,21 @@ on one VM follows.
   resolve known IDs whose names are absent from a price source. Every seen numeric model ID appears immediately,
   including an ID Main cannot name yet.
 
+### Display names
+
+Main can show readable machine and installation names from an optional owner-managed file beside the usage
+configuration. For a configuration at `/path/NAME.json`, create `/path/NAME-names.json`. Keys are the `machine`
+alias and the `slot`.
+
+```json
+{"machines": {"10": "Main", "20": "Coding"}, "installations": {"1": "Main", "2": "Personal", "3": "Work"}}
+```
+
+Main rereads the file on every combined dashboard request, so reload the page to see an edit. Names are plain
+text on one line. Main trims them, removes unprintable characters and keeps the first 60 characters. A missing,
+unreadable or malformed file, or a missing or unusable name, leaves the numbered label. A file is limited to 64 KiB. Names
+appear only in the owner's combined API response. They never enter VM exports, the Main cache or the archive.
+
 Keep `manager.sqlite3` and `usage/daily-v1.json` with the installation when moving or restoring it as the same
 source. The durable identity lives in the existing database and adopts a pre-upgrade counter file's installation
 alias when present. Independent installations use independent data. Main pins a slot to its first accepted identity and
@@ -129,7 +145,8 @@ distinct. Keep the original Main cache when resolving an archive conflict so the
 
 `GET /api/usage/local` reads the current installation. `GET /api/usage/combined` reads Main's staged or archived
 view, with per-source availability and freshness, last collection and archive dates, and staged document count.
-The combined response also reports whether an archive is configured and publication is enabled.
+The combined response also reports whether an archive is configured and publication is enabled, and includes
+`names` with the `machines` and `installations` display names.
 Both support optional inclusive `start` and `end` in `YYYY-MM-DD` form. Responses include `columns` for the
 positional rows, numeric worker type labels, model resolution, and per-row and overall API-equivalent values.
 The separate account usage endpoint continues to expose provider subscription windows. Shared subscription

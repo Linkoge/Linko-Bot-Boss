@@ -189,3 +189,52 @@ def test_combined_usage_drills_into_installations_and_agents(tmp_path, monkeypat
         assert dashboard.evaluate('document.documentElement.scrollWidth === innerWidth')
         assert dashboard_errors == []
         context.close()
+
+
+def test_owner_names_replace_machine_and_installation_labels(tmp_path, monkeypatch):
+    seed_usage(tmp_path, monkeypatch)
+    names = tmp_path / 'dashboard-sources-names.json'
+    markup = '<img src=x onerror=window.injected=1>'
+    names.write_text(json.dumps({'machines': {'10': 'Main', '20': 'Coding'},
+                                 'installations': {'1': 'Main', '2': 'Coding', '3': 'kaxa'}}))
+    with serving(tmp_path, PROGRAM) as (url, root), sync_playwright() as playwright:
+        context = playwright.chromium.launch().new_context(viewport={'width': 1280, 'height': 970})
+        page = context.new_page()
+        sign_in(page, url, root)
+        page.goto(url + '/usage')
+        page.locator('#group').select_option('machine')
+        expect(page.locator('.row-filter')).to_have_text(['Coding', 'Main', 'Machine 30'])
+        page.locator('#coverage summary').click()
+        expect(page.locator('#coverage-details li')).to_contain_text(
+            ['Main · Main', 'Coding · Coding', 'kaxa · Coding', 'Installation 4 · Machine 30'])
+        page.locator('#coverage summary').click()
+        page.screenshot(path=tmp_path / 'names-machines-desktop.png', full_page=True)
+        page.get_by_role('button', name='Coding, view installations').click()
+        expect(page.locator('.row-filter')).to_have_text(['Coding', 'kaxa'])
+        page.get_by_role('button', name='kaxa', exact=True).click()
+        expect(page.locator('#filters')).to_have_text('Coding / kaxa')
+        page.set_viewport_size({'width': 393, 'height': 851})
+        page.mouse.move(0, 0)
+        page.screenshot(path=tmp_path / 'names-installations-phone.png', full_page=True)
+        page.locator('#group').select_option('project')
+        expect(page.locator('.row-filter').first).to_contain_text('Project ')
+
+        # A reload picks up an edit. Markup stays text and a long name fits a narrow phone.
+        names.write_text(json.dumps({'machines': {'10': markup, '20': 'W' * 90}, 'installations': {'2': 'W' * 90}}))
+        page.set_viewport_size({'width': 320, 'height': 640})
+        page.reload()
+        page.locator('#group').select_option('machine')
+        page.locator('#coverage summary').click()
+        expect(page.get_by_role('button', name=markup + ', view installations')).to_have_text(markup)
+        expect(page.locator('#coverage-details')).to_contain_text(markup)
+        page.get_by_role('button', name='W' * 60 + ', view installations').click()
+        page.get_by_role('button', name='W' * 60, exact=True).click()
+        expect(page.locator('#filters')).to_have_text('W' * 60 + ' / ' + 'W' * 60)
+        assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        assert page.locator('main img').count() == 0 and page.evaluate('window.injected') is None
+
+        names.write_text('{')
+        page.reload()
+        page.locator('#group').select_option('machine')
+        expect(page.get_by_role('button', name='Machine 20, view installations')).to_be_visible()
+        context.close()

@@ -43,7 +43,7 @@ h2 { font-size: 19px; font-weight: 670; letter-spacing: -.026em; }
 #coverage { margin-top: 12px; color: var(--muted); font-size: 13px; }
 #coverage summary { width: fit-content; line-height: 1.55; color: var(--green); }
 #coverage.has-issues summary { color: var(--warning); }
-#coverage-details { padding-left: 15px; line-height: 1.6; }
+#coverage-details { padding-left: 15px; line-height: 1.6; overflow-wrap: anywhere; }
 #coverage-details p, #coverage-details ul { margin: 6px 0; }
 #coverage-details ul { padding-left: 18px; }
 #dashboard { display: grid; gap: 18px; }

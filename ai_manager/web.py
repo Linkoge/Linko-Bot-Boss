@@ -674,8 +674,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         except ValueError:
             raise HTTPException(422, "Invalid usage date range") from None
         try:
-            config = usage_sync.read_config(os.getenv(usage_sync.CONFIG_ENV))
-            return await asyncio.to_thread(usage_sync.combined_view, settings.data_dir, config, start, end)
+            config_path = os.getenv(usage_sync.CONFIG_ENV)
+            config = usage_sync.read_config(config_path)
+            data = await asyncio.to_thread(usage_sync.combined_view, settings.data_dir, config, start, end)
+            return data | {"names": await asyncio.to_thread(usage_sync.read_names, config_path)}
         except usage_sync.ERRORS:
             raise HTTPException(503, "Combined usage unavailable") from None
 

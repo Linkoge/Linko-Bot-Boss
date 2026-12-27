@@ -102,8 +102,8 @@ function groupName(group, key) {
   switch (group) {
     case 'model': return state.data.models[key]?.model ?? (key ? `Model ${key}` : 'Unattributed model');
     case 'project': return key ? `Project ${key}` : 'Unscoped';
-    case 'machine': return `Machine ${key}`;
-    case 'installation': return `Installation ${key}`;
+    case 'machine': return state.data.names?.machines[key] ?? `Machine ${key}`;
+    case 'installation': return state.data.names?.installations[key] ?? `Installation ${key}`;
     case 'agent': return state.data.worker_types[key] ?? 'Unknown';
   }
 }

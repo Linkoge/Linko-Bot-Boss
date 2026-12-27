@@ -35,6 +35,8 @@ from .usage_summary import COLUMNS, WORKER_TYPES, atomic, build_summary, date_ke
 INTERVAL = 15 * 60
 STALE = INTERVAL * 3
 CONFIG_ENV = "AI_MANAGER_USAGE_CONFIG"
+NAME_KEY = re.compile(r"[1-9][0-9]{0,15}")
+NAME_LENGTH = 60
 SSH_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 ERRORS = (OSError, ValueError, sqlite3.Error, RecursionError, tarfile.TarError)
 
@@ -86,6 +88,32 @@ def read_config(path):
 def read_json(path, limit):
     with path.open("rb") as stream:
         return decode(stream.read(limit + 1), limit)
+
+
+def display_name(value):
+    """One trimmed line of printable text, or nothing when the value cannot be shown as a name."""
+    if type(value) is not str:
+        return ""
+    return "".join(char for char in " ".join(value.split()) if char.isprintable())[:NAME_LENGTH].strip()
+
+
+def read_names(config_path):
+    """The owner's optional display names, for the combined API response only. Never store or export them."""
+    names = {"machines": {}, "installations": {}}
+    if not config_path:
+        return names
+    try:
+        path = Path(config_path)
+        path = path.with_name(path.stem + "-names.json")
+        doc = read_json(path, 65536) if path.is_file() else {}
+    except ERRORS:
+        return names
+    for group, found in names.items():
+        entries = doc.get(group) if type(doc) is dict else None
+        if type(entries) is dict:
+            found.update((key, name) for key, value in entries.items()
+                         if NAME_KEY.fullmatch(key) and (name := display_name(value)))
+    return names
 
 
 def state_path(data_dir):

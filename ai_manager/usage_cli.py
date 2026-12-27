@@ -25,7 +25,7 @@ from .usage_sync import (
     restore,
 )
 
-VERSION = "2026.12.26.1"
+VERSION = "2026.12.27.1"
 log = logging.getLogger(__name__)
 
 

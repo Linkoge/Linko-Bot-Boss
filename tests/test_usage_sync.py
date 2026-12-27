@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_web import sign_in
 
-from ai_manager import usage_archive, usage_prices, usage_sync
+from ai_manager import usage_archive, usage_cli, usage_prices, usage_sync
 from ai_manager.config import Settings
 from ai_manager.db import Database
 from ai_manager.usage_protocol import WIRE_BYTES, decode, snapshot
@@ -390,6 +390,76 @@ def test_owner_usage_api_separates_local_from_main_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
     assert browser.get("/api/usage/combined").status_code == 403
     assert browser.get("/api/usage/local").status_code == 200
+
+
+@pytest.mark.parametrize("content", [
+    None, b"", b"{", b"\xff", b"[]", b"[" * 60000, b'{"machines":[],"installations":"x"}',
+    b'{"machines":{"1":"a","1":"b"}}', b'{"machines":{"1":"' + b"a" * 65536 + b'"}}',
+])
+def test_unusable_names_file_has_no_names(tmp_path, content):
+    path = tmp_path / "sources-names.json"
+    if content is not None:
+        path.write_bytes(content)
+    empty = {"machines": {}, "installations": {}}
+    assert usage_sync.read_names(tmp_path / "sources.json") == empty
+    assert usage_sync.read_names(None) == empty
+    path.unlink(missing_ok=True)
+    path.mkdir()
+    assert usage_sync.read_names(tmp_path / "sources.json") == empty
+
+
+def test_names_are_bounded_plain_text_and_bad_entries_are_skipped(tmp_path):
+    (tmp_path / "sources-names.json").write_text(json.dumps({
+        "machines": {"1": "  Main\n host ", "2": 7, "3": " ", "4": None, "x": "Bad key", "01": "Bad key",
+                     "5": "a" * 90, "6": "\ud800\u202e\x00", "7": "<b>Office</b>", "8": "ოფისი"},
+        "installations": {"3": "kaxa"}, "other": 1}))
+    assert usage_sync.read_names(str(tmp_path / "sources.json")) == {
+        "machines": {"1": "Main host", "5": "a" * 60, "7": "<b>Office</b>", "8": "ოფისი"},
+        "installations": {"3": "kaxa"}}
+
+
+def test_names_reach_only_the_owner_combined_response(tmp_path, monkeypatch, capsysbinary):
+    data = tmp_path / "data"
+    config_path, names_path = tmp_path / "sources.json", tmp_path / "sources-names.json"
+    config_path.write_text(json.dumps({"archive": {"repo": "owner/usage", "publish": True}}))
+    names_path.write_text('{"machines":{"1":"Zanzibar host"},"installations":{"1":"Zanzibar slot"}}')
+    monkeypatch.setenv(usage_sync.CONFIG_ENV, str(config_path))
+    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "main")
+    settings = Settings(data_dir=data, project_roots=(), secure_cookie=False, restricted=False)
+    app = create_app(settings)
+    app.state.auth.bootstrap()
+    add_turn(app.state.db, "manager", NOW)
+    remote = remote_at(tmp_path)
+    state = usage_sync.cycle(data, usage_sync.read_config(config_path), fetch=PROVIDER_DOCS.__getitem__,
+                             remote=remote, now=NOW)
+    assert not state["pending"]
+    browser = TestClient(app, base_url="http://localhost")
+    assert "Zanzibar" not in browser.get("/api/usage/combined").text
+    sign_in(browser, app, settings)
+    names = {"machines": {"1": "Zanzibar host"}, "installations": {"1": "Zanzibar slot"}}
+    assert browser.get("/api/usage/combined").json()["names"] == names
+
+    # An edit applies to the next request, and a broken file never breaks the dashboard.
+    names_path.write_text('{"machines":{"1":"Zanzibar two"}}')
+    assert browser.get("/api/usage/combined").json()["names"] == {"machines": {"1": "Zanzibar two"},
+                                                                    "installations": {}}
+    names_path.write_text("{")
+    broken = browser.get("/api/usage/combined")
+    assert broken.status_code == 200 and broken.json()["names"] == {"machines": {}, "installations": {}}
+    names_path.write_text(json.dumps(names))
+
+    assert "Zanzibar" not in browser.get("/api/usage/local").text
+    monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", "vm")
+    assert "Zanzibar" not in browser.get("/api/usage/combined").text
+    for mode in ("export", "export-ssh"):
+        monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "usage-export-v2 0")
+        monkeypatch.setattr(sys, "argv", ["usage", "--data", str(data), mode])
+        usage_cli.main()
+        exported = capsysbinary.readouterr().out
+        assert snapshot(decode(exported, WIRE_BYTES)) and b"Zanzibar" not in exported
+    assert b"Zanzibar" not in usage_sync.state_path(data).read_bytes()
+    published = git(remote.url, "log", "-p", "--all")
+    assert b"days/1/" in published and b"Zanzibar" not in published
 
 
 def test_restart_after_push_before_acknowledgment(tmp_path):
