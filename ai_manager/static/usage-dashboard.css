@@ -35,7 +35,7 @@ a { color: var(--green); text-underline-offset: 3px; }
 .back:hover { text-decoration: underline; }
 .scope { font-size: 13px; color: var(--muted); }
 .intro { padding: 39px 0 27px; }
-h1, h2, p, figure { margin: 0; }
+h1, h2, h3, p, figure { margin: 0; }
 h1 { font-size: clamp(2rem, 4.5vw, 3.2rem); font-weight: 670; letter-spacing: -.052em; line-height: 1.06; }
 h2 { font-size: 19px; font-weight: 670; letter-spacing: -.026em; }
 .intro > p { color: var(--muted); margin-top: 11px; font-size: 14px; line-height: 1.55; }
@@ -46,6 +46,14 @@ h2 { font-size: 19px; font-weight: 670; letter-spacing: -.026em; }
 #coverage-details { padding-left: 15px; line-height: 1.6; overflow-wrap: anywhere; }
 #coverage-details p, #coverage-details ul { margin: 6px 0; }
 #coverage-details ul { padding-left: 18px; }
+#price-details { padding-left: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+#price-details h2 { margin-top: 14px; font-size: 14px; letter-spacing: normal; color: var(--ink); }
+#price-details h3 { margin-top: 10px; font-size: 13px; font-weight: 650; }
+#price-details ul { margin: 4px 0; padding-left: 18px; }
+#price-details li { margin-bottom: 3px; }
+#price-details details { margin-top: 8px; }
+#coverage #price-details summary { color: var(--green); }
+.correction strong { color: var(--warning); }
 #dashboard { display: grid; gap: 18px; }
 .card {
   min-width: 0;
@@ -86,6 +94,25 @@ h2 { font-size: 19px; font-weight: 670; letter-spacing: -.026em; }
 .range-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 16px; }
 #dates { font-size: 12px; color: var(--muted); }
 .presets button { padding: 4px 11px; min-height: 30px; }
+#weekly-open { padding: 4px 11px; min-height: 38px; font-size: 13px; border-radius: 10px; }
+#weekly-open[aria-expanded="true"] { background: var(--tint); color: var(--green); font-weight: 650; }
+.range-head #dates { margin-left: auto; }
+#custom { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 9px; margin-top: 11px; font-size: 13px; }
+#custom label { color: var(--muted); }
+#custom input {
+  width: 156px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+#custom input[aria-invalid="true"] { border-color: var(--warning); }
+#custom-last { border-color: transparent; background: transparent; color: var(--green); text-align: left; font-variant-numeric: tabular-nums; }
+#custom-last:hover { background: var(--tint); }
+.range-note { font-size: 12px; line-height: 1.5; color: var(--warning); overflow-wrap: anywhere; }
+.range-note:not(:empty) { margin-top: 8px; }
 .range-track { --start: 0%; --end: 100%; position: relative; height: 30px; margin: 4px 2px -4px; }
 .range-track > span {
   position: absolute;
@@ -125,6 +152,22 @@ h2 { font-size: 19px; font-weight: 670; letter-spacing: -.026em; }
   pointer-events: auto;
   cursor: ew-resize;
 }
+#weekly { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+#weekly-heading { font-size: 15px; font-weight: 670; }
+#weekly-status { font-size: 13px; color: var(--muted); }
+#weekly-status:not(:empty), #weekly-retry { margin-top: 8px; }
+#weekly-providers { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.weekly-card { min-width: 0; margin-top: 10px; padding: 14px; background: #f5f8f6; border-radius: 9px; font-size: 13px; }
+.weekly-card h4 { margin: 0; font-size: 14px; font-weight: 670; }
+.weekly-used { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 3px 0 7px; }
+.weekly-used strong { font-size: 22px; font-weight: 670; letter-spacing: -.03em; }
+.weekly-card small { color: var(--muted); font-size: 12px; font-weight: 450; }
+.weekly-card dl { display: grid; grid-template-columns: minmax(0,1fr) fit-content(64%); gap: 6px 12px; margin: 12px 0 0; }
+.weekly-card dt { color: var(--muted); }
+.weekly-card dd { margin: 0; text-align: right; font-weight: 640; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.weekly-card dd small { display: block; }
+.weekly-reasons { margin-top: 11px; color: var(--warning); font-size: 12px; line-height: 1.5; }
+.weekly-reasons ul { margin: 2px 0 0; padding-left: 17px; }
 .breakdown-head {
   display: flex;
   flex-wrap: wrap;
@@ -199,6 +242,12 @@ th .group-note { padding-inline: 3px; }
   #plot { height: 155px; }
   .chart { margin-top: 14px; }
   .chart figcaption { min-height: 22px; }
+  .range-head #dates { margin-left: 0; }
+  #custom { display: grid; grid-template-columns: auto minmax(0,1fr); }
+  #custom input { width: 100%; font-size: 16px; }
+  #custom-apply { grid-column: 2; justify-self: start; }
+  #custom-last { grid-column: 1 / -1; justify-self: start; }
+  #weekly-providers { grid-template-columns: minmax(0,1fr); gap: 0; }
   .share-column, .with-time .time-column { display: none; }
   .share-mobile { display: grid; grid-template-columns: minmax(25px, 80px) auto; align-items: center; gap: 6px; width: fit-content; margin: 4px 3px 0; }
   .share-mobile .share-value { font-size: 11px; }

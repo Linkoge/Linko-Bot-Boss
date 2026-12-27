@@ -30,10 +30,28 @@ Week, Month and Year select the most recent 1, 7, 30 or 365 Tbilisi calendar day
 Drag either range handle, or adjust it with the arrow keys. Focus the chart and use the arrow keys
 to read individual time buckets.
 
+**Custom range.** Type `From` and `To` as `DD/MM/YYYY HH:MM` in Tbilisi time and select **Apply**. `From` is included and
+`To` is not. Both boxes start with the current Tbilisi time, whatever the browser's zone, and also take digits without
+separators. The range filters the whole page and combines with the grouping and row filters. The applied range is written
+beside the presets; a preset or the slider leaves it. A short line below the boxes says when whole days had to be
+counted, how many tokens are left out because their time of day is unknown, and when the range begins before the
+statistics. The chart uses buckets of 1, 5, 15 or 60 minutes, or a day, and names tokens it cannot place in a minute. The
+last applied range is kept in this browser and offered as **Last range** after a reload or another choice.
+
+**Since weekly reset** opens OpenAI and Claude side by side, each from its own [weekly reset](#weekly-allowance): used
+percentage with the age of the reading, window start and next reset, recorded tokens and API value, and the estimated full
+week. Reasons are shown when an estimate is rough or unavailable. The chart and breakdown keep their range. Choosing any
+range, or the button again, closes it.
+
+An open page reads new figures every five minutes while it is visible. The chosen range, the filters and text being typed
+stay as they are.
+
 The breakdown includes fresh input, cached tokens, output, completed jobs, repair attempts and
 elapsed run time. Summed run times can overlap and include time spent in tools. Elapsed time is
 attributed to the agent, project and installation. Unknown durations are identified in the breakdown.
-Open the coverage disclosure for historical gaps, stale or pending sources, and archive status.
+Open the coverage disclosure for historical gaps, stale or pending sources, and archive status. Its **Prices** part covers
+all recorded usage: models without a price and why, assumed prices, the last successful check of each provider, and each
+model's price history with corrections marked beside the original entries.
 API estimates use historical standard prices and display the known subtotal when coverage is partial.
 Unknown prices remain visible and subscription charges are separate.
 

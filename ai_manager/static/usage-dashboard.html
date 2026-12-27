@@ -24,6 +24,7 @@
       <details id="coverage" hidden>
         <summary id="coverage-summary">Data coverage</summary>
         <div id="coverage-details"></div>
+        <div id="price-details"></div>
       </details>
     </header>
 
@@ -59,13 +60,31 @@
               <button type="button" data-preset="365" aria-pressed="false">Year</button>
               <button type="button" data-preset="all" aria-pressed="true">All time</button>
             </div>
+            <button id="weekly-open" type="button" aria-expanded="false" aria-controls="weekly">Since weekly reset</button>
             <span id="dates"></span>
           </div>
+          <form id="custom" aria-label="Custom range, Tbilisi time" autocomplete="off" novalidate>
+            <label for="custom-from">From</label>
+            <input id="custom-from" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
+            <label for="custom-to">To</label>
+            <input id="custom-to" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
+            <button id="custom-apply" type="submit">Apply</button>
+            <button id="custom-last" type="button" hidden></button>
+          </form>
+          <p id="custom-error" class="range-note" role="alert"></p>
+          <p id="range-note" class="range-note" role="status"></p>
           <div class="range-track" id="range-track" role="group" aria-label="Adjust date range">
             <span aria-hidden="true"></span>
             <input id="range-start" type="range" aria-label="Start date">
             <input id="range-end" type="range" aria-label="End date">
           </div>
+          <section id="weekly" aria-labelledby="weekly-heading" hidden>
+            <h3 id="weekly-heading">Since weekly reset</h3>
+            <p id="weekly-status" role="status"></p>
+            <button id="weekly-retry" type="button" hidden>Try again</button>
+            <div id="weekly-providers"></div>
+            <p class="detail-note">Use outside Bot Boss, or a different account on another machine, makes this inaccurate.</p>
+          </section>
         </div>
       </section>
 
