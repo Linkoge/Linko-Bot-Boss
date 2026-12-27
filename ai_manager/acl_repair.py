@@ -1,4 +1,5 @@
 """Give the service user back its access to files the worker user replaced in a task workspace. Standard library only.
+It must restore everything `Isolation.grant_tree` requires of a worker-owned entry.
 
 Only a file's owner or root can change its ACL, so this runs as the worker user: `Isolation.repair_access` passes this
 file's text to `python3 -I -c` with SERVICE_UID ROOT NAME... (paths hex-encoded, names relative to ROOT). It changes
@@ -94,7 +95,7 @@ def main(argv):
         try:
             visit(fd, name, service)
         except OSError:
-            continue  # the pre-flight names whatever is still unreadable
+            continue  # the caller checks again and names whatever is left
     return 0
 
 
