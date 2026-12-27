@@ -330,9 +330,9 @@ that gives at most 200. A reversed, mixed or malformed range is answered with 42
 | `unknown_time` | `tokens` left out of this range because their time of day is unknown, and `days` with `slot`, `day`, `included`, token columns and USD. `included` is true for days taken whole. |
 | `columns`, `rows` | Positional rows. `bucket_minute` is the first minute of the day of the bucket, or null for a day. `api_equivalent` has `usd` (null for a range), `usd_low`, `usd_high`, `usd_best`, `best_assumed`, `stale`, `assumed`. |
 | `sources` | Per installation also `slot`, `status`, `stale`, `last_ok`, `protocol`, `detail` (`minute` or `daily`), `needs_update` and `note`. |
-| `models` | Per model ID `provider`, `model`, `resolved`, `priced_as`, `price_verified_at` and `price_history`. |
+| `models` | Per model ID `provider`, `model`, `resolved`, `priced_as`, `price_verified_at` and `price_history`, whose entries have `origin`: `script`, `ai` or `owner`. |
 | `api_equivalent` | Overall `usd`, `usd_low`, `usd_high`, `usd_best`, `best_assumed`, `known_usd_low`, `known_usd_high`, `known_usd_best`, `unpriced_rows`, `stale`, `assumed`, `partial`. |
-| `pricing` | Per provider `source`, `last_success_at`, `last_attempt_at`, `error`, `skipped_models`. |
+| `pricing` | Per provider `source`, `last_success_at`, `last_attempt_at`, `error`, `skipped_models`, and `held_prices` while a price is held. |
 | `unpriced_models` | `model_id`, `provider`, `model`, `reason`: `fetch failed`, `not on the price page`, `row not understood`, `unknown name` or `not checked yet`. |
 
 The numeric VM export is version 3. In addition to rows it contains the instance ID, anonymous origin and
@@ -405,11 +405,18 @@ case, spacing, `&`, links and footnote marks do not matter.
 A page with an unknown structure or unit is rejected. One unreadable row skips only its model and is reported. A failed
 provider is retried alone after 30 minutes, and every provider is read again at the first collection after an update.
 Requests identify themselves as `usage-price-check`, because Anthropic's site refuses Python's default client name with
-status 403. They use no provider credentials, proxies, redirects, source names, model IDs, or AI calls.
+status 403. They use no provider credentials, proxies, redirects, source names or model IDs. The script is the reader of
+prices; an [AI helps only](#when-the-script-cannot-read-a-page) with a page it cannot read.
+
+Each check hashes the pricing section with the statements before it about currency, unit and prompt sizes. An unchanged
+section only refreshes the verified time. A readable change is saved by the script. Neither uses AI.
 
 A failed check gives its reason in `pricing.<provider>.error` and in one log line, never with text from the page:
 `could not connect` (also with `: time limit reached`), `HTTP status N`, `wrong content type`, `page too large`, or
-`table not recognised:` with the check that failed. A redirect is reported as its HTTP status.
+`table not recognised:` with the check that failed. A redirect is reported as its HTTP status. When AI was needed for this
+page content and did not help, the reason goes on with `; AI call failed`, `; AI read was interrupted`, `; no AI model
+available`, `; pricing section too long for AI`, `; AI answer malformed` or `; AI answer had no price that the page confirms`.
+The same is added to the reason of a skipped row.
 
 See [OpenAI standard pricing](https://developers.openai.com/api/docs/pricing.md)
 and [Anthropic model pricing](https://platform.claude.com/docs/en/about-claude/pricing.md).
@@ -430,6 +437,36 @@ Tokens and prices are stored apart, and every estimate is calculated when it is 
   sentence for all models with Long rates: prompts of up to 272,000 input tokens, that number included, take Short rates. If
   that sentence is missing, reworded or accompanied by another one about Short or Long token counts, the limit is unknown and
   the estimate a range. Learning the limit of an unchanged price completes its entry and is not a price change.
+
+### When the script cannot read a page
+
+If the script cannot read the table, or the row of a model that has recorded usage, the check leaves the pricing section for
+the application (`usage_price_reader.py`). It works beside collection and every queue, and nothing waits for it.
+
+- **One attempt per content.** Each provider's section, known by its hash, is given to AI at most once, whatever comes of it.
+  The attempt is spent before the call starts. Only when no permitted model could be asked is it kept for a later check.
+- **The call** has no tools, files, network tools, memory or project context. It receives the instruction, the provider and
+  the section, at most 48,000 characters, and ends after 3 minutes. It uses the cheapest tier of the worker provider at low
+  effort, never Haiku (rule 13). Its tokens count as helper usage.
+- **The answer** is a strict JSON list of model, tier and prices. Code accepts a model only when its name has the provider's
+  known form and appears on the page, and every number stands in that model's own row, column or paragraph. Everything else is
+  dropped. The next check downloads the page again and applies the answer if the section is still the same.
+- **Failure** keeps the last prices, marked stale, with the reason above.
+
+AI prices fill only what the script could not read, and later checks of the same content reuse them. An AI price never ends
+an owner's correction, not even an open one.
+
+### Held prices and notices
+
+A price that differs from the last one by 10 times or more, in either direction, is not applied, whoever read it. The last
+price stays, marked stale, and `pricing.<provider>.held_prices` shows the held one. To accept it, enter it with
+[`correct-price`](#one-figure). The page price is then recorded at the next check.
+
+The application posts one short message per check in the chat of its own project, on the installation that has that project,
+when a used model's price changes, a price is held, AI had to read a page, or a new model appears on a price page. Other
+installations write the same line to the service log. The message holds only checked model names and numbers. It starts no
+manager turn, and a new model changes no model selection. The first table is a silent baseline, and the same held value is
+told once.
 
 ### One figure
 
@@ -455,7 +492,7 @@ python scripts/usage_sync.py --data /path/to/instance-data correct-price openai 
 
 `--rates` are USD per million tokens: input, cache read, 5-minute (short) cache write, 1-hour (long) cache write, output,
 with `-` for a price that does not exist. `--long-rates` and `--long-over TOKENS` add the prices of prompts above that
-size. Without `--until` the correction holds until the page shows a different price. Nothing recorded is changed: the
+size. Without `--until` the correction holds until the script reads a different price on the page. Nothing recorded is changed: the
 original entry and the correction with its reason appear in `price_history` as `observed` and `correction`, and the
 newest correction of a minute applies. A later check that sees the same page price does not undo it. Corrections are
 published with the price history, so write a reason that may be read in the archive.

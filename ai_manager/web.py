@@ -57,6 +57,7 @@ from .machine_discovery import Discovery
 from .self_update import SelfUpdate
 from . import admin_api, browser_agent, browser_driver, cloud_access, confirm, fast_lane, flaky, host_helper, host_incidents
 from .wiki import INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
+from .usage_price_reader import PriceReader
 from .wiki_update import WikiUpdates
 from .todos import Todos
 
@@ -414,7 +415,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @asynccontextmanager
     async def lifespan(app):
         lock_file, watcher = (settings.data_dir / "manager.lock").open("a"), None
-        incident_watcher = usage_watcher = None
+        incident_watcher = usage_watcher = price_watcher = None
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             auth.bootstrap()
@@ -440,8 +441,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             else:
                 usage_watcher = asyncio.create_task(usage_cli.schedule(settings.data_dir, None, mode="refresh",
                                                                        delay=usage_cli.REFRESH_DELAY))
+            price_watcher = asyncio.create_task(PriceReader(db, chat.server, settings.data_dir, chat.compactor.workspace).run())
             yield
         finally:
+            if price_watcher:
+                price_watcher.cancel()
+                await asyncio.gather(price_watcher, return_exceptions=True)
             if usage_watcher:
                 usage_watcher.cancel()
                 await asyncio.gather(usage_watcher, return_exceptions=True)

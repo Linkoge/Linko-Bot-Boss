@@ -34,7 +34,7 @@ from .usage_sync import (
 )
 from .usage_view import RangeError, moment, stamp
 
-VERSION = "2026.12.27.6"
+VERSION = "2026.12.28.1"
 REFRESH_DELAY = 60  # an installation that collects from nobody has nothing urgent to do at startup
 CYCLE_SECONDS = 300  # sources are read side by side, each for about a minute at most
 EXPORT_FAILED = 3  # not 1, which Main reads as "this installation does not know the current protocol"

@@ -58,6 +58,8 @@ SOURCE_SECONDS = 60  # no further reply of the same source is asked for after th
 MAX_REPLIES = 8
 REFUSED = 1  # how an installation from before minute detail answers a request it does not know
 RETRY = 30 * 60
+READING_CHARS = 48_000  # a longer pricing section is not given to an AI
+MAX_NEWS = 200
 DATED_DAYS = 4 * 366
 CONFIG_ENV = "AI_MANAGER_USAGE_CONFIG"
 NAME_KEY = re.compile(r"[1-9][0-9]{0,15}")
@@ -461,20 +463,24 @@ def refresh_prices(state, seen, known, names, fetch, now):
     due = [provider for provider in prices.URLS
            if (seen or docs) and check_due(state["pricing"].get(provider, {}), seen, now)]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        captures = list(pool.map(lambda provider: price_capture(provider, fetch), due))
-    for provider, (table, error) in zip(due, captures):
+        pages = list(pool.map(lambda provider: price_capture(provider, fetch), due))
+    for provider, page in zip(due, pages):
         check = state["pricing"].setdefault(provider, {"checked_at": 0, "skipped": {}, "seen": []})
-        check.update(attempted_at=now, error=error, app=app_version())
-        if error:
-            log.warning("Usage price check failed for %s: %s", provider, error)
+        table, by_ai = with_answer(page, check)
+        check.update(attempted_at=now, error="" if table else page.error, app=app_version(), page=page.digest)
+        check.pop("recheck", None)
+        if check["error"]:
+            log.warning("Usage price check failed for %s: %s", provider, page.error)
         if table:
             found, skipped = table
             check.update(checked_at=now, skipped=skipped, seen=sorted(seen))
-            apply_table(docs, provider, found, skipped, seen, known, now)
+            apply_table(docs, provider, found, skipped, seen, known, now, check, by_ai)
+            note_new_models(check, provider, found, skipped, now)
         else:
             for key, doc in docs.items():
                 if doc["provider"] == provider and doc["verified"]:
                     docs[key] = {**doc, "verified": False}
+        request_reading(check, provider, page, table, docs, seen)
     stage(state, {f"models/{key}.json": doc for key, doc in docs.items()})
 
 
@@ -486,7 +492,7 @@ def app_version():
 
 
 def check_due(check, seen, now):
-    if check.get("app") != app_version():
+    if check.get("app") != app_version() or check.get("recheck"):  # an AI has answered for the page
         return True
     if check.get("error"):
         # A failed provider alone is tried again soon, at most twice an hour.
@@ -495,18 +501,68 @@ def check_due(check, seen, now):
 
 
 def price_capture(provider, fetch):
-    """(table, "") or (None, a specific reason that is safe to show)."""
+    """The page as read by the script. Its error is a specific reason that is safe to show."""
     try:
-        return prices.parse(provider, fetch(provider)), ""
+        return prices.read_page(provider, fetch(provider))
     except prices.PageError as error:
-        return None, str(error)
+        return prices.Page(None, str(error), "", "")
     except OSError:
-        return None, "could not connect"
+        return prices.Page(None, "could not connect", "", "")
     except ERRORS:
-        return None, "table not recognised: unexpected values"
+        return prices.Page(None, "table not recognised: unexpected values", "", "")
 
 
-def apply_table(docs, provider, found, skipped, seen, known, now):
+def with_answer(page, check):
+    """(table or None, names taken from an AI's answer). The answer for exactly this content fills only what the script
+    could not read."""
+    held = check.get("ai", {})
+    answer = held.get("prices", {}) if page.digest and held.get("hash") == page.digest else {}
+    if not answer:
+        return page.table, set()
+    found, skipped = page.table or ({}, {})
+    taken = {name: prices.Price(*price) for name, price in answer.items() if not page.table or name in skipped}
+    return ({**found, **taken}, {name: why for name, why in skipped.items() if name not in taken}), set(taken)
+
+
+def request_reading(check, provider, page, table, docs, seen):
+    """Leave the section for the application's one AI attempt when the script cannot read it, or cannot read a used model.
+
+    Each content gets one attempt, whatever its result."""
+    check.pop("reading", None)
+    tried = check.get("ai", {})
+    if not page.text or tried.get("hash") == page.digest and tried["attempted"]:
+        return
+    if table and not any(doc["provider"] == provider and key in seen and
+                         {doc["model"], prices.undated(provider, doc["model"])} & table[1].keys()
+                         for key, doc in docs.items()):
+        return
+    if len(page.text) > READING_CHARS:
+        check["ai"] = answer_entry(page.digest, error="pricing section too long for AI")
+    else:
+        check["reading"] = {"hash": page.digest, "text": page.text}
+
+
+def answer_entry(digest, found=None, error="", attempted=True):
+    return {"hash": digest, "prices": {name: list(price) for name, price in (found or {}).items()}, "error": error,
+            "attempted": attempted}
+
+
+def note(check, kind, now, **facts):
+    """News for the owner's next notice: validated model names and numbers only."""
+    check["news"] = [*check.get("news", []), {"kind": kind, "at": now, **facts}][-MAX_NEWS:]
+
+
+def note_new_models(check, provider, found, skipped, now):
+    """The first table is the silent baseline. A new row without a readable price waits until it has one."""
+    if "listed" not in check:
+        check["listed"] = sorted(found.keys() | skipped.keys())
+        return
+    for name in sorted(found.keys() - set(check["listed"])):
+        note(check, "new", now, provider=provider, model=name, price=list(found[name]))
+    check["listed"] = sorted(found.keys() | set(check["listed"]))
+
+
+def apply_table(docs, provider, found, skipped, seen, known, now, check, by_ai=()):
     wanted = seen | docs.keys()
     for name in found:
         key, witness = model_witness(provider, name)
@@ -514,13 +570,27 @@ def apply_table(docs, provider, found, skipped, seen, known, now):
             docs.setdefault(key, prices.model_doc(provider, name))
     for key, name in dated_names(provider, found, {key: known[key] for key in seen - docs.keys() if key in known}, now):
         docs[key] = prices.model_doc(provider, name)
+    held = check.setdefault("held", {})
+    for entry in held.values():
+        entry["open"] = False
     for key, doc in docs.items():
         if doc["provider"] != provider:
             continue
         name = doc["model"]
         base_name = "" if name in found or name in skipped else prices.undated(provider, name)
-        if price := found.get(base_name or name):
-            docs[key] = prices.record(doc, price, now, base_name)
+        price = found.get(base_name or name)
+        if price and prices.jumps(doc, price, now):
+            if held.get(name, {}).get("price") != list(price):
+                last = (doc["history"] or doc["corrections"])[-1]
+                held[name] = {"price": list(price), "since": now}
+                note(check, "held", now, model=name, old=[last["rates"], last["over"]], price=list(price))
+            held[name]["open"] = True
+            price = None
+        if price:
+            docs[key] = updated = prices.record(doc, price, now, base_name, (base_name or name) in by_ai)
+            if key in seen and doc["history"] and len(updated["history"]) > len(doc["history"]):
+                last = doc["history"][-1]
+                note(check, "changed", now, model=name, old=[last["rates"], last["over"]], price=list(price))
         elif doc["verified"]:
             docs[key] = {**doc, "verified": False}
 
@@ -637,6 +707,56 @@ def correct_price(data_dir, provider, name, price, start, until, reason, *, now=
         stage(state, {path: doc})
         save(data_dir, state)
     return doc
+
+
+def take_reading(data_dir, provider, digest):
+    """The section an AI may read now, or nothing. The attempt is spent before the call, so no failure can repeat it."""
+    with writer(data_dir, wait=True) as state:
+        check = state["pricing"].get(provider, {})
+        if check.get("reading", {}).get("hash") != digest:
+            return ""
+        text = check.pop("reading")["text"]
+        check["ai"] = answer_entry(digest, error="AI read was interrupted")
+        save(data_dir, state)
+        return text
+
+
+def drop_reading(data_dir, provider, digest):
+    """No AI could be asked. The attempt is not spent: the next check of the page offers it again."""
+    with writer(data_dir, wait=True) as state:
+        check = state["pricing"].get(provider, {})
+        if check.get("reading", {}).get("hash") == digest:
+            del check["reading"]
+            check["ai"] = answer_entry(digest, error="no AI model available", attempted=False)
+            save(data_dir, state)
+
+
+def save_answer(data_dir, provider, digest, found, error, *, now=None):
+    """Keep the verified answer with its page content. The next check applies it if the page still says the same."""
+    with writer(data_dir, wait=True) as state:
+        check = state["pricing"].get(provider, {})
+        if check.get("ai", {}).get("hash") == digest:
+            check["ai"] = answer_entry(digest, found, error)
+            check["recheck"] = bool(found)
+            note(check, "read", int(time.time()) if now is None else now, provider=provider, ok=bool(found))
+            save(data_dir, state)
+
+
+def price_work(data_dir):
+    """({provider: hash of a section waiting for AI}, all news). The news waits while an answer is still to be applied."""
+    checks = load_view(data_dir)["pricing"]
+    waiting = {provider: check["reading"]["hash"] for provider, check in checks.items() if check.get("reading")}
+    if waiting or any(check.get("recheck") for check in checks.values()):
+        return waiting, []
+    return waiting, [item for provider in prices.URLS for item in checks.get(provider, {}).get("news", [])]
+
+
+def clear_news(data_dir, told):
+    with writer(data_dir, wait=True) as state:
+        for check in state["pricing"].values():
+            if "news" in check:
+                check["news"] = [item for item in check["news"] if item not in told]
+        save(data_dir, state)
 
 
 def restore(data_dir, files, *, repo=""):

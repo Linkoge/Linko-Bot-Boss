@@ -133,6 +133,9 @@ Summary of RULES.md 12-18, enforced in code:
 - No secrets where browsing happens (`safe_env.py`).
 - **Models**: an untrusted task, or any harness that reads outside content (Office), never runs on a Haiku model; the
   app moves it to the cheapest allowed non-Haiku model. Admin and Browser always run on Opus.
+- **Price pages** that the usage script cannot read go to one AI call without tools, files, memory or project context, never on
+  Haiku. Only model names and numbers that code finds on the page are used or shown
+  ([details](USAGE_SUMMARY.md#when-the-script-cannot-read-a-page)).
 - **Wiki** accepts literal commands and natural note requests through the authenticated, CSRF-protected owner
   chat endpoint. Live, trusted turns started by the owner's own message in a project chat expose the Wiki tool,
   including under the Admin harness. The Browser harness, requests from the Browser's origin, handoffs, worker results,

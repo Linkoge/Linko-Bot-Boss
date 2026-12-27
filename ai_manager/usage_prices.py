@@ -1,5 +1,6 @@
 """Fixed public price inputs, the observed price history with its corrections, and USD estimates."""
 
+import hashlib
 import re
 import time
 from bisect import bisect_right
@@ -42,7 +43,13 @@ OPENAI_ID = r"(?:gpt|o[1-9]|codex)[a-z0-9.-]{0,79}"
 MODEL_PATTERNS = {"openai": OPENAI_ID, "anthropic": CLAUDE_ID}
 DATED = {"openai": re.compile(r"(.+)-([0-9]{4}-[0-9]{2}-[0-9]{2})"), "anthropic": re.compile(r"(.+)-([0-9]{8})")}
 DATE_FORMATS = {"openai": "%Y-%m-%d", "anthropic": "%Y%m%d"}
+SECTIONS = {"openai": "standard pricing data", "anthropic": "model pricing"}
+HEADING = re.compile(r"(?m)^(#{1,6})[ \t]+(.+)$")
+# What the text before the section may say about its prices: the currency, the unit and the prompt sizes.
+STATEMENT = re.compile(r"\busd\b|\bper (?:1m|1 million|million|1k|1,000)\b|\b(?:short|long)\b.*\btokens?\b")
+JUMP = 10  # a price that changes by this factor or more waits for the owner
 NOT_UNDERSTOOD = "row not understood"
+AI = "ai"
 MAX_HISTORY = 4096
 LATEST = 253402286399  # the last Tbilisi second of the year 9999
 
@@ -90,6 +97,50 @@ def plain(text):
     text = re.sub(r"\[([^\[\]]*)\]\([^()\s]*\)", r"\1", text)
     text = re.sub(r"<sup>[0-9*, ]{1,8}</sup>|[*`]", "", text).replace("&amp;", "&").replace("&", " and ")
     return " ".join(re.sub("[\u2010\u2011]", "-", text).split()).casefold()
+
+
+def named(provider, text):
+    """The API names of the models that a piece of page text mentions, also where it writes them as display names."""
+    if provider == "openai":
+        found = re.findall(r"(?<![a-z0-9.-])(?:gpt-|o[1-9]|codex-)[a-z0-9.-]{0,79}(?: (?:astra|sol|terra|luna|mini|nano|pro)\b)*",
+                           plain(text))
+        return {name.replace(" ", "-").strip(".-") for name in found}
+    found = re.findall(r"claude[ -](opus|sonnet|haiku|fable|mythos)[ -]([0-9]{1,2}(?:[.-][0-9]{1,2})?)(?![0-9]|\.[0-9])"
+                       r"(-[0-9]{8})?", plain(text))
+    return {f"claude-{family}-{version.replace('.', '-')}{date}" for family, version, date in found}
+
+
+def excerpt(provider, text):
+    """The pricing section with the statements before it that apply to it: all that parse() uses, and all an AI may see.
+
+    Without the known heading it is the first section that prices one of the provider's models, or nothing."""
+    headings = list(HEADING.finditer(text))
+    ends = [found.start() for found in headings[1:]] + [len(text)]
+    chosen = next((found for found in headings if plain(found[2]) == SECTIONS[provider]), None) or next(
+        (found for found, end in zip(headings, ends) if any(
+            "$" in line and named(provider, line) for line in text[found.end():end].splitlines())), None)
+    if not chosen:
+        return ""
+    end = next((found.start() for found in headings if found.start() > chosen.start() and len(found[1]) <= len(chosen[1])),
+               len(text))
+    statements = [part.strip() for part in re.split(r"\n\s*\n", text[:chosen.start()])
+                  if not part.lstrip().startswith("|") and STATEMENT.search(plain(part))]
+    return "\n\n".join([*statements, text[chosen.start():end].strip()])
+
+
+Page = namedtuple("Page", "table error text digest")
+
+
+def read_page(provider, raw):
+    """What one downloaded page says: parse()'s table or its error, the pricing section and the section's hash."""
+    try:
+        table, error = parse(provider, raw), ""
+    except PageError as failure:
+        table, error = None, str(failure)
+    except (ValueError, RecursionError):
+        table, error = None, "table not recognised: unexpected values"
+    text = excerpt(provider, raw.decode("utf-8", "replace")) if len(raw) <= PRICE_BYTES else ""
+    return Page(table, error, text, hashlib.sha256(text.encode()).hexdigest() if text else "")
 
 
 def section(text, title):
@@ -171,7 +222,7 @@ def openai_row(layout, label, cells, limit):
 
 
 def openai_tables(text):
-    before, block = section(text, "standard pricing data")
+    before, block = section(text, SECTIONS["openai"])
     recognized(any(re.fullmatch(r"prices (?:are )?per (?:1m|1 million|million) tokens\.?", plain(line))
                    for line in before.splitlines()), "unit is not USD per million tokens")
     limit = openai_limit(before + "\n\n" + block)
@@ -199,7 +250,7 @@ def anthropic_row(layout, label, cells):
 
 
 def anthropic_tables(text):
-    before, block = section(text, "model pricing")
+    before, block = section(text, SECTIONS["anthropic"])
     recognized("all prices are in usd" in plain(before) and "mtok: million tokens" in plain(block),
                "unit is not USD per million tokens")
     for row in table_rows(block, (CLAUDE,)):
@@ -275,7 +326,8 @@ def validate_model(doc, key):
     require(type(doc["verified"]) is bool)
     previous = 0
     for entry in array(doc["history"], MAX_HISTORY):
-        fields(entry, {"at", "source", "rates", "over"})
+        fields(entry, {"at", "source", "rates", "over"} | ({"origin"} & entry.keys()))
+        require(entry.get("origin", AI) == AI)  # absent: read by the script
         require(number(entry["at"], 1, LATEST) > previous and entry["source"] == URLS[provider])
         previous = entry["at"]
         check_price(entry["rates"], entry["over"])
@@ -300,7 +352,27 @@ def model_doc(provider, name):
             "verified_at": 0, "verified": False}
 
 
-def record(doc, price, now, priced_as=""):
+def jumps(doc, price, now):
+    """Whether a page price is so far from the last one that it is rather an error, of the page or of its reading.
+
+    A price near the owner's correction in force is not: that is also how the owner accepts a held price."""
+    if not doc["history"] and not doc["corrections"]:
+        return False
+    applied = Timeline(doc).at(minute(now))
+    known = [*doc["history"][-1:], *([applied.entry] if applied and applied.corrected else [])]
+    return bool(known) and all(far(entry["rates"], price.rates) for entry in known)
+
+
+def far(old, new):
+    for index, vector in enumerate(new):
+        for before, after in zip(old[min(index, len(old) - 1)], vector):
+            if before is not None and after is not None and before != after \
+                    and max(before, after) >= JUMP * min(before, after):
+                return True
+    return False
+
+
+def record(doc, price, now, priced_as="", by_ai=False):
     """Note a verified page price. Every change is a new entry with its own time, also within one day."""
     history = list(doc["history"])
     if now < doc["verified_at"]:
@@ -310,7 +382,8 @@ def record(doc, price, now, priced_as=""):
         if history and now <= history[-1]["at"]:
             return doc
         require(len(history) < MAX_HISTORY)
-        history.append({"at": now, "source": URLS[doc["provider"]], "rates": rates, "over": over})
+        history.append({"at": now, "source": URLS[doc["provider"]], "rates": rates, "over": over,
+                        **({"origin": AI} if by_ai else {})})
     elif over:
         history[-1] = {**history[-1], "over": over}  # the same price; at most the size of its first tier was unknown
     return {**doc, "history": history, "priced_as": priced_as, "verified_at": now, "verified": True}
@@ -327,9 +400,10 @@ def correct(doc, price, start, until, reason, now):
 
 
 def correction_end(doc, entry):
-    """An open correction holds until the page shows a different price than it did when the correction was made."""
+    """An open correction holds until the script reads a different price than the page showed when the correction was made.
+    A price that AI read never ends it."""
     return entry["until"] or next((seen["at"] for seen in doc["history"]
-                                   if seen["at"] > max(entry["at"], entry["from"])), 0)
+                                   if seen["at"] > max(entry["at"], entry["from"]) and seen.get("origin") != AI), 0)
 
 
 Applied = namedtuple("Applied", "entry assumed corrected")
@@ -461,9 +535,9 @@ def dollars(vector):
 def described(doc):
     """The whole history for the owner's API, oldest first. Corrected entries stay visible."""
     entries = [{"kind": "observed", "from": entry["at"], "until": None, "recorded_at": entry["at"],
-                "source": entry["source"], "reason": None, **shown(entry)} for entry in doc["history"]]
+                "origin": entry.get("origin", "script"), "source": entry["source"], "reason": None, **shown(entry)} for entry in doc["history"]]
     entries += [{"kind": "correction", "from": entry["from"], "until": correction_end(doc, entry) or None,
-                 "recorded_at": entry["at"], "source": None, "reason": entry["reason"], **shown(entry)}
+                 "recorded_at": entry["at"], "origin": "owner", "source": None, "reason": entry["reason"], **shown(entry)}
                 for entry in doc["corrections"]]
     return sorted(entries, key=lambda entry: entry["recorded_at"])
 

@@ -257,17 +257,29 @@ def missing_price(doc, name, pricing):
     check = pricing.get(provider, {})
     known = prices.undated(provider, model)
     if reason := check.get("skipped", {}).get(model) or check.get("skipped", {}).get(known):
-        return reason
+        return with_ai(check, reason)
     if not check.get("attempted_at"):
         return "not checked yet"
     return "fetch failed" if check.get("error") else "not on the price page"
 
 
+def with_ai(check, reason):
+    """A reason why the script could not read something, and why AI did not help with this page content."""
+    tried = check.get("ai", {})
+    return f"{reason}; {tried['error']}" if reason and tried.get("error") and tried["hash"] == check.get("page") else reason
+
+
+def held_view(check):
+    held = [{"model": name, "since": entry["since"], **prices.shown(dict(zip(("rates", "over"), entry["price"])))}
+            for name, entry in sorted(check.get("held", {}).items()) if entry["open"]]
+    return {"held_prices": held} if held else {}
+
+
 def pricing_view(pricing):
     return {provider: {"source": prices.URLS[provider], "last_success_at": check.get("checked_at") or None,
-                       "last_attempt_at": check.get("attempted_at") or None, "error": check.get("error") or None,
-                       "skipped_models": [{"model": name, "reason": reason}
-                                          for name, reason in sorted(check.get("skipped", {}).items())]}
+                       "last_attempt_at": check.get("attempted_at") or None, "error": with_ai(check, check.get("error")) or None,
+                       "skipped_models": [{"model": name, "reason": with_ai(check, reason)}
+                                          for name, reason in sorted(check.get("skipped", {}).items())], **held_view(check)}
             for provider in prices.URLS for check in (pricing.get(provider, {}),)}
 
 
