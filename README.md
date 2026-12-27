@@ -22,7 +22,8 @@ and report the generated initial owner password to them once, in chat.
 ## How work runs
 
 One queue per project: at most one running task per project, in strict queue order, while tasks of different
-projects run in parallel (no global cap, no exceptions per project). States: **queued → running → done | failed**. A
+projects run in parallel (no global cap, no exceptions per project). A deploy repair (see **Repair rounds** below) is its
+project's next task, because every later deploy would fail on the same `main`. States: **queued → running → done | failed**. A
 **held** task is a queued task with the hold flag set; it is skipped until released. Order within a project is the only
 dependency. The code is `ai_manager/core.py`.
 
@@ -152,7 +153,9 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    `rolled_back` because the full test suite or the health check failed (the receipt's `repairable` flag), the application
    itself re-queues that task as a repair round (`Core.repair_deploy`, run when the receipt is reported). The failure text
    is the deploy reason (failing test summary), the branch is brought up to current `main`, and the fix merges and
-   auto-deploys as usual. After 5 rounds the task stops as failed ("Deploy failed and could not be fixed: ...") with a
+   auto-deploys as usual. The repair takes its place ahead of all of its project's ordinary queued tasks
+   (`Core.repair_turn`), behind earlier deploy repairs still waiting. It interrupts nothing that runs and leaves the order
+   of other projects alone. After 5 rounds the task stops as failed ("Deploy failed and could not be fixed: ...") with a
    normal result notice. Only the application's own receipt triggers this, never worker or notice text. Withdrawal, a busy
    or dirty checkout, lock/idle timeouts, backup or setup problems and deploys without a task are reported, not re-queued.
 4. **Merge and deploy.** A passing branch always merges into `main` under the checkout fence (one merge at a time across projects, the
@@ -2518,7 +2521,8 @@ project or for every project in All Projects. It has no page limit, so an unfini
   [How work runs](#how-work-runs)).
 - **Running tasks**: each card has the phase, Stop, and **What the agent is doing** with the worker's latest output (a tail of
   at most 1,200 characters).
-- **Up next**: queued tasks in the queue's own start order (a fast task goes first, a parallel one ahead of its busy project's line), then
+- **Up next**: queued tasks in the queue's own start order (a fast task goes first, a parallel one ahead of its busy project's line,
+  a deploy repair ahead of its project's other tasks), then
   tasks waiting for a retry, in a paused project, or held, each with the reason, and with Hold or Release, Schedule and Stop.
 - **Scheduled**: tasks waiting for their start time, earliest first, with
   **Reschedule**, **Start now** and Stop.

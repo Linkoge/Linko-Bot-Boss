@@ -80,7 +80,7 @@ class Runner:
             WHERE t.state='queued' AND t.held=0 AND p.status='active' AND COALESCE(t.retry_at,0)<=?
             AND COALESCE(t.start_at,0)<=?
             AND NOT EXISTS(SELECT 1 FROM tasks r WHERE r.state='running' AND r.project_id=t.project_id)
-            ORDER BY t.queued_at,t.rowid LIMIT 1""", (now, now))
+            ORDER BY t.fast DESC,t.queued_at,t.rowid LIMIT 1""", (now, now))
 
     def startup(self):
         """The service just started: resume interrupted work without penalty and keep queued retry deadlines."""

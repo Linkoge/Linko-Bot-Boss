@@ -1112,8 +1112,23 @@ class Core:
             else:
                 conn.execute("UPDATE tasks SET state='queued',queued_at=?,blocker='',requeues=0,retry_at=NULL,held=0,"
                              "workspace_base=COALESCE(?,workspace_base),revision=revision+1,updated_at=? WHERE id=?",
-                             (now, base, now, task["id"]))
+                             (self.repair_turn(conn, task["project_id"], now), base, now, task["id"]))
         return True
+
+    @staticmethod
+    def repair_turn(conn, project_id, now):
+        """The queue time that puts a deploy repair before its project's ordinary queued tasks, whose own deploys would fail
+        on the same main, and behind earlier repairs still waiting. A waiting repair is the only queued task with a
+        deploy-repair event after its queue time: every other way back into the queue sets that time to the present."""
+        ordinary, repair = conn.execute(
+            """SELECT MIN(CASE WHEN NOT repair THEN queued_at END),MAX(CASE WHEN repair THEN queued_at END) FROM (
+                SELECT queued_at,COALESCE(sent_back>=queued_at,0) AS repair FROM tasks LEFT JOIN (
+                    SELECT task_id,MAX(created_at) AS sent_back FROM events WHERE kind='task.deploy_repair' GROUP BY task_id)
+                ON task_id=tasks.id WHERE project_id=? AND state='queued')""",
+            (project_id,)).fetchone()
+        if ordinary is None:
+            return now
+        return ordinary - 0.01 if repair is None or repair >= ordinary else (repair + ordinary) / 2
 
     def check_policy(self, project_id):
         value = self.db.setting("check_policy:" + project_id, DEFAULT_POLICY)
