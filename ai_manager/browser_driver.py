@@ -61,12 +61,14 @@ FACTS = """el => {
   const named = clip(el.getAttribute('aria-label') || (field ? '' : el.innerText) || el.getAttribute('title')
     || el.getAttribute('alt') || (['submit', 'button', 'reset'].includes(el.type) ? el.value : '')
     || (el.querySelector('img[alt]') || {}).alt || '');
+  const row = el.closest('tr, li, [role=row], [role=listitem]');  // which of several equal buttons this is
   return {tag, type: (el.getAttribute('type') || '').toLowerCase(), role: (el.getAttribute('role') || '').toLowerCase(),
     name: named, label: clip(labels), field_name: clip(el.getAttribute('name') || el.id || ''),
     placeholder: clip(el.getAttribute('placeholder')), autocomplete: clip(el.getAttribute('autocomplete')),
     href: tag === 'a' ? el.href : '', editable: field || el.isContentEditable, in_form: !!form,
     form_method: form ? (form.getAttribute('method') || 'get').toLowerCase() : '',
-    form_action: form ? form.action && String(form.action).slice(0, 300) : ''};
+    form_action: form ? form.action && String(form.action).slice(0, 300) : '',
+    row: row ? clip((row.innerText || '').trim().split('\\n')[0]) : ''};
 }"""
 
 

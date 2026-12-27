@@ -14,7 +14,7 @@ In the harness menu it is a sub-option of the one Autonomy select: on a full-gra
 while Autonomy is Full (autonomy_level.py; choosing Full turns it on, leaving Full turns it off); on Main it stays the
 same read-only switch as before. Turning it off kills every running shell command at once; the tools disappear from the next turn and every call
 re-checks the switch, so a call made mid-turn is refused. Full control is never on where the root cloud approver is
-installed (a shell with this user's rights could approve a change there). Tools are separate dynamic tools: MANAGER_TOOL is unchanged.
+installed (a shell with this user's rights could make a change there itself). Tools are separate dynamic tools: MANAGER_TOOL is unchanged.
 """
 import asyncio
 import fnmatch
@@ -27,8 +27,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import autonomy_fs, cloud_approvals, sensitive
-from .cards import UNCLEAR
+from . import autonomy_fs, cloud_access, confirm, sensitive
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, redact
 from .safe_env import without_admin_keys
 from .tool_content import ImageResult
@@ -314,8 +313,8 @@ class Autonomy:
         return cls(db, settings, machine_grant(settings, locks))
 
     def possible(self):
-        """Never full control beside the root cloud approver: a shell with this user's rights could approve a change there."""
-        return self.grant != FULL or not cloud_approvals.present()
+        """Never full control beside the root cloud approver: a shell with this user's rights could make a change there itself."""
+        return self.grant != FULL or not cloud_access.present()
 
     def on(self):
         return (bool(self.grant) and bool((self.db.setting(SETTING) or {}).get("on"))
@@ -336,7 +335,7 @@ class Autonomy:
             raise ValueError("Machine access with full control is part of Autonomy: Full; choose Full first")
         if on and not self.possible():
             raise ValueError("Machine access with full control is not possible beside the root cloud approver: a shell with "
-                             "your user's rights could approve Tailscale and Cloudflare changes itself")
+                             "your user's rights could make Tailscale and Cloudflare changes itself")
         with self.db.transaction() as conn:
             conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (SETTING, json.dumps({"on": on, "changed_at": time.time()})))
@@ -382,11 +381,20 @@ class Autonomy:
         categories = (sensitive.classify_command(args.get("command")) if name == SHELL_TOOL["name"]
                       else sensitive.classify_path(args.get("path")) if name == WRITE_TOOL["name"] else [])
         if categories:
-            card = sensitive.MachineActions(self.db).propose(name, args, categories, ctx.get("conversation_id"))
-            self._log("autonomy.asked", {"tool": name, "card": card["id"], "categories": categories}, ctx)
-            return {"status": "waiting_for_owner", "ran": False, "card_id": card["id"],
-                    "note": "Not run: " + sensitive.refusal(categories) + ". It is shown to the owner as an Approve "
-                            "card and runs only if they approve."}
+            request = {"tool": name, "args": args}
+            if not confirm.agreed(self.db, ctx, request):
+                what = args.get("command") if name == SHELL_TOOL["name"] else f"write {args.get('path')}"
+                return confirm.ask(self.db, ctx, request, name, {"changes": f"Run on this machine: {str(what)[:2000]}",
+                                                                 "why": sensitive.describe(categories)})
+            try:
+                return await self._run(name, args, ctx)
+            except (ValueError, PermissionError, OSError):
+                raise
+            except Exception as error:
+                raise ValueError(confirm.UNCLEAR + str(error)[:500]) from None
+        return await self._run(name, args, ctx)
+
+    async def _run(self, name, args, ctx):
         if name == SHELL_TOOL["name"]:
             result = await self.shell.run(args.get("command"), args.get("timeout"), args.get("cwd"))
             self._log("autonomy.shell", result, ctx)
@@ -414,30 +422,3 @@ class Autonomy:
             return ImageResult({"path": result["path"], "mime": result["mime"], "bytes": result["bytes"]},
                                [base64.b64decode(result["data"])], result["mime"])
         return result
-
-    async def decide(self, card_id, approve):
-        """The owner's Approve / No on a machine-access card (sensitive.MachineActions). Approve runs it now, through
-        the same switch: with Machine access off (or no longer full control) it is refused and nothing runs."""
-        actions = sensitive.MachineActions(self.db)
-        card = next((c for c in actions.list() if c["id"] == card_id), None)
-        if card and approve is True and card["tool"] not in {t["name"] for t in self.tools()}:
-            raise ValueError("Machine access is off on this machine; turn it on before approving")
-        card = actions.claim(card_id, approve)
-        if not approve:
-            return card
-        args, ctx = card["args"], {"conversation_id": card["conversation_id"]}
-        try:
-            if card["tool"] == SHELL_TOOL["name"]:
-                result = await self.shell.run(args.get("command"), args.get("timeout"), args.get("cwd"))
-                self._log("autonomy.shell", {**result, "approved": card["id"]}, ctx)
-                return actions.finish(card, result["status"] == "exited" and result["exit_code"] == 0,
-                                      {k: result[k] for k in ("exit_code", "status", "output")},
-                                      "" if result["exit_code"] == 0 else result["output"][-1000:])
-            result = await self._fs(card["tool"].removeprefix("machine_"), args)
-            self._log("autonomy.tool", {"tool": card["tool"], "args": {"path": args.get("path")}, "ok": True,
-                                        "approved": card["id"]}, ctx)
-            return actions.finish(card, True, result)
-        except (ValueError, PermissionError, OSError) as error:
-            return actions.finish(card, False, None, str(error))
-        except Exception as error:  # never leave an approved card running
-            return actions.finish(card, False, None, UNCLEAR + str(error)[:500], unclear=True)

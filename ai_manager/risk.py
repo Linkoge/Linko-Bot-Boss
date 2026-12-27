@@ -1,20 +1,14 @@
-"""Security risk of one concrete action, decided by code (no model call): what the Approve card warns about.
+"""Security risk of one concrete action, decided by code (no model call): what the question to the owner says about it.
 
 admin() looks at an Admin change (the current state against the proposed one), browser() at a browser control and the
 value going into it. Both return None for anything that does not weaken security, else {'drawback': one or two plain
-lines, 'alternative': a narrower way or '', 'narrower': args of that narrower change (Admin only) or None}.
-request_warnings() says when the owner's request itself deserves a second look: the first message of a chat,
-unrelated to the recent conversation, or looking pasted.
+lines, 'alternative': a narrower way or ''}. looks_pasted() says when a message was probably not typed by the owner.
 """
-import copy
 import json
 import re
 
 # ---- the Tailscale policy -------------------------------------------------------------------------------------------
 ALL_PORTS = (0, 65535)
-BROAD = frozenset({'*', 'autogroup:member', 'autogroup:members', 'autogroup:shared', 'autogroup:tagged',
-                   'autogroup:danger-all'})
-ADMINS = 'autogroup:admin'
 
 
 def _list(value):
@@ -137,63 +131,22 @@ def acl_findings(old, new):
     return found
 
 
-def _admin_source(old):
-    """The narrowest admin source the CURRENT policy already knows (never one the proposal brings itself)."""
-    for names in (_dict(old.get('hosts')), _dict(old.get('tagOwners'))):
-        if found := sorted(n for n in names if 'admin' in n.lower()):
-            return found[0]
-    return ADMINS
-
-
-def narrowed_acl(old, new):
-    """(policy, source): the new policy with every newly opened broad source replaced by an admin one, or None."""
-    old, new = _dict(old), _dict(new)
-    source, result = _admin_source(old), copy.deepcopy(new)
-    before, ssh_before = reach(old), _ssh(old)
-    for section in ('acls', 'grants', 'ssh'):
-        for rule in map(_dict, _list(result.get(section))):
-            key = 'users' if section == 'acls' and 'src' not in rule else 'src'
-            sources = _list(rule.get(key))
-
-            def opens(src):
-                if src not in BROAD:
-                    return False
-                single = {section: [{**rule, key: [src]}]}
-                if section == 'ssh':
-                    return any(not _ssh_covered(t, ssh_before) for t in _ssh(single))
-                return any(not _covered(t, before) for t in reach(single))
-            if bad := [s for s in sources if opens(s)]:
-                rule[key] = list(dict.fromkeys([*(s for s in sources if s not in bad), source]))
-    if result in (new, old):
-        return None
-    return result, source
-
-
 # ---- Admin changes --------------------------------------------------------------------------------------------------
 STRENGTH = {'block': 4, 'challenge': 3, 'managed_challenge': 3, 'js_challenge': 2, 'log': 0}
 
 
-def _risk(drawback, alternative='', narrower=None):
-    return {'drawback': drawback, 'alternative': alternative, 'narrower': narrower}
+def _risk(drawback, alternative=''):
+    return {'drawback': drawback, 'alternative': alternative}
 
 
 def admin(op, args, before, saved=None):
     """The risk of one Admin change; `before` is the state it was planned against."""
-    if op == 'tailscale_set_acl':
-        old = before['policy'] or {}
-        found = acl_findings(old, args['policy'])
-        if not found:
-            return None
-        text = ' '.join(found[:2])
-        if narrow := narrowed_acl(old, args['policy']):
-            return _risk(text, f'Narrower: allow the new access only from {narrow[1]}.', {'policy': narrow[0]})
-        return _risk(text)
     if op == 'github_add_deploy_key':
         if args['read_only']:
             return _risk('Creates a key: whoever holds its private half can read the whole repository until you '
                          'remove it by hand.')
         return _risk('Creates a key that can PUSH code: whoever holds its private half can change the repository.',
-                     'Narrower: the same key, read-only.', {**args, 'read_only': True})
+                     'Narrower: the same key, read-only.')
     if op == 'github_restore_branch_protection':
         now, then = before or {}, saved or {}
         weaker = [text for key, text in (('allow_force_pushes', 'force-pushes'), ('allow_deletions', 'deleting it'))
@@ -216,17 +169,17 @@ def admin(op, args, before, saved=None):
         narrow = {**args, 'enabled': True, 'action': 'managed_challenge', 'expression': old['expression']}
         if weaker and old['action'] == 'block' and STRENGTH[args['action'] if args['enabled'] else 'log'] < 3 \
                 and narrow != args:
-            return _risk(text, 'Narrower: keep the rule on and only challenge those visitors.', narrow)
+            return _risk(text, 'Narrower: keep the rule on and only challenge those visitors.')
         return _risk(text)
     if op == 'cloudflare_update_dns_record':
-        return _dns_risk(args, before)
+        return _dns_risk(before)
     return None
 
 
 REDIRECTING = ('A', 'AAAA', 'CNAME', 'MX')
 
 
-def _dns_risk(args, before):
+def _dns_risk(before):
     """Changing where an existing A/AAAA/CNAME/MX record points, or switching Cloudflare's proxy off."""
     old, new = before['record'], before['new']
     kind = old['type']
@@ -243,8 +196,7 @@ def _dns_risk(args, before):
     if unproxied:
         parts.append('Turning the Cloudflare proxy off shows your server\'s real IP address to everyone.')
     if unproxied and moved:
-        narrow = {**args, 'proxied': True, **({'ttl': 1} if args.get('ttl', 1) != 1 else {})}
-        return _risk(' '.join(parts), 'Narrower: make the same change but keep the Cloudflare proxy on.', narrow)
+        return _risk(' '.join(parts), 'Narrower: make the same change but keep the Cloudflare proxy on.')
     return _risk(' '.join(parts))
 
 
@@ -298,14 +250,7 @@ def browser(action, facts, value='', key=''):
     return None
 
 
-# ---- the owner's request --------------------------------------------------------------------------------------------
-FIRST = 'This is the first message in this chat: nothing before it explains why. Approve only if you really want this.'
-UNRELATED = 'This does not follow from what you were talking about. Approve only if you really want this.'
-PASTED = ('Your message looks pasted (long or formatted like AI or web output). If someone else wrote these steps, '
-          'check them before approving.')
-HANDOFF = 'This job was handed over by Admin; you did not type it in this chat.'
-STOPWORDS = frozenset('please this that with from have want could would should make then them they what when also just '
-                      'need like your here there into about some will does done okay thanks'.split())
+# ---- does a message look pasted --------------------------------------------------------------------------------------
 AI_PHRASES = _p(r"as an ai\b|here(’|')?s (how|what|a step)|here (is|are) the (steps|commands)|i hope this helps|"
                 r'follow these steps|^step 1\b|run the following|copy and paste|great question|certainly!')
 FORMATTING = (r'^#{1,6} ', r'```', r'(?:^[ \t]*(?:[-*•]|\d+\.) [^\n]*(?:\n|\Z)){3}', r'\*\*[^*\n]+\*\*', r'^\|.*\|$')
@@ -315,27 +260,3 @@ def looks_pasted(text):
     marks = sum(bool(re.search(p, text, re.M)) for p in FORMATTING) + 2 * bool(re.search(AI_PHRASES.pattern, text,
                                                                                          re.I | re.M))
     return len(text) >= 1500 or marks >= 2 or (marks >= 1 and len(text) >= 400)
-
-
-def _words(text):
-    return {w[:5] for w in re.findall(r'[^\W\d_]{4,}', text.lower()) if w not in STOPWORDS}
-
-
-def request_warnings(db, execution_id):
-    """Warnings about the owner message that started this turn ([] when there is none or nothing stands out)."""
-    row = db.one("SELECT rowid AS position,content,conversation_id FROM messages WHERE execution_id=? AND role='user'",
-                 (execution_id,)) if execution_id else None
-    if not row:
-        return []
-    earlier = db.all("SELECT role,content FROM messages WHERE conversation_id=? AND rowid<? AND content!='' AND "
-                     "role IN ('user','assistant') ORDER BY rowid DESC LIMIT 8",
-                     (row['conversation_id'], row['position']))
-    warnings = []
-    words = _words(row['content'])
-    if not any(r['role'] == 'user' for r in earlier):
-        warnings.append(FIRST)
-    elif len(words) >= 3 and not words & _words(' '.join(r['content'][-4000:] for r in earlier)):
-        warnings.append(UNRELATED)
-    if looks_pasted(row['content']):
-        warnings.append(PASTED)
-    return warnings

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import (
-    admin_api, browser_agent, chat_memory, cloud_approvals, fast_lane, flaky, host_helper, office_work, scratch, taint)
+    admin_api, browser_agent, chat_memory, cloud_access, confirm, fast_lane, flaky, host_helper, office_work, scratch, taint)
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -148,14 +148,14 @@ class Scheduler:
             return chat_action(self.autopilot.goals, self.autopilot.locks, args, selected_project, internal,
                                self.db.setting('execution_attachments:' + str(params.get('manager_execution_id')), []))
         # A change that runs at once needs the owner's own page: one the Browser harness opened is not the owner.
-        automatic = internal or cloud_approvals.browser_page(self.db, params.get("manager_execution_id"))
+        automatic = internal or confirm.not_owner_page(self.db, params.get("manager_execution_id"))
         if action == admin_api.ACTION:  # offered only under the Admin harness on Main (admin_api.extend_tool)
             if not admin_api.available(self.restricted) or harness.id != admin_api.HARNESS:
                 raise ValueError(admin_api.MAIN_ONLY + " under the Admin harness")
             return await admin_api.manager_action(self.db, args, params["conversation_id"], automatic,
                                                   params.get("manager_execution_id"), self.chat.handoff)
-        if action == cloud_approvals.ACTION:  # Main with the root cloud approver: Admin, or a project the owner switched on
-            return await cloud_approvals.manager_action(self.db, args, selected_project, params["conversation_id"], harness.id,
+        if action == cloud_access.ACTION:  # Main with the root cloud approver: Admin, or a project the owner switched on
+            return await cloud_access.manager_action(self.db, args, selected_project, params["conversation_id"], harness.id,
                                                         internal, params.get("manager_execution_id"), self.restricted)
         if action == host_helper.ACTION:  # offered only where the root helper is installed (host_helper.extend_tool)
             if self.restricted or not host_helper.available():

@@ -43,16 +43,16 @@ class HostIncidents:
             conn.execute('DELETE FROM settings WHERE key=?', (key,))
             self.db.event(conn, 'manager.notice.resolved', self._facts(json.loads(row['value'])))
 
-    def record_action(self, conn, card):
-        """Called in the same transaction as the action's terminal result. Never scan historical cards."""
-        if card['status'] not in ('done', 'failed'):
+    def record_action(self, conn, repair):
+        """Called in the same transaction as the action's terminal result."""
+        if repair['status'] not in ('done', 'failed'):
             return
-        action = card['action']
-        target = json.dumps([action, card['args']], sort_keys=True, separators=(',', ':'))
+        action = repair['action']
+        target = json.dumps([action, repair['args']], sort_keys=True, separators=(',', ':'))
         key = PREFIX + 'action:' + hashlib.sha256(target.encode()).hexdigest()
         # Names are from the fixed action catalog. Never copy args, descriptions, stderr or result data.
-        self._observe(conn, key, card['status'] == 'failed',
-                      {'kind': 'host_action_failed', 'action': action, 'card_id': card['id']})
+        self._observe(conn, key, repair['status'] == 'failed',
+                      {'kind': 'host_action_failed', 'action': action, 'repair_id': repair['id']})
 
     def observe_version(self):
         status = host_helper.status()
@@ -62,7 +62,7 @@ class HostIncidents:
 
     @staticmethod
     def _facts(incident):
-        return {k: incident[k] for k in ('id', 'kind', 'opened_at', 'action', 'card_id') if k in incident}
+        return {k: incident[k] for k in ('id', 'kind', 'opened_at', 'action', 'repair_id') if k in incident}
 
     def context(self):
         """Current unresolved observations for an owner turn, with an empty snapshot on recovery."""

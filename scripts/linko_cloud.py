@@ -30,7 +30,7 @@ import time
 import urllib.parse
 import warnings
 
-VERSION = '2026.12.26.1'  # the installed copy runs outside the repository: bump on every change
+VERSION = '2026.12.27.1'  # the installed copy runs outside the repository: bump on every change
 USER, HOST = 'mint1', 'kitmint'
 SELF = '/usr/local/lib/linko-cloud/linko_cloud.py'
 ROOT_HELPER = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-I', SELF]
@@ -377,7 +377,7 @@ def mask(value, secrets):
 
 
 def dns_body(token, zone_path, body):
-    """Only a brand-new name: changing or shadowing an existing record can redirect traffic and needs a card."""
+    """Only a brand-new name: changing or shadowing an existing record can redirect traffic and is a separate change."""
     try:
         record = json.loads(body)
     except ValueError:

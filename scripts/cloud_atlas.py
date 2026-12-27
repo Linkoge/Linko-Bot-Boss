@@ -1,17 +1,16 @@
-"""The Atlas recipe of the root cloud approver: one plan of several steps, approved once. The caller supplies the installed menu
-and service, never executable steps."""
-import dataclasses
+"""The Atlas job of the root cloud approver: connect the registered VM `atlas` to the tailnet, in steps that can be repeated.
+
+Every run looks at the live state, skips what is already right, continues with the first missing step and stops at a real
+failure, which it names with the expected and the found values. Nothing about an earlier run is remembered or needed.
+"""
 import hashlib
 import ipaddress
 import itertools
 import json
 import re
-import secrets
-import threading
-import time
 
-SECONDS = 480
 SETTLE_SECONDS = 30  # how long a check is repeated while Tailscale may only be slow to show a change
+KEY_SECONDS = 300
 TAG = 'tag:atlas'
 OWNERS = {TAG: ['autogroup:admin']}
 DEVICES = '/tailnet/-/devices?fields=all'
@@ -21,30 +20,6 @@ SECTIONS = ('tagOwners', 'groups', 'hosts', 'nodeAttrs', 'acls', 'grants', 'test
 FIELDS = {'acls': {'action', 'src', 'dst', 'proto'}, 'grants': {'src', 'dst', 'ip', 'app'}, 'nodeAttrs': {'target', 'attr'},
           'ssh': {'action', 'src', 'dst', 'users', 'checkPeriod', 'acceptEnv'}}
 TAG_OWNERS = rf'tag:[a-z0-9-]+|group:[a-z0-9_-]+|{LOGIN}|autogroup:(?:member|owner|admin|it-admin|network-admin|billing-admin|auditor)'
-
-
-class Job:
-    """Only the original, still-open proposal connection can attest that its manager turn is still waiting."""
-
-    def __init__(self, connection):
-        self.connection = connection
-        self.lock = threading.Lock()
-        self.deadline = time.monotonic() + SECONDS
-        self.closed = False
-
-    def check(self):
-        with self.lock:
-            if self.closed or time.monotonic() >= self.deadline:
-                return False
-            try:
-                nonce = secrets.token_hex(16).encode() + b'\n'
-                self.connection.settimeout(3)
-                self.connection.sendall(nonce)
-                # A short response is also a refusal. No buffered keepalives.
-                self.closed = self.connection.recv(len(nonce)) != nonce
-            except OSError:
-                self.closed = True
-            return not self.closed and time.monotonic() < self.deadline
 
 
 class Unsettled(Exception):
@@ -120,7 +95,7 @@ def inventory(planner, ops, joined=None):
     if main.get('isExternal') or not isinstance(login, str) or not re.fullmatch(LOGIN, login):
         raise ops.Refused('main', 'Tailscale does not name a clear owner of Main, so nobody can be given access to Atlas.')
     if others := [row for row in tagged if row['nodeId'] != joined]:
-        raise ops.Refused('occupied', f'Another device already has tag:atlas: {", ".join(map(label, others))}.'
+        raise ops.Refused('occupied', f'Another device already has tag:atlas: expected none besides the Atlas VM, found {", ".join(map(label, others))}.'
                           + (f' The Atlas VM itself reports node id {joined}.' if joined else ''))
     # An address of a device shared in from another tailnet is not reserved in this one.
     used = {a for row in rows if row['nodeId'] != joined and not row.get('isExternal') for a in devices[row['nodeId']]}
@@ -185,7 +160,7 @@ class Rules:
                                         'Tailscale policy first, then ask again.')
 
     def recipe(self, login):
-        """Whether the recipe's own tag owner and grant are both live already. Any other mention of the tag is refused by name."""
+        """Which of the two own pieces, tag owner and grant, are live already. Any other mention of the tag is refused by name."""
         grant, found = grant_for(login), set()
         only = f'may be mentioned only by {shown(OWNERS, self.ops)} in "tagOwners" and {shown(grant, self.ops)} in "grants", once each'
         for section, value in self.policy.items():
@@ -197,10 +172,7 @@ class Rules:
                 if section in found or not same(entry, {'tagOwners': OWNERS, 'grants': grant}.get(section)):
                     self.refuse(where, f'already mentions tag:atlas: found {shown(entry, self.ops, self.clean)}, but it {only}')
                 found.add(section)
-        if len(found) == 1:
-            have, lack = ('tagOwners', 'grants') if 'tagOwners' in found else ('grants', 'tagOwners')
-            self.refuse(f'section "{have}"', f'already mentions tag:atlas, but its counterpart in "{lack}" is missing: it {only}')
-        return bool(found)
+        return found
 
     def texts(self, values, where, what, empty=False):
         if not isinstance(values, list) or not (values or empty) or any(not isinstance(v, str) for v in values):
@@ -280,8 +252,8 @@ class Rules:
 
 
 def atlas_policy(text, login, used, ops, clean=str):
-    """(new text, what existing rules already allow). Adds one tag and one grant and leaves every other character alone. The text
-    comes back unchanged when exactly these two are live already."""
+    """(new text, what existing rules already allow). Adds what is missing of one tag owner and one grant and leaves every other
+    character alone. The text comes back unchanged when both are live already."""
     openings = {}
     old = ops.hujson(text, openings)
     rules, notes = Rules(old, login, used, ops, clean), []
@@ -289,19 +261,20 @@ def atlas_policy(text, login, used, ops, clean=str):
         where = where[0].upper() + where[1:]
         people = [rules.shown(s) for s in sources if s != 'autogroup:shared']
         if people:
-            wider = '' if ports == 'TCP 8787' else ' That is more than the TCP 8787 this card adds.'
+            wider = '' if ports == 'TCP 8787' else ' That is more than the TCP 8787 this job adds.'
             notes.append(f'{where} already lets {", ".join(people)} reach Atlas: {ports} (destination {ops.quote(rules.shown(target))}).{wider} '
                          'It stays as it is.')
         if len(people) < len(sources):
             notes.append(f'{where} is for people you share devices with (autogroup:shared) and its destination {ops.quote(rules.shown(target))} '
                          f'includes Atlas: {ports}. Tailscale lets them reach only devices shared with them. Atlas joins unshared, so they '
                          'cannot open it, but sharing Atlas later would let them in.')
-    if rules.placed:
+    grant = grant_for(login)
+    missing = {k: v for k, v in (('tagOwners', OWNERS), ('grants', [grant])) if k not in rules.placed}
+    if not missing:
         return text, notes
-    grant, owners = grant_for(login), OWNERS
-    expected = old | {'tagOwners': owners | old.get('tagOwners', {}), 'grants': [grant, *old.get('grants', [])]}
+    expected = old | {k: v | old.get(k, {}) if k == 'tagOwners' else [*v, *old.get(k, [])] for k, v in missing.items()}
     inserts, extra = [], {}
-    for key, value in [('tagOwners', owners), ('grants', [grant])]:
+    for key, value in missing.items():
         if key in old:
             inserts.append((openings[key], '\n    ' + json.dumps(value, ensure_ascii=False)[1:-1] + ','))
         else:
@@ -315,218 +288,126 @@ def atlas_policy(text, login, used, ops, clean=str):
     return text, notes
 
 
-def build(planner, spec, ops):
-    """Derive every request, dependency, expected state and display string from the fixed menu."""
-    if spec != {'recipe': 'atlas'}:
-        raise ops.Refused('invalid', 'The only group is the atlas recipe.')
-    api, warnings = planner.api, ['Risk of partial changes. A failed check stops the remaining steps.']
-    key = api.key('tailscale')
-    title = 'Connect Atlas to Tailscale'
-    target = planner.targets.get('atlas')
-    if not target:
-        raise ops.Refused('unknown_target', 'Register atlas in a trusted Main terminal with sudo linko-cloud-approver target-add atlas VM-NAME.')
-    main, used = inventory(planner, ops)
-    old, etag = api.policy()
-    policy, notes = atlas_policy(old, main['login'], used, ops, api.clean)
-    placed = policy == old
-    join = planner.joining('atlas', target, TAG, 300)
-    scope = (f"Every device signed in to Tailscale as {main['login']}, the owner of Main ({main['host']}), may open Atlas (tag:atlas) on TCP 8787. "
-             'The grant includes nobody else, also not people you share devices with. '
-             + ('Existing rules also include Atlas: see the warnings. ' if notes else 'No other rule includes Atlas. ')
-             + 'No rule lets tag:atlas start connections to other devices.')
-    checks = 'check Main, its owner, that no rule lets Atlas out and that no device has tag:atlas yet.'
-    if placed:
-        steps = [{'operation': 'verify_policy', 'text': f'The policy is already in place, so it is not written again. {scope} Read it again and {checks}'}]
-        undo = 'This card does not change the policy. Remove the device separately.'
-    else:
-        change = planner.draft('tailscale_set_policy', {'policy': policy})
-        if change.previous != {'policy': old, 'etag': etag}:
-            raise ops.Refused('changed', 'The policy changed during planning.')
-        steps = [
-            {'operation': 'tailscale_set_policy', 'draft': dataclasses.asdict(change), 'text': 'Back up and extend the tailnet policy. ' + scope},
-            {'operation': 'verify_policy', 'text': f'Read back the live policy, compare its rules with the plan and {checks}'}]
-        warnings += change.warnings
-        undo = 'Taking the policy back needs a new approval. Remove the device separately.'
-    steps += [
-        {'operation': 'tailscale_create_auth_key', 'draft': dataclasses.asdict(join),
-         'delivery': planner.guests.JOIN, 'failure': 'DELETE /tailnet/-/keys/{created_id}',
-         'text': f"Join {ops.quote(target['domain'])} ({target['uuid']}) to the tailnet with a fresh, preauthorized, single-use tag:atlas key (5 minutes). Revoke on failure."},
-        {'operation': 'verify_device', 'text': 'Match the running guest to the only device with tag:atlas, and check the policy, Main and its owner again.'}]
-    warnings += notes + ['Atlas stays in the tailnet until removed. Tailnet admins can assign this tag.']
-    # What execute() checks again, wherever the steps stand.
-    facts = {'undoable': 'no' if placed else 'partly', 'atlas': {'main': main, 'target': target, 'policy': policy}}
-    diffs = []
-    for number, step in enumerate(steps, 1):
-        step['after'] = number - 1
-        if 'draft' in step:
-            diffs.append(f"Step {number} · {step['operation']}\n" + step['draft']['diff'])
-    display = {'summary': title, 'warnings': warnings, 'diff': '\n\n'.join(diffs), 'steps': [s['text'] for s in steps]}
-    text = json.dumps(display, ensure_ascii=False)
-    if api.clean(text) != text or any('***' in part for part in diffs):
-        raise ops.Refused('hidden', 'Cannot show this group in full.')
-    return {**display, **facts, 'service': 'tailscale', 'sequence': steps, 'undo_text': undo,
-            'account': hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()}
+class Atlas:
+    """One run. `service` is the Approver: its clock, its audit log and its ordinary changes, each recorded with its own undo."""
+    STEPS = ('look', 'policy', 'join', 'check')
+    NAMES = {'look': 'read Main, the VM, the device list and the policy', 'policy': 'put the Atlas rules into the tailnet policy',
+             'join': 'join the VM to the tailnet', 'check': 'check the finished connection'}
 
+    def __init__(self, service, api, ops):
+        self.service, self.api, self.ops = service, api, ops
+        self.planner = service.planner(api)
+        self.target = self.planner.targets.get('atlas')
+        if not self.target:
+            raise ops.Refused('unknown_target', 'Atlas is not registered. Next step, in a terminal on Main: sudo linko-cloud-approver target-add atlas VM-NAME')
+        self.vm = ops.quote(self.target['domain'])
 
-def rights(value):
-    """The capabilities of a key without the fields that say no, which Tailscale may leave out or add."""
-    return {k: found for k, v in value.items() if (found := rights(v))} if isinstance(value, dict) else value
+    # the live state
 
-
-def recheck(plan, fresh, ops, clean):
-    """Refuses when what the card said is no longer so. The texts are not compared: a device that came or went may change a warning."""
-    changed = 'changed since the card was made'
-    if plan['account'] != fresh['account']:
-        raise ops.Refused('changed', f'The saved {plan["service"]} key {changed}. Request a new plan.')
-    if (text := difference(*(ops.hujson(p['atlas']['policy']) for p in (plan, fresh)), ops, clean)):
-        raise ops.Refused('changed', f'The live policy {changed}, in {text} Request a new plan.')
-    for number, (old, new) in enumerate(itertools.zip_longest(plan['sequence'], fresh['sequence'], fillvalue={}), 1):
-        old, new = ({k: v for k, v in step.items() if k != 'text'} for step in (old, new))
-        if same(old, new):
-            continue
-        if 'tailscale_set_policy' in (old.get('operation'), new.get('operation')):
-            text = f'The text of the live policy {changed} (its layout, its comments, or the change was already saved).'
-        else:
-            what = difference(*((step.get('draft') or {}).get('previous') or {} for step in (old, new)), ops, clean)
-            text = f'Step {number} ({old.get("operation")}) {changed}' + (f', in {what}' if what else '.')
-        raise ops.Refused('changed', f'{text} Request a new plan.')
-
-
-def execute(service, plan, ops, save, canonical):
-    """Stop at the first discrepancy. Persist the inverse before each write and the last verified step afterwards."""
-    api = ops.Api(service.cloud)
-    plan_id, steps = plan['id'], plan['sequence']
-    record = {'status': 'none', 'progress': {}, 'inverses': {}, 'completed': 0}
-    path = service.file(plan_id, 'undo')
-    uncertain = False
-    key_id = None
-
-    def checkpoint():
-        save(path, canonical(record))
-
-    def guard():
-        job = service.jobs.get(plan_id)
-        if not job or not job.check():
-            raise ops.Refused('cancelled', 'The job ended or stopped responding.')
-        if not plan['created_at'] <= service.now() < plan['expires_at']:
-            raise ops.Refused('expired', 'The approval expired.')
-
-    def send(draft):
-        nonlocal uncertain
-        guard()
-        uncertain = True
+    def node(self):
+        """The node id the VM itself reports; None while it belongs to no tailnet."""
+        guests = self.service.guests
         try:
-            return api.write(plan['service'], draft['send'])
-        except ops.Refused:  # explicit refusal, unlike a lost response
-            uncertain = False
-            raise
+            guests.ready(self.target)
+            return None
+        except self.ops.Refused as reason:
+            if reason.code != 'target_joined':
+                raise
+        try:
+            return guests.identity(self.target)
+        except Exception:
+            raise Unsettled(f'The VM {self.vm} belongs to a tailnet, but its Tailscale is not running: expected a running Tailscale.') from None
 
-    def settled(check):
+    def look(self):
+        """(Main and its owner, the node id of Atlas or None, live policy text, the text with nothing missing, notes)."""
+        return self.settled(self.live)
+
+    def live(self):
+        node = self.node()
+        main, used = inventory(self.planner, self.ops, node)
+        live, _ = self.api.policy()
+        return main, node, live, *atlas_policy(live, main['login'], used, self.ops, self.api.clean)
+
+    def settled(self, check):
         """Repeat a check for a short while: Tailscale may show a saved policy or a new device a little later."""
-        end = service.clock() + SETTLE_SECONDS
+        end = self.service.clock() + SETTLE_SECONDS
         while True:
-            guard()
             try:
                 return check()
             except Unsettled as late:
                 text = str(late)
-            except service.cloud.Offline:
+            except self.service.cloud.Offline:
                 text = 'Tailscale could not be reached for a check.'
-            left = end - service.clock()
+            left = end - self.service.clock()
             if left <= 0:
-                raise ops.Refused('changed', f'{text} It was checked again for {SETTLE_SECONDS} seconds.')
-            service.sleep(min(2, left))
+                raise self.ops.Refused('unverified', f'{text} It was checked again for {SETTLE_SECONDS} seconds.')
+            self.service.sleep(min(2, left))
 
-    def current(joined=None):
-        """The addresses other devices hold now, once Main, its owner and the VM are the ones on the card."""
-        planner = service.planner(api)
-        main, used = inventory(planner, ops, joined)
-        old, target = atlas['main'], planner.targets.get('atlas')
-        for what, expected, found in (('The registered VM target atlas', atlas['target'], target), ("Main's device", old['node'], main['node']),
-                                      ("Main's owner", old['login'], main['login'])):
-            if not same(expected, found):
-                raise ops.Refused('changed', f'{what} changed: expected {shown(expected, ops)}, found {shown(found, ops)}.')
-        return used
+    def plan(self):
+        """What the owner is asked about. `state` covers who and what it is for, not which steps are left."""
+        main, node, live, policy, notes = self.look()
+        left = [self.NAMES[s] for s, missing in (('policy', policy != live), ('join', not node)) if missing]
+        text = (f"Connect the VM {self.vm} to Tailscale as {TAG}. Every device signed in as {main['login']}, the owner of Main ({main['host']}), may then "
+                'open it on TCP 8787. The new rule includes nobody else, and no rule lets Atlas start connections to other devices.')
+        facts = [main, self.target, notes, self.api.key('tailscale')['id']]
+        return {'operation': 'connect_atlas', 'service': 'tailscale', 'summary': self.api.clean(text), 'left': left,
+                'warnings': [self.api.clean(n) for n in notes], 'undoable': 'partly',
+                'undo_text': 'The policy can be put back by undo; the device is removed separately.',
+                'state': hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()}
 
-    def verify():
-        used, live = current(joined), ops.hujson(api.policy()[0])
-        # Judged by the rules and addresses of this moment: a removed device may have freed an address for Atlas.
-        Rules(live, atlas['main']['login'], used, ops, api.clean).reaching()
-        if text := difference(ops.hujson(atlas['policy']), live, ops, api.clean):
-            raise Unsettled(f'The live policy differs from the plan in {text}')
+    # the steps: each returns whether there was something to do
 
-    def verify_joined():
-        nonlocal joined
-        try:
-            joined = service.guests.identity(atlas['target'])
-        except Exception:
-            raise Unsettled(f'The VM {vm} does not report a running Tailscale.') from None
-        verify()
+    def policy(self):
+        _, _, live, policy, _ = self.look()
+        if policy == live:
+            return False
+        self.change('tailscale_set_policy', self.planner.draft('tailscale_set_policy', {'policy': policy}))
 
-    number, joined, atlas = 1, None, plan['atlas']
-    vm = ops.quote(atlas['target']['domain'])
-    try:
-        guard()
-        current()
-        recheck(plan, build(service.planner(api), plan['spec'], ops), ops, api.clean)
-        for number, step in enumerate(steps, 1):
-            guard()
-            operation, draft = step['operation'], step.get('draft')
+        def saved():
+            if text := difference(self.ops.hujson(policy), self.ops.hujson(self.api.policy()[0]), self.ops, self.api.clean):
+                raise Unsettled(f'The live policy differs from the saved one in {text}')
+        self.settled(saved)
+        return True
+
+    def join(self):
+        if self.checked():
+            return False
+        self.change('tailscale_create_auth_key', self.planner.joining('atlas', self.target, TAG, KEY_SECONDS))
+        return True
+
+    def check(self):
+        if not self.checked():
+            raise self.ops.Refused('unverified', f'The VM {self.vm} is not in the tailnet: expected a running Tailscale with {TAG}, found none.')
+        return True
+
+    def checked(self):
+        """The node id of Atlas, or None. Refuses when the rules are not in place, whoever changed them."""
+        _, node, live, policy, _ = self.look()
+        if policy != live:
+            raise self.ops.Refused('unverified', 'The live policy no longer has the Atlas rules: expected ' + shown(OWNERS, self.ops) + ' in "tagOwners" and the TCP 8787 grant.')
+        return node
+
+    def change(self, operation, draft):
+        made = self.service.run(self.api, operation, draft)
+        if made['status'] != 'done':
+            raise self.ops.Refused('unknown_outcome' if made['status'] == 'unknown' else made['code'] or 'failed', made['text'])
+
+    def run(self):
+        done = []
+        for number, step in enumerate(self.STEPS, 1):
             try:
-                service.audit('step', required=True, plan=plan_id, step=number, operation=operation)
-            except OSError:
-                raise ops.Refused('audit', 'The root audit log could not be written.') from None
-            if operation == 'verify_policy':
-                settled(verify)
-            elif operation == 'verify_device':
-                settled(verify_joined)
-                key_id = None  # used and verified
-            elif operation == 'tailscale_create_auth_key':
-                service.guests.ready(atlas['target'])
-                settled(verify)
-                answer = send(draft)
-                if answer.get('keyType', 'auth') != 'auth' or answer.get('id') == api.key('tailscale')['id'] or answer.get('scopes'):
-                    raise ops.Refused('unverified', 'Tailscale did not answer with a new device key.')
-                key_id = ops.DEVICE(answer.get('id'))
-                record['progress'] = {'key_id': key_id}
-                checkpoint()
-                key = answer.get('key')
-                if not isinstance(key, str) or not key:
-                    raise ops.Refused('unverified', 'Tailscale created a key but did not return it.')
-                api.secrets.append(key)
-                wanted, given = (rights(v) or {} for v in (json.loads(draft['send']['body'])['capabilities'], answer.get('capabilities')))
-                if not same(wanted, given):
-                    raise ops.Refused('unverified', f'The new key has other rights than planned: expected {shown(wanted, ops)}, found {shown(given, ops, api.clean)}.')
-                service.guests.ready(atlas['target'])
-                settled(verify)
-                guard()
-                if not service.guests.join(atlas['target'], key):
-                    raise ops.Refused('join_failed', f'The VM {vm} did not join the tailnet.')
-                # A guest command exit alone cannot establish success.
-            else:
-                if operation != 'tailscale_set_policy':
-                    raise ops.Refused('invalid', 'Unsupported step.')
-                record['inverses'][str(number)] = draft['inverse']
-                record['status'] = 'available'
-                checkpoint()
-                send(draft)
-                uncertain = False
-            record['completed'] = number
-            checkpoint()
-            service.audit('step_done', plan=plan_id, step=number)
-        key = {'id': record['progress']['key_id'], 'target': 'atlas', 'tag': TAG, 'expires': 'used up', 'outcome': 'joined'}
-        return service.finish(plan, 'done', f'Completed all {len(steps)} steps.', key=key)
-    except Exception as error:
-        code = error.code if isinstance(error, ops.Refused) else 'verification_failed'
-        reason = (str(error) if isinstance(error, ops.Refused) else 'Tailscale or Cloudflare could not be reached.' if isinstance(error, service.cloud.Offline)
-                  else 'The operation or verification did not return a reliable result.')
-        if uncertain and operation == 'tailscale_create_auth_key' and not key_id:
-            reason += ' A new key may exist. Inspect and revoke it in Tailscale now.'
-        if key_id:
-            reason = reason.replace(' No key was created.', '')
-            revoked = service.revoke(api, key_id)
-            service.audit('key_cleanup', plan=plan_id, revoked=revoked)
-            reason += f' Key id {key_id} ' + ('revoked.' if revoked else 'could not be confirmed revoked. Check it in Tailscale now.')
-        status = 'unknown' if uncertain else 'partial' if record['completed'] else 'refused'
-        prefix = f"Completed {record['completed']} of {len(steps)} steps. Stopped at step {number}. "
-        return service.finish(plan, status, prefix + api.clean(reason) + (' ' + service.UNKNOWN if uncertain else ''), code)
+                self.service.audit('step', required=True, operation='connect_atlas', step=step)
+                made = getattr(self, step)()
+            except Exception as error:
+                code, reason = ((error.code, str(error)) if isinstance(error, self.ops.Refused) else
+                                ('audit', 'The root audit log could not be written.') if isinstance(error, OSError) else
+                                ('unreachable', 'Tailscale could not be reached.') if isinstance(error, self.service.cloud.Offline) else
+                                ('internal', f'Internal error ({type(error).__name__}).'))
+                status = 'unknown' if code == 'unknown_outcome' else 'failed'
+                self.service.audit('result', operation='connect_atlas', status=status, code=code, step=step)
+                return {'operation': 'connect_atlas', 'status': status, 'code': code, 'steps': [*done, {'step': self.NAMES[step], 'status': status}],
+                        'text': f'Stopped at step {number} of {len(self.STEPS)} ({self.NAMES[step]}): {self.api.clean(reason)} '
+                                'Running it again continues here; finished steps are not repeated.'}
+            done.append({'step': self.NAMES[step], 'status': 'done' if made else 'already done'})
+        self.service.audit('result', operation='connect_atlas', status='done', code='')
+        return {'operation': 'connect_atlas', 'status': 'done', 'code': '', 'steps': done, 'text': 'Atlas is connected and checked.'}

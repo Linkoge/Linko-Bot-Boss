@@ -1,6 +1,6 @@
 'use strict';
-// Tailscale and Cloudflare through the root cloud approver (ai_manager/cloud_approvals.py): the Settings block with the
-// project's switch and what is wrong with the service. The Approve cards are in host-helper.js.
+// Tailscale and Cloudflare through the root cloud approver (ai_manager/cloud_access.py): the Settings block with the
+// project's switch and what is wrong with the service.
 const cloudPanel={state:null,project:null,busy:false,request:0};
 function commandLine(text,command){
   const nodes=[document.createTextNode(text)];
@@ -20,7 +20,7 @@ function renderCloudPanel(){
   if(!cloudPanel.busy)box.checked=!!found.enabled;
   box.disabled=cloudPanel.busy||!project||(!found.installed&&!found.enabled);
   $('cloud-switch-note').textContent=!project?'Select a project to switch it on or off.':
-    'Off by default. On: this chat may read both services and make changes there. A change to who can get in, or one that cannot be restored, waits on a card for your approval. The keys never reach the chat.';
+    'Off by default. On: this chat may read both services and make changes there. A change to who can get in, or one that cannot be restored, is done only after you agree to it in the chat. The keys never reach the chat.';
 }
 async function loadCloud(){
   if(state.restricted||!state.portfolio?.cloud){renderCloudPanel();return;}

@@ -1,12 +1,12 @@
 """The fixed menu of the root cloud approver (scripts/cloud_approver.py): what may be changed at Tailscale and Cloudflare,
-which of these changes the owner must approve first, and the plain words that describe each change.
+which of these changes the owner is asked about first, and the plain words that describe each change.
 
 Every operation takes a few strictly checked arguments, reads the live state itself and returns a Draft: the state it
 saw, the ONE request that would be sent, a summary, the complete diff, what gets weaker and what undo can do. Draft.asks says
-why the owner must approve it: ACCESS (it changes who can get in, or that cannot be told) or DELETION (it cannot be
-restored). It is ACCESS unless the code below says otherwise; only an empty one runs without Approve. Nothing here
-writes. The approver stores the Draft, drafts again from the live state right before sending, and sends the
-request only if both drafts are equal. Operations not listed here do not exist: Cloudflare API tokens, members, billing,
+why the owner is asked first: ACCESS (it changes who can get in, or that cannot be told) or DELETION (it cannot be
+restored). It is ACCESS unless the code below says otherwise; only an empty one runs without a question. Nothing here
+writes. After the owner's answer the approver drafts again from the live state and sends the request only if that Draft is
+the one the question was about. Operations not listed here do not exist: Cloudflare API tokens, members, billing,
 account settings and zone deletion, Tailscale OAuth clients, users and other account administration have no entry, and WRITES
 is a second fixed list of methods and paths checked at the way out.
 
@@ -46,7 +46,7 @@ WRITES = {'tailscale': (
     ('DELETE', f'{ACCOUNT}/access/(?:apps/{UUID}/)?policies/{UUID}'),
     ('DELETE', f'{ACCOUNT}/workers/scripts/{SLUG}'), ('DELETE', f'{ACCOUNT}/pages/projects/{SLUG}'),
 )}
-NEVER = ('This is not on the menu, so it is refused, with or without approval. Never possible here: Cloudflare API tokens, members, '
+NEVER = ('This is not on the menu, so it is refused, whatever the owner says. Never possible here: Cloudflare API tokens, members, '
          'billing, account settings, deleting a zone; Tailscale OAuth clients, users and other account administration.')
 
 
@@ -67,7 +67,7 @@ class Unknown(Exception):
 
 @dataclass
 class Draft:
-    previous: object            # the live state this was planned against, compared again right before sending
+    previous: object            # the live state this was planned against, compared with the one the owner was asked about
     send: dict                  # {'method', 'path', 'body' (exact text or None), 'type', 'if_match'}
     summary: str
     diff: str
@@ -76,7 +76,7 @@ class Draft:
     warnings: list = field(default_factory=list)
     inverse: dict | None = None  # {'operation', 'args', 'id_arg'?, 'id_from'?}: id_arg is filled from the service's answer
     kind: str = 'request'       # or 'auth_key': the approver creates, delivers and if needed revokes
-    asks: str = ACCESS          # why the owner must approve this; '' runs at once
+    asks: str = ACCESS          # why the owner is asked first; '' runs at once
 
 
 # -- the way out -------------------------------------------------------------------------------------------------------
@@ -185,7 +185,7 @@ class Api:
         except self.cloud.Offline:
             raise Unknown() from None
         if status == 412:
-            raise Refused('changed', 'It was changed by someone else in the same moment, so nothing was written. Ask for a new card.')
+            raise Refused('changed', 'It was changed by someone else in the same moment, so nothing was written. Ask for it again.')
         try:
             data = json.loads(raw or b'null')
         except (ValueError, RecursionError):
@@ -557,12 +557,12 @@ def request(method, path, body=None):
 class Planner:
     def __init__(self, api, risk, dns, guests=None, targets=None, address=''):
         self.api, self.risk, self.dns, self.guests, self.targets, self.address = api, risk, dns, guests, targets or {}, address
-        self.recheck = self.hidden = False
+        self.hidden = False
 
-    def draft(self, operation, args, undo=False, recheck=False):
+    def draft(self, operation, args, undo=False):
         """The Draft of one operation from the live state. `undo` marks the saved arguments of an undo record: they are the
         service's own earlier state, may use UNDO_ONLY operations and may contain what a request may not."""
-        self.recheck, self.hidden = recheck, False
+        self.hidden = False
         if not undo:
             args = check(operation, args)
         elif operation not in UNDO_ONLY and operation not in OPERATIONS:
@@ -570,7 +570,7 @@ class Planner:
         self.api.key('tailscale' if operation.startswith('tailscale_') else 'cloudflare')
         text = json.dumps(args, ensure_ascii=False)
         if not undo and self.api.clean(text) != text:
-            raise Refused('invalid', 'This contains something that looks like a key or token. It could not be shown on the card, so it is refused.')
+            raise Refused('invalid', 'This contains something that looks like a key or token. It could not be shown to the owner, so it is refused.')
         try:
             draft = getattr(self, operation)(**args)
         except self.dns.Refused as problem:
@@ -628,7 +628,7 @@ class Planner:
 
     def tailscale_set_policy(self, policy):
         new = hujson(policy)
-        if not self.recheck and (problem := self.api.test_policy(policy)):
+        if problem := self.api.test_policy(policy):
             raise Refused('invalid', f'Tailscale does not accept this policy. {problem}')
         text, etag = self.api.policy()
         self.changed(text, policy)

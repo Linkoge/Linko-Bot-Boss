@@ -1,4 +1,4 @@
-"""Strict rules for one Cloudflare DNS record: argument checks, the API body and the plain line on a card.
+"""Strict rules for one Cloudflare DNS record: argument checks, the API body and the plain line shown to the owner.
 
 Standard library only and no imports from the app: the root cloud approver (scripts/cloud_approver.py) installs a
 root-owned copy of this file; the app itself uses only the small checks (admin_api.py).

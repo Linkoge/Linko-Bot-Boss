@@ -1,9 +1,8 @@
 """The app's side of the root host helper (scripts/host_helper.py; README "Root host helper").
 
 The helper is installed once by the owner as root and listens on a unix socket only the app user may use. Checks run at
-once (they only read), and so do the fixed repairs, but only when the owner's own message asked for one. A repair leaves a
-card with its result in the chat it came from. Every check, request and result is an `events` row (kind host.*); the
-cards live in settings rows host_action:ID.
+once (they only read), and so do the fixed repairs, but only when the owner's own message asked for one. The
+manager reports the result in the chat. Every check, request and result is an `events` row (kind host.*).
 
 The manager gets one more tool action, host_helper, only where the helper is installed (extend_tool, like Autopilot's),
 so the default manager tool stays byte for byte unchanged.
@@ -13,10 +12,9 @@ import hashlib
 import json
 import os
 import socket
-import time
 from pathlib import Path
 
-from .cards import UNCLEAR, surplus
+from .confirm import UNCLEAR
 from .db import new_id
 
 SOCKET_ENV, DIR_ENV = 'AI_MANAGER_HOST_HELPER_SOCKET', 'AI_MANAGER_HOST_HELPER_DIR'
@@ -24,8 +22,7 @@ DEFAULT_SOCKET, DEFAULT_DIR = '/run/linko-host-helper/helper.sock', '/usr/local/
 REPO = Path(__file__).resolve().parents[1]
 INSTALL = f'sudo python3 {REPO}/scripts/host_helper.py install'
 ACTION = 'host_helper'
-PREFIX = 'host_action:'
-KEEP = 40  # cards kept; older final ones are dropped (their events stay)
+_RUNNING = set()  # repairs under way in this process
 CHECK_SECONDS, ACTION_SECONDS = 60, 1300
 
 
@@ -106,9 +103,8 @@ def extend_tool(tool):
     properties = tool['inputSchema']['properties']
     properties['action']['enum'] = [*properties['action']['enum'], ACTION]
     properties['host'] = {'type': 'object', 'description': (
-        'host_helper: {op: check|repair|list, name, args}. check runs a read-only host check now: '
-        + ', '.join(helper.CHECKS) + '. repair runs a fixed root repair the owner asked for, now: ' + ', '.join(helper.ACTIONS) + '. args per name in context host_helper. '
-        'list shows the cards.')}
+        'host_helper: {op: check|repair, name, args}. check runs a read-only host check now: '
+        + ', '.join(helper.CHECKS) + '. repair runs a fixed root repair the owner asked for, now: ' + ', '.join(helper.ACTIONS) + '. args per name in context host_helper.')}
     tool['description'] += (' A root host helper is installed: host_helper runs fixed host checks and fixed '
                             'repairs; never give the owner shell commands for those.')
     return tool
@@ -125,7 +121,7 @@ def context():
             'actions': {k: {'args': rules(helper.CATALOG[k]['args']), 'does': helper.CATALOG[k]['text']}
                         for k in helper.ACTIONS},
             'note': 'Run a repair only when the owner asked for it and a check shows it is needed. Tell them in one '
-                    'sentence what it fixed.'
+                    'sentence what it fixed, or why it failed.'
                     + (f' The installed helper is outdated; the owner reinstalls it with: {INSTALL}' if state['outdated'] else '')}
 
 
@@ -157,56 +153,42 @@ class HostHelper:
         return reply
 
     def run(self, name, args, conversation_id, source='owner'):
-        """Runs one fixed repair now and keeps its result as a card. Audited as host.requested and host.result."""
+        """Runs one fixed repair now and returns its result. Audited as host.requested and host.result."""
         name, args = self._validate(name, args, 'action')
         if not self.db.one('SELECT 1 FROM conversations WHERE id=?', (conversation_id,)):
             raise ValueError('Select an existing conversation for the repair')
-        card = {'id': new_id(), 'action': name, 'args': args, 'description': catalog().describe(name, args),
-                'conversation_id': conversation_id, 'source': source, 'status': 'running', 'created_at': time.time()}
+        key = json.dumps([name, args], sort_keys=True)
+        if key in _RUNNING:
+            raise ValueError('This repair is already running')
+        _RUNNING.add(key)
+        try:
+            return self._run({'id': new_id(), 'action': name, 'args': args, 'description': catalog().describe(name, args)},
+                             {'source': source, 'conversation_id': conversation_id})
+        finally:
+            _RUNNING.discard(key)
+
+    def _run(self, repair, asked):
         with self.db.transaction() as conn:
-            for row in conn.execute("SELECT value FROM settings WHERE key LIKE 'host\\_action:%' ESCAPE '\\'").fetchall():
-                other = json.loads(row['value'])
-                if other['status'] == 'running' and (other['action'], other['args']) == (name, args):
-                    raise ValueError('This repair is already running')
-            conn.execute('INSERT INTO settings(key,value) VALUES(?,?)', (PREFIX + card['id'], json.dumps(card)))
-            self.db.event(conn, 'host.requested', {k: card[k] for k in ('id', 'action', 'args', 'source', 'conversation_id')})
-        self._trim()
-        return self._run(card)
-
-    def list(self, conversation_id=None):
-        rows = self.db.all("SELECT value FROM settings WHERE key LIKE 'host\\_action:%' ESCAPE '\\'")
-        cards = sorted((json.loads(r['value']) for r in rows), key=lambda c: c['created_at'])
-        return [c for c in cards if conversation_id is None or c['conversation_id'] == conversation_id]
-
-    def _trim(self):
-        for card in surplus(self.list(), KEEP):
-            self.db.run('DELETE FROM settings WHERE key=?', (PREFIX + card['id'],))
-
-    def _save(self, conn, card):
-        conn.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(card), PREFIX + card['id']))
-
-    def _run(self, card):
+            self.db.event(conn, 'host.requested', {k: repair[k] for k in ('id', 'action', 'args')} | asked)
         unclear = False
         try:
-            reply = self.call(card['action'], card['args'], ACTION_SECONDS)
+            reply = self.call(repair['action'], repair['args'], ACTION_SECONDS)
             if not isinstance(reply, dict):
                 raise TypeError('The host helper gave no clear answer')
         except ValueError as error:
             reply = {'ok': False, 'error': str(error)}
-        except Exception as error:  # never leave a card running
+        except Exception as error:
             reply, unclear = {'ok': False, 'error': UNCLEAR + str(error)[:500]}, True
         result = reply.get('result') if isinstance(reply.get('result'), dict) else {}
         ok = bool(reply.get('ok')) and result.get('ok', True) is not False  # apply_instance_adapter reports its exit
         error = '' if ok else str(reply.get('error') or result.get('stderr') or result.get('stdout') or 'failed')
-        card.update(status='unknown' if unclear else 'done' if ok else 'refused' if reply.get('refused') else 'failed', finished_at=time.time(),
-                    result=reply.get('result'), error=error[-1000:])
+        repair |= {'status': 'unknown' if unclear else 'done' if ok else 'refused' if reply.get('refused') else 'failed',
+                   'result': reply.get('result'), 'error': error[-1000:]}
         with self.db.transaction() as conn:
-            self._save(conn, card)
-            self.db.event(conn, 'host.result', {'id': card['id'], 'action': card['action'], 'status': card['status'],
-                                                'error': card['error'][:500]})
+            self.db.event(conn, 'host.result', {k: repair[k] for k in ('id', 'action', 'status')} | {'error': error[-1000:][:500]})
             if self.record_result:
-                self.record_result(conn, card)
-        return card
+                self.record_result(conn, repair)
+        return repair
 
 
 async def manager_action(db, args, conversation_id, internal, record_result=None):
@@ -216,12 +198,10 @@ async def manager_action(db, args, conversation_id, internal, record_result=None
     if not isinstance(host, dict):
         raise ValueError('host must be an object {op, name, args}')
     op, helper = host.get('op', 'check'), HostHelper(db, record_result=record_result)
-    if op == 'list':
-        return {'cards': helper.list(conversation_id)[-10:], 'status': status()}
     if op == 'check':
         return await asyncio.to_thread(helper.check, host.get('name', ''), host.get('args'), 'manager')
     if op == 'repair':
         if internal:
             raise ValueError('host_helper repair needs the owner\'s own message; report and wait')
         return await asyncio.to_thread(helper.run, host.get('name', ''), host.get('args'), conversation_id, 'manager')
-    raise ValueError('host.op is check, repair or list')
+    raise ValueError('host.op is check or repair')

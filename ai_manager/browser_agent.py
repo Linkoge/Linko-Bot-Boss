@@ -1,4 +1,4 @@
-"""The Browser manager harness (Main only): its whole tool set, its two settings and its owner Approve / No cards.
+"""The Browser manager harness (Main only): its whole tool set and its two settings.
 
 A Browser turn gets TOOLS and nothing else (chat.py): no manager_action (so no delegate, continue, deploy, admin or
 host_helper), no machine tools and, in claude_host.py, no built-in Claude tools and a scrubbed environment. Nothing
@@ -7,9 +7,10 @@ here lets the model change the whitelist or the box folder; only the owner's API
 The browser itself is ai_manager/browser_driver.py in its own process (whitelist and folder enforcement), run as the
 `linko-browser` user when that user exists (scripts/setup_browser_user.sh), else as the application user with a
 visible warning. A click runs at once unless it is one of the four things of RULES.md rule 14 (who can get in, money, sending
-as the owner, deleting for good) or does not show what it does; those wait on an Approve / No card (sensitive.MachineActions).
-Typing runs at once and the button that sends it asks, showing what was typed. A control that weakens security (risk.py)
-always waits, and its card says what the drawback is. Every result is untrusted (taint.py).
+as the owner, deleting for good) or does not show what it does; for those the owner is asked in the chat first (confirm.py), and
+the step runs only while the page, the element and what was typed are still the ones asked about.
+Typing runs at once and the button that sends it asks, naming what was typed. A control that weakens security (risk.py)
+always asks, and the question names the drawback. Every result is untrusted (taint.py).
 
 Sign-in: the owner types their own passwords in a visible window on the VNC display (`signin`); the driver's persistent
 profile keeps the session. Page tools are refused while that window is open.
@@ -27,9 +28,8 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import browser_driver, risk, sensitive, taint
+from . import browser_driver, confirm, risk, sensitive, taint
 from .browser_driver import Refused
-from .cards import UNCLEAR
 from .tool_content import ImageResult
 
 HARNESS = "browser"
@@ -62,7 +62,7 @@ TOOLS = (
     _tool("read", "The current page: text and interactive elements, each with a ref for the other tools."),
     _tool("screenshot", "A picture of the current page."),
     _tool("back", "Go back one page."),
-    _tool("click", "Click an element (ref from browser_read). It waits for the owner's approval when it changes who can get in, "
+    _tool("click", "Click an element (ref from browser_read). The owner is asked first when it changes who can get in, "
           "spends money, sends something as the owner, deletes for good or does not show what it does.", {"ref": _TEXT}, ["ref"]),
     _tool("fill", "Type a value into a field; the button that sends it asks the owner. Passwords are refused.",
           {"ref": _TEXT, "value": _TEXT}, ["ref", "value"]),
@@ -72,14 +72,13 @@ TOOLS = (
           {"ref": _TEXT, "key": _TEXT}, ["ref", "key"]),
     _tool("files", "The box folder, the only folder you can use: op 'list', or 'read' a text file by path.",
           {"op": {"type": "string", "enum": ["list", "read"]}, "path": _TEXT}, ["op"]),
-    _tool("upload", "Put a file from the box folder into a file input (waits for the owner's approval).",
+    _tool("upload", "Put a file from the box folder into a file input (the owner is asked first).",
           {"ref": _TEXT, "path": _TEXT}, ["ref", "path"]),
     _tool("lesson", "Save one short lesson for next time to lessons.md in the box folder.", {"text": _TEXT}, ["text"]),
     _tool("signin", "Let the OWNER sign in: op 'start' opens a visible window on their VNC display (url optional, on the "
           "whitelist), 'done' closes it when they say they are finished, 'status' checks it. You never type or see "
           "passwords; page tools are refused while the window is open.",
           {"op": {"type": "string", "enum": ["start", "done", "status"]}, "url": _TEXT}, ["op"]),
-    _tool("actions", "This chat's approval cards and whether the owner approved them."),
     _tool("extension", "The owner's own Chrome (any site). Reports whether it is connected.", {"task": _TEXT}),
 )
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
@@ -456,11 +455,6 @@ class Browser:
                             f"No display ({shown['reason']}): the browser runs headless and sign-in is unavailable."),
                 "isolation": isolation()}
 
-    def cards(self, conversation_id):
-        return [{k: c.get(k) for k in ("id", "tool", "description", "risk", "status", "error", "result")}
-                for c in sensitive.MachineActions(self.db).list(conversation_id)
-                if c["tool"].startswith(PREFIX)][-10:]
-
     def _log(self, ctx, payload):
         with self.db.transaction() as conn:
             self.db.event(conn, "browser.tool", {**payload, "conversation_id": ctx.get("conversation_id")},
@@ -493,7 +487,8 @@ class Browser:
             image = base64.b64decode(result.pop("image"))
             return ImageResult(taint.wrap(result), [image], "image/jpeg")
         warning = isolation()["warning"]
-        return {**taint.wrap(result), **({"warning": warning} if warning else {})}
+        asked = {k: result.pop(k) for k in ("status", "ran", "next") if result.get("ran") is False}  # ours, not the page's words
+        return {**asked, **taint.wrap(result), **({"warning": warning} if warning else {})}
 
     async def _run(self, action, args, ctx):
         if action == "extension":
@@ -511,8 +506,6 @@ class Browser:
             if args["op"] != "status":
                 raise Refused("op is start, done or status")
             return await self.signin_status()
-        if action == "actions":
-            return {"cards": self.cards(ctx.get("conversation_id"))}
         if action == "files":
             box = folder(self.db)
             Path(box).mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -529,9 +522,10 @@ class Browser:
             if not browser_driver.allowed(url, self.allowed_sites()):
                 raise Refused(browser_driver.refusal_text(url))
             if why := categories("open", url=url):
-                return self._ask("open", {"url": url}, why, f"Open {url[:300]}", ctx)
+                if question := self._ask("open", {"url": url}, why, f"Open {url[:300]}", ctx):
+                    return question
             self.typed = {}
-            return await self.send("open", url=url)
+            return await self.send("open", **({"approved": True} if why else {}), url=url)
         if action == "upload":
             browser_driver.box_bytes(folder(self.db), args["path"])  # refuse a bad path before asking
         if action == "press" and args["key"] not in MOVE_KEYS | ACT_KEYS:
@@ -555,49 +549,39 @@ class Browser:
         if why:
             detail = {"fill": f" with “{args.get('value', '')[:300]}”", "select": f" = {args.get('value', '')[:100]}",
                       "press": f" ({args.get('key')})", "upload": f" with the file {args.get('path')}"}.get(action, "")
-            if self.typed and sensitive.SEND in why:
-                detail += " with " + ", ".join(f"{k[:60]} “{v[:150]}”" for k, v in list(self.typed.items())[:12])
-            return self._ask(action, request, why, f"{action.title()} “{what[:150]}”{detail} on {url[:300]}", ctx,
-                             found)
+            typed = dict(self.typed) if sensitive.SEND in why else {}
+            if typed:
+                detail += " with " + ", ".join(f"{k[:60]} “{v[:150]}”" for k, v in list(typed.items())[:12])
+            if facts.get("row"):
+                detail += f" in “{facts['row']}”"
+            if question := self._ask(action, {**request, "typed": typed}, why, f"{action.title()} “{what[:150]}”{detail} on {url[:300]}",
+                                     ctx, found):
+                return question
+            try:
+                result = await self.send(action, approved=True, **request)
+            except Refused:
+                raise
+            except Exception as error:
+                raise Refused(confirm.UNCLEAR + str(error)[:500]) from None
+            if result.get("url") != url:
+                self.typed = {}  # sent: the page moved on
+            return result
         result = await self.send(action, **request)
         if action == "fill" and not _search_field(facts):
             self.typed[what] = args["value"]
         if hold := ([sensitive.SEND] if any(b.get("why") == browser_driver.FORM_BLOCKED for b in result.get("blocked") or ())
                     else [sensitive.UNCLEAR] if result.get("dialog") else None):
             self.held = dict([*self.held.items(), (control, hold)][-100:])
-            result["note"] = ("Not done: it submits a form or asks “are you sure”, which needs the owner's Approve. Open the "
-                              "page again if it is gone, then do the same step once more to show them the card.")
+            result["note"] = ("Not done: it submits a form or asks “are you sure”, which the owner has to be asked about. Open "
+                              "the page again if it is gone, then do the same step once more to get the question.")
         return result
 
     def _ask(self, action, args, why, what, ctx, found=None):
-        if found:
-            handoff = self.db.setting(taint.HANDOFF_KEY + str(ctx.get("execution_id")))
-            warnings = ([risk.HANDOFF, *handoff.get("warnings", [])] if handoff
-                        else risk.request_warnings(self.db, ctx.get("execution_id")))
-            found = {"drawback": found["drawback"], "alternative": found["alternative"], "warnings": warnings}
-        card = sensitive.MachineActions(self.db).propose(
-            PREFIX + action, args, why, ctx.get("conversation_id"),
-            description=f"Browser: {what} ({sensitive.describe(why)})", risk=found)
-        return {"status": "waiting_for_owner", "ran": False, "card_id": card["id"],
-                "note": "Not done. It is shown to the owner as an Approve / No card and runs only if they approve; "
-                        "check browser_actions later and keep the page as it is."}
-
-    async def decide(self, card_id, approve):
-        """The owner's Approve (runs exactly that action, if the page is unchanged) or No."""
-        from .admin_api import require_main
-        require_main()
-        actions = sensitive.MachineActions(self.db)
-        if approve and self.signing:
-            raise Refused("A sign-in window is open; finish it first, then approve")
-        card = actions.claim(card_id, approve)
-        if not approve:
-            return card
-        try:
-            result = await self.send(card["tool"].removeprefix(PREFIX), approved=True, **card["args"])
-        except Refused as error:
-            return actions.finish(card, False, None, str(error))
-        except Exception as error:  # never leave an approved card running
-            return actions.finish(card, False, None, UNCLEAR + str(error)[:500], unclear=True)
-        if result.get("url") != card["args"].get("expect", {}).get("url"):
-            self.typed = {}  # sent: the page moved on
-        return actions.finish(card, True, taint.wrap(result))
+        """The question for the owner, or None when they were asked exactly this and answered (confirm.py)."""
+        request = {"browser": action, "args": args}
+        if self.signing:
+            raise Refused("A sign-in window is open; finish it first")
+        if confirm.agreed(self.db, ctx, request):
+            return None
+        return confirm.ask(self.db, ctx, request, PREFIX + action, {
+            "changes": what, "why": sensitive.describe(why), **({k: found[k] for k in ("drawback", "alternative")} if found else {})})

@@ -1,26 +1,21 @@
 """The always-ask list (RULES.md rule 14): one classifier, enforced in code even on Full autonomy.
 
-Exactly four things wait for the owner's Approve: changing who can get in (passwords, accounts, access rules, keys), spending
+The owner is asked before exactly four things: changing who can get in (passwords, accounts, access rules, keys), spending
 money, sending something as the owner (mail, messages, posts, website forms) and deleting something for good.
 classify_command() (shell commands, pattern based), classify_path() (file writes) and classify_text() (an intended action
 in words, e.g. an automatic follow-up's objective) name the ones an action falls into. When a command hides what it runs
 (eval, decoded scripts) the answer is "unclear", which also asks: the classifier fails closed.
 
 Callers:
-- Machine access (autonomy.Autonomy.call): a matching machine_shell / machine_write_file call does not run; it
-  becomes an Approve / No card for the owner (MachineActions, POST /api/machine-actions/ID/decision).
-- The Browser harness (browser_agent.py): a matching click, form or upload becomes the same kind of card.
+- Machine access (autonomy.Autonomy.call): a matching machine_shell / machine_write_file call does not run; the owner is
+  asked in the chat first (confirm.py).
+- The Browser harness (browser_agent.py): the same for a matching click, form or upload.
 - Automatic follow-ups and auto tasks (followups.Followups.authorize) and Autopilot steps (autopilot.Engine): a
   matching objective is refused with a plain reason / waits for the owner's approval.
 The rule that the manager never changes its own limits stays where it is (autonomy_level, harness).
 """
-import json
 import re
 import shlex
-import time
-
-from .cards import surplus
-from .db import new_id
 
 ACCOUNTS, PAYMENT, SEND, DELETION, UNCLEAR = "accounts_keys", "payment", "send_as_owner", "deletion", "unclear"
 LABELS = {
@@ -237,72 +232,3 @@ def refusal(categories):
     """The plain reason an action on the always-ask list does not run automatically."""
     return (f"this {describe(categories)}, which is on the always-ask list ({RULE}): it never runs automatically, "
             "even on Full; the owner decides")
-
-
-# --- Approve / No cards for machine access -----------------------------------------------------------------------------
-PREFIX = "machine_action:"
-KEEP = 40
-
-
-class MachineActions:
-    """Machine-access calls on the always-ask list wait here as Approve / No cards (settings rows machine_action:ID).
-
-    Nothing runs before the owner presses Approve; every request, decision and result is an `events` row
-    (kind machine.*). The card runs through the same Autonomy switch, so turning Machine access off refuses it."""
-
-    def __init__(self, db):
-        self.db = db
-
-    def propose(self, tool, args, categories, conversation_id, source="manager", description=None, risk=None):
-        if not conversation_id or not self.db.one("SELECT 1 FROM conversations WHERE id=?", (conversation_id,)):
-            raise ValueError(f"Not run: this {describe(categories)} ({RULE}); ask the owner in their chat")
-        for card in self.list(conversation_id):
-            if card["status"] == "pending" and card["tool"] == tool and card["args"] == args:
-                return {**card, "note": "Already waiting for the owner"}
-        what = args.get("command") if tool == "machine_shell" else f"write {args.get('path')}"
-        card = {"id": new_id(), "tool": tool, "args": args, "categories": categories, "risk": risk,
-                "description": description or f"Run on this machine: {str(what)[:300]} ({describe(categories)})",
-                "conversation_id": conversation_id, "source": source, "status": "pending", "created_at": time.time()}
-        with self.db.transaction() as conn:
-            conn.execute("INSERT INTO settings(key,value) VALUES(?,?)", (PREFIX + card["id"], json.dumps(card)))
-            self.db.event(conn, "machine.requested", {k: card[k] for k in ("id", "tool", "categories", "source",
-                                                                          "conversation_id")})
-        self._trim()
-        return card
-
-    def list(self, conversation_id=None):
-        rows = self.db.all("SELECT value FROM settings WHERE key LIKE 'machine\\_action:%' ESCAPE '\\'")
-        cards = sorted((json.loads(r["value"]) for r in rows), key=lambda c: c["created_at"])
-        return [c for c in cards if conversation_id is None or c["conversation_id"] == conversation_id]
-
-    def _trim(self):
-        for card in surplus(self.list(), KEEP):
-            self.db.run("DELETE FROM settings WHERE key=?", (PREFIX + card["id"],))
-
-    def _save(self, conn, card):
-        conn.execute("UPDATE settings SET value=? WHERE key=?", (json.dumps(card), PREFIX + card["id"]))
-
-    def claim(self, card_id, approve):
-        """Record the owner's decision; returns the card (status running when approved, declined otherwise)."""
-        if not isinstance(approve, bool):
-            raise ValueError("Choose Approve or No")
-        with self.db.transaction() as conn:
-            row = conn.execute("SELECT value FROM settings WHERE key=?", (PREFIX + str(card_id),)).fetchone()
-            if not row:
-                raise ValueError("Unknown machine action")
-            card = json.loads(row["value"])
-            if card["status"] != "pending":
-                raise ValueError("This machine action was already decided")
-            card.update(status="running" if approve else "declined", decided_at=time.time())
-            self._save(conn, card)
-            self.db.event(conn, "machine.approved" if approve else "machine.declined",
-                          {"id": card["id"], "tool": card["tool"]})
-        return card
-
-    def finish(self, card, ok, result=None, error="", unclear=False):
-        card.update(status="unknown" if unclear else "done" if ok else "failed", finished_at=time.time(), result=result, error=str(error)[-1000:])
-        with self.db.transaction() as conn:
-            self._save(conn, card)
-            self.db.event(conn, "machine.result", {"id": card["id"], "status": card["status"],
-                                                   "error": card["error"][:500]})
-        return card

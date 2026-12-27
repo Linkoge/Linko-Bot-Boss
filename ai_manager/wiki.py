@@ -13,13 +13,10 @@ from threading import Lock
 from . import browser_agent, fence, harness, taint, wiki_index, wiki_secrets, wiki_source
 from .config import CODE_ROOT
 from .db import new_id
-from .sensitive import MachineActions
 from .wiki_errors import explain
 from .wiki_files import CONFLICT, SAVE_RECEIPT, FileNotes, protect_from_git
 from .wiki_migration import STATE, Migration
 
-# Approval cards written by releases that asked before updates, archives and restores.
-RETIRED_CARDS = ("wiki_change", "wikilinko_change")
 CHAT_TOOL = "wiki_note"
 OWNER_TURN = "wiki_owner_turn:"
 PREFIX = re.compile(r"^/wiki(?:\s|$)")
@@ -133,7 +130,9 @@ def parse(command):
 class Wiki:
     def __init__(self, db, chat, settings):
         self.db, self.chat, self.settings = db, chat, settings
-        self.retire_approvals()
+        with db.transaction() as conn:  # edits that waited for an answer in earlier versions: dropped, never applied
+            conn.execute("DROP TABLE IF EXISTS wiki_pending")
+            conn.execute("DROP TABLE IF EXISTS wiki_turn_edits")
         self.directories = self.configured(settings.wiki_directories)
         designated = self.configured(settings.wiki_writable_directories)
         self.writable = {project: path for project, path in designated.items() if self.directories.get(project) == path}
@@ -142,19 +141,6 @@ class Wiki:
         # A publication briefly releases SQLite's writer lock to commit its intent before the rename.
         self.operation_lock = Lock()
         self.refresh_task = None
-
-    def retire_approvals(self):
-        """Close cards left by an earlier release. Their staged text is dropped and never applied by the upgrade."""
-        actions = MachineActions(self.db)
-        for card in actions.list():
-            if card["tool"] in RETIRED_CARDS and card["status"] in {"pending", "running"}:
-                actions.finish(card, False, error=(
-                    "Not applied: Wiki edits no longer use approval. Ask for the edit again and it applies immediately."
-                    if card["status"] == "pending" else
-                    "The app restarted during this edit. Read the note to see whether it was applied."))
-        with self.db.transaction() as conn:
-            conn.execute("DROP TABLE IF EXISTS wiki_pending")
-            conn.execute("DROP TABLE IF EXISTS wiki_turn_edits")
 
     def configured(self, value):
         try:

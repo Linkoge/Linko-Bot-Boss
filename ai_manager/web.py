@@ -54,7 +54,7 @@ from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
-from . import admin_api, browser_agent, browser_driver, cards as approval_cards, cloud_approvals, fast_lane, flaky, host_helper, host_incidents, sensitive
+from . import admin_api, browser_agent, browser_driver, cloud_access, confirm, fast_lane, flaky, host_helper, host_incidents
 from .wiki import INDEX_CHANGES, PREFIX as WIKI_PREFIX, Wiki
 from .wiki_update import WikiUpdates
 from .todos import Todos
@@ -318,7 +318,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     if ignored := admin_api.hold_credentials():
         logging.getLogger(__name__).warning("admin.ignored_env %s: no longer used, remove them from the env file (the root cloud "
                                             "approver holds these keys)", ", ".join(ignored))
-    admin_api.retire_old_key_path(db)
+    confirm.start(db)
     registry = Registry(db, settings.project_roots, settings.fixed_project)
     tasks, auth = Tasks(db), Auth(db, settings)
     from .model_settings import active
@@ -330,7 +330,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     worker_factory = worker_factory or provider_factory
     chat = Chat(db, registry, server or provider_factory(settings))
     wiki = Wiki(db, chat, settings)
-    approval_cards.start(db)  # after Wiki, which closes its own old cards first
     chat.wiki = wiki
     wiki_updates = chat.wiki_updates = WikiUpdates(chat, wiki)
     # Send the exclusion through the existing protocol, including to an older installed Browser driver.
@@ -732,8 +731,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     # Root host helper (scripts/host_helper.py): checks and the fixed repairs run at once.
     @app.get('/api/host-helper', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    def host_helper_status(conversation_id: str | None = None):
-        return {**host_helper.status(), 'cards': host_helper.HostHelper(db).list(conversation_id)}
+    def host_helper_status():
+        return host_helper.status()
 
     @app.post('/api/host-helper/checks/{name}', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def host_helper_check(name: str, body: dict | None = None):
@@ -745,26 +744,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         record = incidents.record_action if incidents and incidents.enabled() else None
         return await asyncio.to_thread(host_helper.HostHelper(db, record_result=record).run, body.get('action', ''), body.get('args'),
                                        body.get('conversation_id'), 'owner')
-
-    @app.post('/api/cards/{card_id}/hide', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    def hide_card(card_id: str):
-        """The x on a finished approval card of any kind: gone from the chat page, kept in the records."""
-        found = next((c for c in [*host_helper.HostHelper(db).list(), *sensitive.MachineActions(db).list(),
-                                  *cloud_approvals.Approvals(db).list()] if c['id'] == card_id), None)
-        status = found and found['status']
-        if status == 'pending' and found.get('expires_at', time.time() + 1) <= time.time():
-            status = 'expired'  # also while the root service cannot be asked
-        return approval_cards.hide(db, card_id, status)
-
-    # Machine access on the always-ask list (ai_manager/sensitive.py, RULES.md rule 14): a card until Approve.
-    @app.post('/api/machine-actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def machine_action_decide(card_id: str, body: dict):
-        card = next((c for c in sensitive.MachineActions(db).list() if c['id'] == card_id), None)
-        owner_of = chat.browser if card and card['tool'].startswith(browser_agent.PREFIX) else autonomy_switch
-        try:
-            return await owner_of.decide(card_id, body.get('approve'))
-        except ValueError as error:
-            raise HTTPException(400, str(error)) from None
 
     # Browser harness (ai_manager/browser_agent.py), Main only: only the owner edits the whitelist and the box folder.
     def require_browser():
@@ -807,13 +786,15 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def browser_signin_done():
         return await browser_call(chat.browser.signin_done)
 
+    def owners_page(request: Request):
+        return not (browser_driver.BROWSER_ORIGIN_HEADER in request.headers or require_owner(request)["csrf"].startswith(deploy_health.CSRF_PREFIX))
+
     def owner_cloud(request: Request):
         """The owner's own login only: not a page the Browser harness opened, nor the deploy check's short session."""
-        if browser_driver.BROWSER_ORIGIN_HEADER in request.headers or require_owner(request)["csrf"].startswith(deploy_health.CSRF_PREFIX):
+        if not owners_page(request):
             raise HTTPException(403, 'Only the owner can change this')
 
-    # Admin harness (ai_manager/admin_api.py), Main only: reads run at once; a change that lets someone in is only a card until Approve.
-    # The decision route is the only way to approve a card, GitHub or cloud.
+    # Admin harness (ai_manager/admin_api.py), Main only. Changes are made in the chat; no route makes one.
     def admin_call(function, *args):
         try:
             return function(*args)
@@ -824,36 +805,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.get('/api/admin', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def admin_status():
-        return {**admin_api.status(db), 'cards': cloud_approvals.Approvals(db).cards() if admin_api.on_main() else []}
+        return admin_api.status(db)
 
     @app.post('/api/admin/reads/{name}', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def admin_read(name: str, body: dict | None = None):
         return await asyncio.to_thread(admin_call, admin_api.Admin(db).read, name, (body or {}).get('args'), 'owner')
 
-    @app.post('/api/admin/actions', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    async def admin_propose(body: dict):
-        if body.get('op') in admin_api.UNDO_ONLY:
-            raise HTTPException(400, 'That change is only proposed by undo')
-        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).propose, body.get('op', ''), body.get('args'),
-                                       body.get('conversation_id'), 'owner')
-
-    @app.post('/api/admin/actions/{card_id}/decision', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    async def admin_decide(card_id: str, body: dict):
-        if body.get('narrower') is True:
-            return await asyncio.to_thread(admin_call, admin_api.Admin(db).narrow, card_id)
-        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).decide, card_id, body.get('approve'),
-                                       body.get('digest'))
-
-    @app.post('/api/admin/actions/{card_id}/again', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    async def admin_again(card_id: str):
-        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).again, card_id)
-
-    @app.post('/api/admin/undo/{undo_id}', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
-    async def admin_undo(undo_id: str, body: dict):
-        return await asyncio.to_thread(admin_call, cloud_approvals.Approvals(db).undo, undo_id, body.get('conversation_id'),
-                                       'owner', (), body.get('step'))
-
-    # The root cloud approver (ai_manager/cloud_approvals.py), Main only: the owner's switch per project. This
+    # The root cloud approver (ai_manager/cloud_access.py), Main only: the owner's switch per project. This
     # route is the only way to it.
     def cloud_harness(project_id):
         from .harness import manager_turn
@@ -865,14 +823,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.get('/api/cloud', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def cloud_status(project_id: str | None = None):
         admin_call(admin_api.require_main)
-        cloud_approvals.state(fresh=True)
-        return cloud_approvals.summary(db, project_id, cloud_harness(project_id))
+        cloud_access.state(fresh=True)
+        return cloud_access.summary(db, project_id, cloud_harness(project_id))
 
     @app.put('/api/projects/{project_id}/cloud', dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
     def cloud_switch(project_id: str, body: CloudSwitch):
         if registry.get(project_id)['status'] == 'removed':
             raise ValueError('This project was removed')
-        return {'enabled': admin_call(cloud_approvals.set_enabled, db, project_id, body.enabled)}
+        return {'enabled': admin_call(cloud_access.set_enabled, db, project_id, body.enabled)}
 
     @app.get('/api/repair', dependencies=[Depends(require_owner), Depends(unrestricted)])
     def repair_status():
@@ -1729,11 +1687,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "activity": activity,
             "stoppable": core.stops.jobs(cards, activity, project_id, restricted),
             "host_agent": agent,
-            "host_actions": [] if restricted else approval_cards.on_page(db, host_helper.HostHelper(db).list()),
-            "machine_actions": [] if restricted else approval_cards.on_page(db, sensitive.MachineActions(db).list()),
             "host_helper": None if restricted else host_helper.status(),
-            "admin_actions": cloud_approvals.Approvals(db).cards(page=True) if admin_api.available(restricted) else [],
-            "cloud": cloud_approvals.summary(db, project_id, None if restricted else cloud_harness(project_id), restricted),
+            "cloud": cloud_access.summary(db, project_id, None if restricted else cloud_harness(project_id), restricted),
             "questions": db.all(
                 "SELECT q.*,e.project_id,e.task_id FROM questions q JOIN executions e ON e.id=q.execution_id WHERE q.status='pending'"
                 + (" AND e.project_id=?" if project_id else ""),
@@ -1917,8 +1872,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
             attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel, opus=body.opus,
-            cloud_origin=(request.headers.get('origin', '') if browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
-                          else '') if admin_api.available(restricted) else None,
+            typed=owners_page(request),
             wiki_owner=(browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
                         and wiki.accept_chat_grant(body.project_id))
         )
