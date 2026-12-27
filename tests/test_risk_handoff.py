@@ -11,7 +11,7 @@ from test_browser_harness import facts, with_opus
 from test_followups import World
 from test_harness import Threads
 
-from ai_manager import admin_api, browser_agent, browser_driver, harness, instance_sync, risk, taint
+from ai_manager import browser_agent, browser_driver, harness, instance_sync, risk, taint
 from ai_manager.claude_host import Host, scrubbed_env
 from ai_manager.db import Database
 

@@ -611,12 +611,15 @@ class Server:
         if os.geteuid() == 0:
             os.chown(self.path, self.uid, -1)
         self.sock.listen(MAX_CONNECTIONS)
+        self.sock.settimeout(1)  # a stop signal just before accept() would otherwise wait for the next request
         return self
 
     def serve_forever(self):
         while not self.closed:
             try:
                 connection, _ = self.sock.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 if self.closed:
                     return

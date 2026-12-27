@@ -867,3 +867,14 @@ def test_serve_answers_and_stops_cleanly(box, tmp_path, short):
     finally:
         process.kill()
         process.stderr.close()
+
+
+def test_a_stop_signal_just_before_the_wait_for_a_request_is_not_missed(short):
+    server = approver.Server(None, short / 's', os.getuid()).bind()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    time.sleep(0.2)
+    server.closed = True  # the handler has not run its shutdown(): nothing wakes accept()
+    thread.join(10)
+    assert not thread.is_alive()
+    server.close()
