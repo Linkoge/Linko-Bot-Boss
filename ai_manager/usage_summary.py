@@ -904,13 +904,13 @@ def maintain(data_dir, now=None):
                 totals, window = recent(conn, data_dir, meta, logged)
             goal = max(goal, settled)
             seq = window.first_seq(epoch(goal), window.seq)
-            full = recent(conn, data_dir, {}, logged)[0] if meta.get("refine") else Totals()
+            full = right or (recent(conn, data_dir, {}, logged)[0] if meta.get("refine") else Totals())
         if correct:
             with ledger.writing(data_dir) as (conn, meta):
                 ledger.correct(conn, meta, wrong, right)
         settle_days(data_dir, meta.get("settled"), settled, goal, totals, seq)
         with ledger.writing(data_dir) as (conn, meta):
-            ledger.refine(conn, meta, full)  # requests recovered after their day was folded
+            ledger.refine(conn, meta, full)  # requests recovered, or turns corrected, after their day was folded
             ledger.refine_repairs(conn, meta, full)
             ledger.refine_helpers(conn, meta, minute(now - HELPER_SECONDS))
             meta["refine"] = 0

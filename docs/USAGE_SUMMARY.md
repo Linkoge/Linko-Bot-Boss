@@ -97,46 +97,83 @@ python scripts/usage_sync.py extract --logs /path/to/.claude | python scripts/us
 `export` reads this installation's daily totals with optional inclusive ISO dates. The existing
 `python -m ai_manager.cli usage-summary` returns the same. `pull` runs one collection on Main. `refresh` maintains the
 ledger and price list of an installation that collects from nobody. `combine` reads Main's cache without contacting
-sources, the archive or providers. `extract` and `import` [complete missing details](#missing-details). The script uses `AI_MANAGER_DATA` when `--data` is absent.
+sources, the archive or providers. `extract` and `import` [complete missing details](#missing-details-and-lost-repairs). The script uses `AI_MANAGER_DATA` when `--data` is absent.
 
 ### Updating installations
 
 Update Main first and the others in any order later. Keys, forced commands, SSH and usage configuration stay as they are.
 Main asks for the current protocol. An installation that does not know it refuses, and is then asked for daily totals in
 its own protocol. It is shown as `daily only, needs update` and ranges take its days whole. After its update, the next
-collections fill in its minutes from 27 December 2026 without counting anything twice. Emergency repairs report prompt
-sizes and cache lifetimes once the [root-owned launcher](../README.md#emergency-host-repair) is refreshed; until then
-`extract` can complete them.
+collections fill in its minutes from 27 December 2026 without counting anything twice. Emergency repairs keep prompt
+sizes, cache lifetimes and the usage of failed and stopped runs once the
+[installed launcher](../README.md#emergency-host-repair) is refreshed; until then `extract` can complete them.
 
-### Missing details
+Starting the updated application [corrects resumed sessions](#resumed-sessions) once. Its next collection run corrects
+folded days, and Main then replaces its figures with the lower ones. Nothing has to be configured or repeated.
+
+### Resumed sessions
+
+Claude Code restores its counter when it resumes a session, so the `modelUsage` of a result covers the whole session so far.
+A turn counts only the increase per model since the session's previous total. That keeps what appears in results alone, such
+as Claude Code's own compaction. `claude_host.py` stores the earlier totals with the thread, so they survive a restart, and
+reports the counter itself as `sessionUsage` beside the turn's usage. `usage_session.py` holds the one rule:
+
+| Situation | The turn counts |
+| --- | --- |
+| First turn of a session | The whole result. |
+| The result continues the previous total | The increase, per model. A model without an increase is left out. |
+| The counter restarted, or the result covers one run only | The whole result. This is recognised by the run's own messages. |
+| The counter went on from an earlier total that fits the messages exactly | The increase since that total. |
+| The start is uncertain: no previous total, or a run before it ended without a result | The increase or the result when it equals the run's own messages, otherwise those messages. |
+| The increase holds less than the run's own messages | Those messages. |
+
+Notices, task cost estimates, autonomy totals and the dashboard all read this figure. Each attempt of an emergency repair is
+reduced in the same way when its receipt is read. Codex's `turn.completed` also reports the whole session, including runs
+that were stopped.
+
+Versions before this rule took the whole counter as the last turn's usage. The first start of the updated application
+corrects the retained reports of every session used since the statistics began, and the usage stored with their
+executions. The original counter stays in each corrected report. The next maintenance corrects days that are already folded
+into the ledger. Both happen once and are marked as done; a repetition changes nothing. A turn whose own usage cannot be told
+from any report becomes a gap in `missing_usage`.
+
+### Missing details and lost repairs
 
 The price of a token can depend on the prompt size of its request and on the lifetime of a cache write. Every path records
 both when the provider reports them. When they do not fit a total, every part that is still certain is kept.
 Claude Code's own session logs (`projects/**/*.jsonl` in a Claude directory) hold both for each request, so they can
-complete older usage and reports that lost them. Each installation does this in its regular run for the logs its own user
-can read: `CLAUDE_CONFIG_DIR` or `~/.claude`, or the directories in `AI_MANAGER_USAGE_LOGS`, separated by `:`.
+complete older usage and reports that lost them. Codex's logs (`sessions/**/*.jsonl` in a Codex directory) hold the counts of
+each request of an emergency repair. Each installation does this in its regular run for the logs its own user can read:
+`CLAUDE_CONFIG_DIR` or `~/.claude` and `CODEX_HOME` or `~/.codex`, or the directories in `AI_MANAGER_USAGE_LOGS`, separated
+by `:`.
 
 Logs of isolated workers and of root's emergency repairs belong to other users. Run this once per installation as an
 administrator, with the installation's Python and data directory. The part after the pipe runs as the service user.
 
 ```sh
 sudo PYTHON scripts/usage_sync.py extract --logs /var/lib/linko-worker/.claude --logs /var/lib/linko-host-repair/.claude \
+    --logs /var/lib/linko-host-repair/.codex \
   | PYTHON scripts/usage_sync.py --data DATA import
 ```
 
 `extract` prints session and message IDs, model names, times and token counts, never text or paths, and changes nothing.
-`import` prints how much is still unknown before and after. Both steps can be repeated without effect.
+`import` prints how much is still unknown, and how many repair attempts have no usage, before and after. Both steps can be
+repeated without effect.
 
 - Only sessions this installation started are used, and only turns that lack a detail. A request is matched by session,
   model and the time its turn ran. Lines that repeat a message count once, with the largest counts.
-- Token totals and their minutes never change. What no log explains stays unknown.
+- Recorded token totals and their minutes never change. What no log explains stays unknown.
+- One case adds tokens: an emergency repair attempt without any usage takes the requests its own session logged between its
+  launch and the next one's. An attempt that has usage never does. Folded days take them once.
 - Days already folded into the ledger are completed as long as they have minute detail. Main collects the changed days as
   usual. The recovered counts stay in the installation's own ledger, are never exported, and are dropped when their day is
   settled.
 - The ledger keeps no session of a helper. Its requests are used an hour later at the earliest, and only when exactly one
   recorded helper row of that model and minute can hold them.
-- Not recoverable: requests Claude Code does not log, such as its own compaction inside a session, deleted logs, and the
-  prompt sizes of Codex emergency repairs, which report only the sum of a turn.
+- Not recoverable: requests Claude Code does not log, such as its own compaction inside a session, and deleted logs.
+
+The repair launcher itself reads the counts of a finished, failed or stopped Codex run from that run's own session log, for
+at most 20 seconds, and marks them `session_log`. Without a readable log it keeps the total that Codex reported.
 
 Point `AI_MANAGER_USAGE_CONFIG` at an owner-managed JSON file on Main or pass `--config` before the script mode.
 The default configuration collects only Main's local installation. An example with two independent installations
@@ -310,10 +347,12 @@ sub-agent tokens can appear under several model IDs and share the parent attempt
 One-shot helper and review tokens have their own category and contribute no separate runtime.
 
 Native Codex cumulative token reports are deduplicated across retained events. Claude final per-model reports
-supersede provisional message totals for that attempt. A run that is stopped or crashes before its total counts every
+supersede provisional message totals for that attempt, reduced to [that turn](#resumed-sessions). A run that is stopped or crashes before its total counts every
 message up to its last report. Stored usage serves as a fallback for turns, reviews and
 host-repair attempts when available. Historic helpers with no retained counters and provider crashes without a
-usage report can leave gaps. Tokens outside Bot Boss and non-token usage such as audio duration are outside
+usage report can leave gaps. A compaction in the turn directly after a run that ended without a result is not counted.
+Sub-agents of a Codex repair, which log to sessions of their own, are not counted. Codex cache writes are counted as fresh
+input. Tokens outside Bot Boss and non-token usage such as audio duration are outside
 this accounting.
 
 ## Weekly allowance
@@ -369,6 +408,10 @@ Tokens and prices are stored apart, and every estimate is calculated when it is 
 - An estimate is exact when the size of the prompt and the lifetime of cache writes are known, and has a range only
   when they are not. Claude's own requests report both. Codex reports the prompt size of each request. A turn below
   100,000 prompt tokens cannot contain a larger request.
+- The prompt size at which OpenAI's Long rates begin comes from the model's label in the table, or else from the page's one
+  sentence for all models with Long rates: prompts of up to 272,000 input tokens, that number included, take Short rates. If
+  that sentence is missing, reworded or accompanied by another one about Short or Long token counts, the limit is unknown and
+  the estimate a range. Learning the limit of an unchanged price completes its entry and is not a price change.
 
 ### One figure
 

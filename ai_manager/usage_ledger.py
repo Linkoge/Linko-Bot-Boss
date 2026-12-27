@@ -4,8 +4,8 @@
 holds what has no minute: helper usage recorded before minutes existed, and days whose detail was pruned. A daily total
 is always `sums` plus `daily`, so nothing is counted twice.
 
-`requests` holds the counts of single provider requests recovered from Claude's session logs (usage_recovery.py). They
-are never added to a total. They only tell the prompt size and cache lifetime of tokens that are already counted."""
+`requests` holds the counts of single provider requests recovered from session logs (usage_recovery.py). They tell the
+prompt size and cache lifetime of tokens that are already counted, and the usage of repair attempts that recorded none."""
 
 import fcntl
 import hashlib

@@ -1,14 +1,18 @@
 """Usage of resumed sessions: each turn and repair attempt counts only itself, also in what is already recorded."""
 
+import copy
 import json
 import sys
+import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_claude_provider import run_turn
-from test_usage_details import HAIKU, OPUS, SECRET, by_measure, figure, raw, session, write_log
-from test_usage_minutes import MAIN, NOW, add_event, config_for, remote_pull
+from test_usage_details import HAIKU, OPUS, SECRET, by_measure, figure, session, write_log
+from test_usage_minutes import NOW, add_event, config_for, remote_pull
+from test_usage_pricing import PAGES
 from test_usage_sync import PROVIDER_DOCS
 
 from ai_manager import emergency_repair, repair_agent, usage_cost, usage_ledger, usage_prices, usage_sync
@@ -16,7 +20,7 @@ from ai_manager.codex import TurnUsage
 from ai_manager.config import Settings
 from ai_manager.db import Database
 from ai_manager.providers import ClaudeServer
-from ai_manager.usage_base import epoch, model_id
+from ai_manager.usage_base import Totals, epoch, model_id
 from ai_manager.usage_correction import CORRECTED_KEY
 from ai_manager.usage_logs import extract
 from ai_manager.usage_prices import parse
@@ -96,10 +100,11 @@ for number in range(2):
         os._exit(9)
 if 'compact' in prompt:
     count(5, 50_000, 0, 700)
-store.write_text(json.dumps(counter))
-if 'alone' in prompt:
+if 'alone' in prompt:  # reports only itself, and leaves the saved counter as it was
     counter = {{}}
     count(2 * size, 2000 * size, 20 * size, 2 * size + 1)
+else:
+    store.write_text(json.dumps(counter))
 out({{'type': 'result', 'subtype': 'success', 'result': 'ok', 'session_id': session, 'usage': {{'input_tokens': 2 * size}},
      'modelUsage': counter}})
 '''
@@ -309,7 +314,6 @@ def test_recorded_history_is_corrected_once_and_main_accepts_the_lower_totals(tm
 
 
 def helper_report():
-    from ai_manager.usage_base import Totals
     report = Totals()
     report.add(202612271005, None, ("anthropic", HAIKU), (7, 0, 0, 0), category=7)
     return report
@@ -319,7 +323,6 @@ def test_recorded_turns_with_an_uncertain_start_keep_their_own_messages(tmp_path
     db = Database(tmp_path / "manager.sqlite3")
     first, stopped, third, fourth = TURNS
     earlier_turn(db, session(1), 0, first, {HAIKU: first})
-    earlier_turn(db, session(1), 1, stopped, {}, final=False) if False else None
     # Stopped without a result. The counter was saved with it, which nothing recorded shows.
     earlier_turn(db, session(1), 1, stopped, {HAIKU: stopped}, final=False)
     total = plus(first, stopped, third)
@@ -471,15 +474,13 @@ def test_failed_and_successful_codex_repairs_are_recorded_once_with_request_size
     assert host.used() == {1: RUN, 2: RUN}
     # The logs hold the same requests. Importing them adds nothing.
     codex_only, _ = extract([host.codex], time.time())
-    before = total_of(host.data) if time.time() >= epoch(20261227) else None
-    assert len(json.loads(codex_only)["requests"]) == (4 if before else 0) and SECRET.encode() not in codex_only
+    assert len(json.loads(codex_only)["requests"]) == 4 and SECRET.encode() not in codex_only
+    assert total_of(host.data) == plus(RUN, RUN)
     import_requests(host.data, codex_only)
-    if before:
-        assert total_of(host.data) == before == plus(RUN, RUN)
+    assert total_of(host.data) == plus(RUN, RUN)
 
 
 def test_a_stopped_codex_repair_keeps_its_usage(host):
-    import threading
     name = host.repair.submit("job", "Fix it", "origin")["id"]
     host.mode.write_text("hang")
     thread = threading.Thread(target=host.new().run, daemon=True)
@@ -488,9 +489,11 @@ def test_a_stopped_codex_repair_keeps_its_usage(host):
     deadline = time.monotonic() + 15
     while not ready.exists() and time.monotonic() < deadline:
         time.sleep(.02)
-    path = host.repair.stop_path(name)
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    emergency_repair.atomic(path, {"id": name, "route": "chat", "requested_at": time.time(), "anyway": True})
+    root = host.data / "repair"
+    (root / "launcher.py").write_text(Path(emergency_repair.__file__).read_text())
+    emergency_repair.atomic(root / "heartbeat.json", {"at": time.time(), "as_root": False, "stop_protocol": emergency_repair.STOP_PROTOCOL,
+                                                      "selection_protocol": emergency_repair.SELECTION_PROTOCOL})
+    host.new().stop(name, "chat")
     thread.join(30)
     assert not thread.is_alive() and host.row()["stop"]["state"] == "stopped"
     assert host.used() == {1: RUN} and host.row()["execution_attempts"][0]["requests"] == SIZES
@@ -522,7 +525,7 @@ def codex_usage(prompt, cached, output):
 def test_a_finished_repair_without_usage_is_filled_in_once_from_its_own_session(tmp_path, folded):
     path, home, start, now = tmp_path / "data", tmp_path / "codex", epoch(202612271000), LATER if folded else NOW
     Database(path / "manager.sqlite3")
-    lost = [(start + 5, 200_000, 150_000, 400), (start + 50, 280_000, 270_000, 600)]
+    lost = [(start + 5, 190_000, 140_000, 400), (start + 50, 290_000, 280_000, 600)]
     later = [(start + 305, 90_000, 80_000, 10)]
     whole = codex_usage(570_000, 500_000, 1010)  # the second attempt resumed the session and reports both
     receipt(path, "lost", [(start, {}), (start + 300, {"usage": whole, "usage_source": "turn_total"})])
@@ -540,7 +543,7 @@ def test_a_finished_repair_without_usage_is_filled_in_once_from_its_own_session(
     state = Capture(path).daily()
     assert total_of(path) == [70_100, 500_000, 0, 1011]  # now each attempt holds its own part
     luna = {key[4]: values[:4] for key, values in state.items() if key[2] == model_id("openai", "gpt-6-luna")}
-    assert luna == {1: [10_100, 80_000, 0, 11], 2: [50_000, 150_000, 0, 400], 4: [10_000, 270_000, 0, 600]}
+    assert luna == {1: [10_100, 80_000, 0, 11], 2: [50_000, 140_000, 0, 400], 4: [10_000, 280_000, 0, 600]}
     for _ in range(2):
         assert import_requests(path, raw_doc, now)["new_or_larger"] == 0
         maintain(path, now + 900)
@@ -586,13 +589,12 @@ SENTENCE = (b"For models and service tiers with **Long** rates, use **Short** fo
 
 
 def openai_page():
-    from test_usage_pricing import PAGES
+
     assert PAGES["openai"].count(SENTENCE) == 1
     return PAGES["openai"]
 
 
 def test_the_limit_sentence_gives_gpt_6_one_exact_figure(tmp_path):
-    import copy
     page = openai_page()
     prices, skipped = parse("openai", page)
     assert skipped == {} and prices["gpt-6-luna"].over == 272_000  # "up to" includes the number
