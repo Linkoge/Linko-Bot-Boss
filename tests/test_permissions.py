@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -312,3 +313,111 @@ def test_the_repair_command_is_accepted_by_the_worker_socket(tmp_path):
     worker = isolation.Isolation('w', '/launcher', GATE.pw_name, socket_client=('client',))
     argv = worker.wrap('codex', ['app-server', '--listen', 'stdio://'], 'acl-1')
     socket.validate(argv[1:], {'data': str(tmp_path)}, tmp_path)
+
+
+# ---- opening a task workspace again: the same repair, then the strict check ----------------------------------------
+@pytest.fixture
+def retained(workspace, monkeypatch):
+    """The workspace as the gate sees it when a task starts again: every entry belongs to the worker user."""
+    root, _ = workspace
+    me = os.getuid()
+    subprocess.run(['setfacl', '-R', '-m', f'd:u:{GATE.pw_uid}:rwX,d:u:{me}:rwX', str(root)], check=True)
+    (root / 'folder').mkdir()
+    (root / 'folder' / 'kept.py').write_text('kept')
+
+    def walk(top, onerror, followlinks):
+        if entry(top) & 5 != 5:
+            return onerror(PermissionError(13, 'Permission denied', str(top)))
+        items = sorted(os.scandir(top), key=lambda item: item.name)
+        folders = [i.name for i in items if i.is_dir(follow_symlinks=False)]
+        yield str(top), folders, [i.name for i in items if i.name not in folders]
+        for name in folders:
+            yield from walk(os.path.join(top, name), onerror, followlinks)
+
+    gate = SimpleNamespace(**{**vars(os), 'geteuid': lambda: GATE.pw_uid, 'getuid': lambda: GATE.pw_uid, 'walk': walk})
+    monkeypatch.setattr(isolation, 'os', gate)
+    return root
+
+
+def missing(path):
+    return pytest.raises(PermissionError, match=f'^Required worker and service ACL access is missing on {path}$')
+
+
+def test_opening_repairs_replaced_files_and_keeps_their_content(retained, tmp_path):
+    root, worker = retained, StandIn(tmp_path)
+    worker.open(root)
+    assert not worker.started  # nothing missing: no process
+    replace(root / 'a.txt', 'uncommitted work', 0o750)
+    replace(root / 'folder' / 'kept.py', 'more work', 0o644)  # readable by all, but without the named entry
+    before = (root / 'a.txt').stat()
+    with missing(root / 'a.txt'):
+        worker.grant_tree(root, True)
+    worker.open(root)
+    after = (root / 'a.txt').stat()
+    assert len(worker.started) == 1
+    assert (after.st_ino, after.st_mtime_ns, after.st_uid) == (before.st_ino, before.st_mtime_ns, before.st_uid)
+    assert (root / 'a.txt').read_text() == 'uncommitted work' and entry(root / 'a.txt') == 7
+    assert (root / 'folder' / 'kept.py').read_text() == 'more work' and entry(root / 'folder' / 'kept.py') == 6
+
+
+def test_opening_repairs_directories_without_defaults_or_closed_to_the_gate(retained, tmp_path):
+    root, worker = retained, StandIn(tmp_path)
+    subprocess.run(['setfacl', '-k', str(root / 'folder')], check=True)
+    (root / 'made' / 'deep').mkdir(parents=True)
+    (root / 'made' / 'deep' / 'file.py').write_text('x')
+    subprocess.run(['setfacl', '-R', '-b', '-k', str(root / 'made')], check=True)
+    worker.open(root)
+    for path in (root / 'folder', root / 'made', root / 'made' / 'deep'):
+        assert entry(path) == entry(path, 'system.posix_acl_default') == 7
+        assert worker.named_access(path, os.getuid(), 7, 'system.posix_acl_default')
+    assert entry(root / 'made' / 'deep' / 'file.py') == 6
+    assert len(worker.started) == 3  # each opened directory reveals the next; nothing is repeated
+
+
+@pytest.mark.parametrize('mode', ['refuses', 'silent', 'missing'])
+def test_opening_names_the_path_after_one_failed_repair(retained, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(permissions, 'RESTORE_SECONDS', 1 if mode == 'silent' else 20)
+    root, worker = retained, StandIn(tmp_path, mode)
+    if mode == 'missing':
+        Path(worker.launcher).unlink()
+    replace(root / 'a.txt', 'work', 0o640)
+    started = time.monotonic()
+    with missing(root / 'a.txt'):
+        worker.open(root)
+    assert time.monotonic() - started < 10 and len(worker.started) == 1
+    assert (root / 'a.txt').read_text() == 'work' and fsmode.acl_entries(root / 'a.txt') is None
+
+
+def test_opening_stops_when_a_repair_does_not_help(retained, tmp_path):
+    root, worker = retained, StandIn(tmp_path)
+    outside = tmp_path / 'outside'
+    outside.write_text('s')
+    subprocess.run(['setfacl', '-b', str(outside)], check=True)
+    os.link(outside, root / 'hard')  # may be a file outside the workspace: never repaired
+    (root / 'link').symlink_to(outside)
+    with missing(root / 'hard'):
+        worker.open(root)
+    assert len(worker.started) == 1 and fsmode.acl_entries(outside) is None and (root / 'link').is_symlink()
+
+
+def test_opening_never_repairs_other_owners_git_or_the_shared_checkout(retained, tmp_path, monkeypatch):
+    root, worker = retained, StandIn(tmp_path)
+    config = root / '.git' / 'config'
+    subprocess.run(['setfacl', '-b', str(config)], check=True)
+    with missing(config):
+        worker.open(root)
+    subprocess.run(['setfacl', '-m', f'u:{GATE.pw_uid}:rw', str(config)], check=True)
+
+    replace(root / 'a.txt', 'work', 0o600)
+    with missing(root / 'a.txt'):
+        worker.grant_workspace(root / 'a.txt')  # the workspace's own root is not repaired either
+    task = tmp_path / 'task'
+    task.mkdir()
+    with missing(root):
+        worker.open(task, root)  # as the shared checkout, read-only for workers
+    real = Path.lstat
+    monkeypatch.setattr(Path, 'lstat', lambda path: SimpleNamespace(st_uid=1, st_mode=real(path).st_mode)
+                        if path.name == 'a.txt' else real(path))
+    with missing(root / 'a.txt'):
+        worker.open(root)
+    assert not worker.started and fsmode.acl_entries(root / 'a.txt') is None

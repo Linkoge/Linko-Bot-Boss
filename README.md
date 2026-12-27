@@ -139,7 +139,8 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    (`sed -i`) can lack the service user's named ACL entry, which only its owner can restore: the application runs the
    fixed `ai_manager/acl_repair.py` as the worker user, through the installed launcher and the Codex App Server's
    `command/exec` (no model or login; needs the `codex` program configured), for at most 30 seconds. It changes only ACL
-   entries of worker-owned files and directories in that worktree and follows no symlink. The application never chowns
+   entries of worker-owned files and directories in that worktree and follows no symlink. The same repair runs when a task
+   workspace is opened again (see [What a worker can reach](#how-work-runs)). The application never chowns
    and names any changed file or directory still unreadable, with the `setfacl` command that reopens it (a `permissions`
    failure that costs no repair round, at most 3 times per task). Merges also hold
    a `linko-write.lock` in the shared `.git`, and git runs with `core.sharedRepository=group`.
@@ -276,7 +277,11 @@ error output); injected instructions must not reach root, keys or the host agent
   `~/.ssh`, the service user's provider login files (its current Claude login is handed over per turn, see below), the database, the repair spool, deploy files, backups or other
   projects' checkouts. The app opens a task's workspace and project checkout with ACLs on its own files when the run
   starts (`setfacl`; no root needed) and closes them (`u:linko-worker:---`) when it ends. Default ACLs keep files
-  created by either user usable by both, so checks and merges as the service user work unchanged. Attached images of
+  created by either user usable by both, so checks and merges as the service user work unchanged. When a workspace is
+  opened again (resume, Continue, restart), worker-owned entries in it that lost these ACLs, for example a file replaced
+  by `sed -i`, are first repaired by the worker user (`acl_repair.py`, at most 30 seconds per attempt, repeated only
+  while it helps and for at most 10 minutes); then the same strict check runs. What is still missing, and anything in
+  `.git`, in the shared checkout or owned by another user, stops the task with the path named. Attached images of
   a task are made readable to the worker individually. The manager retains assignment worktrees for retries. Its
   permission walk skips a Git-ignored, untracked `.pytest_cache/` at the worktree root, leaving the cache in place for
   its creator. The manager's pytest checks disable the cache provider.

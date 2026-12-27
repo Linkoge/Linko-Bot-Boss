@@ -19,7 +19,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import fsmode
+from . import fsmode, permissions
 
 CONFIG = Path('/etc/linko/worker.json')
 SUDO, PYTHON = '/usr/bin/sudo', '/usr/bin/python3'
@@ -95,7 +95,7 @@ class Isolation:
             return None
 
     def repair_access(self, root, names, seconds):
-        """As the worker user, restore this service user's ACL entry on its files `names` below root (acl_repair.py).
+        """As the worker user, restore both users' access to its files `names` below root (acl_repair.py).
 
         The installed launcher starts only codex or claude, so the fixed script goes through the Codex App Server's
         `command/exec`: no model, thread or login is involved. True when it ran; never raises, bounded by `seconds`."""
@@ -164,8 +164,11 @@ class Isolation:
         return any(tag == fsmode.USER and who == uid and perm & mask & need == need
                    for tag, perm, who in entries)
 
-    def grant_tree(self, root, writable, exclude=None):
-        """Apply ACLs where we own the inode and verify inherited access on worker-created entries."""
+    def grant_tree(self, root, writable, exclude=None, missing=None):
+        """Apply ACLs where we own the inode and verify inherited access on worker-created entries.
+
+        An entry without the required access is refused. With a list `missing`, those the worker user may repair (its own,
+        below root and outside any .git) are added to it as names relative to root instead."""
         uid = os.geteuid()
         until = time.monotonic() + ACL_SECONDS
         dirs, files = [], []
@@ -182,31 +185,46 @@ class Isolation:
                 self.setfacl('-P', '-m', spec, '--', *files)
                 files.clear()
 
+        def refuse(path, repairable):
+            parts = path.relative_to(root).parts
+            if missing is None or not repairable or not parts or '.git' in parts:
+                raise PermissionError(f'Required worker and service ACL access is missing on {path}')
+            missing.append('/'.join(parts))
+
         def check(path):
+            """True when the entry was added to `missing`."""
             nonlocal worker_uid
             if time.monotonic() >= until:
                 raise TimeoutError('Worker workspace ACL preparation timed out')
-            info = path.lstat()
+            try:
+                info = path.lstat()
+            except PermissionError:  # below a closed directory: its owner is unknown, and the repair skips others' entries
+                refuse(path, True)
+                return True
             if stat.S_ISLNK(info.st_mode):
-                return
+                return False
             directory = stat.S_ISDIR(info.st_mode)
             if info.st_uid == uid:
                 (dirs if directory else files).append(str(path))
                 if len(dirs) + len(files) >= 128:
                     flush()
-                return
+                return False
             if worker_uid is None:
                 worker_uid = pwd.getpwnam(self.user).pw_uid
             owner = (stat.S_IMODE(info.st_mode) >> 6) & 7
             need = 7 if directory else 4 | (owner & 3)
-            if (not writable or info.st_uid != worker_uid or owner & need != need
+            ours = writable and info.st_uid == worker_uid
+            if (not ours or owner & need != need
                     or not self.named_access(path, uid, need)
                     or directory and not all(self.named_access(path, who, 7, 'system.posix_acl_default')
                                              for who in (uid, worker_uid))):
-                raise PermissionError(f'Required worker and service ACL access is missing on {path}')
+                refuse(path, ours)
+                return True
+            return False
 
         def unreadable(error):
-            raise error
+            if not isinstance(error, PermissionError) or not check(Path(error.filename)):
+                raise error
 
         if root.is_symlink():
             raise PermissionError(f'Worker ACL root is a symbolic link: {root}')
@@ -221,6 +239,20 @@ class Isolation:
                 if parent != root or name != exclude:
                     check(parent / name)
         flush()
+
+    def grant_workspace(self, root, exclude=None):
+        """grant_tree on the task's own workspace. Tools that replace a file (`sed -i`, an atomic rename) leave a
+        worker-owned one without the ACL entries; only its owner can put them back, so the worker user does that first
+        (permissions.reopen), and then the same strict check decides."""
+        def find():
+            missing = []
+            self.grant_tree(root, True, exclude, missing)  # also reopens our own root and folders, shut by close()
+            return missing
+
+        if find():
+            self.traverse(root)
+            permissions.reopen(find, root, self, ACL_SECONDS)
+            self.grant_tree(root, True, exclude)
 
     def traverse(self, path):
         """Let the worker pass through our own ancestors of path (search only, no listing)."""
@@ -239,7 +271,10 @@ class Isolation:
         if shared and Path(shared).resolve() != Path(root).resolve():
             targets = [(Path(shared), False, '.git'), (Path(shared) / '.git', True, None), *targets]
         for path, writable, exclude in targets:
-            self.grant_tree(path, writable, exclude=exclude)
+            if path == Path(root):
+                self.grant_workspace(path, exclude)
+            else:
+                self.grant_tree(path, writable, exclude=exclude)
         for path, _, _ in targets:
             self.traverse(path)
         for path, writable, _ in targets:  # after every traversal entry, which would narrow a gate it passes through

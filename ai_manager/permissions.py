@@ -3,7 +3,8 @@
 A worker running as another user may leave files the gate cannot read (mode 600) or git objects the shared repository's
 other writers cannot use. After each worker turn, before the checks, `normalize` repairs what the service can already
 change: files it owns get owner rw and group/other read (execute where the owner has it). `restore` then has the worker
-user put the gate's named ACL entry back on its own files that lost it (`sed -i` and other tools replace the file).
+user put the gate's named ACL entry back on its own files that lost it (`sed -i` and other tools replace the file);
+`Isolation.open` uses the same repair (`reopen`) when a task workspace is opened again.
 Nothing is chowned and no privilege is used. `unreadable` is the pre-flight: changed files that are still unreadable are
 named, and the failure carries `free` so it does not use a repair round (the worker can fix its own files). `git_lock` serializes writers of
 the shared .git across processes."""
@@ -104,14 +105,20 @@ def unreadable(root, base):
     return bad
 
 
-def restore(root, base, worker, seconds=RESTORE_SECONDS):
-    """Have the worker user (isolation.Isolation) reopen its unreadable files to the gate. Repeats while it helps:
-    opening a directory can reveal more, and a long list goes in parts. Whatever is left is the pre-flight's to name."""
+def reopen(find, root, worker, seconds):
+    """Have the worker user (isolation.Isolation) repair the names below root that find() lists. Repeats while it helps:
+    opening a directory can reveal more, and a long list goes in parts. One attempt gets at most RESTORE_SECONDS, all of
+    them together `seconds`; a failed attempt is the last. Whatever is left is the caller's to name."""
     until, previous = time.monotonic() + seconds, None
-    while (bad := unreadable(root, base)) and bad != previous and (left := until - time.monotonic()) > 0:
-        if not worker.repair_access(root, bad, left):
+    while (bad := find()) and bad != previous and (left := until - time.monotonic()) > 0:
+        if not worker.repair_access(root, bad, min(left, RESTORE_SECONDS)):
             return
         previous = bad
+
+
+def restore(root, base, worker, seconds=RESTORE_SECONDS):
+    """Before the checks: reopen the changed files the gate cannot read. The pre-flight names whatever is left."""
+    reopen(lambda: unreadable(root, base), root, worker, seconds)
 
 
 def advice(root, name):

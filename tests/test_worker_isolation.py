@@ -48,6 +48,10 @@ class Recorder(Isolation):
     def setfacl(self, *args):
         self.calls.append(('setfacl', *args))
 
+    def repair_access(self, root, names, seconds):
+        self.calls.append(('repair', root, tuple(names)))
+        return False  # never starts the installed launcher
+
 
 PREFIX = ['/usr/bin/sudo', '-n', '-u', 'linko-worker', '/usr/bin/python3', '-I', '/usr/local/lib/linko/worker-launcher.py']
 
@@ -669,8 +673,76 @@ def test_retry_reuses_workspace_with_worker_created_pytest_cache(world, monkeypa
     else:
         assert f'Required worker and service ACL access is missing on {cache}' in retried['blocker']
         assert len(world.lab.turns) == 1
+        [attempt] = [c for c in recorder.calls if c[0] == 'repair']  # a failed repair is not repeated
+        assert attempt[1] == root and all(name.split('/')[0] == '.pytest_cache' for name in attempt[2])
     assert not any(str(cache) in arg for call in recorder.calls for arg in call if isinstance(arg, str))
     assert nodeids.read_bytes() == original_cache
     assert (root / 'unfinished.txt').read_text() == 'retained work'
     assert git(root, 'status', '--porcelain') == original_status
     assert git(root, 'rev-parse', 'HEAD') == original_head
+
+
+@pytest.mark.parametrize('case', ['repaired', 'unrepairable', 'foreign'])
+def test_interrupted_task_resumes_after_a_worker_file_lost_its_acl(world, monkeypatch, case):  # noqa: F811
+    """The service is this user; lstat reports the files the worker replaced as another user's. The ACLs are real."""
+    worker_uid, other_uid = os.geteuid() + 1000, os.geteuid() + 2000
+    owners, real_lstat = {}, Path.lstat
+
+    def lstat(path):
+        info = real_lstat(path)
+        return SimpleNamespace(st_uid=owners[path], st_mode=info.st_mode) if path in owners else info
+
+    class Repairer(Recorder):
+        def repair_access(self, root, names, seconds):
+            super().repair_access(root, names, seconds)
+            assert 0 < seconds <= 30
+            if case == 'unrepairable':
+                return False
+            for name in names:
+                subprocess.run(['setfacl', '-m', f'u:{os.geteuid()}:rw', str(root / name)], check=True)
+            return True
+
+    recorder = Repairer()
+    monkeypatch.setattr(isolation, 'detect', lambda: recorder)
+    monkeypatch.setattr(isolation, 'no_new_privileges', lambda: False)
+    monkeypatch.setattr(Path, 'lstat', lstat)
+    monkeypatch.setattr(pwd, 'getpwnam', lambda name: SimpleNamespace(pw_uid=worker_uid))
+
+    async def interrupted(root, prompt):
+        path = root / 'unfinished.txt'
+        path.write_text('uncommitted work')
+        subprocess.run(['setfacl', '-b', str(path)], check=True)
+        owners[path] = other_uid if case == 'foreign' else worker_uid
+        return 'RESULT: FAILED - interrupted worker'
+
+    world.lab.actions.append(interrupted)
+    task = world.tasks.add(world.project['id'], 'Edit a file')
+    root = Path(asyncio.run(run_next(world))['workspace'])
+    assert recorder.calls[-2] == ('setfacl', '-m', 'u:linko-worker:---', str(root))  # shut when the turn ended
+    status = git(root, 'status', '--porcelain')
+
+    async def resumed(cwd, prompt):
+        assert (cwd / 'unfinished.txt').read_text() == 'uncommitted work'
+        return 'RESULT: FAILED - reached the retained work'
+
+    world.lab.actions.append(resumed)
+    recorder.calls.clear()
+    world.tasks.control(task['id'], 'continue')
+    retried = asyncio.run(run_next(world))
+    repairs = [i for i, call in enumerate(recorder.calls) if call[0] == 'repair']
+    if case == 'repaired':
+        assert 'reached the retained work' in retried['blocker']
+    else:
+        assert f"Required worker and service ACL access is missing on {root / 'unfinished.txt'}" in retried['blocker']
+        assert len(world.lab.turns) == 1
+    if case == 'foreign':
+        assert not repairs
+    else:
+        assert [recorder.calls[i] for i in repairs] == [('repair', root, ('unfinished.txt',))]
+        # The worker user can reach the workspace by then: its root is open again and the way to it is searchable.
+        before = recorder.calls[:repairs[0]]
+        assert any(c[1] == '-P' and c[3].startswith('u:linko-worker:rwX') and str(root) in c for c in before)
+        assert ('setfacl', '-m', 'u:linko-worker:--x', str(root.parent)) in before
+    assert recorder.calls[-2] == ('setfacl', '-m', 'u:linko-worker:---', str(root))
+    assert (root / 'unfinished.txt').read_text() == 'uncommitted work'
+    assert git(root, 'status', '--porcelain') == status and not retried['rounds']
