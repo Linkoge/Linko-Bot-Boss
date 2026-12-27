@@ -57,7 +57,7 @@ When: a Playwright test asserts a text driven by the browser clock or timers (th
 Symptom: deploy full suite fails once with `assert '00:01' == '00:00'` on a loaded host.
 Do: freeze the page clock (override its now function) before starting, as `test_starting_microphone_shows_starting_text` does.
 
-### Test fakes pin internal signatures outside the targeted files (last helped 2026-12-26)
+### Test fakes pin internal signatures outside the targeted files (last helped 2026-12-27)
 When: you change the parameters of a module function that tests monkeypatch (such as `suite` or `execute` in `ai_manager/core.py`).
 Symptom: turn checks pass, then the full suite fails with `positional arguments but`.
 Do: grep all of `tests/` for `setattr(<module>, '<name>'` (either quote style) and run those files too.
