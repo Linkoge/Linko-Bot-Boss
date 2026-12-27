@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from test_deploy_script import Runtime, commit, git
 
+from ai_manager import cloud_access
 from scripts import cloud_approver as approver
 from scripts import root_update
 
@@ -259,7 +260,7 @@ def test_git_runs_as_the_app_user_and_takes_no_configuration_from_the_host(servi
 
 
 def test_the_units_are_bounded_and_let_a_running_change_finish():
-    assert f'TimeoutStopSec={approver.FINISH_SECONDS + 20}' in approver.UNIT_TEXT and approver.FINISH_SECONDS > approver.groups.SECONDS
+    assert f'TimeoutStopSec={approver.FINISH_SECONDS + 20}' in approver.UNIT_TEXT and approver.FINISH_SECONDS >= cloud_access.CHANGE_SECONDS
     assert f'RuntimeMaxSec={approver.UPDATE_SECONDS}' in approver.UPDATE_UNIT and 'StandardInput=socket' in approver.UPDATE_UNIT
     assert 'SocketMode=0600' in approver.UPDATE_SOCKET and 'SocketUser=@USER@' in approver.UPDATE_SOCKET and 'MaxConnections=1' in approver.UPDATE_SOCKET
     assert approver.UPDATE_SECONDS < root_update.SECONDS < 2 * approver.UPDATE_SECONDS

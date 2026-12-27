@@ -416,7 +416,7 @@ class Deploy:
                 conn.execute('BEGIN')
                 busy.update({label + name: n for name, sql in IDLE.items() if (n := conn.execute(sql).fetchone()[0])})
         if self.root_files and root_update.status().get('applying'):
-            busy['cloud_change'] = 1  # an approved Tailscale or Cloudflare change is being applied
+            busy['cloud_change'] = 1  # a Tailscale or Cloudflare change is being applied
         return busy
 
     def blockers(self):

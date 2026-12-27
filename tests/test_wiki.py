@@ -108,7 +108,7 @@ def test_existing_notes_read_search_edit_archive_restore_and_audit(world):
         """SELECT kind FROM events WHERE kind LIKE 'wiki.%' AND project_id=?
            AND kind NOT IN ('wiki.source','wiki.read','wiki.search','wiki.history') ORDER BY seq""", (project,)
     )] == ["wiki.append", "wiki.update", "wiki.archive", "wiki.restore"]
-    assert client.get("/api/portfolio").json()["machine_actions"] == []
+    assert app.state.db.all("SELECT * FROM settings WHERE key LIKE 'waiting_request:%'") == []
     assert app.state.db.all("SELECT * FROM tasks") == []
     assert app.state.db.all("SELECT * FROM executions") == []
 
@@ -156,7 +156,7 @@ def test_external_edits_and_root_swaps_make_a_version_stale(world):
     assert {"One", "Two"} <= {row["content"] for row in app.state.db.all("SELECT * FROM wiki_versions")}
 
 
-def test_upgrade_closes_cards_from_the_approval_release_without_applying_them(tmp_path):
+def test_upgrade_drops_cards_from_the_approval_release_without_applying_them(tmp_path):
     def card(project, number, status, tool="wiki_change"):
         return {"id": str(number) * 32, "tool": tool, "categories": [], "risk": None, "description": "Wiki update",
                 "args": {"project_id": project, "root": "x", "identity": [1, 2], "path": "sales.md", "expected": "v",
@@ -177,12 +177,7 @@ def test_upgrade_closes_cards_from_the_approval_release_without_applying_them(tm
     for world in environment(tmp_path, before_start=previous_release):
         client, app, settings, _, _, source = world
         sign_in(client, app, settings)
-        cards = client.get("/api/portfolio").json()["machine_actions"]
-        assert [c["status"] for c in cards] == ["failed", "failed", "done", "pending"]
-        assert "no longer use approval" in cards[0]["error"] and "restarted" in cards[1]["error"]
-        for closed in cards[:2]:
-            response = client.post(f"/api/machine-actions/{closed['id']}/decision", json={"approve": True})
-            assert response.status_code == 400
+        assert not app.state.db.all("SELECT key FROM settings WHERE key LIKE 'machine_action:%'")
         assert (source / "sales.md").read_text() == "Current"
         assert not app.state.db.all("SELECT name FROM sqlite_master WHERE name IN ('wiki_pending','wiki_turn_edits')")
         assert "no longer need approval" in send(world, "/wiki approve " + "1" * 8, 409)["detail"]

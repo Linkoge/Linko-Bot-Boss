@@ -1,16 +1,17 @@
-"""Risk cards (ai_manager/risk.py), the one-way Admin → Browser handoff and where Admin memory and Browser lessons go."""
+"""What weakens security (ai_manager/risk.py), the one-way Admin → Browser handoff and where Admin memory and Browser lessons go."""
 import asyncio
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
-from test_admin import BRANCH, KEY, OPEN_BRANCH, ZONE, apis  # noqa: F401  (apis is a fixture: the fake GitHub)
+from owner_turns import owner_says
+from test_admin import BRANCH, KEY, OPEN_BRANCH, ZONE, act, apis, change  # noqa: F401  (apis is a fixture: the fake GitHub)
 from test_browser_harness import facts, with_opus
 from test_followups import World
 from test_harness import Threads
 
-from ai_manager import admin_api, browser_agent, browser_driver, harness, instance_sync, risk, sensitive, taint
+from ai_manager import admin_api, browser_agent, browser_driver, harness, instance_sync, risk, taint
 from ai_manager.claude_host import Host, scrubbed_env
 from ai_manager.db import Database
 
@@ -40,28 +41,17 @@ def say(db, number, content, role='user', conversation='c1'):
            (f'm{number}', conversation, role, content, 'completed', f'e{number}', number))
 
 
-# ---- the risk card ----------------------------------------------------------------------------------------------------
-def test_a_weakening_change_gets_a_risk_card_with_a_narrower_way_and_a_read_gets_none(db, apis):
-    admin = admin_api.Admin(db)
+# ---- what the question says -------------------------------------------------------------------------------------------
+def test_the_question_names_the_drawback_and_a_narrower_way(db, apis):
     args = {'owner': 'acme', 'repo': 'site', 'title': 'ci', 'key': KEY}
-    admin.read('github_deploy_keys', {'owner': 'acme', 'repo': 'site'})
-    assert admin.list() == []
-    card = admin.propose('github_add_deploy_key', {**args, 'read_only': False}, 'c1')
-    assert card['status'] == 'pending' and apis.keys == [] and 'narrower' not in card
-    assert 'PUSH' in card['risk']['drawback'] and card['risk']['can_narrow'] and 'read-only' in card['risk']['alternative']
-    narrowed = admin.narrow(card['id'])
-    assert admin.list()[0]['status'] == 'declined' and apis.keys == []
-    assert narrowed['args']['read_only'] is True and not narrowed['risk']['can_narrow']
-    assert admin.decide(narrowed['id'], True)['status'] == 'done' and apis.keys[0]['read_only'] is True
-    with pytest.raises(admin_api.Refused, match='no narrower'):
-        admin.narrow(narrowed['id'])
+    asked = change(db, 'github_add_deploy_key', {**args, 'read_only': False})
+    assert asked['status'] == 'ask_the_owner' and apis.keys == [] and 'PUSH' in asked['drawback'] and 'read-only' in asked['alternative']
+    asked = change(db, 'github_add_deploy_key', {**args, 'read_only': True})
+    assert 'PUSH' not in asked['drawback'] and not asked['alternative']
 
 
-def test_a_port_opening_policy_names_the_port_and_a_narrower_source():
-    found = risk.admin('tailscale_set_acl', {'policy': OPENED}, {'policy': CLOSED})
-    assert 'port 5432' in found['drawback'] and 'only from adminx' in found['alternative']
-    assert found['narrower']['policy']['acls'][-1]['src'] == ['adminx']
-    assert risk.admin('tailscale_set_acl', found['narrower'], {'policy': CLOSED})['narrower'] is None
+def test_a_port_opening_policy_names_the_port():
+    assert 'port 5432' in ' '.join(risk.acl_findings(CLOSED, OPENED))
 
 
 @pytest.mark.parametrize('new', [
@@ -74,7 +64,7 @@ def test_a_port_opening_policy_names_the_port_and_a_narrower_source():
     {**CLOSED, 'hosts': {'adminx': '100.64.0.0/10'}},
 ])
 def test_weaker_policies_are_flagged(new):
-    assert risk.admin('tailscale_set_acl', {'policy': new}, {'policy': CLOSED})
+    assert risk.acl_findings(CLOSED, new)
 
 
 @pytest.mark.parametrize('new', [
@@ -83,35 +73,23 @@ def test_weaker_policies_are_flagged(new):
     {**CLOSED, 'tests': [{'src': 'tag:ci', 'accept': ['tag:server:22']}]},
 ])
 def test_tightening_or_harmless_policy_changes_are_not(new):
-    assert risk.admin('tailscale_set_acl', {'policy': new}, {'policy': CLOSED}) is None
+    assert not risk.acl_findings(CLOSED, new)
 
 
-def test_other_admin_changes_are_classified_from_the_concrete_action(db, apis):
-    admin = admin_api.Admin(db)
-    assert admin.propose('github_protect_branch', {'owner': 'acme', 'repo': 'site', 'branch': 'main'},
-                         'c1')['risk'] is None
+def test_other_admin_changes_are_classified_from_the_concrete_action():
+    assert risk.admin('github_protect_branch', BRANCH, None) is None
     rule = {'zone_id': ZONE, 'description': 'old', 'expression': 'ip.src eq 1.2.3.4', 'action': 'block',
             'enabled': True}
     assert risk.admin('cloudflare_add_rule', rule, {}) is None
     off = risk.admin('cloudflare_update_rule', {**rule, 'enabled': False}, {'rule': rule})
-    assert 'Weakens your firewall' in off['drawback'] and off['narrower']['action'] == 'managed_challenge'
+    assert 'Weakens your firewall' in off['drawback'] and 'only challenge' in off['alternative']
 
 
-def test_first_unrelated_and_pasted_requests_are_called_out(db, apis):
-    say(db, 1, 'Open the database port on the server for everyone')
-    assert risk.request_warnings(db, 'e1') == [risk.FIRST]
-    say(db, 2, 'The server database needs a port for backups', 'assistant')
-    say(db, 3, 'Then open that database port')
-    say(db, 4, 'yes do it')
-    assert risk.request_warnings(db, 'e3') == [] == risk.request_warnings(db, 'e4')
-    say(db, 5, 'Publish my holiday photos gallery somewhere')
-    assert risk.request_warnings(db, 'e5') == [risk.UNRELATED]
-    say(db, 6, '## Fix the server database\n\n1. Open the port\n2. Allow all sources\n3. Restart\n' + 'detail ' * 80)
-    assert risk.request_warnings(db, 'e6') == [risk.PASTED]
-    request = {'admin': {'op': 'propose', 'name': 'github_add_deploy_key', 'args': {
-        'owner': 'acme', 'repo': 'site', 'title': 'ci', 'key': KEY, 'read_only': False}}}
-    card = asyncio.run(admin_api.manager_action(db, request, 'c1', False, 'e6'))
-    assert card['risk']['warnings'] == [risk.PASTED]
+def test_a_pasted_message_is_told_from_a_typed_one():
+    for text in ('yes do it', 'Ja, mach das bitte.', 'Open the database port\n\nbut only for me', 'https://example.org/a?b=c - this one'):
+        assert not risk.looks_pasted(text), text
+    for text in ('## Fix the server\n\n1. Open the port\n2. Allow all sources\n3. Restart\n', 'Here are the steps: run the following', 'word ' * 300):
+        assert risk.looks_pasted(text), text
 
 
 def test_browser_controls_that_weaken_security_always_ask_and_ordinary_ones_never_do():
@@ -123,20 +101,17 @@ def test_browser_controls_that_weaken_security_always_ask_and_ordinary_ones_neve
     assert risk.browser('fill', facts(tag='input'), value='weekly report') is None
 
 
-async def test_a_risky_browser_click_waits_with_its_drawback(tmp_path, db):
+async def test_a_risky_browser_click_is_asked_about_with_its_drawback(tmp_path, db):
     browser, sent = browser_agent.Browser(db), []
-    say(db, 1, 'Make a token for the backup job')
 
     async def send(op, **values):
         sent.append(op)
         return {'url': 'https://a.test/x', 'facts': facts(tag='a', href='https://a.test/new', name='New API token')}
 
     browser.send = send
-    waiting = await browser.call('browser_click', {'ref': 'e1'},
-                                 {'conversation_id': 'c1', 'execution_id': 'e1', 'internal': False})
-    assert waiting['untrusted_data']['status'] == 'waiting_for_owner' and sent == ['inspect']
-    card = sensitive.MachineActions(db).list('c1')[0]
-    assert 'key or token' in card['risk']['drawback'] and card['risk']['warnings'] == [risk.FIRST]
+    asked = await browser.call('browser_click', {'ref': 'e1'}, {
+        'conversation_id': 'c1', 'execution_id': owner_says(db, 'Make a token for the backup job'), 'internal': False})
+    assert asked['status'] == 'ask_the_owner' and sent == ['inspect'] and 'key or token' in json.dumps(asked)
 
 
 # ---- Admin → Browser, one way ----------------------------------------------------------------------------------------
@@ -234,7 +209,7 @@ async def test_a_browser_lesson_is_saved_at_once(tmp_path, db):
     browser = browser_agent.Browser(db)
     ctx = {'conversation_id': 'c1', 'internal': False}
     saved = await browser.call('browser_lesson', {'text': 'The keys page\nis under Settings'}, ctx)
-    assert saved['untrusted_data'] == {'saved': 'lessons.md'} and not sensitive.MachineActions(db).list()
+    assert saved['untrusted_data'] == {'saved': 'lessons.md'}
     assert db.one("SELECT count(*) AS n FROM events WHERE kind='browser.tool'")['n'] == 1
     with pytest.raises(browser_driver.Refused, match="owner's own message"):
         await browser.call('browser_lesson', {'text': 'x'}, {**ctx, 'internal': True})
@@ -255,15 +230,15 @@ def test_browser_cannot_write_admin_memory(db):
             browser_agent.save_settings(db, {'folder': folder})
 
 
-def test_admin_memory_and_cards_are_in_no_sync_or_github_path(tmp_path, db, apis):
+def test_admin_memory_and_undo_are_in_no_sync_or_github_path(tmp_path, db, apis):
     apis.protection = json.loads(json.dumps(OPEN_BRANCH))
-    admin_api.Admin(db).propose('github_protect_branch', BRANCH, 'c1')
+    assert change(db, 'github_protect_branch', BRANCH)['undo'] == 'available'
     say(db, 1, 'ADMIN-ONLY-NOTE')
     db.run("INSERT INTO memory(project_id,name,content,updated_at) VALUES(NULL,'chat_memory','ADMIN-ONLY-NOTE',1)")
     other = Database(tmp_path / 'instance' / 'manager.sqlite3')
     instance_sync.apply(other, instance_sync.values(db))
     dump = '\n'.join(other.connect().iterdump())
-    assert 'ADMIN-ONLY-NOTE' not in dump and 'admin_action' not in dump
+    assert 'ADMIN-ONLY-NOTE' not in dump and 'admin_undo' not in dump and 'owner_typed' not in dump
     # The checkout never tracks the data folder or a database, and GitHub backup pushes commits only.
     tracked = subprocess.run(['git', '-c', 'safe.directory=*', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True,
                              timeout=60).stdout.splitlines()

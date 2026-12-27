@@ -13,7 +13,7 @@
   "ai_manager/static/fast-lane.js": ["tests/test_fast_lane_browser.py", "tests/test_audio_continuity.py", "tests/test_parallel_send_browser.py"],
   "ai_manager/static/schedule.js": ["tests/test_schedule_browser.py"],
   "ai_manager/static/stop-jobs.js": ["tests/test_stop_jobs_browser.py"],
-  "ai_manager/static/cloud.js": ["tests/test_cloud_approvals_browser.py"],
-  "ai_manager/static/host-helper.js": ["tests/test_host_helper_browser.py", "tests/test_cloud_approvals_browser.py"],
+  "ai_manager/static/cloud.js": ["tests/test_cloud_chat_browser.py"],
+  "ai_manager/static/host-helper.js": ["tests/test_host_helper_browser.py", "tests/test_cloud_chat_browser.py"],
   "ai_manager/static/memory.js": ["tests/test_memory_page_browser.py"]
 }

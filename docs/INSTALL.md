@@ -500,7 +500,7 @@ uninstall` removes it. Details: [Root host helper](../README.md#root-host-helper
 
 ### 5.2 Optional: root cloud approver
 
-Main only. Makes Tailscale and Cloudflare changes from the chat, those to who can get in after Approve on a card, without any AI process getting the keys
+Main only. Makes Tailscale and Cloudflare changes from the chat, those to who can get in after one question in the chat, without any AI process getting the keys
 ([Root cloud approver](../README.md#root-cloud-approver)). The keys themselves are entered once with `cloud-keys`, before or after this.
 **HUMAN STEP**, or the owner's host agent on the owner's request: these are root commands, and the first one runs the checkout's code as root.
 
@@ -511,12 +511,12 @@ sudo linko-cloud-approver status                       # service, versions, targ
 ```
 
 Verify: `status` says `Service: active` and no file is marked `CHANGED`. Reload Bot Boss: Settings →
-Tailscale and Cloudflare names no problem. Nothing else is needed to approve: pressing Approve in the signed-in chat is enough.
+Tailscale and Cloudflare names no problem. Nothing else is needed: the owner answers questions in the signed-in chat.
 
 **Run it once.** From then on a deploy that changes one of the service's files updates the installed copy itself, after the full tests and with the
 app's own rollback ([details](../README.md#root-cloud-approver)). An installation from before this needs the same command one last time (without
 `--origin`); until then a deploy still succeeds and says so in its result. Repeating it is safe. It keeps the keys, the address,
-targets, saved plans, undo states and the log. It also installs the key tool from
+targets, saved changes, undo states and the log. It also installs the key tool from
 `scripts/linko_cloud.py`; every file it replaces is first copied to `/root/linko-cloud-approver-backup/TIME/`.
 
 Rollback: `sudo linko-cloud-approver uninstall` stops and removes the service (keys, key tool, targets, undo states and the log stay). To go back
@@ -542,12 +542,12 @@ Verify: ask that project "Which devices are in my tailnet?". Settings and the ch
 
 For **Connect Atlas to Tailscale**, the owner must first identify the correct guest and register it as
 `atlas` using `sudo linko-cloud-approver target-add atlas VM-NAME` on Main. Verify its pinned UUID with
-`sudo linko-cloud-approver targets`. The guest must be running with a working agent and signed-out Tailscale.
+`sudo linko-cloud-approver targets`. The guest must be running with a working agent and Tailscale, signed out or already joined as Atlas.
 Check that the saved Tailscale client can read devices, validate, read and write policy, and issue and revoke scoped
-keys. Main must be signed in as the owner, not tagged: the card lets every device signed in with that login open Atlas on
-TCP 8787. It lists existing rules that already include Atlas. If it is refused or stops, the message names the rule, device or
-value that differs; see the [accepted policies](../README.md#root-cloud-approver). If it stopped after saving the policy, ask for
-a new card without editing the policy: the card goes straight to joining Atlas. Never reuse an earlier link.
+keys. Main must be signed in as the owner, not tagged: the job lets every device signed in with that login open Atlas on
+TCP 8787. The question names existing rules that already include Atlas. If it is refused or stops, the message names the rule, device or
+value that differs; see the [accepted policies](../README.md#root-cloud-approver). Fix that and ask again, without editing the
+policy: the job skips what is already right and continues with the first missing step. Never reuse an earlier link.
 
 A changed address (another host name) needs `install --origin ...` again.
 

@@ -773,7 +773,7 @@ function attachStream(execution,messageId,cursor=0){
   source.addEventListener('chat.started',reconcile);
   source.addEventListener('recovery.scheduled',reconcile);
   source.addEventListener('chat.finished',reconcile);
-  source.addEventListener('chat.aside',reconcile);  // a question about a waiting card was answered below
+  source.addEventListener('chat.aside',reconcile);  // a message was added beside the running turn (fast lane)
   source.addEventListener('stream.end',reconcile);
   source.addEventListener('stream.auth_expired',()=>{if(current())showAuth();});
   source.onopen=()=>{if(current())clearTimeout(state.reconcileTimer);};

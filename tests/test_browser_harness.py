@@ -1,4 +1,4 @@
-"""The Browser manager harness: whitelist, box folder, tool set, Opus only, approval cards and untrusted results.
+"""The Browser manager harness: whitelist, box folder, tool set, Opus only, the question first and untrusted results.
 
 No browser here (the real Chromium run is tests/test_browser_driver_browser.py)."""
 
@@ -17,6 +17,7 @@ from ai_manager.config import Settings
 from ai_manager.providers import ProviderServer
 from ai_manager.web import create_app
 from fake_codex import FakeServer
+from owner_turns import owner_says
 from test_followups import World
 from test_harness import Threads
 from test_web import sign_in
@@ -184,7 +185,7 @@ def test_the_owner_cannot_pick_a_folder_that_is_far_more_than_a_box(tmp_path):
 # ---- the tool set and the turn --------------------------------------------------------------------------------------
 def test_the_tool_set_has_no_whitelist_shell_admin_or_task_tools():
     assert browser_agent.TOOL_NAMES == {"browser_" + n for n in (
-        "open", "read", "screenshot", "back", "click", "fill", "select", "press", "files", "upload", "actions",
+        "open", "read", "screenshot", "back", "click", "fill", "select", "press", "files", "upload",
         "extension", "lesson", "signin")}
     text = json.dumps(browser_agent.tools()).lower()
     for word in ("whitelist_", "add_site", "shell", "command", "delegate", "deploy", "host_helper", "admin"):
@@ -344,7 +345,7 @@ def test_admin_and_browser_reject_non_opus_models_and_accept_any_effort(tmp_path
     save({"model": "test-model", "effort": "low"})
 
 
-# ---- approval cards and untrusted results ---------------------------------------------------------------------------
+# ---- the question first, and untrusted results -----------------------------------------------------------------------
 def facts(**values):
     return {"tag": "button", "type": "", "role": "", "name": "", "label": "", "field_name": "", "placeholder": "",
             "autocomplete": "", "href": "", "editable": False, "in_form": False, "form_method": "", "form_action": "",
@@ -397,7 +398,7 @@ def test_sending_a_form_asks_and_typing_or_reading_does_not():
 
 
 @pytest.mark.asyncio
-async def test_plain_steps_run_at_once_and_the_card_shows_what_was_typed(tmp_path):
+async def test_plain_steps_run_at_once_and_the_question_shows_what_was_typed(tmp_path):
     world = World(tmp_path)
     world.db.run("INSERT OR IGNORE INTO conversations(id,context,created_at) VALUES('c1','global',1)")
     browser, sent, answer = browser_agent.Browser(world.db), [], {}
@@ -411,16 +412,16 @@ async def test_plain_steps_run_at_once_and_the_card_shows_what_was_typed(tmp_pat
 
     async def act(name, seen, **args):
         page["facts"] = seen
-        return (await browser.call("browser_" + name, {"ref": "e1", **args}, {"conversation_id": "c1", "internal": False}))[
-            "untrusted_data"]
+        reply = await browser.call("browser_" + name, {"ref": "e1", **args}, {
+            "conversation_id": "c1", "execution_id": owner_says(world.db, "Go on"), "internal": False})
+        return {**reply, **reply["untrusted_data"]}
 
     save = facts(name="Save")
     assert (await act("click", save))["done"] == "click"
     assert (await act("fill", facts(tag="input", label="Your message", editable=True), value="See you at 8"))["done"] == "fill"
     waiting = await act("click", facts(name="Finish"))
-    assert waiting["status"] == "waiting_for_owner" and sent.count("click") == 1
-    card = sensitive.MachineActions(world.db).list("c1")[0]
-    assert "Your message “See you at 8”" in card["description"] and card["categories"] == [SEND]
+    assert waiting["status"] == "ask_the_owner" and sent.count("click") == 1
+    assert "Your message “See you at 8”" in waiting["changes"] and "sends something as the owner" in waiting["why"]
     # A plain button that turns out to submit a form, or asks "are you sure?", asks the owner the next time.
     browser.typed = {}
     for index, told in enumerate(({"blocked": [{"url": "x", "why": browser_driver.FORM_BLOCKED}]}, {"dialog": "Really?"})):
@@ -428,37 +429,49 @@ async def test_plain_steps_run_at_once_and_the_card_shows_what_was_typed(tmp_pat
         answer = told
         assert "Not done" in (await act("click", plain))["note"]
         answer = {}
-        assert (await act("click", plain))["status"] == "waiting_for_owner"
+        assert (await act("click", plain))["status"] == "ask_the_owner"
     assert (await act("click", save))["done"] == "click"
 
 
 @pytest.mark.asyncio
-async def test_a_card_runs_the_action_only_after_approve(tmp_path):
+async def test_a_step_that_needs_the_owner_runs_once_after_their_answer_and_only_as_asked(tmp_path):
     world = World(tmp_path)
     world.db.run("INSERT OR IGNORE INTO conversations(id,context,created_at) VALUES('c1','global',1)")
     browser, sent = browser_agent.Browser(world.db), []
-    page = {"url": "https://a.test/shop", "facts": facts(name="Pay now")}
+    page = {"url": "https://a.test/shop", "facts": facts(name="Pay now", row="Blue shirt 20 EUR")}
 
     async def send(op, **values):
         sent.append((op, values))
-        return page if op == "inspect" else {"url": page["url"], "done": op}
+        return dict(page) if op == "inspect" else {"url": page["url"], "done": op}
 
     browser.send = send
-    ctx = {"conversation_id": "c1", "internal": False}
-    for approve in (False, True):
-        sent.clear()
-        waiting = await browser.call("browser_click", {"ref": "e1"}, ctx)
-        assert waiting["trust"] == "UNTRUSTED"
-        assert waiting["untrusted_data"]["status"] == "waiting_for_owner" and [op for op, _ in sent] == ["inspect"]
-        card = await browser.decide(waiting["untrusted_data"]["card_id"], approve)
-        assert card["status"] == ("done" if approve else "declined") and "Pay now" in card["description"]
-        assert [op for op, _ in sent] == (["inspect", "click"] if approve else ["inspect"])
-    assert sent[-1][1] == {"approved": True, "ref": "e1", "expect": page}
-    with pytest.raises(ValueError, match="already decided"):
-        await browser.decide(card["id"], True)
+
+    async def click(turn=None, **more):
+        return await browser.call("browser_click", {"ref": "e1"}, {
+            "conversation_id": "c1", "execution_id": turn or owner_says(world.db, "ok"), "internal": False, **more})
+
+    def clicks():
+        return [values for op, values in sent if op == "click"]
+
+    first = owner_says(world.db, "Buy the blue shirt")
+    for _ in range(2):  # the same turn only asks
+        asked = await click(first)
+        assert asked["status"] == "ask_the_owner" and asked["trust"] == "UNTRUSTED" and "Pay now" in asked["untrusted_data"]["changes"]
+        assert "Blue shirt 20 EUR" in asked["untrusted_data"]["changes"] and "spends money" in asked["untrusted_data"]["why"]
+    # the page, the element or its row is another one now: a new question each time
+    for key, value in (("url", "https://a.test/other"), ("facts", facts(name="Pay now", row="Blue shirt 90 EUR")), ("facts", facts(name="Buy now"))):
+        page[key] = value
+        assert (await click())["status"] == "ask_the_owner"
+    assert not clicks()
+    # not from a page this browser opened, and not from a pasted message
+    assert (await click(owner_says(world.db, typed=False)))["status"] == "ask_the_owner"
+    assert (await click(owner_says(world.db, "## Steps\n\n1. Pay\n2. Pay\n3. Pay\n")))["status"] == "ask_the_owner"
+    assert (await click())["untrusted_data"]["done"] == "click"
+    assert clicks() == [{"approved": True, "ref": "e1", "expect": page}]  # the driver checks it once more before the click
+    assert (await click())["status"] == "ask_the_owner" and len(clicks()) == 1  # used up
     page["facts"] = facts(tag="input", type="password", editable=True)
     with pytest.raises(Refused, match="Passwords"):
-        await browser.call("browser_fill", {"ref": "e1", "value": "x"}, ctx)
+        await browser.call("browser_fill", {"ref": "e1", "value": "x"}, {"conversation_id": "c1", "internal": False})
 
 
 @pytest.mark.asyncio
@@ -527,7 +540,7 @@ def test_status_without_a_display_or_a_profile_and_only_for_the_owner_on_main(tm
             assert response.status_code == 403
 
 
-def test_signin_tool_records_the_finished_window_and_holds_approvals(tmp_path):
+def test_signin_tool_records_the_finished_window_and_holds_page_steps(tmp_path):
     browser, sent = browser_agent.Browser(World(tmp_path).db), []
     state = {"signin_active": True, "signin_ended": None, "view": "window", "profile_exists": True, "blocked": []}
 
@@ -538,13 +551,14 @@ def test_signin_tool_records_the_finished_window_and_holds_approvals(tmp_path):
         return dict(state)
 
     browser.send, browser.running = send, lambda: True
+    browser_agent.save_settings(browser.db, {"whitelist": ["github.com"]})
     ctx = {"conversation_id": "c", "internal": False}
 
     async def run():
         started = await browser.call("browser_signin", {"op": "start", "url": "https://github.com/settings"}, ctx)
         assert started["untrusted_data"]["signin_active"] and "VNC" in started["untrusted_data"]["note"]
         with pytest.raises(ValueError, match="finish it first"):
-            await browser.decide("any", True)
+            await browser.call("browser_open", {"url": "https://github.com/search?q=a%40b.org"}, ctx)
         done = await browser.call("browser_signin", {"op": "done"}, ctx)
         assert done["untrusted_data"]["last_signin"] == 1234.5
         with pytest.raises(ValueError, match="needs the owner"):

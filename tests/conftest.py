@@ -26,7 +26,7 @@ os.environ.setdefault('AI_MANAGER_DEPLOY_SELF_HEAL', '0')  # tests never install
 # extend every test's manager tool and reach root. tests/test_host_helper.py points these at its own fake server.
 os.environ['AI_MANAGER_HOST_HELPER_SOCKET'] = '/nonexistent/linko-host-helper/helper.sock'
 os.environ['AI_MANAGER_HOST_HELPER_DIR'] = '/nonexistent/linko-host-helper'
-# Nor its real root cloud approver (ai_manager/cloud_approvals.py): tests/test_cloud_approvals.py starts its own.
+# Nor its real root cloud approver (ai_manager/cloud_access.py): tests/test_cloud_access.py starts its own.
 os.environ['AI_MANAGER_CLOUD_APPROVER_SOCKET'] = '/nonexistent/linko-cloud-approver/approver.sock'
 os.environ['AI_MANAGER_CLOUD_APPROVER_DIR'] = '/nonexistent/linko-cloud-approver'
 os.environ['AI_MANAGER_CLOUD_UPDATER_SOCKET'] = '/nonexistent/linko-cloud-update/update.sock'

@@ -549,7 +549,7 @@ async def manager_action(db, args, conversation_id, internal, execution_id=None,
     if op == 'read':
         return await asyncio.to_thread(admin.read, request.get('name', ''), request.get('args'), 'manager')
     if op in ('propose', 'undo', 'browser'):
-        if internal:
+        if internal or confirm.not_owner_page(db, execution_id):
             raise Refused(f'admin {op} needs the owner\'s own message; report and wait')
         ctx = {'conversation_id': conversation_id, 'execution_id': execution_id}
         if op == 'browser':

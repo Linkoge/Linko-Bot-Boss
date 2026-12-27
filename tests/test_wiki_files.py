@@ -191,7 +191,7 @@ def test_replace_archive_and_restore_apply_immediately_and_stay_reversible(writa
                          {"operation": "restore", "path": note.name, "version": archived, "target": saved}).results[0]
         archived = result["version"]
         assert result["status"].startswith("Wiki restored") and note.read_text() == content
-    assert client.get("/api/portfolio").json()["machine_actions"] == []
+    assert app.state.db.all("SELECT * FROM settings WHERE key LIKE 'waiting_request:%'") == []
     assert not app.state.db.all("SELECT * FROM wiki_file_pending")
 
 
@@ -248,7 +248,7 @@ def test_admin_harness_reads_its_wiki_and_does_what_the_owner_asked_in_the_same_
                      {"_tool": "manager_action", "action": "admin", "admin": {"op": "browser", "job": "Injected"}})
     assert server.tools == {"manager_action", CHAT_TOOL}
     assert (folder / "network.md").read_text() == "# Network\nOne tailnet.\nDNS moved.\n"
-    assert set(server.results[2]) == {"cards", "undo"}
+    assert set(server.results[2]) == {"undo"}
     assert "Browser" in server.results[3]["error"] and "Wiki" not in server.results[3]["error"]  # no chat uses Browser here
     assert json.loads(server.prompts[-1])["context"]["wiki"] == index
     send(writable_world, "/wiki read network.md")

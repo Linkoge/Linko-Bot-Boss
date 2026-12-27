@@ -331,7 +331,7 @@ class Approver:
         if change['id'] in self.running:
             return 'running'
         claimed = (read_json(self.file(change['id'], 'claim')) or {}).get('decision') not in (None, 'declined')
-        return 'unknown' if change['v'] == 3 or claimed else 'dropped'
+        return 'unknown' if change.get('v') == 3 or claimed else 'dropped'
 
     def changes(self):
         """Every stored change, oldest first."""
@@ -510,7 +510,7 @@ class Approver:
         """The last changes, newest last. Texts only: never the arguments, the previous state or the request."""
         found = [c for c in self.changes() if self.status_of(c) != 'dropped'][-30:]
         names = ('id', 'service', 'operation', 'summary', 'undoable', 'undo_text', 'undo_of', 'created_at')
-        return {'changes': [{**{k: c[k] for k in names}, 'status': self.status_of(c), 'text': (read_json(self.file(c['id'], 'result')) or {}).get('text', ''),
+        return {'changes': [{**{k: c.get(k) for k in names}, 'status': self.status_of(c), 'text': (read_json(self.file(c['id'], 'result')) or {}).get('text', ''),
                              'undone': (self.way_back(c) or {}).get('status') == 'undone'} for c in found]}
 
     def send(self, api, change, draft):

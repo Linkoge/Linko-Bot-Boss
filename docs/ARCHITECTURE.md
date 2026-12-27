@@ -63,11 +63,12 @@ Other components worth knowing:
 | Wiki reference context, owner-directed editing, history and publication | `wiki.py`, `wiki_index.py`, `wiki_source.py`, `wiki_files.py`, `wiki_secrets.py`, `wiki_errors.py`, `wiki_migration.py` |
 | Wiki update from a saved chat copy (Add to Wiki, the tick beside Compact) | `wiki_update.py`, `static/wiki-updates.js` |
 | Harnesses | `harness.py`, `harnesses/` |
-| Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder, approval cards) | `browser_agent.py`, `browser_driver.py` |
-| Admin harness: GitHub access and the approval cards | `admin_api.py` |
-| Tailscale and Cloudflare in the chat (project switch, approval cards) through the root service | `cloud_approvals.py`, `scripts/cloud_approver.py`, `scripts/cloud_groups.py` (the Atlas plan), `scripts/root_update.py` (a deploy updates the installed service) |
-| Which finished approval cards the chat shows, and closing them | `cards.py`, `static/host-helper.js` |
-| Risk cards for security-weakening Admin and Browser actions | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
+| Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder) | `browser_agent.py`, `browser_driver.py` |
+| Admin harness: GitHub access | `admin_api.py` |
+| Tailscale and Cloudflare in the chat (project switch) through the root service | `cloud_access.py`, `scripts/cloud_approver.py`, `scripts/cloud_atlas.py` (the Atlas job), `scripts/root_update.py` (a deploy updates the installed service) |
+| The one question in the chat before the four always-ask things: what waits, and who can answer | `confirm.py` |
+| Setup notices above the chat | `static/host-helper.js` |
+| Drawbacks of security-weakening Admin and Browser actions, pasted messages | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
 | Usage by minute and day, prices, weekly allowance and Main archive | `usage_base.py` (start date, stamps), `usage_summary.py` (from records), `usage_ledger.py`, `usage_protocol.py`, `usage_sync.py`, `usage_detail.py` (Main's minutes), `usage_view.py`, `usage_weekly.py`, `usage_prices.py`, `usage_archive.py`, [Usage accounting](USAGE_SUMMARY.md) |
 | Health, doctor, emergency repair | `doctor.py`, `recovery.py`, `scripts/emergency_repair.py` |
@@ -120,7 +121,7 @@ autonomy). Built-ins live in `harnesses/`; the owner can add more in `AI_MANAGER
 - **Manager harness**: **Zero** (`zero`, the only built-in manager and the default): natural tone, a short essential
   prompt on top of RULES.md, and every manager action. Feature brainstorming, comparison and design decisions stay
   discussion until implementation is clearly requested; authorized work proceeds within scope without redundant permission
-  requests, subject to the four approvals (who can get in, money, sending as the owner, deleting for good) and the safety, visual and autonomy rules. Safety is the autonomy level plus
+  requests, subject to the one question before four things (who can get in, money, sending as the owner, deleting for good) and the safety, visual and autonomy rules. Safety is the autonomy level plus
   the code-level guards. The
   old Linko manager is archived in `harnesses/archive/linko-manager` and a saved `linko` selection falls back to Zero.
 - **Worker harness**: **Coding** (the only one so far): worktree, permanent checks, repair rounds, then merge and deploy

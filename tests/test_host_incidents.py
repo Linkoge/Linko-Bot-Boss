@@ -127,7 +127,7 @@ def test_a_failed_repair_is_recorded_for_background_delivery(main, monkeypatch):
 
         assert browser.portal is not None
         browser.portal.call(until, notice)
-    assert json.loads(server.prompts[0])['host_incident_notice'][0]['card_id'] == failed['id']
+    assert json.loads(server.prompts[0])['host_incident_notice'][0]['repair_id'] == failed['id']
     assert str(host_helper.socket_path()) not in server.prompts[0]
 
 
@@ -144,14 +144,14 @@ async def test_action_failure_groups_by_target_and_resolves_only_after_matching_
 
     run('old', record=None)
     await incidents.tick()
-    assert not server.prompts  # no backfill from host.result events or existing cards
+    assert not server.prompts  # no backfill from host.result events
     first = run('one')
     run('one')
     run('two')
     manifest(path, False)
     await incidents.tick()
     payload = json.loads(server.prompts[0])['host_incident_notice']
-    assert len(payload) == 2 and payload[0]['card_id'] == first['id']
+    assert len(payload) == 2 and payload[0]['repair_id'] == first['id']
     assert all(p['kind'] == 'host_action_failed' for p in payload)
     assert 'secret fixture' not in server.prompts[0] and 'args' not in server.prompts[0]
     assert 'name' not in server.prompts[0]

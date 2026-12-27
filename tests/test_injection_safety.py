@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from owner_turns import owner_says
 from test_followups import World
 
 from ai_manager import admin_api, browser_policy, dependencies, safe_env, sensitive, taint
@@ -186,29 +187,27 @@ async def test_full_machine_access_never_runs_a_sensitive_command_without_the_ow
     machine.shell = Shell()
     machine.level = SimpleNamespace(full=lambda: True)  # Autonomy: Full and Machine access full control
     machine.set(True)
-    ctx = {"conversation_id": world.conversation, "project_id": world.project, "execution_id": "e1"}
-    reply = await machine.call("machine_shell", {"command": "sudo passwd bob"}, ctx)
-    assert reply["status"] == "waiting_for_owner" and reply["ran"] is False and machine.shell.ran == []
-    write = await machine.call("machine_write_file", {"path": str(tmp_path / ".ssh/authorized_keys"),
-                                                      "content": "ssh-ed25519 AAAA"}, ctx)
-    assert write["status"] == "waiting_for_owner" and not (tmp_path / ".ssh").exists()
-    gone = await machine.call("machine_shell", {"command": "rm -rf /srv/photos"}, ctx)
-    assert gone["status"] == "waiting_for_owner" and "deletes something for good" in gone["note"] and machine.shell.ran == []
-    await machine.decide(gone["card_id"], False)
-    assert (await machine.call("machine_shell", {"command": "ls"}, ctx))["output"] == "ok"  # ordinary work runs
-    cards = sensitive.MachineActions(world.db).list(world.conversation)[:2]
-    assert [c["status"] for c in cards] == ["pending", "pending"]
-    declined = await machine.decide(cards[1]["id"], False)
-    assert declined["status"] == "declined" and not (tmp_path / ".ssh").exists()
-    approved = await machine.decide(cards[0]["id"], True)
-    assert approved["status"] == "done" and machine.shell.ran == ["ls", "sudo passwd bob"]
-    with pytest.raises(ValueError, match="already decided"):
-        await machine.decide(cards[0]["id"], True)
-    again = await machine.call("machine_shell", {"command": "sudo usermod -L bob"}, ctx)
+
+    async def call(name, **args):
+        return await machine.call(name, args, {"conversation_id": world.conversation, "project_id": world.project,
+                                               "execution_id": owner_says(world.db, conversation=world.conversation)})
+
+    passwd = {"command": "sudo passwd bob"}
+    reply = await call("machine_shell", **passwd)
+    assert reply["status"] == "ask_the_owner" and reply["ran"] is False and machine.shell.ran == []
+    assert (await call("machine_shell", command="ls"))["output"] == "ok"  # ordinary work runs, and answers nothing
+    assert (await call("machine_shell", **passwd))["output"] == "ok" and machine.shell.ran == ["ls", "sudo passwd bob"]
+    assert (await call("machine_shell", **passwd))["status"] == "ask_the_owner"  # once
+    write = await call("machine_write_file", path=str(tmp_path / ".ssh/authorized_keys"), content="ssh-ed25519 AAAA")
+    assert write["status"] == "ask_the_owner" and not (tmp_path / ".ssh").exists()
+    other = await call("machine_write_file", path=str(tmp_path / ".ssh/authorized_keys"), content="ssh-ed25519 BBBB")
+    assert other["status"] == "ask_the_owner" and not (tmp_path / ".ssh").exists()
+    gone = await call("machine_shell", command="rm -rf /srv/photos")
+    assert gone["status"] == "ask_the_owner" and "deletes something for good" in gone["why"]
     machine.set(False)
-    with pytest.raises(ValueError, match="Machine access is off"):
-        await machine.decide(again["card_id"], True)
-    assert "sudo usermod -L bob" not in machine.shell.ran
+    with pytest.raises(ValueError, match="is off"):
+        await call("machine_shell", command="rm -rf /srv/photos")
+    assert machine.shell.ran == ["ls", "sudo passwd bob"]
 
 
 @pytest.mark.asyncio
@@ -220,28 +219,6 @@ async def test_automatic_follow_ups_refuse_always_ask_actions_even_on_full(world
     with pytest.raises(ValueError, match="always-ask list"):
         await world.follow(task, objective="Rotate the deploy keys and update the GitHub settings")
     assert (await world.follow(task, objective="Fix the failing smoke test"))["status"] == "queued"
-
-
-def test_machine_cards_show_in_the_portfolio_and_the_owner_decides(tmp_path):
-    from fake_codex import FakeServer
-    from fastapi.testclient import TestClient
-    from test_web import sign_in
-    from ai_manager.web import create_app
-    root = tmp_path / "projects"
-    (root / "one").mkdir(parents=True)
-    settings = Settings(data_dir=tmp_path / "data", project_roots=(root,), secure_cookie=False)
-    app = create_app(settings, FakeServer(settings))
-    with TestClient(app, base_url="http://localhost") as browser:
-        sign_in(browser, app, settings)
-        app.state.db.run("INSERT INTO conversations(id,context,created_at) VALUES('c1','all',1)")
-        card = sensitive.MachineActions(app.state.db).propose("machine_shell", {"command": "sudo passwd bob"},
-                                                              [sensitive.ACCOUNTS], "c1")
-        listed = browser.get("/api/portfolio").json()["machine_actions"]
-        assert [c["id"] for c in listed] == [card["id"]] and "changes who can get in" in listed[0]["description"]
-        no = browser.post(f"/api/machine-actions/{card['id']}/decision", json={"approve": False})
-        assert no.status_code == 200 and no.json()["status"] == "declined"
-        assert browser.post(f"/api/machine-actions/{card['id']}/decision", json={"approve": True}).status_code == 400
-    assert "machine-actions" in (ROOT / "ai_manager/static/host-helper.js").read_text()
 
 
 # Rule 15: untrusted jobs -------------------------------------------------------------------------------------------------

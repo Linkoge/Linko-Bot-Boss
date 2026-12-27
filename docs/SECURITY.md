@@ -29,11 +29,11 @@ sudo, checked with `visudo -cf`). The app cannot set either; both are needed for
 | Without the worker user | Workers run as the service user and the Tasks view warns "Workers run with your user's rights". |
 | Sudoers drop-ins | `/etc/sudoers.d/linko-worker` (service user may run only the launcher as the worker user, and the root repair launcher), `linko-autopilot` (VM only), each root:root `0440`, validated with `visudo -cf` before and after install. |
 | Host helper | Optional root service (`scripts/host_helper.py`). Unix socket `0600`, owned by the service user, peer uid checked. Fixed catalog: read-only checks (mounts, checkout perms, git status, units, disk, version) and four repairs that lose nothing and run at once on the owner's own message (`remove_leaked_overlay`, `restore_git_owner`, `restart_service`, `apply_instance_adapter`). No shell, no free paths, no firewall, network, Tailscale or secret access. Installed copy is root-owned; repo changes do not reach it until the owner reinstalls. |
-| Cloud approver | Optional root service on Main (`scripts/cloud_approver.py`), the only user of the root-only Tailscale and Cloudflare keys for chat work. Unix socket `0600`, peer uid checked. The service decides itself which changes must ask: those to who can get in, and those that cannot be restored; the other ones on its menu run at once. The asking ones run only after an approval bound to the digest of the exact stored plan, once, within 10 minutes for a single change or 8 minutes and the lifetime of the originating job for the Atlas plan. Live state and dependencies are checked before writes. A stop cannot recall a request already sent. The app shows the service's own card text and offers the chat action only to Admin and to projects the owner switched on (section 4). The owner's press in the signed-in chat is the approval; the service cannot tell the app from other code of the same user (gap G8). The audit log has every approval. Fixed menu, fixed hosts, `DELETE` only for listed operations; API tokens, members, billing, zones and OAuth clients are never touched. Unit: read-only system, no home folders, one capability, no core dumps. **Updates**: a deploy updates the root copy through a second socket (`linko-cloud-update`, `0600`, peer uid checked) that takes no command, path or content, only the words `update` and `restore`; the files come from the commit the live checkout is at. This means that code which passed the deploy path runs as root without a separate step, and so could a commit made by anything else that has the app user's rights over that checkout (gap G8). |
+| Cloud approver | Optional root service on Main (`scripts/cloud_approver.py`), the only user of the root-only Tailscale and Cloudflare keys for chat work. Unix socket `0600`, peer uid checked. The service decides itself which changes must be asked about: those to who can get in, and those that cannot be restored; the other ones on its menu run at once. It only describes the asking ones, with a hash of the request and the live state, and runs one only when the app sends the same request with that hash and nothing changed meanwhile. Live state is checked before writes, and the way back is saved first. A stop cannot recall a request already sent. The app offers the chat action only to Admin and to projects the owner switched on (section 4). The owner's answer is checked by the app; the service cannot tell the app from other code of the same user (gap G8). The audit log has every question, change and result. Fixed menu, fixed hosts, `DELETE` only for listed operations; API tokens, members, billing, zones and OAuth clients are never touched. Unit: read-only system, no home folders, one capability, no core dumps. **Updates**: a deploy updates the root copy through a second socket (`linko-cloud-update`, `0600`, peer uid checked) that takes no command, path or content, only the words `update` and `restore`; the files come from the commit the live checkout is at. This means that code which passed the deploy path runs as root without a separate step, and so could a commit made by anything else that has the app user's rights over that checkout (gap G8). |
 | Emergency repair | The owner's host agent. Starts only from an owner-typed chat message (worker results, notices and repository text are refused). Stops and asks before irreversible loss, weakening security or changing who can get in, spending money and sending as the owner (RULES.md rule 8). It is not a worker. |
 | Stopping jobs | Only the owner's page (session, CSRF, not the Browser origin) or their own chat message stops a job, at once; notices and untrusted turns are refused (`stops.py`). The root launcher treats `repair/stops/*.json` as untrusted: strict format, regular file, no symlink or FIFO; it can only stop the request it names. It signals only processes proven to belong to the job (cgroup, run tag, PID with start time). |
 | Secret path blocklist | Machine access (read-only mode) denies `~/.ssh`, `~/.gnupg`, keyrings, browser profiles, env files, `secrets/`, databases, the app data directory and `/proc`, and any file with key-shaped content, checked as written and after resolving symlinks. Writes with key-shaped content are refused. Workers also get no `*_TOKEN` / `*_API_KEY` environment (`safe_env.py`). |
-| Always-ask list | Exactly four things wait for the owner's Approve, also on Full autonomy: changing who can get in, spending money, sending something as the owner, and deleting for good; so does what cannot be told apart from them (`sensitive.py` for machine access, Browser, automatic follow-ups and Autopilot; `Draft.asks` in the root cloud approver; `admin_api.py` for GitHub). Everything else runs at once on the owner's own message, with the same audit and undo, and never from a worker result, an automatic or an untrusted turn. |
+| Always-ask list | Exactly four things are asked about in the chat first and run only after the owner's typed answer (`confirm.py`, section 4), also on Full autonomy: changing who can get in, spending money, sending something as the owner, and deleting for good; so does what cannot be told apart from them (`sensitive.py` for machine access, Browser, automatic follow-ups and Autopilot; `Draft.asks` in the root cloud approver; `admin_api.py` for GitHub). Everything else runs at once on the owner's own message, with the same audit and undo, and never from a worker result, an automatic or an untrusted turn. |
 | File modes | Data dir `0700`; database, attachments, per-turn worker logins and the Browser profile `0600`/`0700`; env files `0600`; root-owned launchers and config under `/usr/local/lib/linko`, `/etc/linko`. |
 
 ## 3. Network
@@ -50,33 +50,35 @@ sudo, checked with `visudo -cf`). The app cannot set either; both are needed for
 
 ## 4. Admin harness, Tailscale and Cloudflare
 
-Main only. Code: `admin_api.py` (GitHub, cards), `cloud_approvals.py` (Tailscale and Cloudflare through the root service), `risk.py`.
+Main only. Code: `admin_api.py` (GitHub), `cloud_access.py` (Tailscale and Cloudflare through the root service), `confirm.py`, `risk.py`.
 
 - **No AI process has a key.** The Tailscale and Cloudflare keys are readable by root only; the app talks to the cloud approver's socket
   and never receives them. The former variables `AI_MANAGER_TAILSCALE_OAUTH_*` and `AI_MANAGER_CLOUDFLARE_API_TOKEN` are ignored.
   `AI_MANAGER_GITHUB_ADMIN_TOKEN` comes only from Main's ignored env file. At start the app takes all of them out of its own environment, and
-  every manager, worker, browser, shell and host-agent environment is stripped of them as well. None reaches a card, event, log or the manager
+  every manager, worker, browser, shell and host-agent environment is stripped of them as well. None reaches an event, log or the manager
   context (errors are scrubbed).
 - **Who may use Tailscale and Cloudflare**: the Admin harness, and a project whose owner turned on "Tailscale and Cloudflare" in Settings (off by
   default; one saved value, checked at every call; only the signed-in web session can set it, no AI action). Never Browser, a restricted instance or
   another machine role. Running, proposing and undoing need the owner's own message; answers of the services are marked untrusted.
 - **What asks**: changes to who can get in and what cannot be restored. Ordinary changes (a DNS record that opens nothing, speed or stricter
   settings, protecting a branch) run at once on the owner's own message. The root service enforces its part itself.
-- **Approval**: the card shows the root service's text, diff, warnings and expiry. The owner's press
-  on Approve sends the digest of the shown plan, and the root service runs only the plan with that digest. GitHub changes have the plain Approve button.
-- **Only the owner's press approves.** The decision route needs the owner's session, its CSRF token and our own origin, and refuses
-  the Browser harness and the deploy check's session. No manager action, chat message, notice, worker result, auto mode or autonomy level reaches it, and the
-  manager never gets a digest. Beside the service, Machine access never has full control, and no worker starts with the app's rights.
+- **One question first.** The first call of an asking change only stores the exact request for that chat. It can run once, in a later turn of the
+  same chat that the owner's own typed message started after the question, and only when request, target, permission and live state are the same.
+  Code checks all of that. Worker results, notices, auto mode, Autopilot, a job handed over by Admin, pages the Browser harness
+  opened, the deploy check's session and messages that look pasted never count.
+- **What that is worth.** Whether the owner's words agree is judged by the manager, a language model. This is weaker than a button press bound to
+  the digest of one exact plan, which it replaced for simplicity: a manager that misunderstands the reply, or is misled by something it read, could
+  treat any later typed message in that chat as a yes to the one waiting request. It can never run another request than the one
+  it was told to ask about, but the wording of the question is also the manager's (gap G9).
+- Beside the root service, Machine access never has full control, and no worker starts with the app's rights.
 - **GitHub host allowlist**: https on port 443 to `api.github.com` only; no userinfo, no proxies, no redirects, **no DELETE method
   at all**. Anything else raises before a byte is sent.
-- **Fixed operations.** Reads and protecting a branch run at once; adding a deploy key and lowering a branch protection are an **Approve
-  card** with a diff computed from live state, re-checked at Approve time. Both need the owner's own message (not a worker result or
-  pasted agent output).
-- **Risk cards** (`risk.py`, decided in code, no model call): a change that weakens security (including changing an
-  existing A, AAAA, CNAME or MX record, or turning a record's Cloudflare proxy off) shows its drawback, a
-  warning if the request looks pasted or out of context, and Do it / No (GitHub also Narrower).
-- **Undo** follows the same rule: it asks when it opens access. A deploy key added or protection created from nothing cannot be undone without a delete, so the
-  entry says where to remove it by hand. The root service says on each card whether and how its change can be undone.
+- **Fixed operations.** Reads and protecting a branch run at once; adding a deploy key and lowering a branch protection are asked about first, with
+  a diff computed from live state. All changes need the owner's own message.
+- **Drawbacks** (`risk.py`, decided in code, no model call): the question about a change that weakens security (including changing an
+  existing A, AAAA, CNAME or MX record, or turning a record's Cloudflare proxy off) carries its drawback and, where there is one, a narrower way.
+- **Undo**, on request, follows the same rule: it asks when it opens access. A deploy key added or protection created from nothing cannot be undone without a delete, so the
+  entry says where to remove it by hand. The root service says for each change whether and how it can be undone.
 - **Handoff**: Admin may send a job to Browser, one way; it never reads Browser output or memory.
 
 Minimum permissions of the only credential in the app's env file:
@@ -103,11 +105,12 @@ Main only. Code: `browser_agent.py`, `browser_driver.py`, `sensitive.py`, `risk.
 - **Persistent sign-in profile**: the one exception to fresh browser profiles. One Chromium profile, mode `0700`,
   outside the repository, backups and box folder. The owner types passwords in a visible window; the agent never does
   and password fields are refused.
-- **Approvals**: paying; sending, posting, submitting a form or uploading; deleting; and changing who can get in wait on Approve / No, and
-  so does every changing control in the Tailscale, Cloudflare and GitHub settings pages and any control that does not say what it does.
-  Plain clicks, selections and typing run at once; the card of the button that sends lists what was typed. Page scripts can send what is
-  typed before that button is pressed: this is limited to whitelisted sites. An unapproved form POST or "are you sure?" is not carried
-  out. Risk-card controls (keys, public sharing, widened access) always wait and show the drawback.
+- **Asked about first** (section 4): paying; sending, posting, submitting a form or uploading; deleting; and changing who can get in, and
+  so is every changing control in the Tailscale, Cloudflare and GitHub settings pages and any control that does not say what it does.
+  The step runs only while the page address, the element, its row and what was typed are the ones asked about.
+  Plain clicks, selections and typing run at once; the question about the button that sends lists what was typed. Page scripts can send what is
+  typed before that button is pressed: this is limited to whitelisted sites. A form POST or "are you sure?" that was not asked about is not carried
+  out. Controls for keys, public sharing and widened access always ask and name the drawback.
 - **Untrusted results**: every tool result and the reply are labelled untrusted, hidden from automatic turns and never
   summarised into chat memory.
 - **One-way Admin to Browser**: Browser never sends anything to Admin.
@@ -137,8 +140,8 @@ Summary of RULES.md 12-18, enforced in code:
   The model decides what the owner wants. No code checks the wording of the message before an edit. Because an article could try to
   steer an edit, edits stay inside the Wiki, are versioned and can be restored. Index descriptions, search matches and
   read excerpts are labelled untrusted reference data, and replies made from them are labelled in later history and kept out of chat memory. Reading
-  the project's own Wiki, or our own Tailscale and Cloudflare state, blocks nothing the owner asked for in that turn: the four
-  approvals still apply, and outside content (websites, mail, documents, repositories, worker results) still blocks. Literal
+  the project's own Wiki, or our own Tailscale and Cloudflare state, blocks nothing the owner asked for in that turn: the one
+  question before the four things still applies, and outside content (websites, mail, documents, repositories, worker results) still blocks. Literal
   displays use the owner-only transcript.
   The background Wiki update (`wiki_update.py`) is a separate path, authorised by the owner's click or saved tick, never
   by a manager turn. Its model gets the chat copy and Wiki pages as untrusted data and no tools, and returns JSON. The
@@ -178,7 +181,8 @@ Summary of RULES.md 12-18, enforced in code:
 | G5 | "VMs download only" is a setup choice, not enforced | A VM given a write credential could push. | section 1 |
 | G6 | No firewall or SSH hardening is installed by Bot Boss | Section 3 recommendations are the owner's to apply and check. | section 3 |
 | G7 | Host helper and worker launcher copies are not refreshed automatically | After an update, the owner reinstalls them (the chat shows "outdated" for the host helper). | README "Root host helper" |
-| G8 | What the approval of Tailscale and Cloudflare changes cannot stop | The root service cannot distinguish the app from other code running as the app user: compromised app code, or code execution as that user (a branch's tests, which the application runs as that user, included), could approve a change, or put a commit into the live checkout and have the updater install it as root; the owner accepted this. Root and the emergency host agent can bypass it; on Main the app user's `docker` group amounts to root for a process with code execution; tampered app code could show a misleading text (the stored plan stays as it is); changes that need no approval can be made by any process of the app user, whatever a project's switch says. Between the last read and a Cloudflare write a small race remains. | README "Root cloud approver" |
+| G8 | What the question before Tailscale and Cloudflare changes cannot stop | The root service cannot distinguish the app from other code running as the app user: compromised app code, or code execution as that user (a branch's tests, which the application runs as that user, included), could make any change on the menu, or put a commit into the live checkout and have the updater install it as root; the owner accepted this. Root and the emergency host agent can bypass it; on Main the app user's `docker` group amounts to root for a process with code execution; tampered app code could skip the question; the project switch does not bind such a process either. Between the last read and a Cloudflare write a small race remains. | README "Root cloud approver" |
+| G9 | The manager interprets the owner's answer | One request waits per chat, without a time limit, until it runs or a newer one replaces it. Until then the only protection against running it after an unrelated typed message is the manager's judgement. In a Browser chat that manager has read web pages. Paste detection is a heuristic: a short pasted "yes" looks typed. | `confirm.py` |
 
 ## 8. Live state is not in the repository
 

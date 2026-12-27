@@ -19,9 +19,10 @@ from pathlib import Path
 import pytest
 from fake_codex import FakeServer
 from fastapi.testclient import TestClient
+from owner_turns import owner_says
 from test_web import sign_in
 
-from ai_manager import cloud_approvals, host_helper as app_helper
+from ai_manager import host_helper as app_helper
 from ai_manager.browser_driver import BROWSER_ORIGIN_HEADER
 from ai_manager.config import Settings
 from ai_manager.orchestration import MANAGER_TOOL
@@ -352,7 +353,7 @@ def test_checks_and_the_fixed_repairs_run_at_once_and_are_audited(app_client):
     assert done['status'] == 'done' and [c[0] for c in run.calls] == [[helper.UMOUNT, str(host_obj.checkout / '.git')]]
     assert done['description'] == "Unmount a leftover instance overlay that hides Bot Boss's real .git folder"
     portfolio = browser.get('/api/portfolio').json()
-    assert [c['id'] for c in portfolio['host_actions']] == [done['id']] and portfolio['host_helper']['installed'] is False
+    assert 'host_actions' not in portfolio and portfolio['host_helper']['installed'] is False
     assert browser.post(f'/api/host-helper/actions/{done["id"]}/decision', json={'approve': True}).status_code in (404, 405)
     page = {'action': 'remove_leaked_overlay', 'args': {'target': '.git'}, 'conversation_id': 'c1'}
     assert browser.post('/api/host-helper/actions', json=page, headers={BROWSER_ORIGIN_HEADER: '1'}).status_code == 403  # never a Browser page
@@ -364,7 +365,7 @@ def test_checks_and_the_fixed_repairs_run_at_once_and_are_audited(app_client):
     assert kinds == ['host.check', 'host.requested', 'host.result']
 
 
-def test_refused_action_is_reported_on_the_card(app_client):
+def test_a_refused_repair_says_why(app_client):
     browser, app, (srv, host_obj, run, peer, log) = app_client
     mount(host_obj, REAL_GIT)
     result = browser.post('/api/host-helper/actions', json={'action': 'remove_leaked_overlay', 'args': {'target': '.git'},
@@ -384,14 +385,12 @@ def test_manager_checks_now_and_repairs_only_on_the_owners_message(app_client):
     assert act({'op': 'check', 'name': 'disk', 'args': {}})['ok']
     mount(host_obj, KAXA_GIT)
     repair = {'op': 'repair', 'name': 'remove_leaked_overlay', 'args': {'target': '.git'}}
-    app.state.db.set_setting(cloud_approvals.ORIGIN + 'browser-page', '')
-    for blocked in ({'internal': True}, {'execution': 'browser-page'}):  # a worker result or notice; a page the Browser harness opened
+    for blocked in ({'internal': True}, {'execution': owner_says(app.state.db, typed=False)}):  # a worker result or notice; a page the Browser harness opened
         with pytest.raises(ValueError, match="owner's own message"):
             act(repair, **blocked)
     assert run.calls == []
-    card = act(repair)
-    assert card['status'] == 'done' and card['source'] == 'manager' and len(run.calls) == 1
-    assert [c['id'] for c in act({'op': 'list'})['cards']] == [card['id']]
+    done = act(repair)
+    assert done['status'] == 'done' and len(run.calls) == 1
     tool = app_helper.extend_tool(MANAGER_TOOL)
     assert tool['inputSchema']['properties']['action']['enum'][-1] == 'host_helper'
     assert 'host_helper' not in MANAGER_TOOL['inputSchema']['properties']['action']['enum']

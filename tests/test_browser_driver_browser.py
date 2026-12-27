@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from owner_turns import owner_says
 from ai_manager import browser_agent, browser_driver
 from ai_manager.db import Database
 
@@ -89,7 +90,8 @@ async def test_only_whitelisted_sites_are_ever_reached(world):
     browser = browser_agent.Browser(db)
 
     async def call(name, **args):
-        return (await browser.call("browser_" + name, args, CTX))["untrusted_data"]
+        reply = await browser.call("browser_" + name, args, {**CTX, "execution_id": owner_says(db, "Go on")})
+        return {**reply, **reply["untrusted_data"]}
 
     async def element(**wanted):
         for item in (await call("read"))["elements"]:
@@ -116,15 +118,14 @@ async def test_only_whitelisted_sites_are_ever_reached(world):
             assert any("site not whitelisted" in b["why"] for b in clicked["blocked"])
         assert ("GET", "/other") not in hits
 
-        # A download lands in the box; submitting a form waits for the owner.
+        # A download lands in the box; submitting a form asks the owner.
         await call("open", url=base + "/app/")
         got = await call("click", ref=await element(name="Get report"))
         assert got["downloads"][0]["file"] == "report.txt" and (box / "report.txt").read_text() == "numbers"
         await call("open", url=base + "/app/")
         waiting = await call("click", ref=await element(name="Send message"))
-        assert waiting["status"] == "waiting_for_owner" and ("POST", "/app/send") not in hits
-        done = await browser.decide(waiting["card_id"], True)
-        assert done["status"] == "done", done["error"]
+        assert waiting["status"] == "ask_the_owner" and ("POST", "/app/send") not in hits
+        assert (await call("click", ref=await element(name="Send message")))["done"] == "click"
         assert ("POST", "/app/send") in hits
 
         # A plain click runs at once; one that asks back or submits a form is held and asks the next time.
@@ -133,23 +134,22 @@ async def test_only_whitelisted_sites_are_ever_reached(world):
         assert ("GET", "/app/plain") in hits
         asked = await call("click", ref=await element(name="Archive"))
         assert asked["dialog"] == "Really?" and "Not done" in asked["note"] and ("GET", "/app/sure") not in hits
-        again = await call("click", ref=await element(name="Archive"))
-        assert (await browser.decide(again["card_id"], True))["status"] == "done" and ("GET", "/app/sure") in hits
+        assert (await call("click", ref=await element(name="Archive")))["status"] == "ask_the_owner" and ("GET", "/app/sure") not in hits
+        assert (await call("click", ref=await element(name="Archive")))["done"] == "click" and ("GET", "/app/sure") in hits
         posts = hits.count(("POST", "/app/send"))
         assert "Not done" in (await call("click", ref=await element(name="Frobnicate")))["note"]
         await call("open", url=base + "/app/")
-        assert (await call("click", ref=await element(name="Frobnicate")))["status"] == "waiting_for_owner"
+        assert (await call("click", ref=await element(name="Frobnicate")))["status"] == "ask_the_owner"
         assert hits.count(("POST", "/app/send")) == posts
 
-        # Upload: asks first, then sends exactly the box file; paths outside are refused before any card.
+        # Upload: asks first, then sends exactly the box file; paths outside are refused before any question.
         await call("open", url=base + "/app/")
         file_input = await element(type="file")
         for path in ("../x", "/etc/hostname"):
             with pytest.raises(ValueError, match="Refused"):
                 await call("upload", ref=file_input, path=path)
-        upload = await call("upload", ref=file_input, path="report.txt")
-        done = await browser.decide(upload["card_id"], True)
-        assert done["status"] == "done", done["error"]
+        assert (await call("upload", ref=file_input, path="report.txt"))["status"] == "ask_the_owner"
+        assert (await call("upload", ref=file_input, path="report.txt"))["done"] == "upload"
         # The site that is not on the list never received anything.
         assert outside == []
         assert (Path(db.path).parent / "browser" / "profile").is_dir()
