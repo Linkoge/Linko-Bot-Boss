@@ -110,7 +110,9 @@ def test_the_top_bar_stays_one_tidy_row(tmp_path, monkeypatch, language):
             assert (o['width'], o['height'], o['y']) == (h['width'], h['height'], h['y']) == (44, 44, h['y'])
             assert 0 <= h['x'] - (o['x'] + o['width']) <= 12 and h['x'] + h['width'] <= width
             new = page.locator('#new-chat').bounding_box()
-            assert new['x'] + new['width'] <= o['x'] and abs(new['y'] + new['height'] / 2 - o['y'] - 22) <= 2
+            usage = page.locator('#usage-button').bounding_box()
+            assert new['x'] + new['width'] <= usage['x'] and usage['x'] + usage['width'] <= o['x']
+            assert usage['y'] == o['y'] and abs(new['y'] + new['height'] / 2 - o['y'] - 22) <= 2
             assert page.evaluate('()=>document.documentElement.scrollWidth<=innerWidth')
             assert width < 901 or on_top(page, '#opus-button')
         page.wait_for_function(ON)
