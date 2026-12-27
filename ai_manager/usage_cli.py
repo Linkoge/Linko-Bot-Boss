@@ -149,7 +149,7 @@ async def schedule(data_dir, config_path, mode="pull", delay=0):
         try:
             child = await asyncio.create_subprocess_exec(
                 *argv, mode,
-                cwd=CODE_ROOT, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                cwd=CODE_ROOT, stdout=asyncio.subprocess.DEVNULL)  # its warnings go to the service log
             try:
                 if await asyncio.wait_for(child.wait(), timeout=CYCLE_SECONDS):
                     log.warning("Usage collection process failed")

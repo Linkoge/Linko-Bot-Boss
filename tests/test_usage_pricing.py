@@ -1,5 +1,6 @@
 """Observed price changes, corrections, partial price pages, retries and exact estimates from reported details."""
 
+import asyncio
 import io
 import json
 import re
@@ -490,3 +491,25 @@ def test_an_update_retries_at_once_and_prices_earlier_usage_of_the_day(tmp_path,
     monkeypatch.setattr(usage_sync, "app_version", lambda: "next")
     usage_sync.cycle(main, config, pull=remote_pull(vm), fetch=lambda p: calls.append(p) or PAGES[p], now=NOW + 180)
     assert sorted(calls) == ["anthropic", "openai"]
+
+
+def test_the_collector_process_writes_its_warnings_to_the_service_log(tmp_path, monkeypatch, capfd):
+    child = tmp_path / "python"
+    child.write_text("#!/bin/sh\necho hidden\necho 'Usage price check failed for anthropic: HTTP status 403' >&2\n")
+    child.chmod(0o700)
+    monkeypatch.setattr(usage_cli.sys, "executable", str(child))
+
+    async def once():
+        running = asyncio.create_task(usage_cli.schedule(tmp_path, None))
+        seen = ""
+        for _ in range(500):
+            seen += capfd.readouterr().err
+            if "HTTP status 403" in seen:
+                break
+            await asyncio.sleep(0.02)
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        return seen
+
+    assert "Usage price check failed for anthropic: HTTP status 403" in asyncio.run(once())
+    assert "hidden" not in capfd.readouterr().out
