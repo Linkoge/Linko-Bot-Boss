@@ -13,7 +13,9 @@ from datetime import date
 from pathlib import Path
 
 from . import usage_base as base
+from . import usage_correction as correction
 from . import usage_ledger as ledger
+from . import usage_session as session
 from .history import install as install_history
 from .usage_base import (
     CONTEXT_EDGES,
@@ -38,6 +40,7 @@ from .usage_base import (
 
 CATEGORIES = {"coding": 2, "visual": 3, "office": 4, "zero-worker": 5, "humanizer": 6}
 INSTANCE_KEY = "usage_identity_v2"
+REPAIR_COUNTS = ("input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens")
 RPC_COUNTS = ("inputTokens", "cachedInputTokens", "cacheCreationInputTokens", "outputTokens")
 ZERO = (0, 0, 0, 0)
 # While reducing a turn, cache writes are kept apart by lifetime: fresh, read, write (unknown, short, long), output.
@@ -160,14 +163,14 @@ class Turn:
         return {(*model, band): part for model, value in self.models.items()
                 for band, part in divide(value, *(known.get(model) for known in details)).items()}
 
-    def lacking(self):
+    def lacking(self, provider="anthropic"):
         """Whether the provider's own session log can still tell more about this turn."""
-        return any(provider == "anthropic" and unknown({band: part}) for (provider, _, band), part in self.state.items())
+        return any(reported == provider and unknown({band: part}, provider) for (reported, _, band), part in self.state.items())
 
-    def recover(self, requests):
+    def recover(self, requests, provider="anthropic"):
         """Fill in what the reports left unknown from the logged requests of this turn. No token count or time changes."""
         if requests and self.models:
-            self.place(self.parts(self.known, request_bands(requests)), 0)
+            self.place(self.parts(self.known, request_bands(requests, provider)), 0)
 
     def final_models(self, key, total):
         if not self.models or self.models.keys() == {key}:
@@ -256,13 +259,13 @@ def request_details(provider, details):
     return known
 
 
-def request_bands(requests):
+def request_bands(requests, provider):
     """Logged requests [(model, fresh, read, write, short, long, output)] in the form of request_details()."""
     found = {}
     for name, fresh, read, write, short, long, output in requests:
         if short + long > write:
             short, long = max(0, write - long), max(0, write - short)
-        bands = found.setdefault(model_key("anthropic", name), {})
+        bands = found.setdefault(model_key(provider, name), {})
         band = context_band(fresh + read + write)
         bands[band] = plus(bands.get(band, PARTS), (fresh, read, write - short - long, short, long, output))
     return found
@@ -319,9 +322,9 @@ def split(total, bands):
     return {band: tuple(part) for band, part in result.items()}
 
 
-def unknown(bands):
-    """How many tokens lack their prompt size, plus how many cache writes lack their lifetime."""
-    return sum((sum(part) if band == 0 else 0) + part[2] for band, part in bands.items())
+def unknown(bands, provider="anthropic"):
+    """How many tokens lack their prompt size, plus how many cache writes lack a lifetime that only Claude reports."""
+    return sum((sum(part) if band == 0 else 0) + (part[2] if provider == "anthropic" else 0) for band, part in bands.items())
 
 
 def divide(total, *details):
@@ -516,6 +519,14 @@ class Logged:
         self.requests = requests or {}  # session -> [(time, model, fresh, read, write, short, long, output)]
         self.lacking = set()
 
+    def of_run(self, session, begin, following):
+        """The requests from one run's launch until the next one's, so that none belongs to two runs."""
+        return [request for at, *request in self.requests.get(session, ()) if int(begin) <= at < int(following or 10**12)]
+
+    def want(self, session):
+        if isinstance(session, str):
+            self.lacking.add(session)
+
     def between(self, session, begin=0, end=float("inf")):
         # A request is logged and reported at about the same moment.
         return [request for at, *request in self.requests.get(session, ()) if begin - LOG_SLACK <= at <= end + LOG_SLACK]
@@ -524,7 +535,7 @@ class Logged:
         if isinstance(session, str) and meter.lacking():
             meter.recover(self.between(session, begin, end))
             if meter.lacking():
-                self.lacking.add(session)
+                self.want(session)
 
 
 class Spans:
@@ -558,7 +569,7 @@ class Spans:
         return found
 
 
-def usage_history(window, totals, logged):
+def usage_history(window, totals, logged, reported=False):
     executions, events = window.usage()
     task_categories = window.categories({row["task_id"] for row in executions.values()} - {None})
     categories = {eid: 1 if row["agent_id"] == "manager" else task_categories.get(row["task_id"], 0)
@@ -589,6 +600,7 @@ def usage_history(window, totals, logged):
                     expected.setdefault(scope, (minute(at), project, category))
             continue
         usage = obj(event.get("tokenUsage"))
+        usage = correction.as_reported(usage) if reported else usage
         model = usage.get("accountingModel") or (execution and execution["model"])
         key = model_key(usage.get("accountingProvider") or legacy_provider(model), model)
         slot = (*scope, count(usage.get("usageAttempt")))
@@ -685,24 +697,64 @@ def reviews(conn, totals, logged):
             totals.add(when, project, missing=1, category=7)
 
 
-def emergency(data_dir, totals, conversations, logged):
-    """Emergency repair receipts. A receipt or attempt without a usable time is undated, so it is left out."""
+def receipts(data_dir):
     for path in sorted((Path(data_dir) / "repair" / "requests").glob("*.json")):
         try:
             receipt = obj(path.read_text()) if not path.is_symlink() else {}
         except (OSError, UnicodeError):
             continue
-        if receipt.get("id") != path.stem:
-            continue
+        if receipt.get("id") == path.stem:
+            yield receipt
+
+
+def repair_attempts(receipt, logged=None, *, reported=False):
+    """[(number, attempt, usage of only this attempt {model: [fresh, read, write, output]} or None, its logged requests)].
+
+    An attempt that resumes a session reports the whole session by model, except where `usage_source` names its own messages
+    or the session's log. An attempt without usage takes its requests from that log. With `reported`, all as reported."""
+    attempts = {}
+    for attempt in map(obj, found if isinstance(found := receipt.get("execution_attempts"), list) else ()):
+        if index := count(attempt.get("attempt")):
+            attempts.setdefault(index, attempt)
+    result, last, following = [], None, None
+    limits = {}
+    for index, attempt in reversed(attempts.items()):
+        begin = attempt.get("launched_at") or attempt.get("started_at")
+        limits[index] = begin if type(begin) in (int, float) else 0, following
+        following = limits[index][0] or following
+    for index, attempt in attempts.items():
+        name = attempt.get("session") or receipt.get("session")
+        provider, _ = model_key(attempt.get("provider") or receipt.get("provider"), "")
+        if (provider, name) != last:
+            last, totals, closed, spent = (provider, name), [], True, (0, 0, 0, 0)
+        requests = logged.of_run(name, *limits[index]) if logged and not reported else []
+        logs = session.request_totals(request_bands(requests, provider))
+        total = {model: list(value) for model, raw in (obj(attempt.get("model_usage")) or {"": attempt.get("usage")}).items()
+                 if (value := counts(raw, REPAIR_COUNTS, "uncached_input_tokens"))}
+        if not total:
+            usage, closed = {model: value for (_, model), value in logs.items()} or None, False
+        elif reported or attempt.get("usage_source") in ("session_log", "observed_messages") or (
+                provider == "anthropic" and not obj(attempt.get("model_usage"))):
+            usage, closed = total, False
+        elif provider == "openai":  # its counter goes on through every earlier attempt, also one that was stopped
+            rest = session.since({"": session.size(total)}, {"": spent})
+            usage = total if rest is None else {next(iter(total)): rest.get("", [0, 0, 0, 0])}
+        else:
+            own = session.request_totals(obj(attempt.get("requests"))) or logs
+            usage, closed = session.run_usage(total, own, totals, closed or not own) or own, True
+            totals.append(total)
+        spent = plus(spent, session.size(usage or {}))
+        result.append((index, attempt, usage, requests))
+    return result
+
+
+def emergency(data_dir, totals, conversations, logged, reported=False):
+    """Emergency repair receipts. A receipt or attempt without a usable time is undated, so it is left out."""
+    for receipt in receipts(data_dir):
         conversation = receipt.get("conversation_id")
         project = conversations.get(conversation) if isinstance(conversation, str) else None
         seen = set()
-        attempts = receipt.get("execution_attempts")
-        for attempt in attempts if isinstance(attempts, list) else ():
-            attempt = obj(attempt)
-            index = count(attempt.get("attempt"))
-            if not index or index in seen:
-                continue
+        for index, attempt, usage, requests in repair_attempts(receipt, logged, reported=reported):
             seen.add(index)
             when = minute(attempt.get("started_at"))
             totals.add(when, project, repairs=1, category=8)
@@ -711,24 +763,19 @@ def emergency(data_dir, totals, conversations, logged):
             add_elapsed(totals, project, 8, attempt.get("started_at") if value is None else launched, value)
             provider = attempt.get("provider") or receipt.get("provider")
             key = model_key(provider, attempt.get("reported_model") or attempt.get("model") or receipt.get("model"))
-            fields = ("input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens")
-            parts = [(model_key(provider, name), counts(raw, fields, "uncached_input_tokens"))
-                     for name, raw in obj(attempt.get("model_usage")).items()]
-            parts = [(key, value) for key, value in parts if value is not None]
-            if not parts:
-                parts = [(key, counts(attempt.get("usage"), fields, "uncached_input_tokens"))]
             meter = Turn()
-            meter.known = request_details(model_key(provider, "")[0], obj(attempt.get("requests")))
-            for key, value in parts:
-                if value is not None:
-                    meter.models[key] = plus(meter.models.get(key, ZERO), value)
+            meter.known = request_details(key[0], obj(attempt.get("requests")))
+            for name, value in (usage or {}).items():
+                model = model_key(provider, name) if name else key
+                meter.models[model] = plus(meter.models.get(model, ZERO), value)
             meter.place(meter.parts(meter.known), when)
-            logged.complete(meter, receipt.get("session"), attempt.get("started_at") or 0,
-                            attempt.get("finished_at") or float("inf"))
+            if meter.lacking(key[0]) and requests:
+                meter.recover(requests, key[0])
+            if usage is None or meter.lacking(key[0]):
+                logged.want(attempt.get("session") or receipt.get("session"))
             meter.add(totals, project, 8)
-            for key, value in parts:
-                if value is None:
-                    totals.add(when, project, key, missing=1, category=8)
+            if usage is None:
+                totals.add(when, project, key, missing=1, category=8)
         last_attempt = count(receipt.get("attempts"))
         if last_attempt > len(seen) and last_attempt not in seen:
             totals.add(minute(receipt.get("started_at")), project, repairs=1, missing=1, gap=1, category=8)
@@ -760,14 +807,15 @@ def opened(data_dir, seconds=None):
     return conn
 
 
-def recent(conn, data_dir, meta, logged):
-    """Usage at or after the ledger's settled boundary, reduced from the retained records."""
+def recent(conn, data_dir, meta, logged, reported=False):
+    """Usage at or after the ledger's settled boundary, reduced from the retained records. With `reported`, as it was before
+    resumed sessions were corrected."""
     totals, window = Totals(meta.get("settled", 0)), Window(conn, meta)
-    usage_history(window, totals, logged)
+    usage_history(window, totals, logged, reported)
     job_history(window, totals)
     reviews(conn, totals, logged)
     emergency(data_dir, totals, dict(conn.execute(
-        "SELECT id,project_id FROM conversations WHERE project_id IS NOT NULL")), logged)
+        "SELECT id,project_id FROM conversations WHERE project_id IS NOT NULL")), logged, reported)
     return totals, window
 
 
@@ -848,15 +896,22 @@ def maintain(data_dir, now=None):
                                            (now - OVERLAP - 86400,)):
                 goal = min(goal, day(started))
             settled = meta.get("settled", base.START_DAY)
+            wrong = right = None
+            if (correct := not meta.get("sessions_corrected") and correction.is_corrected(conn)) and settled > base.START_DAY:
+                wrong, right = (recent(conn, data_dir, {}, logged, reported)[0] for reported in (True, False))
             totals, window = Totals(), Window(conn, meta)
             if goal > settled:
                 totals, window = recent(conn, data_dir, meta, logged)
             goal = max(goal, settled)
             seq = window.first_seq(epoch(goal), window.seq)
             full = recent(conn, data_dir, {}, logged)[0] if meta.get("refine") else Totals()
+        if correct:
+            with ledger.writing(data_dir) as (conn, meta):
+                ledger.correct(conn, meta, wrong, right)
         settle_days(data_dir, meta.get("settled"), settled, goal, totals, seq)
         with ledger.writing(data_dir) as (conn, meta):
             ledger.refine(conn, meta, full)  # requests recovered after their day was folded
+            ledger.refine_repairs(conn, meta, full)
             ledger.refine_helpers(conn, meta, minute(now - HELPER_SECONDS))
             meta["refine"] = 0
             ledger.forget_requests(conn, epoch(meta.get("settled", base.START_DAY)) - OVERLAP,

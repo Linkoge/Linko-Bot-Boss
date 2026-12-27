@@ -34,6 +34,10 @@ CLAUDE = ("model", "base input tokens", "5m cache writes", "1h cache writes", "c
 # Remarks about who can use a model. One that mentions a condition of the price is not such a remark.
 CLAUDE_NOTE = r"(?: \((?:limited availability|retired|deprecated)\b(?!.*(?:prompt|context|token|batch|price|pricing)).*\))?"
 CLAUDE_ID = r"claude-(?:opus|sonnet|haiku|fable|mythos)-[0-9]{1,2}(?:-[0-9]{1,2})?(?:-[0-9]{8})?"
+# The one sentence that sets the prompt size for every model with Long rates. "Up to" includes the number itself.
+OPENAI_LIMIT = re.compile(
+    r"for models and service tiers with long rates, use short for requests with up to ([1-9][0-9]{0,2}(?:,[0-9]{3})+) input "
+    r"tokens, including cached input\. above \1 input tokens, long rates apply to all input and output tokens in that request\.")
 OPENAI_ID = r"(?:gpt|o[1-9]|codex)[a-z0-9.-]{0,79}"
 MODEL_PATTERNS = {"openai": OPENAI_ID, "anthropic": CLAUDE_ID}
 DATED = {"openai": re.compile(r"(.+)-([0-9]{4}-[0-9]{2}-[0-9]{2})"), "anthropic": re.compile(r"(.+)-([0-9]{8})")}
@@ -130,8 +134,18 @@ def rate(cell, provider):
     return number(int(Decimal(match[1]) * 1_000_000), high=MAX_RATE)
 
 
-def openai_row(layout, label, cells):
-    """(model, tiers): no tiers for a label with unknown wording, None for unreadable cells."""
+def openai_limit(text):
+    """The largest prompt at Short rates that the page states for all models with Long rates, or 0 when it is not certain:
+    the known sentence is missing or worded differently, or another one also speaks of token counts of Short or Long."""
+    told = [words for part in re.split(r"\n\s*\n", text) if not part.lstrip().startswith("|")
+            and re.search(r"\b(?:short|long)\b", words := plain(part)) and re.search(r"[0-9]k?\b[^.]*\btokens?\b", words)]
+    match = OPENAI_LIMIT.fullmatch(told[0]) if len(told) == 1 else None
+    return int(match[1].replace(",", "")) if match else 0
+
+
+def openai_row(layout, label, cells, limit):
+    """(model, tiers): no tiers for a label with unknown wording, None for unreadable cells. A size in the label itself
+    goes before the page's general `limit`."""
     if not (found := re.match(OPENAI_ID, label)):
         return None, None
     match = re.fullmatch(f"({OPENAI_ID})(?: \\(<([1-9][0-9]{{0,4}})k context length\\))?", label)
@@ -147,7 +161,7 @@ def openai_row(layout, label, cells):
         i, o, r = prices
         return match[1], [("flat", 0, [i, r, None, None, o])]
     # "<272K" is a strict bound, so the largest prompt at the first price is one token less.
-    over = int(match[2]) * 1000 - 1 if match[2] else 0
+    over = int(match[2]) * 1000 - 1 if match[2] else limit
     tiers = []
     for offset, tier in ((0, "short"), (5, "long")):
         i, o, r, short, long = prices[offset:offset + 5]
@@ -160,8 +174,9 @@ def openai_tables(text):
     before, block = section(text, "standard pricing data")
     recognized(any(re.fullmatch(r"prices (?:are )?per (?:1m|1 million|million) tokens\.?", plain(line))
                    for line in before.splitlines()), "unit is not USD per million tokens")
+    limit = openai_limit(before + "\n\n" + block)
     for row in table_rows(block, (OPENAI_FLAT, OPENAI_TIERS)):
-        yield openai_row(*row)
+        yield openai_row(*row, limit)
 
 
 def anthropic_row(layout, label, cells):
@@ -291,13 +306,13 @@ def record(doc, price, now, priced_as=""):
     if now < doc["verified_at"]:
         return doc
     rates, over = price
-    if not history or history[-1]["rates"] != rates or over != history[-1]["over"] != 0:
+    if not history or history[-1]["rates"] != rates or over and history[-1]["over"] and over != history[-1]["over"]:
         if history and now <= history[-1]["at"]:
             return doc
         require(len(history) < MAX_HISTORY)
         history.append({"at": now, "source": URLS[doc["provider"]], "rates": rates, "over": over})
-    elif over != history[-1]["over"]:
-        history[-1] = {**history[-1], "over": over}  # the same price; only the size of its first tier was unknown
+    elif over:
+        history[-1] = {**history[-1], "over": over}  # the same price; at most the size of its first tier was unknown
     return {**doc, "history": history, "priced_as": priced_as, "verified_at": now, "verified": True}
 
 

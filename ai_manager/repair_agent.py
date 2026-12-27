@@ -1,6 +1,6 @@
 """Read-only status of the host agent (emergency repair): one compact state, plus a bounded summary for the manager.
 
-Standard library only; reads the launcher's files under DATA/repair (installed.json, heartbeat.json, monitor.json,
+Reads the launcher's files under DATA/repair (installed.json, heartbeat.json, monitor.json,
 requests/*.json, runs/<id>/<attempt>.jsonl) and never writes. Tolerates missing or half-written files."""
 import json
 import re
@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .emergency_repair import SELECTION_PROTOCOL, UPDATE_LAUNCHER
 from .repair_progress import trim
+from .usage_session import size
+from .usage_summary import repair_attempts
 
 HEARTBEAT_STALE_SECONDS = 600  # the launcher ticks every minute; none for this long means it is not running
 ACTIVITY_STALE_SECONDS = 1200  # a running job whose log and receipt are silent this long is stuck
@@ -63,14 +65,16 @@ def _models(row):
                                 for k in ('provider', 'model', 'effort', 'rationale')}
     if attempts := row.get('execution_attempts'):
         records = []
+        own = {id(attempt): usage for _, attempt, usage, _ in repair_attempts(row)}
         for attempt in attempts[-5:]:
             record = {k: trim(v, 128) if isinstance(v, str) else v for k, v in attempt.items()
                       if k in {'attempt', 'provider', 'model', 'effort', 'status', 'reported_model',
                                'usage_source', 'failure_kind', 'reset_at'}}
-            if isinstance(usage := attempt.get('usage'), dict):
-                record['usage'] = {k: v for k, v in usage.items() if type(v) is int and v >= 0 and
-                                   k in {'input_tokens', 'uncached_input_tokens', 'cached_input_tokens',
-                                         'cache_creation_input_tokens', 'output_tokens'}}
+            if isinstance(usage := attempt.get('usage'), dict):  # only this attempt's part of a resumed session
+                fresh, read, write, output = size(own.get(id(attempt)) or {})
+                counts = {'input_tokens': fresh + read + write, 'uncached_input_tokens': fresh, 'cached_input_tokens': read,
+                          'cache_creation_input_tokens': write, 'output_tokens': output}
+                record['usage'] = {k: counts[k] for k, v in usage.items() if k in counts and type(v) is int and v >= 0}
             records.append(record)
         details['last_execution'] = records[-1]
         details['execution_attempts'] = records

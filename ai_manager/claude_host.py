@@ -8,6 +8,7 @@ for ``thread/read`` reconciliation after a restart.
 
 import argparse
 import asyncio
+import functools
 import importlib.util
 import json
 import math
@@ -51,20 +52,26 @@ def private_thread(thread):
             or any(t.get('name') == 'review_source' for t in thread.get('tools') or ()))
 
 
+@functools.cache
+def sibling(name):
+    """Another file of this package. Loaded by path because this host runs alone with `python -I`."""
+    spec = importlib.util.spec_from_file_location(f'linko_{name}', Path(__file__).with_name(f'{name}.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def scrubbed_env():
-    """A private turn's environment. Loaded by path because this host runs with `python -I`."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('linko_safe_env', Path(__file__).with_name('safe_env.py'))
-    safe_env = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(safe_env)
-    return {**safe_env.scrub(), 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'}
+    """A private turn's environment."""
+    return {**sibling('safe_env').scrub(), 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1'}
 
 
 def has_token_counts(usage, fields):
     return isinstance(usage, dict) and any(type(usage.get(field)) is int and usage[field] >= 0 for field in fields)
 
 
-TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
+TOKEN_FIELDS = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens')
+MODEL_FIELDS = ('inputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'outputTokens')  # the same per model
 
 
 def usage_counts(usage):
@@ -158,24 +165,29 @@ def sum_counts(items):
     return total
 
 
-def model_usage(result):
+def session_total(result):
+    """{model: [fresh input, cache read, cache write, output]}, sub-agents included, of the whole session so far, or None."""
     models = result.get('modelUsage')
-    if not isinstance(models, dict):
-        return {}
-    return {name: usage_counts({
-        'input_tokens': raw.get('inputTokens'), 'output_tokens': raw.get('outputTokens'),
-        'cache_read_input_tokens': raw.get('cacheReadInputTokens'),
-        'cache_creation_input_tokens': raw.get('cacheCreationInputTokens'),
-    }) for name, raw in models.items() if has_token_counts(
-        raw, ('inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'))}
+    return {name: [raw.get(field) or 0 for field in MODEL_FIELDS] for name, raw in models.items()
+            if has_token_counts(raw, MODEL_FIELDS)} if isinstance(models, dict) else None
 
 
-def result_usage(result):
-    """The whole run, including sub-agents, when the session reports a provider total."""
-    if models := model_usage(result):
-        return sum_counts(models.values())
-    raw = result.get('usage')
-    return usage_counts(raw) if has_token_counts(raw, TOKEN_FIELDS) else None
+def result_usage(result, own=None, baseline=((), True)):
+    """(the run's counts or None, the same per model) from its result and its own messages {model: counts}.
+
+    `baseline` holds the session's earlier totals and whether they are complete (usage_session.run_usage)."""
+    own, raw = own or {}, result.get('usage')
+    alone = usage_counts(raw) if has_token_counts(raw, TOKEN_FIELDS) else None  # of this run, without its sub-agents
+    if not (total := session_total(result)):
+        return alone, {}
+    messages = own or ({None: alone} if alone else {})
+    share = sibling('usage_session').run_usage(total, {name: [
+        part['inputTokens'] - part['cachedInputTokens'] - part['cacheCreationInputTokens'], part['cachedInputTokens'],
+        part['cacheCreationInputTokens'], part['outputTokens']] for name, part in messages.items()}, *baseline)
+    if share is None:
+        return sum_counts(own.values()) if own else alone, {name: part for name, part in own.items() if name is not None}
+    models = {name: usage_counts(dict(zip(TOKEN_FIELDS, counts))) for name, counts in share.items()}
+    return sum_counts(models.values()) or usage_counts({}), models
 
 
 def failure(result, rejected=None):
@@ -294,11 +306,8 @@ def socket_dir(data=None):
 
 
 def step_reader():
-    """emergency_repair.Steps.describe: what a tool call does, in plain words. Loaded by file, because this host runs alone."""
-    spec = importlib.util.spec_from_file_location('linko_steps', Path(__file__).with_name('emergency_repair.py'))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Steps.describe
+    """emergency_repair.Steps.describe: what a tool call does, in plain words."""
+    return sibling('emergency_repair').Steps.describe
 
 
 class Host:
@@ -613,12 +622,17 @@ class Host:
                 if staged:
                     staged.unlink(missing_ok=True)
             raise
+        # The session's counter at the start of this run. `open` marks a run whose result has not been seen.
+        counter = thread.get('sessionUsage') if thread['session'] else {'totals': [], 'open': False}
+        baseline = (counter['totals'], not counter['open']) if counter else ([], False)
+        thread['sessionUsage'] = {'totals': baseline[0], 'open': True}
+        self.save(thread)
         process.stdin.write(text.encode())
         process.stdin.close()
         self.running[thread_id] = {'turn': turn_id, 'process': process, 'interrupted': False}
         await self.notify('turn/started', {'threadId': thread_id, 'usageAttempt': 2 if retried else 1,
                                            'turn': {'id': turn_id, 'status': 'inProgress'}})
-        asyncio.create_task(self.pump(thread_id, turn_id, process, token or login, (text, params, retried)))
+        asyncio.create_task(self.pump(thread_id, turn_id, process, token or login, (text, params, retried), baseline))
 
     async def rpc_turn_interrupt(self, params):
         state = self.running.get(params['threadId'])
@@ -647,19 +661,19 @@ class Host:
             if item:
                 await self.notify('item/updated', {**ids, 'item': {'type': 'toolCall', **item}})
 
-    async def pump(self, thread_id, turn_id, process, login=None, again=None):
+    async def pump(self, thread_id, turn_id, process, login=None, again=None, baseline=((), True)):
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
-        per_message, final, rejected, reported = {}, None, None, {}
+        per_message, rejected, reported = {}, None, {}
         open_messages = {}  # sub-agent or main thread -> the message its stream is writing, as it was started
         attempt = 2 if again and again[2] else 1
         reported_model = ''
 
         def observed_models():
+            """The messages so far per model; those without an identity under None."""
             parts = {}
             for (identified, _), (name, usage, _) in per_message.items():
-                if identified:
-                    parts.setdefault(name, []).append(usage)
+                parts.setdefault(name if identified else None, []).append(usage)
             return {name: sum_counts(usages) for name, usages in parts.items()}
 
         def observe(message_id, usage, name=''):
@@ -681,7 +695,7 @@ class Host:
             total = sum_counts(part for _, part, _ in per_message.values())
             last = last or {key: value - reported.get(key, 0) for key, value in total.items()}
             if any(last.values()) or not reported:
-                models, reported = observed_models(), total
+                models, reported = {name: part for name, part in observed_models().items() if name is not None}, total
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                     'total': total, 'last': last, 'modelContextWindow': None, 'modelUsage': models, 'requests': details(),
                     'runCumulative': True, 'usageAttempt': attempt, 'noStableMessages': not models}})
@@ -743,8 +757,13 @@ class Host:
                 elif kind == 'result':
                     result = event
                     reported_model = event.get('model') or reported_model
-                    final = result_usage(event)
+                    if (total := session_total(event)) or total is not None and not baseline[0]:
+                        thread = self.load(thread_id)
+                        kept = [*baseline[0], total][-sibling('usage_session').KEPT:]
+                        thread['sessionUsage'] = {'totals': kept, 'open': False}
+                        self.save(thread)
             await process.wait()
+            final, models = result_usage(result, observed_models(), baseline) if result else (None, {})
             if final and not final['totalTokens'] and per_message:
                 final = None  # an error result without counts does not undo what its messages reported
             if not final:  # stopped or crashed: also count the last message's end, or its prompt when it never got that far
@@ -754,10 +773,10 @@ class Host:
                         observe(message['id'], message['usage'], message.get('model') or '')
                 if per_message:
                     await report()
-            if final:  # the CLI's own run total (every step and sub-agent) replaces the per-message sum
+            if final:  # what the CLI itself counted for this run (every step and sub-agent) replaces the per-message sum
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                     'total': final, 'last': final, 'final': True, 'modelContextWindow': None,
-                    'model': reported_model, 'modelUsage': model_usage(result), 'requests': details(),
+                    'model': reported_model, 'modelUsage': models, 'sessionUsage': session_total(result), 'requests': details(),
                     'usageAttempt': attempt}})
         finally:
             state = self.running.pop(thread_id, {})

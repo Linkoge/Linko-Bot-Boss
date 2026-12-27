@@ -232,6 +232,8 @@ class Database:
                 conn.execute("INSERT INTO schema_version VALUES(19)")
             from .usage_summary import initialize_identity
             initialize_identity(conn, self.path.parent)
+            from .usage_correction import correct_sessions
+            correct_sessions(conn, self.path.parent)
             conn.commit()
         private(self.path, 0o600)  # keeps Main's named ACL entry on an instance database (fsmode.py)
 

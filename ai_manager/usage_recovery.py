@@ -1,7 +1,8 @@
-"""Fill the prompt sizes and cache lifetimes that reports left out from Claude's session logs.
+"""Fill the prompt sizes and cache lifetimes that reports left out from the providers' session logs.
 
 Only sessions this installation started are looked up, and only while some of their recorded usage lacks a detail. The
-logs never add usage: they divide tokens that are already counted (Turn.recover, usage_ledger.refine)."""
+logs divide tokens that are already counted (Turn.recover, usage_ledger.refine). They add usage in one case: an emergency
+repair attempt that recorded none (usage_summary.repair_attempts, usage_ledger.refine_repairs)."""
 
 import hashlib
 import os
@@ -21,10 +22,11 @@ WAIT_SECONDS = 90  # for the collector's own maintenance to finish
 
 
 def log_roots():
-    """The Claude directories whose logs this user reads: its own, unless others are set."""
+    """The Claude and Codex directories whose logs this user reads: its own, unless others are set."""
     if chosen := os.environ.get(ROOTS_ENV):
         return [Path(path) for path in chosen.split(os.pathsep) if path]
-    return [Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")]
+    return [Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"),
+            Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")]
 
 
 def lacking_sessions(data_dir, now, everything):
@@ -64,7 +66,7 @@ def recover(data_dir, now, *, roots=None):
                         mark = f"{info.st_size}:{info.st_mtime_ns}"
                         if marks.get(name) == mark or info.st_mtime < since:
                             continue
-                        logs.read_log(stream, found, since, wanted, deadline)
+                        logs.read_log(path, stream, found, since, wanted, deadline)
                         read[name] = mark
                 except logs.LogLimit:
                     finished = False  # what was read is kept, and the rest follows next time
@@ -102,20 +104,23 @@ def import_requests(data_dir, raw, now=None):
             with ledger.writing(data_dir) as (conn, meta):
                 return len(wanted), ledger.keep_requests(conn, meta, wanted, helpers, {}, now)
 
-    before = unknown_details(data_dir)
+    before, repairs_before = unknown_details(data_dir)
     matching, changed = patiently(keep)
     patiently(lambda: maintain(data_dir, now))
+    after, repairs_after = unknown_details(data_dir)
     return {"requests_read": len(requests), "of_sessions_lacking_details": matching, "new_or_larger": changed,
-            "unknown_before": before, "unknown_after": unknown_details(data_dir)}
+            "unknown_before": before, "unknown_after": after,
+            "repairs_without_usage_before": repairs_before, "repairs_without_usage_after": repairs_after}
 
 
 def unknown_details(data_dir):
-    """Claude tokens this installation still knows too little about for an exact price."""
+    """(Claude tokens this installation still knows too little about for an exact price, repair attempts without any usage)."""
     capture = Capture(data_dir)
     models = {key for key, (provider, _) in capture.totals.models.items() if provider == "anthropic"}
-    writes = prompts = 0
-    for (_, _, model, _, band), values in capture.daily().items():
+    writes = prompts = repairs = 0
+    for (_, _, model, worker, band), values in capture.daily().items():
+        repairs += values[ledger.MISSING] if worker == ledger.REPAIR_TYPE else 0
         if model in models:
             writes += ledger.lacking({1: values})
             prompts += sum(values[:4]) if band == 0 else 0
-    return {"cache_writes_without_lifetime": writes, "tokens_without_prompt_size": prompts}
+    return {"cache_writes_without_lifetime": writes, "tokens_without_prompt_size": prompts}, repairs

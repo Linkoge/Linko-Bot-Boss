@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-VERSION = "2026.12.27.4"
+VERSION = "2026.12.27.5"
 
 sys.dont_write_bytecode = os.geteuid() == 0  # `sudo ... extract` leaves no root-owned files in the checkout
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

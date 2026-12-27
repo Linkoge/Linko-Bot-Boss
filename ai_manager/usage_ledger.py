@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .usage_base import (
     DETAIL_DAYS,
+    EMPTY,
     MINUTES,
     VALUES,
     Totals,
@@ -53,7 +54,7 @@ CREATE TABLE IF NOT EXISTS requests(session TEXT NOT NULL, message TEXT NOT NULL
 """
 TURN, HELPER, USED = 0, 1, 2  # requests.helper: of a turn with its own records, of a helper, and already told to its row
 COUNTS = ("fresh", "read", "written", "short", "long", "output")
-HELPER_TYPE = 7
+HELPER_TYPE, REPAIR_TYPE = 7, 8
 ADD = """INSERT INTO {} VALUES(%s) ON CONFLICT DO UPDATE SET %s""" % (
     ",".join("?" * (len(KEYS) + len(VALUES))), ",".join(f"{name}={name}+excluded.{name}" for name in VALUES))
 
@@ -272,6 +273,7 @@ def forget_requests(conn, before, floor):
 
 
 SHORT, LONG = VALUES.index("cache_write_short"), VALUES.index("cache_write_long")
+MISSING = VALUES.index("missing_usage")
 DETAILS = (0, 1, 2, 3, SHORT, LONG)
 
 
@@ -285,6 +287,73 @@ def by_band(rows):
     for (*key, band), values in rows:
         found.setdefault(tuple(key), {})[band] = values
     return found
+
+
+def summed(bands, index):
+    return sum(values[index] for values in bands.values())
+
+
+def correct(conn, meta, wrong, right):
+    """Once, give folded days the usage that resumed sessions really had (usage_correction.py).
+
+    `wrong` and `right` are full readings of the same records, as they were folded and as they are now. Usage in the ledger
+    that these records do not explain stays."""
+    if meta.get("sessions_corrected"):
+        return
+    meta["sessions_corrected"] = 1
+    if not wrong:
+        return
+    meta["searched"] = 0  # logs can complete the corrected turns, also those of folded days
+
+    def folded(totals):
+        rows = Totals()
+        for (at, *rest), values in totals.rows.items():
+            if day_of(at) < meta["settled"]:
+                rows.put((at if day_of(at) >= meta.get("pruned", 0) else day_of(at), *rest), values)
+        return by_band(rows.rows.items())
+
+    old, new, change = folded(wrong), folded(right), Totals()
+    held = by_band(entries_of(conn, "daily", 0, MINUTES) + entries_of(conn, "detail", 0, meta["settled"] * 10000))
+    change.ids, change.models = right.ids, right.models
+    for key in old.keys() | new.keys():
+        before, after, have = old.get(key, {}), new.get(key, {}), held.get(key, {})
+        if all(summed(before, index) == summed(after, index) for index in range(len(VALUES)) if index not in (SHORT, LONG)):
+            continue
+        rest = [max(0, summed(have, index) - summed(before, index)) for index in range(len(VALUES))]
+        if not any(rest[:4]):
+            rest[SHORT] = rest[LONG] = 0
+        for band in have.keys() | after.keys() | {0}:
+            change.rows[(*key, band)] = [
+                (after[band][index] if band in after else 0) + (rest[index] if band == 0 else 0)
+                - (have[band][index] if band in have else 0) for index in range(len(VALUES))]
+    add(conn, meta, change)
+
+
+def refine_repairs(conn, meta, totals):
+    """Add the usage of folded emergency repairs that was found in a session log later.
+
+    A day's repairs of a project are replaced together, and only by a reading that knows more, so nothing counts twice."""
+    end = meta.get("settled", 0) * 10000
+
+    def grouped_rows(entries):
+        found = {}
+        for key, values in entries:
+            if key[3] == REPAIR_TYPE and MINUTES <= key[0] < end:
+                found.setdefault((day_of(key[0]), key[1]), {})[key] = values
+        return found
+
+    def known(rows):
+        return (sum(sum(values[:4]) for values in rows.values()), -sum(values[MISSING] for values in rows.values()),
+                -sum(sum(values[:4]) for key, values in rows.items() if key[4] == 0))
+
+    change, held = Totals(), grouped_rows(entries_of(conn, "detail", 0, end))
+    change.ids, change.models = totals.ids, totals.models
+    for group, new in grouped_rows(totals.rows.items()).items():
+        old = held.get(group, {})
+        if group[0] >= meta.get("pruned", 0) and known(new) > known(old):
+            for key in old.keys() | new.keys():
+                change.rows[key] = [a - b for a, b in zip(new.get(key, EMPTY), old.get(key, EMPTY))]
+    add(conn, meta, change)
 
 
 def refine(conn, meta, totals):

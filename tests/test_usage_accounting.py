@@ -35,11 +35,11 @@ out({{'type': 'result', 'is_error': False, 'result': 'ab', 'session_id': session
 
 
 def test_result_usage_prefers_the_whole_run_across_models_and_falls_back_to_usage():
-    both = result_usage({"usage": {"output_tokens": 1}, "modelUsage": {
+    both, models = result_usage({"usage": {"output_tokens": 1}, "modelUsage": {
         "a": {"inputTokens": 1, "outputTokens": 10}, "b": {"outputTokens": 5, "cacheReadInputTokens": 7}}})
     assert both["outputTokens"] == 15 and both["inputTokens"] == 8 and both["cachedInputTokens"] == 7
-    assert result_usage({"usage": {"output_tokens": 9}})["outputTokens"] == 9
-    assert result_usage({}) is None and result_usage({"usage": {}}) is None
+    assert result_usage({"usage": {"output_tokens": 9}})[0]["outputTokens"] == 9
+    assert result_usage({}) == result_usage({"usage": {}}) == (None, {}) and models["a"]["outputTokens"] == 10
     assert sum_counts([usage_counts({"output_tokens": 2})] * 3)["outputTokens"] == 6
 
 

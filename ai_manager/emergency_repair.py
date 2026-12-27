@@ -25,7 +25,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = '2026.12.27.2'
+VERSION = '2026.12.27.3'
 FINAL = {'succeeded', 'failed'}
 DEFAULT_TURN_SECONDS = 7200
 HOST_HOME = Path('/var/lib/linko-host-repair')
@@ -460,6 +460,47 @@ def turn_usage(raw):
     if total is not None and cache <= total:
         counts['uncached_input_tokens'] = total - cache
     return counts
+
+
+CODEX_LINE_BYTES = 32 * 1024 * 1024
+CODEX_LOG_SECONDS = 20  # reading one session's log after a run
+
+
+def codex_requests(stream, deadline=None):
+    """The provider requests in one Codex session log: [(time, model, uncached input, cached input, output, total so far)].
+
+    Codex writes the session's counter after every request, and repeats it unchanged on other occasions. Only counts, times
+    and model names are used. A log that takes too long raises TimeoutError, because a part of it would look complete."""
+    found, model, previous = [], '', (0, 0, 0)
+    while line := stream.readline(CODEX_LINE_BYTES):
+        if deadline and time.monotonic() > deadline:
+            raise TimeoutError('Reading the Codex session log took too long')
+        if b'"token_count"' not in line and b'"turn_context"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+            payload = event['payload']
+            if event['type'] == 'turn_context':
+                model = payload['model'] if isinstance(payload.get('model'), str) else model
+            if event['type'] != 'event_msg' or payload.get('type') != 'token_count' or not payload.get('info'):
+                continue
+            total, last = (tuple(usage[key] for key in ('input_tokens', 'cached_input_tokens', 'output_tokens'))
+                           for usage in (payload['info']['total_token_usage'], payload['info']['last_token_usage']))
+            at = datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00')).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            continue
+        if any(type(value) is not int or value < 0 for value in (*total, *last)) or total == previous:
+            continue
+        used = tuple(new - old for new, old in zip(total, previous))
+        prompt, cached, output = last if min(used) < 0 else used  # a counter that started again
+        previous = total
+        found.append((at, model, max(0, prompt - cached), min(cached, prompt), output, total[0] + total[2]))
+    return found
+
+
+def codex_logs(home, session='*'):
+    """The logs of one session, or of all, below a Codex home."""
+    return sorted(Path(home).glob(f'sessions/*/*/*/rollout-*-{session}.jsonl'))
 
 
 # ---- redaction (ai_manager/repair_progress.py imports it) --------------------------------------------------------------
@@ -1777,6 +1818,8 @@ class Repair:
                     self.close_stop(row)
                     self.deliver(row)
                     return True
+            if row['status'] == 'running':
+                self.note_usage(row, log.path)  # its launcher ended before it could
         self.conclude(row, remains, job)
         return True
 
@@ -2283,6 +2326,7 @@ class Repair:
             if steps.poll().finished:  # it reached its own result first
                 with contextlib.suppress(ProviderFailure):
                     return self.outcome(row, log, output, process.returncode)
+            self.note_usage(row, log)
             raise Stopped(remains)
         if job.members():
             self.execution_status(row, left_running=True)  # background processes the agent left on purpose, or a crash
@@ -2316,26 +2360,33 @@ class Repair:
                 pace = STEP_POLL_SECONDS
         return bool(expired), False
 
-    def outcome(self, row, log, output, returncode, *, timed_out=False):
-        text, error, completed = '', {}, False
-        usage, usage_source, messages, lifetimes, model_usage = {}, None, {}, {}, {}
-        rejected, diagnostic = {}, ''
+    def codex_run(self, row):
+        """The requests of the current attempt from the session log that Codex keeps, or none when it cannot be read."""
+        attempt, session = (row.get('execution_attempts') or [{}])[-1], row.get('session')
+        begin = attempt.get('launched_at') or attempt.get('started_at')
+        if not begin or attempt.get('attempt') != row['attempts'] or not isinstance(session, str) or (
+                not SESSION_IDS['codex'].fullmatch(session)):
+            return []
+        home = host_login('codex')[0] if self.invoker else Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        found, deadline = [], time.monotonic() + CODEX_LOG_SECONDS
         try:
-            fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError as exc:
-            raise UnreadableResult('Retained provider log is unreadable.') from exc
-        with os.fdopen(fd, errors='replace') as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise UnreadableResult('Retained provider log is not a regular file.')
-            for line in stream:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    if line.strip():  # Only native diagnostics, never JSON tool output.
-                        diagnostic = (diagnostic + line)[-4000:]
-                    continue
-                if not isinstance(event, dict):
-                    continue
+            with self.as_root():
+                for path in codex_logs(home, session):
+                    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                        if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                            found += codex_requests(stream, deadline)
+        except OSError:  # also the time limit
+            return []
+        return [request for request in found if request[0] >= begin]
+
+    def note_usage(self, row, log):
+        """Keep what this attempt used, however it ended. A repeated call finds the same.
+
+        `usage_source` says what the counts cover: `session_log` and `observed_messages` only this attempt, `turn_total` and
+        `run_total` the whole session as its CLI reports it (ai_manager/usage_summary.py repair_attempts)."""
+        usage, usage_source, messages, lifetimes, model_usage = {}, None, {}, {}, {}
+        with contextlib.suppress(UnreadableResult):
+            for event in filter(lambda event: isinstance(event, dict), provider_events(log)):
                 kind = event.get('type')
                 if kind == 'thread.started' and isinstance(event.get('thread_id'), str):
                     row['session'] = event['thread_id']
@@ -2344,10 +2395,6 @@ class Repair:
                 if (kind == 'thread.started' or (kind == 'system' and event.get('subtype') == 'init')) and isinstance(
                         event.get('model'), str):
                     self.execution_status(row, reported_model=event['model'])
-                if kind == 'rate_limit_event':
-                    info = event.get('rate_limit_info')
-                    if isinstance(info, dict):
-                        rejected = info if info.get('status') == 'rejected' else {}
                 if kind == 'assistant':
                     message = event.get('message')
                     if isinstance(message, dict) and isinstance(message.get('id'), str):
@@ -2357,17 +2404,9 @@ class Repair:
                             counts[key] = max(value, counts.get(key, 0))
                         lifetimes[message['id']] = tuple(map(max, lifetimes.get(message['id'], (0, 0)),
                                                              cache_lifetimes(message.get('usage'))))
-                if kind in {'result', 'turn.completed'}:
-                    completed = True
-                    error = {}
                 if kind in {'turn.completed', 'turn.failed'} and (counts := turn_usage(event.get('usage'))):
                     usage, usage_source = counts, 'turn_total'
-                if kind == 'item.completed':
-                    item = event.get('item')
-                    if isinstance(item, dict) and item.get('type') == 'agent_message' and isinstance(item.get('text'), str):
-                        text = item['text']
                 if kind == 'result':
-                    text = event.get('result') or ''
                     models = event.get('modelUsage')
                     if isinstance(models, dict):
                         model_usage = {name: part for name, raw in models.items()
@@ -2376,21 +2415,53 @@ class Repair:
                     counts = counts or claude_usage(event.get('usage'))
                     if counts:
                         usage, usage_source = counts, 'run_total'
-                    if event.get('is_error'):
-                        error = {**event, 'message': str(text or event.get('errors') or 'Provider turn failed')}
-                if kind in {'error', 'turn.failed'}:
-                    child = event.get('error')
-                    if child or event.get('message'):
-                        error = {**event, **(child if isinstance(child, dict) else {'message': child or event.get('message')})}
-                    elif kind == 'turn.failed' and not error:
-                        error = {'message': 'Provider turn failed'}
+        requests = [(*messages[key], lifetimes[key]) for key in messages]
+        if row.get('provider') == 'codex' and (logged := self.codex_run(row)):
+            requests = [(model or row.get('model') or '', {'uncached_input_tokens': fresh, 'cached_input_tokens': cached,
+                                                           'output_tokens': output}, (0, 0))
+                        for _, model, fresh, cached, output, _ in logged]
+            usage, usage_source, model_usage = {}, 'session_log', {}
+            for name, counts, _ in requests:
+                counts = {**counts, 'input_tokens': counts['uncached_input_tokens'] + counts['cached_input_tokens']}
+                usage, model_usage[name] = sum_usage((usage, counts)), sum_usage((model_usage.get(name, {}), counts))
         if not usage and (counts := sum_usage(part for _, part in messages.values())):
             usage, usage_source = counts, 'observed_messages'
             for name, part in messages.values():
                 model_usage[name] = sum_usage((model_usage.get(name, {}), part))
         if usage:
             self.execution_status(row, usage=usage, usage_source=usage_source, model_usage=model_usage,
-                                  requests=request_details((*messages[key], lifetimes[key]) for key in messages))
+                                  requests=request_details(requests), session=row.get('session'))
+
+    def outcome(self, row, log, output, returncode, *, timed_out=False):
+        text, error, completed = '', {}, False
+        rejected, diagnostic = {}, ''
+        self.note_usage(row, log)
+        for event in provider_events(log):
+            if isinstance(event, str):  # Only native diagnostics, never JSON tool output.
+                diagnostic = (diagnostic + event)[-4000:]
+                continue
+            kind = event.get('type')
+            if kind == 'rate_limit_event':
+                info = event.get('rate_limit_info')
+                if isinstance(info, dict):
+                    rejected = info if info.get('status') == 'rejected' else {}
+            if kind in {'result', 'turn.completed'}:
+                completed = True
+                error = {}
+            if kind == 'item.completed':
+                item = event.get('item')
+                if isinstance(item, dict) and item.get('type') == 'agent_message' and isinstance(item.get('text'), str):
+                    text = item['text']
+            if kind == 'result':
+                text = event.get('result') or ''
+                if event.get('is_error'):
+                    error = {**event, 'message': str(text or event.get('errors') or 'Provider turn failed')}
+            if kind in {'error', 'turn.failed'}:
+                child = event.get('error')
+                if child or event.get('message'):
+                    error = {**event, **(child if isinstance(child, dict) else {'message': child or event.get('message')})}
+                elif kind == 'turn.failed' and not error:
+                    error = {'message': 'Provider turn failed'}
         self.save(row)
         failed = returncode or error or not completed
         diagnostics = str(error.get('message') or diagnostic or 'Provider returned no final result')
@@ -2603,6 +2674,26 @@ class Repair:
             self.watch_orphan()
         finally:
             self.lock = None
+
+
+def provider_events(log):
+    """Each event of a retained provider log, and each line that is not JSON as text."""
+    try:
+        fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise UnreadableResult('Retained provider log is unreadable.') from exc
+    with os.fdopen(fd, errors='replace') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise UnreadableResult('Retained provider log is not a regular file.')
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                if line.strip():
+                    yield line
+                continue
+            if isinstance(event, dict):
+                yield event
 
 
 class ProviderFailure(RuntimeError):

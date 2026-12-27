@@ -1,4 +1,5 @@
-"""Token counts of single provider requests from Claude Code's session logs (projects/**/*.jsonl of a Claude directory).
+"""Token counts of single provider requests from the session logs of Claude Code (projects/**/*.jsonl of a Claude directory)
+and Codex (sessions/**/*.jsonl of a Codex directory).
 
 Only an answer's session and message ID, model, time and token counts leave this module. A line's text is never kept."""
 
@@ -10,11 +11,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .emergency_repair import codex_logs, codex_requests
 from .usage_base import count, detail_floor, epoch, model_name
 from .usage_protocol import MAX_NUM, array, decode, encode, fields, number, require
 
 VERSION = 1
 SESSION = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+CODEX_LOG = re.compile(rf"rollout-.*-({SESSION.pattern})\.jsonl")
 MESSAGE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 LINE_BYTES = 32 * 1024 * 1024
 MAX_REQUESTS = 400_000
@@ -58,7 +61,10 @@ def collect(found, request):
 
 
 def log_files(root, sessions=None):
-    """Session logs below a Claude directory, optionally only those that can hold one of the given sessions."""
+    """Session logs below a Claude or Codex directory, optionally only those that can hold one of the given sessions."""
+    for path in codex_logs(root):
+        if (name := CODEX_LOG.fullmatch(path.name)) and (sessions is None or name[1] in sessions):
+            yield path
     projects = Path(root) / "projects"
     for path in sorted(projects.rglob("*.jsonl")):
         # PROJECT/SESSION.jsonl and PROJECT/SESSION/subagents/*.jsonl. Older sub-agent logs carry no session in their name.
@@ -77,7 +83,17 @@ def opened(path):
     return os.fdopen(descriptor, "rb"), info
 
 
-def read_log(stream, found, since, sessions=None, deadline=None):
+def read_log(path, stream, found, since, sessions=None, deadline=None):
+    if name := CODEX_LOG.fullmatch(path.name):
+        try:
+            requests = codex_requests(stream, deadline)
+        except TimeoutError as error:
+            raise LogLimit("Reading the logs took too long") from error
+        for at, model, fresh, read, output, total in requests:
+            if at >= since and model_name(model) and max(fresh, read, output, total) <= MAX_NUM:
+                # The counter only grows, so it names the request within its session.
+                collect(found, ((name[1], f"t{total}"), (model, int(at), fresh, read, 0, 0, 0, output)))
+        return
     while line := stream.readline(LINE_BYTES):
         if deadline and time.monotonic() > deadline:
             raise LogLimit("Reading the logs took too long")
@@ -86,7 +102,7 @@ def read_log(stream, found, since, sessions=None, deadline=None):
 
 
 def extract(roots, now):
-    """Every request in the logs of these Claude directories since the statistics or their minute detail began."""
+    """Every request in the logs of these directories since the statistics or their minute detail began."""
     found, since, files = {}, epoch(detail_floor(now)), 0
     for root in roots:
         for path in log_files(root):
@@ -94,7 +110,7 @@ def extract(roots, now):
                 stream, info = opened(path)
                 with stream:
                     if info.st_mtime >= since:
-                        read_log(stream, found, since)
+                        read_log(path, stream, found, since)
                         files += 1
             except OSError:
                 continue
