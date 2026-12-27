@@ -293,14 +293,14 @@ def summed(bands, index):
     return sum(values[index] for values in bands.values())
 
 
-def correct(conn, meta, wrong, right):
-    """Once, give folded days the usage that resumed sessions really had (usage_correction.py).
+def correct(conn, meta, wrong, right, revision=1):
+    """Once per correction, give folded days the usage that resumed sessions really had (usage_correction.py).
 
-    `wrong` and `right` are full readings of the same records, as they were folded and as they are now. Usage in the ledger
-    that these records do not explain stays."""
-    if meta.get("sessions_corrected"):
+    `wrong` and `right` are full readings of the same records, as they were reported and as they are now. Usage in the ledger
+    that neither explains stays: a day may have been folded from either, such as a repair whose usage was already found."""
+    if meta.get("sessions_corrected", 0) >= revision:
         return
-    meta["sessions_corrected"] = 1
+    meta["sessions_corrected"] = revision
     if not wrong:
         return
     meta["searched"] = 0  # logs can complete the corrected turns, also those of folded days
@@ -317,9 +317,11 @@ def correct(conn, meta, wrong, right):
     change.ids, change.models = right.ids, right.models
     for key in old.keys() | new.keys():
         before, after, have = old.get(key, {}), new.get(key, {}), held.get(key, {})
-        if all(summed(before, index) == summed(after, index) for index in range(len(VALUES)) if index not in (SHORT, LONG)):
+        same = all(summed(before, index) == summed(after, index) for index in range(len(VALUES)) if index not in (SHORT, LONG))
+        # Only an earlier correction can have left less than was reported and is right.
+        if same and not (revision > 1 and any(summed(have, index) < summed(after, index) for index in range(4))):
             continue
-        rest = [max(0, summed(have, index) - summed(before, index)) for index in range(len(VALUES))]
+        rest = [max(0, summed(have, index) - max(summed(before, index), summed(after, index))) for index in range(len(VALUES))]
         if not any(rest[:4]):
             rest[SHORT] = rest[LONG] = 0
         for band in have.keys() | after.keys() | {0}:

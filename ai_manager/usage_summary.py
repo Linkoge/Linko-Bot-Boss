@@ -726,22 +726,23 @@ def repair_attempts(receipt, logged=None, *, reported=False):
         name = attempt.get("session") or receipt.get("session")
         provider, _ = model_key(attempt.get("provider") or receipt.get("provider"), "")
         if (provider, name) != last:
-            last, totals, closed, spent = (provider, name), [], True, (0, 0, 0, 0)
+            last, totals, stopped, spent = (provider, name), [], {}, (0, 0, 0, 0)
         requests = logged.of_run(name, *limits[index]) if logged and not reported else []
         logs = session.request_totals(request_bands(requests, provider))
         total = {model: list(value) for model, raw in (obj(attempt.get("model_usage")) or {"": attempt.get("usage")}).items()
                  if (value := counts(raw, REPAIR_COUNTS, "uncached_input_tokens"))}
         if not total:
-            usage, closed = {model: value for (_, model), value in logs.items()} or None, False
+            usage = {model: value for (_, model), value in logs.items()} or None
+            stopped = correction.plus(stopped, usage or {})
         elif reported or attempt.get("usage_source") in ("session_log", "observed_messages") or (
                 provider == "anthropic" and not obj(attempt.get("model_usage"))):
-            usage, closed = total, False
+            usage, stopped = total, correction.plus(stopped, total)
         elif provider == "openai":  # its counter goes on through every earlier attempt, also one that was stopped
             rest = session.since({"": session.size(total)}, {"": spent})
             usage = total if rest is None else {next(iter(total)): rest.get("", [0, 0, 0, 0])}
         else:
-            own = session.request_totals(obj(attempt.get("requests"))) or logs
-            usage, closed = session.run_usage(total, own, totals, closed or not own) or own, True
+            own = session.request_totals(obj(attempt.get("requests"))) or {model: value for (_, model), value in logs.items()}
+            usage, stopped = correction.run_share(total, own, totals, stopped) or own, {}
             totals.append(total)
         spent = plus(spent, session.size(usage or {}))
         result.append((index, attempt, usage, requests))
@@ -897,7 +898,8 @@ def maintain(data_dir, now=None):
                 goal = min(goal, day(started))
             settled = meta.get("settled", base.START_DAY)
             wrong = right = None
-            if (correct := not meta.get("sessions_corrected") and correction.is_corrected(conn)) and settled > base.START_DAY:
+            revision = correction.revision(conn)
+            if (correct := revision > meta.get("sessions_corrected", 0)) and settled > base.START_DAY:
                 wrong, right = (recent(conn, data_dir, {}, logged, reported)[0] for reported in (True, False))
             totals, window = Totals(), Window(conn, meta)
             if goal > settled:
@@ -907,7 +909,7 @@ def maintain(data_dir, now=None):
             full = right or (recent(conn, data_dir, {}, logged)[0] if meta.get("refine") else Totals())
         if correct:
             with ledger.writing(data_dir) as (conn, meta):
-                ledger.correct(conn, meta, wrong, right)
+                ledger.correct(conn, meta, wrong, right, revision)
         settle_days(data_dir, meta.get("settled"), settled, goal, totals, seq)
         with ledger.writing(data_dir) as (conn, meta):
             ledger.refine(conn, meta, full)  # requests recovered, or turns corrected, after their day was folded

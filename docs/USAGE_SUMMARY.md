@@ -124,6 +124,7 @@ reports the counter itself as `sessionUsage` beside the turn's usage. `usage_ses
 | The result continues the previous total | The increase, per model. A model without an increase is left out. |
 | The counter restarted, or the result covers one run only | The whole result. This is recognised by the run's own messages. |
 | The counter went on from an earlier total that fits the messages exactly | The increase since that total. |
+| A run before it used nothing, such as a refused login or a limit | As if that run had not been. |
 | The start is uncertain: no previous total, or a run before it ended without a result | The increase or the result when it equals the run's own messages, otherwise those messages. |
 | The increase holds less than the run's own messages | Those messages. |
 
@@ -132,10 +133,27 @@ reduced in the same way when its receipt is read. Codex's `turn.completed` also 
 that were stopped.
 
 Versions before this rule took the whole counter as the last turn's usage. The first start of the updated application
-corrects the retained reports of every session used since the statistics began, and the usage stored with their
-executions. The original counter stays in each corrected report. The next maintenance corrects days that are already folded
-into the ledger. Both happen once and are marked as done; a repetition changes nothing. A turn whose own usage cannot be told
-from any report becomes a gap in `missing_usage`.
+corrects the retained reports of every Claude session used since the statistics began, and the usage stored with their
+executions. The next maintenance corrects days that are already folded into the ledger. `usage_correction.py` reads a whole
+session at once, so it knows more than the host did at the time:
+
+- After a run that was stopped, a turn counts the increase less what the stopped run's messages already count. Old reports
+  hold too few output tokens per message, so the messages alone would lose most of the output. The messages still decide when
+  they fit exactly, when the stopped run began before the statistics, or when the increase does not hold them. The same rule
+  reads the attempts of a Claude emergency repair.
+- Reports that `claude_host.py` already reduced are only raised, when the recorded session explains more than it knew.
+- Reports without counts per model stay as they are: those of Codex, which are per turn, and those of old Claude hosts,
+  whose sum serves as the previous total of a session with one model.
+
+The original figures stay in each corrected report, and every correction starts from them. Both parts happen once and are
+marked as done; a repetition changes nothing. A session that cannot be read keeps its reports and does not hold up the
+others. The log names its ID and the type of the error. It is tried three times, once per start, and then stays as recorded
+and listed under `skipped` in the setting `usage_sessions_corrected_v2`. A database that the first version of this correction
+finished is corrected again, because that version lost usage after refused and stopped runs. A turn whose own usage cannot be
+told from any report becomes a gap in `missing_usage`.
+
+What stays inexact: a stopped run whose counter was not saved can make the next turn too low by at most what the stopped
+run's messages count, and its own output is only what its messages told.
 
 ### Missing details and lost repairs
 

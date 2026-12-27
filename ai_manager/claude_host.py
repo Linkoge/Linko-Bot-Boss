@@ -773,6 +773,13 @@ class Host:
                         observe(message['id'], message['usage'], message.get('model') or '')
                 if per_message:
                     await report()
+            if (result or rejected) and not (final or {}).get('totalTokens') and not any(
+                    usage['totalTokens'] for _, usage, _ in per_message.values()):
+                # Refused before it used anything, such as by a stale login or a limit: the counter stands where it stood.
+                thread = self.load(thread_id)
+                if thread['sessionUsage']['open']:
+                    thread['sessionUsage'] = {'totals': baseline[0], 'open': not baseline[1]}
+                    self.save(thread)
             if final:  # what the CLI itself counted for this run (every step and sub-agent) replaces the per-message sum
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                     'total': final, 'last': final, 'final': True, 'modelContextWindow': None,
