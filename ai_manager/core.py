@@ -926,6 +926,9 @@ class Core:
             value["task_context"] = json.loads(selected["payload"])
         if (harnesses.task_choice(self.db, task["id"]) or {}).get("id") in writing.HARNESSES:
             value["writing_style"] = writing.prompt(self.db)  # the owner's samples and punctuation habits
+        if self.chunk_reader(task):
+            value["managed_helper"] = ("The `reader` sub-agent does one chunk or group summary per call. Give it every chunk of "
+                                       "a chunked document; you write the final text yourself.")
         if self.autonomy and (grant := self.autonomy.worker_grant()):
             value["machine_access"] = grant
         if not files and not fast and task["workspace_base"] and (harnesses.task_choice(self.db, task["id"]) or {}).get("id") != "visual":
@@ -938,6 +941,11 @@ class Core:
                 "This task already has work in the workspace. Inspect it and the git log first; "
                 "do not repeat finished work or replay uncertain operations.")
         return {k: v for k, v in value.items() if v}
+
+    def chunk_reader(self, task):
+        """Office mode's Office tasks on Claude read chunks with their own sub-agent (claude_host.reader)."""
+        return bool(self.settings.restricted and (harnesses.task_choice(self.db, task["id"]) or {}).get("id") == "office"
+                    and str((pinned_assignment(self.db, task) or {}).get("model")).startswith("claude-"))
 
     async def turn(self, eid, server, thread_id, queue, prompt, route, task):
         """Run one native turn to completion and return its final message. Errors go to the runner (wait or fail)."""
@@ -953,8 +961,11 @@ class Core:
         usage, output, fresh = TurnUsage(), "", True
         # The cheap read-only sub-agent is Haiku, except for untrusted or outside-content work (RULES.md rule 13).
         if str(route.get("model", "")).startswith("claude-"):  # a Claude launch option; Codex turns never see it
+            harness_id = (harnesses.task_choice(self.db, task["id"]) or {}).get("id")
+            only = (pinned_assignment(self.db, task) or {}).get("opus_only")  # the O button: no other model, helpers included
             route = {**route, "explorerModel": "sonnet" if taint.needs_upgrade(
-                self.db, task["id"], (harnesses.task_choice(self.db, task["id"]) or {}).get("id"), "haiku") else "haiku"}
+                self.db, task["id"], harness_id, "haiku") else "haiku", **({"onlyModel": route["model"]} if only else {}),
+                **({"readerModel": "sonnet"} if self.chunk_reader(task) else {})}
         started = await server.request("turn/start", {
             "threadId": thread_id, "clientUserMessageId": f"linko:{eid}:{new_id()}",
             "input": [{"type": "text", "text": json.dumps(prompt)}, *images], **route, "serviceTierForTurn": "default"})

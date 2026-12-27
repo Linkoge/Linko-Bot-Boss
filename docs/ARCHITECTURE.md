@@ -227,11 +227,14 @@ Office mode only (every instance but Main; Main keeps one chat per context). Cod
   sending, history, attachments, compaction and Clear work unchanged. Other chats are *parked* (`chat:<id>`); opening
   one swaps the two in one transaction. A running reply keeps writing to its own chat. Per-chat metadata is one
   settings record `office_chat:<conversation>` (title, pin, memory mark).
+- Short office work is answered by the manager and heavy work or files go to the Office worker, by measured size; the O
+  button runs one message and its tasks on Opus (`ai_manager/office_work.py`, README:
+  [Office work](../README.md#office-work-who-does-it-and-the-o-button)).
 - **Titles.** After the first owner message, one background call on the project's manager model and effort
   writes a short title (about 6 words), **once**. Until then, and if the call fails, the list shows the message's first
   words. The owner can rename.
 - **Files.** Files stay with the chat they were sent in. The history shows a small card (name and type). The model gets
-  a short reference (name, type, path; `text_path` for DOCX) in the chat context, never the content, and opens a file
+  a short reference (name, type, path, measured size; `text_path` for DOCX) in the chat context, never the content, and opens a file
   only when a question needs it. Reopening the chat later keeps them.
 - **Memory on leaving a chat.** Memory is per environment (the instance's own database) and shared by all its chats;
   every chat, including a new one, gets the active chat memory as context. When the owner leaves a chat (opens another

@@ -150,6 +150,15 @@ def tier_route(server, provider, effort, *, top=False):
     return server.route(entry['model'], nearest(effort, _levels(entry)))
 
 
+def opus_route(server):
+    """The newest installed Opus at low effort, for a message marked with the O button. Never another model."""
+    entry = newest(server, 'claude').get(tier_id('Opus'))
+    if not entry:
+        raise RouteBlocked('Opus is not available on this machine right now, so nothing was started. Send the message '
+                           'again without the O button to use the saved model')
+    return server.route(entry['model'], nearest('low', _levels(entry)))
+
+
 def default_levels(backend):
     """The efforts of the model that a role without its own model runs on."""
     model = backend.route(None, None)['model']
