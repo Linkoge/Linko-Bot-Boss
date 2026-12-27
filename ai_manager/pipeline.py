@@ -17,7 +17,8 @@ from pathlib import Path
 from . import fence, permissions
 from .deploy_auto import SETUP_FILE, read_proposal
 from .deploy_setup import validate_setup
-from .fence import Busy, main_branch
+from .fence import Busy, main_branch, unborn_branch
+from .first_commit import FirstCommit
 from .github_backup import GitHubBackup
 from .github_sync import GitHubSync
 
@@ -53,10 +54,28 @@ def git(root, *args, check=True, env=None, input=None):
     return result.stdout.strip() if check else result
 
 
-def merge_tree(root, head, commit, base=None):
+# Git knows the empty tree without storing it. It is the workspace base of a task that began before any commit existed.
+EMPTY_TREES = {'sha1': '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+               'sha256': '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321'}
+
+
+def empty_tree(root):
+    return EMPTY_TREES[git(root, 'rev-parse', '--show-object-format')]
+
+
+def from_nothing(base):
+    return base in EMPTY_TREES.values()
+
+
+def since(base):
+    """The revision range of a branch's own commits: every commit when it began without one."""
+    return 'HEAD' if from_nothing(base) else base + '..HEAD'
+
+
+def merge_tree(root, head, commit, base=None, unrelated=False):
     """Preview without changing either checkout; names are NUL-delimited, including Unicode."""
     result = git(root, 'merge-tree', '--write-tree', '--name-only', '-z', *(['--merge-base=' + base] if base else []),
-                 head, commit, check=False)
+                 *(['--allow-unrelated-histories'] if unrelated else []), head, commit, check=False)
     if result.returncode not in {0, 1}:
         raise ValueError('Could not preview merge: ' + (result.stderr or result.stdout).strip()[:300])
     tree, *fields = result.stdout.split('\0')
@@ -156,16 +175,24 @@ def merge_into_main(root, commit, fast_forward=False, journal=lambda head, tree:
     fast_forward: only a commit that already contains main merges (it was tested on exactly this main); otherwise
     MainMoved is raised and nothing changes, so the task brings the new main in and is tested again.
     journal(head, tree) is called right before Git writes the folder (Pipeline.recover_merge).
-    own_commit: always write a merge commit, so exactly this merge can be reverted later (revert_merge)."""
+    own_commit: always write a merge commit, so exactly this merge can be reverted later (revert_merge).
+    A main without any commit starts at `commit` itself (start_main)."""
     root = Path(root)
     commit = git(root, 'rev-parse', '--verify', commit + '^{commit}')
+    if (branch := unborn_branch(root)) and (started := start_main(root, branch, commit, journal, copy_collisions=True)):
+        return started[0], True, started[1]
     head = on_main(root)
     if git(root, 'merge-base', '--is-ancestor', commit, head, check=False).returncode == 0:
         return head, False, saved_copies(root, head, commit)
     if fast_forward and git(root, 'merge-base', '--is-ancestor', head, commit, check=False).returncode:
         raise MainMoved('main moved since the task was tested')
+    return bring_in(root, head, commit, journal, own_commit)
 
-    tree, conflicts = merge_tree(root, head, commit)
+
+def bring_in(root, head, commit, journal=lambda head, tree: None, own_commit=False, unrelated=False):
+    """Merge `commit` into the checkout at `head`; see merge_into_main. unrelated: the two share no history
+    (FirstCommit.join only)."""
+    tree, conflicts = merge_tree(root, head, commit, unrelated=unrelated)
     main, task, merged = (tree_files(root, ref) for ref in (head, commit, tree))
     # Include ignored paths: Git's ort strategy can overwrite them even with --no-overwrite-ignore.
     local_files = git(root, 'ls-files', '--others', '-z', check=False)
@@ -177,9 +204,24 @@ def merge_into_main(root, commit, fast_forward=False, journal=lambda head, tree:
     conflicts = sorted(set(conflicts) | collisions)
     if not conflicts:
         journal(head, tree)
-        git(root, *IDENTITY, 'merge', '--no-edit', '--no-overwrite-ignore', *(['--no-ff'] if own_commit else []), commit)
+        git(root, *IDENTITY, 'merge', '--no-edit', '--no-overwrite-ignore', *(['--no-ff'] if own_commit else []),
+            *(['--allow-unrelated-histories'] if unrelated else []), commit)
         return git(root, 'rev-parse', 'HEAD'), True, []
 
+    resolved, copies = keep_both(root, main, task, merged, conflicts, untracked, commit, [head, commit])
+    journal(head, tree_of(root, resolved))
+    git(root, *IDENTITY, 'merge', '--ff-only', '--no-overwrite-ignore', resolved)
+    return git(root, 'rev-parse', 'HEAD'), True, copies
+
+
+def tree_of(root, commit):
+    return git(root, 'rev-parse', commit + '^{tree}')
+
+
+def keep_both(root, main, task, merged, conflicts, untracked, commit, parents):
+    """A commit whose conflicting paths keep main's (or the folder's) version, with the task's saved as an AI version
+    beside it. Written without touching the folder. Returns (commit, copies)."""
+    merged = dict(merged)
     reserved = set(main) | set(task) | set(merged) | set(untracked)
     copies = []
     for path in conflicts:
@@ -215,10 +257,86 @@ def merge_into_main(root, commit, fast_forward=False, journal=lambda head, tree:
     listing = '\n'.join(f"- {item['path']} -> {item['copy'] or '(user version kept; AI deleted)'}" for item in copies)
     message = ('Merge task; preserve user files and save AI versions\n\n' + listing +
                '\n\nAI task commit: ' + commit + '\nAI conflict copies: ' + json.dumps(copies, ensure_ascii=False))
-    resolved = git(root, *IDENTITY, 'commit-tree', tree, '-p', head, '-p', commit, input=message + '\n')
-    journal(head, tree)
-    git(root, *IDENTITY, 'merge', '--ff-only', '--no-overwrite-ignore', resolved)
-    return git(root, 'rev-parse', 'HEAD'), True, copies
+    parents = [part for parent in parents for part in ('-p', parent)]
+    return git(root, *IDENTITY, 'commit-tree', tree, *parents, input=message + '\n'), copies
+
+
+def in_the_way(root, path, mode, oid):
+    """True when the folder already has something else where a commit's file belongs; the same content is not."""
+    file = root / path
+    if any(os.path.lexists(parent) and (parent.is_symlink() or not parent.is_dir())
+           for parent in file.parents if parent != root and root in parent.parents):
+        return True
+    if not os.path.lexists(file):
+        return False
+    if mode == '160000':
+        return file.is_symlink() or not file.is_dir()
+    if mode == '120000' or file.is_symlink():
+        return not (mode == '120000' and file.is_symlink()
+                    and git(root, 'hash-object', '--stdin', input=os.readlink(file)) == oid)
+    return (not file.is_file() or bool(file.stat().st_mode & 0o100) != (mode == '100755')
+            or git(root, 'hash-object', '--path=' + path, '--', str(file)) != oid)
+
+
+def start_main(root, branch, commit, journal=lambda head, tree: None, copy_collisions=False):
+    """Create `branch`, which has no commit yet, at exactly `commit` and fill the project folder with its files.
+
+    Returns (head, copies), or None when another writer gave the repository its first commit meanwhile. Files of the
+    owner are never overwritten or committed: staged ones become ordinary untracked files, and one that differs from the
+    commit's file is kept, with the commit's version saved as an AI version by a commit on top (copy_collisions), or stops
+    the start before anything is written. journal(None, commit) is called right before the branch is created."""
+    root, copies, files = Path(root), [], tree_files(root, commit)
+    if git(root, 'diff', '--quiet', check=False).returncode:
+        raise ValueError('Cannot start ' + branch + ': staged files differ from the project folder. '
+                         'Commit or unstage them, then retry; nothing was changed')
+    blocked = sorted(path for path, entry in files.items() if in_the_way(root, path, *entry))
+    if blocked and not copy_collisions:
+        raise ValueError(f'Cannot start {branch} from the existing history: local uncommitted files differ from it: '
+                         + ', '.join(blocked[:5]) + (f' and {len(blocked) - 5} more' if len(blocked) > 5 else '')
+                         + '. Move or rename them, then retry; nothing was changed')
+    if blocked:
+        local = git(root, 'ls-files', '--cached', '--others', '-z').split('\0')
+        commit, copies = keep_both(root, {}, files, files, blocked, [p for p in local if p], commit, [commit])
+    journal(None, commit)
+    # The all-zero old value makes Git itself refuse when the branch exists by now.
+    created = git(root, 'update-ref', '-m', 'first commit', 'refs/heads/' + branch, commit, '0' * len(commit), check=False)
+    if created.returncode:
+        if unborn_branch(root):
+            raise ValueError('Could not create ' + branch + ': ' + created.stderr.strip()[:300])
+        return None
+    fill_folder(root, branch, commit)
+    return commit, copies
+
+
+def fill_folder(root, branch, commit):
+    """Put a just started branch's files in the project folder. Existing files stay as they are; safe to repeat."""
+    git(root, 'symbolic-ref', 'HEAD', 'refs/heads/' + branch)
+    git(root, 'read-tree', commit)
+    git(root, 'checkout-index', '--all', '--quiet', check=False)  # never replaces a file; fails only to say it kept one
+    git(root, 'update-index', '-q', '--refresh', check=False)
+    if missing := git(root, 'ls-files', '--deleted'):
+        raise ValueError('Could not write the files of ' + branch + ': ' + missing.splitlines()[0])
+
+
+def finish_start(root, commit):
+    """Complete a start_main that was cut after it created the branch; one cut earlier changed nothing."""
+    try:
+        branch = main_branch(root)
+    except ValueError:
+        return
+    if git(root, 'rev-parse', 'refs/heads/' + branch) != commit:
+        return
+    if git(root, 'rev-parse', '-q', '--verify', 'HEAD', check=False).stdout.strip() not in {'', commit}:
+        return
+    for path, (mode, oid) in tree_files(root, commit).items():  # a file cut while it was written
+        file = root / path
+        if mode != '160000' and file.is_file() and not file.is_symlink():
+            written = subprocess.run(['git', '-C', str(root), 'cat-file', 'blob', oid], capture_output=True, timeout=120,
+                                     check=True).stdout
+            current = file.read_bytes()
+            if current != written and written.startswith(current):
+                file.unlink()
+    fill_folder(root, branch, commit)
 
 
 def restore_half_merge(root, head, tree):
@@ -259,6 +377,8 @@ class Pipeline:
         self.root = db.path.parent / 'deploy'
         self.backups = GitHubBackup(db, registry, self.deployable)
         self.sync = GitHubSync(self)
+        self.first = FirstCommit(self)
+        self.backups.join = self.first.join
 
     def setup(self, project_id):
         project = self.registry.get(project_id)
@@ -530,7 +650,9 @@ class Pipeline:
         A merge that brings in a valid `.linko-deploy.json` first seeds the project's missing setup (adopt()), so the same
         hold requests its first deploy. Returns (head, changed, details); details carries the deployment response,
         'copies' for preserved conflict versions and 'setup_file' for the adopt() result, or is None when none apply.
+        While main has no commit, `commit` becomes its first one, unless origin has history: then MainMoved.
         """
+        self.first.recheck(project_path)
         with fence.hold(self.db.path.parent, exclusive=True, wait=MERGE_WAIT):
             if self.pending():
                 raise Busy('a deploy is pending')
@@ -538,6 +660,8 @@ class Pipeline:
             self._recover_merge(project_path)
             if deploy and self.stopping(deploy[2]):  # stopped while it waited: nothing is written
                 raise ValueError('Stopped before the merge')
+            if unborn_branch(project_path):
+                self.first.remember(project_path, commit)
             with permissions.git_lock(project_path):  # also against other processes writing the same .git
                 head, changed, copies = merge_into_main(project_path, commit, fast_forward, self._journal(project_path), own_commit)
                 (self.root / 'merge.json').unlink(missing_ok=True)
@@ -581,10 +705,14 @@ class Pipeline:
                 deadline = time.monotonic() + 5
                 while lock.exists() and time.monotonic() < deadline:  # in case that Git process still runs
                     time.sleep(0.1)
-                if git(root, 'rev-parse', 'HEAD') == journal['head']:
+                starting = journal['head'] is None  # start_main: 'tree' is the first commit itself
+                if starting or git(root, 'rev-parse', 'HEAD') == journal['head']:
                     if lock.exists() and lock.stat().st_mtime >= journal['at'] - 1:
                         lock.unlink()  # left by the Git process that was cut
-                    restore_half_merge(root, journal['head'], journal['tree'])
+                    if starting:
+                        finish_start(root, journal['tree'])
+                    else:
+                        restore_half_merge(root, journal['head'], journal['tree'])
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             log.warning('could not check the interrupted merge in %s: %s', root, error)
             if project_path and Path(project_path) == root:

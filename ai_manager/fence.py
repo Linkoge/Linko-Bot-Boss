@@ -52,3 +52,16 @@ def main_branch(repo, configured=None):
                                    capture_output=True).returncode == 0:
             return name
     raise ValueError('No main branch (main or master) in the live checkout')
+
+
+def unborn_branch(repo):
+    """'main' or 'master' while HEAD names it and neither branch has a commit yet; None for every other repository."""
+    head = subprocess.run(['git', '-C', str(repo), 'symbolic-ref', '-q', '--short', 'HEAD'], capture_output=True, text=True)
+    name = head.stdout.strip()
+    if head.returncode or name not in ('main', 'master'):
+        return None
+    try:
+        main_branch(repo)
+    except ValueError:
+        return name
+    return None

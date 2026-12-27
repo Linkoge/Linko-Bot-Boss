@@ -38,7 +38,7 @@ from . import harness as harnesses
 from .harness import builtin
 from .listing import CARD_WINDOW, bounded_listing
 from .model_settings import RouteBlocked, assignment_route, pinned_assignment, start_worker
-from .pipeline import IDENTITY, MainMoved, git, merge_commit, merge_tree
+from .pipeline import IDENTITY, MainMoved, empty_tree, from_nothing, git, merge_commit, merge_tree, since
 from .push_diagnosis import precheck
 from .real_capture import RealCapture
 from .recovery import turn_error
@@ -107,7 +107,7 @@ def secret_check(root, base):
     upstream = ["--not", "main"] if not on_main and ok("rev-parse", "-q", "--verify", "refs/heads/main") else []
     try:
         diff = subprocess.run(["git", "-C", str(root), "log", "-p", "-U0", "--no-color", "--no-ext-diff",
-                               "--format=@@commit %H", f"{base}..HEAD", *upstream], capture_output=True, timeout=60, check=True).stdout
+                               "--format=@@commit %H", since(base), *upstream], capture_output=True, timeout=60, check=True).stdout
     except (subprocess.SubprocessError, OSError):
         return None
     hits = precheck(diff[:5_000_000])
@@ -583,8 +583,8 @@ def thin(text):
 def fallback_summary(root, base):
     """What the branch did, built from its commit subjects and changed files (the worker gave no usable report)."""
     try:
-        subjects = git(root, "log", "--format=%s", f"{base}..HEAD").splitlines()[:10]
-        files = git(root, "diff", "--name-only", f"{base}..HEAD").splitlines()
+        subjects = git(root, "log", "--format=%s", since(base)).splitlines()[:10]
+        files = git(root, "diff", "--name-only", base, "HEAD").splitlines()
     except (ValueError, OSError, subprocess.SubprocessError):
         subjects, files = [], []
     parts = []
@@ -604,6 +604,7 @@ class Core:
         self.gate_locks = defaultdict(asyncio.Lock)  # project checkout -> opening and closing it never overlap
         self.resume = Resume(self)  # automatic resume of interrupted tasks: ai_manager/resume.py
         self.captures = RealCapture(self)  # real-screen shots taken by the app for a running worker: ai_manager/real_capture.py
+        pipeline.first.check = self.check  # tests the combination of two first commits: ai_manager/first_commit.py
         self.stops = stops.Stops(self)  # the one stop operation: ai_manager/stops.py
         self.runner = Runner(self, stall)  # starts, resumes and unsticks work: ai_manager/runner.py
         self.autonomy = None  # autonomy.Autonomy, set by create_app: on a full-control VM it widens the worker's grant
@@ -727,6 +728,8 @@ class Core:
     async def work(self, task, eid, server):
         continuing = bool(task["native_thread"] or task["workspace"])
         project = self.registry.get(task["project_id"])
+        if not task["workspace"]:
+            await self.start_history(task, project)
         root = self.workspace(task, project)
         await self.open_workspace(eid, server, root, project)
         if self.tasks.get(task["id"])["workspace"]:  # a Git worktree only: never write into the shared project folder
@@ -772,6 +775,7 @@ class Core:
                     if not self.stops.open("task", task["id"]):
                         text = await self.ensure_summary(task, eid, server, thread_id, queue, route, root, text)
                     return self.end(eid, "done", done["summary"], text, done)
+                task = self.settle_base(task, root, project)
                 self.event(task, eid, "task.check_started", {"round": task["rounds"]})
                 turn_tier = ("fast" if task["fast"] else "full" if self.check_policy(task["project_id"]) == "full"
                              else "light")
@@ -854,6 +858,37 @@ class Core:
                 return row["output"]
         return ""
 
+    async def start_history(self, task, project):
+        """Before the first worktree of a project whose main has no commit: start main from the remote's history, if any."""
+        shared = Path(self.registry.allowed_path(project["path"]))
+        if self.starts_empty(task, shared):
+            await asyncio.to_thread(self.pipeline.first.prepare, project)
+
+    def starts_empty(self, task, shared):
+        """True for a Git project without any commit on main, unless the task delivers files: it works in the folder."""
+        return bool(fence.unborn_branch(shared) and git(shared, "rev-parse", "--show-toplevel") == str(shared.resolve())
+                    and not self.tasks.delivers_files(task["id"]))
+
+    async def main_commit(self, project, shared):
+        """The commit of the shared main, or None while neither it nor the remote has one."""
+        if fence.unborn_branch(shared):
+            return await asyncio.to_thread(self.pipeline.first.prepare, project)
+        return git(shared, "rev-parse", main_branch(shared))
+
+    def settle_base(self, task, root, project):
+        """A branch that began without a commit is compared with main as soon as it contains main's history."""
+        if not from_nothing(task["workspace_base"]):
+            return task
+        try:
+            main = main_branch(self.registry.allowed_path(project["path"]))
+        except ValueError:
+            return task
+        common = git(root, "merge-base", "refs/heads/" + main, "HEAD", check=False).stdout.strip()
+        if not common or common == git(root, "rev-parse", "HEAD"):  # unrelated so far, or main came from this branch
+            return task
+        self.db.run("UPDATE tasks SET workspace_base=? WHERE id=?", (common, task["id"]))
+        return self.tasks.get(task["id"])
+
     def workspace(self, task, project):
         """The assignment's isolated Git worktree (created once), or the project directory when it is not a Git repo."""
         if task["workspace"]:
@@ -865,16 +900,20 @@ class Core:
         try:
             if git(shared, "rev-parse", "--show-toplevel") != str(shared.resolve()):
                 return shared
-            base = git(shared, "rev-parse", main_branch(shared))
+            base = empty_tree(shared) if self.starts_empty(task, shared) else git(shared, "rev-parse", main_branch(shared))
         except (ValueError, OSError, subprocess.SubprocessError):
             return shared
         root = self.db.path.parent / "assignment-workspaces" / task["id"]
         branch = "linko/assignment-" + task["id"]
         root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if root.exists():
-            pass  # created before a crash, before the row was updated
+            # Created before a crash, before the row was updated. Main may have got its first commit since.
+            if not from_nothing(base) and git(root, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode:
+                git(root, "reset", "--quiet", "--hard", base)
         elif subprocess.run(["git", "-C", str(shared), "show-ref", "--verify", "--quiet", "refs/heads/" + branch]).returncode == 0:
             git(shared, "worktree", "add", str(root), branch)
+        elif from_nothing(base):
+            git(shared, "worktree", "add", "--orphan", "-b", branch, str(root))
         else:
             git(shared, "worktree", "add", "-b", branch, str(root), base)
         with self.db.transaction() as conn:
@@ -933,6 +972,10 @@ class Core:
                   "project": {k: project[k] for k in ("name", "instructions") if project[k]},
                   "workspace": {"task_id": task["id"], "path": str(root), "branch": task["workspace_branch"],
                                 "base": task["workspace_base"], "shared_checkout": project["path"]}}
+        if from_nothing(task["workspace_base"]):
+            value["workspace"]["note"] = ("The project has no commit yet, so this branch starts empty; `base` is Git's empty "
+                                          "tree. Uncommitted files exist only in the shared checkout: read them there, never "
+                                          "change them.")
         selected = self.db.one("SELECT payload FROM events WHERE task_id=? AND kind='task.context' ORDER BY seq DESC LIMIT 1", (task["id"],))
         if selected:
             value["task_context"] = json.loads(selected["payload"])
@@ -1219,34 +1262,40 @@ class Core:
 
         Returns {"reason": ..., "merge": ...} when finished, or {"outcome": failing-result} to go round again.
         """
-        head = git(root, "rev-parse", "HEAD")
-        if git(root, "rev-list", "--count", f"{task['workspace_base']}..HEAD") == "0":
+        if (git(root, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode
+                or git(root, "rev-list", "--count", since(task["workspace_base"])) == "0"):
             return {"reason": "", "merge": {"state": "none", "reason": "no changes"}}
         shared = Path(self.registry.allowed_path(project["path"]))
+        task = self.settle_base(task, root, project)
         # Work that ran beside other tasks of its project (parallel send, fast lane) merges strictly: tested on the current main,
         # fast-forward only (merges stay one at a time under the checkout fence), and a conflict goes back to its
         # worker to redo the change on top of main instead of saving duplicate "(AI version)" copies.
-        strict = self.overlapped(task)
+        # So does a branch that began without a commit: the first history of main, made meanwhile, is unrelated to it.
+        unrelated = from_nothing(task["workspace_base"])
+        strict = unrelated or self.overlapped(task)
+        allow = ["--allow-unrelated-histories"] if unrelated else []
         # The full suite runs once, on the exact combination about to merge, unless the project's saved deploy setup
         # declares that its deploy runs the full suite (then the deploy's run is the only one).
         fast, deploy_suite = bool(task["fast"]), self.deploy_runs_full_suite(task["project_id"], shared)
         full_due = not fast and self.check_policy(task["project_id"]) == "light" and not deploy_suite
         for _ in range(MAX_PARALLEL * 2):
-            branch = git(shared, "rev-parse", main_branch(shared))
+            branch = await self.main_commit(project, shared)
             before = head = git(root, "rev-parse", "HEAD")
-            already_merged = git(root, "merge-base", "--is-ancestor", head, branch, check=False).returncode == 0
-            _, conflicts = merge_tree(root, branch, head)
+            # Without any commit on main there is nothing to bring in: this branch becomes main itself.
+            already_merged = not branch or git(root, "merge-base", "--is-ancestor", head, branch, check=False).returncode == 0
+            _, conflicts = merge_tree(root, branch, head, unrelated=unrelated) if branch else (None, [])
             if conflicts and strict and not already_merged:
-                git(root, *IDENTITY, "merge", "--no-edit", branch, check=False)  # leaves the conflict markers
+                git(root, *IDENTITY, "merge", "--no-edit", *allow, branch, check=False)  # leaves the conflict markers
                 if result := unresolved(root):
                     self.event(task, eid, "task.merge_conflict", {"paths": conflicts[:20], "main": branch})
                     return {"outcome": result}
                 conflicts = []
             # Keep the delivered task commit stable so a restart can recover its copy report.
             if not conflicts and not already_merged and git(root, "rev-parse", "HEAD") == before:
-                sync = git(root, *IDENTITY, "merge", "--no-edit", branch, check=False)
+                sync = git(root, *IDENTITY, "merge", "--no-edit", *allow, branch, check=False)
                 if sync.returncode:
                     raise ValueError("Could not bring main into the task branch: " + (sync.stderr or sync.stdout).strip()[:300])
+                task = self.settle_base(task, root, project)
             head = git(root, "rev-parse", "HEAD")
             if head != before or full_due:  # main brought changes (or the pre-merge full run): the result must pass
                 result = await asyncio.to_thread(self.check, root, task["workspace_base"],

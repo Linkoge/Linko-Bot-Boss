@@ -64,6 +64,7 @@ class GitHubBackup:
         self.db, self.registry = db, registry
         self.job, self.job_project, self.started = None, None, False
         self.credentials = None
+        self.join = None  # first_commit.FirstCommit.join, set by Pipeline
         self.stuck_checked = {}
         self.manual = set()  # projects with an owner-requested push running; the background job stays out
         self.has_setup = has_setup or (lambda project_id: self.db.setting('deploy_setup:' + project_id) is not None)
@@ -214,6 +215,11 @@ class GitHubBackup:
                       'unverified': True, 'unverified_at': state.get('unverified_at')}
         else:
             result = await self.run_push(project, target)
+        joined = False
+        if result.get('reason') in DIVERGED and self.join:
+            joined = await asyncio.to_thread(self.join, project)
+            if joined:
+                return  # its merge requested the next push
         with self.db.transaction() as conn:
             row = conn.execute('SELECT value FROM settings WHERE key=?', (PREFIX + project['id'],)).fetchone()
             current = json.loads(row['value']) if row else {}
@@ -229,11 +235,13 @@ class GitHubBackup:
                 if result['state'] != 'synced':
                     result['waiting_since'] = current.get('waiting_since') or time.time()
                 result['retry_at'] = time.time() + RETRY_SECONDS if result['state'] == 'needs-attention' else 0
+                if result['state'] == 'synced':  # both sides have history now: nothing is left to join
+                    conn.execute('DELETE FROM settings WHERE key=?', ('first_commit:' + project['id'],))
             result |= {'generation': current.get('generation', 0), 'attempted_at': time.time()}
             conn.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                          (PREFIX + project['id'], json.dumps(result)))
             self.db.event(conn, 'github_backup.result', result, project['id'])
-        if result.get('reason') in DIVERGED:
+        if result.get('reason') in DIVERGED and joined is not None:
             # GitHub has commits main lacks: never forced or resolved here. Tell the owner once, keep retrying quietly.
             self.notice(project['id'], 'diverged-' + str(result.get('remote_head') or result.get('waiting_since')), DIVERGED_TEXT)
 
@@ -348,6 +356,7 @@ class GitHubBackup:
                     if not (current.get('state') in {'pending', 'needs-attention'}
                             and current.get('target_commit') == result['commit']):
                         receipt |= {'unverified': True, 'unverified_at': now}
+                    conn.execute('DELETE FROM settings WHERE key=?', ('first_commit:' + project_id,))
                     conn.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                                  (PREFIX + project_id, json.dumps(receipt)))
                     result = {**{k: v for k, v in result.items() if k != 'unverified'},

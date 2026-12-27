@@ -87,7 +87,8 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
 
 1. **Worker.** The oldest eligible queued task gets an isolated Git worktree and branch
    (`linko/assignment-<id>`, kept on disk until the owner [deletes the project](#delete-a-project-from-this-computer)). The worker implements, adds the permanent tests for its change
-   and commits. Projects that are not Git repositories run in place, with no checks and no merge.
+   and commits. Projects that are not Git repositories run in place, with no checks and no merge. A Git project whose main
+   has no commit is covered in [Repositories without a commit](#repositories-without-a-commit).
    Workers read the repo-root `AGENTS.md` at the start: `## About this project` (a map of at most 5 short lines, which the
    manager also sees for the selected project; a worker replaces a line only when it is wrong) and `## Known pitfalls`
    (lessons of at most 3 lines, each dated `(last helped YYYY-MM-DD)`). Reusable lessons from repair
@@ -383,6 +384,32 @@ directories. These repository actions provide read access. Codex uses its read-o
 shell and patch tools disabled; Claude exposes only Read (also used for attachments) and the application tools.
 The scratch directory is used only for All Projects and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
+
+### Repositories without a commit
+
+When `HEAD` names a `main` or `master` and neither branch has a commit, `ai_manager/first_commit.py` looks for history
+before the first worktree is made and again right before the merge. It asks `origin` itself (with the project's own token,
+60 seconds per Git command, two attempts), never an old tracking ref. No `origin`, or an offline project, counts as local only.
+
+- **Origin has a `main` (else `master`):** the local branch starts at exactly that commit and the task continues as usual.
+- **Neither side has a commit:** the worker gets a worktree whose branch has no parent (Git 2.42 or newer). Its first
+  commit that passes the checks becomes the branch itself, under the name in `HEAD`; no other commit is made. Until then
+  the branch does not exist. A fast-lane first commit has nothing before it, so Undo is not offered.
+- **Somebody else is faster,** in the folder or on origin: the branch is created only if it still does not exist, otherwise
+  the normal merge path applies. The worker's branch merges the other history in (the only case where unrelated histories
+  are allowed) and the combination is checked again; conflicts go back to the worker as a repair round.
+- **Origin gets its first commit after the merge, before the backup push:** nothing is overwritten. The app combines both
+  histories in a temporary worktree (this project's version of a file stays, GitHub's is saved as an AI version), runs the
+  light checks, merges, tells the chat and pushes again, at most 3 times (`first_commit:<project-id>`, removed by the first
+  verified push). If the combination fails its checks it is reported like any diverged remote.
+- **Origin cannot be asked:** it is never taken for empty. The task fails with the reason; finished work stays on its
+  branch and **Continue** retries the merge.
+- **The owner's files:** untracked files stay as they are, and staged files stay in the folder as untracked files; neither is
+  committed. If a file differs from the worker's, the worker's is saved as an AI version. If files differ from
+  origin's history, or staged content exists only in the index, the task stops, changes nothing and names the problem.
+
+A start cut by a crash is completed at the next start or merge (`DATA/deploy/merge.json`). File-delivery tasks (Office,
+Humanizer) work in the project folder while main has no commit. Coverage: `tests/test_first_commit.py`.
 
 ## Stopping a job
 
@@ -897,7 +924,7 @@ successful push). When a project has waited for a deploy, or a failed attempt wa
 local main still has commits GitHub lacks, the app posts one plain notice in the project's chat with the reason (latest
 deploy failed/rolled back, or the failure message) per episode (`github_stuck:<project-id>` stores only episode keys). A
 remote that has commits main lacks (`remote-history-diverged`/`rejected-non-fast-forward`) is reported once the same way and
-never forced or resolved by the app. The next successful deploy pushes the whole backlog up to its commit.
+never forced or resolved by the app, except for [two first commits](#repositories-without-a-commit). The next successful deploy pushes the whole backlog up to its commit.
 A later successful push includes all retained commits. Each Git command has a 60-second timeout and no interactive
 credential prompt. Raw Git/SSH/hook output is never stored: `ai_manager/push_diagnosis.py` keeps the last 8 KB of
 a failed command's output, masks key-shaped values (GitHub/`sk-`/`xai-`/AWS keys, PEM blocks, `KEY=value`, URL
@@ -1245,7 +1272,8 @@ work for that project. Set `AI_MANAGER_GITHUB_SYNC_SECONDS` to change this inter
 Offline projects and projects without a GitHub origin never fetch. Restricted instances do not sync their checkout.
 The top-corner project menu includes **Pull updates now** and reports the result; project rows show sync warnings.
 
-Only a checkout on `main` syncs. Tracked local edits, deletions and renames are first committed on `main` as the bot
+Only a checkout on `main` syncs; a local main without a commit starts at `origin/main`
+([Repositories without a commit](#repositories-without-a-commit)). Tracked local edits, deletions and renames are first committed on `main` as the bot
 identity (`Save local changes in project folder before merging task`, the same step task merges use), then `origin/main`
 comes in; on a conflict the folder's file stays at its path and the incoming one is saved as `<name> (AI version).<ext>`.
 Untracked and ignored files are never touched or counted as dirty, and nothing is discarded or forced. The sync runs

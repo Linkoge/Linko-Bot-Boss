@@ -249,6 +249,8 @@ class FastLane:
         """A failed deploy: revert the merge, so main is not left broken. Returns the start of the task's reason."""
         with self.lock:
             try:
+                if not merge["commit"]:
+                    raise ValueError("it is the project's first commit")
                 head, _, _ = self.pipeline.revert(self.path(task), merge["commit"])
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 merge["revert_failed"] = one_line(str(error), REASON_CHARS)

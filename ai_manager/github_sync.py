@@ -152,6 +152,15 @@ class GitHubSync:
                 if self.pipeline.pending() or self.db.one(
                         "SELECT 1 FROM tasks WHERE project_id=? AND state='running'", (project_id,)):
                     return {'state': 'busy', 'reason': 'Work or deploy is active; update deferred.'}
+                self.pipeline._recover_merge(root)  # never save a half-written merge as local changes
+                if fence.unborn_branch(root):  # nothing local to merge or save: main starts at GitHub's history
+                    step = 'merge'
+                    self.pipeline.first.start(root, git('rev-parse', 'refs/remotes/origin/main'))
+                    step = 'deploy'
+                    deployment = self.pipeline._request(project_id, 'github-sync', None, None, 'Pulled GitHub updates')
+                    return {'state': 'updated', 'commit': git('rev-parse', 'refs/heads/main'),
+                            'reason': "Started local main from GitHub's history; " +
+                            ('deploy queued.' if deployment.get('id') else 'no deploy setup.')}
                 branch = git_bytes(root, 'symbolic-ref', '--short', 'HEAD', check=False)
                 if branch.stdout.decode().strip() != 'main':
                     current = redact(branch.stdout.decode().strip(), generic=False)[:80]
