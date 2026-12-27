@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from threading import Event
 
 import pytest
@@ -11,7 +13,7 @@ from test_browser_harness import with_opus
 from test_web import sign_in
 from test_wiki import environment, message, send, version
 
-from ai_manager import browser_driver, harness, taint, wiki_files, wiki_index
+from ai_manager import browser_driver, harness, taint, wiki, wiki_files, wiki_index
 from ai_manager.codex import AppServer, CodexError
 from ai_manager.db import Database
 from ai_manager.orchestration import MANAGER_TOOL
@@ -54,15 +56,29 @@ class WikiServer(FakeServer):
         return {"turn": {"id": "wiki-test"}}
 
 
+PATIENCE = 20  # seconds; only a stuck refresh reaches it, an ordinary one ends the wait as soon as it is done
+TURN_LIMITS = {"CONTEXT_SECONDS": wiki.CONTEXT_SECONDS, "SCOPE_SECONDS": wiki.SCOPE_SECONDS}
+
+
+def index_ready(monkeypatch):
+    """Each turn waits until its index refresh is really done. Within the real fraction of a second a loaded host may
+    answer busy, partial or unavailable, which is correct but not what a test of the index content is about."""
+    for name in TURN_LIMITS:
+        monkeypatch.setattr(wiki, name, PATIENCE)
+    for name in ("SCAN_SECONDS", "GIT_SECONDS"):
+        monkeypatch.setattr(wiki_index, name, PATIENCE)
+
+
 @pytest.fixture
-def writable_world(tmp_path):
+def writable_world(tmp_path, monkeypatch):
+    index_ready(monkeypatch)
     for session in environment(tmp_path, server=WikiServer):
         session[-1].mkdir()
         yield session
 
 
 def finished(app, execution_id):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + PATIENCE + 5  # a turn may include the wait for its index refresh
     while time.monotonic() < deadline:
         row = app.state.db.one("SELECT status,error,finished_at FROM executions WHERE id=?", (execution_id,))
         if row["finished_at"] is not None:
@@ -566,7 +582,8 @@ def test_git_projects_keep_wiki_notes_private_and_tracked_files_read_only(tmp_pa
         assert not (folder / "unsafe-recovery.md").exists()
 
 
-def test_regular_chat_provisions_offline_wiki_and_refreshes_resume_and_compaction(tmp_path):
+def test_regular_chat_provisions_offline_wiki_and_refreshes_resume_and_compaction(tmp_path, monkeypatch):
+    index_ready(monkeypatch)
     for world in environment(tmp_path, offline=True, restricted=True, server=WikiServer):
         client, app, settings, project, _, folder = world
         sign_in(client, app, settings)
@@ -722,19 +739,21 @@ def test_slow_wiki_does_not_hold_up_chat_or_leak_between_projects(writable_world
     client, app, settings, _, other, folder = writable_world
     sign_in(client, app, settings)
     (folder / "notes.md").write_text("# Private notes")
+    for name, seconds in TURN_LIMITS.items():  # the real limits: this test is about them
+        monkeypatch.setattr(wiki, name, seconds)
     release, started = Event(), Event()
-    wiki = app.state.chat.wiki
-    refresh = wiki.refresh
+    notes = app.state.chat.wiki
+    refresh = notes.refresh
 
     def slow(*args):
         started.set()
-        release.wait(4)
+        release.wait(PATIENCE)
         return refresh(*args)
 
-    monkeypatch.setattr(wiki, "refresh", slow)
+    monkeypatch.setattr(notes, "refresh", slow)
     try:
         server = natural(writable_world, "Hello.")
-        assert started.is_set() and not wiki.refresh_task.done()
+        assert started.is_set() and not notes.refresh_task.done()
         assert json.loads(server.prompts[-1])["context"]["wiki"] == {"status": "busy"}
         receipt = send(writable_world, "Hello from the other project.", project=other)
         finished(app, receipt["execution_id"])
@@ -742,6 +761,49 @@ def test_slow_wiki_does_not_hold_up_chat_or_leak_between_projects(writable_world
         assert "Private notes" not in server.prompts[-1]
     finally:
         release.set()
+
+
+def test_a_turn_waits_for_the_refresh_of_the_one_before_instead_of_skipping_its_own(writable_world, monkeypatch):
+    client, app, settings, _, _, folder = writable_world
+    sign_in(client, app, settings)
+    release, started = Event(), Event()
+    notes = app.state.chat.wiki
+    refresh = notes.refresh
+
+    def held(*args):
+        data = refresh(*args)
+        if not started.is_set():  # the first refresh has read the folder and is only slow to end
+            started.set()
+            release.wait(PATIENCE)
+        return data
+
+    monkeypatch.setattr(notes, "refresh", held)
+    monkeypatch.setattr(wiki, "CONTEXT_SECONDS", TURN_LIMITS["CONTEXT_SECONDS"])
+    server = natural(writable_world, "Hello.")
+    assert started.is_set() and not notes.refresh_task.done()
+    (folder / "meeting.md").write_text("# Meeting\n")
+    monkeypatch.setattr(wiki, "CONTEXT_SECONDS", PATIENCE)
+    receipt = send(writable_world, "What topics do we have?")
+    release.set()
+    finished(app, receipt["execution_id"])
+    context = json.loads(server.prompts[-1])
+    index = context.get("context_updates", context.get("context"))["wiki"]
+    assert [topic["path"] for topic in index["reference_data"]["topics"]] == ["meeting.md"]
+    assert "meeting.md" in (folder / "README.md").read_text()
+
+
+def test_a_short_writer_in_the_database_does_not_make_the_wiki_unavailable(writable_world):
+    _, app, _, project, _, folder = writable_world
+    (folder / "meeting.md").write_text("# Meeting\n")
+    chat = app.state.chat
+    conversation = chat.conversation(project)["id"]
+    with ThreadPoolExecutor(1) as pool:
+        with app.state.db.transaction() as conn:
+            conn.execute("INSERT INTO settings VALUES('short-writer','1')")
+            refresh = pool.submit(chat.wiki.refresh, project, conversation)
+            with pytest.raises(FutureTimeout):  # it waits for the writer instead of giving up at once
+                refresh.result(0.1)
+        assert refresh.result(PATIENCE)["reference_data"]["topics"][0]["path"] == "meeting.md"
 
 
 def test_index_publication_preserves_a_concurrent_owner_readme(writable_world, monkeypatch):

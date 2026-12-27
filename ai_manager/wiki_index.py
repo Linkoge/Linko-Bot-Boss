@@ -13,6 +13,7 @@ from .wiki_files import RENAME_EXCHANGE, identity, install, moving, protect_from
 
 INDEX_BYTES = 3600
 SCAN_FILES = 256
+SCAN_SECONDS, GIT_SECONDS = 0.14, 0.08  # a scan during a turn, and Git's privacy check before the index is written
 SEARCH_RESULTS = 12
 READ_LINES = 80
 READ_BYTES = 4200
@@ -50,8 +51,8 @@ def article(path, content):
     return {"path": path, "description": cap(" ".join((summary or title).split()), 180), "lines": len(lines)}
 
 
-def scan(seed, *, query=None, after="", seconds=0.14):
-    deadline = time.monotonic() + seconds
+def scan(seed, *, query=None, after="", seconds=None):
+    deadline = time.monotonic() + (SCAN_SECONDS if seconds is None else seconds)
     paths, limited = seed.paths(deadline=deadline)
     candidates = [path for path in sorted(paths) if path > after]
     entries = []
@@ -173,7 +174,7 @@ def publish(project, seed, content):
         try:
             if existing and existing["content"] == content:
                 return
-            protect_from_git(project, seed, name, deadline=time.monotonic() + 0.08)
+            protect_from_git(project, seed, name, deadline=time.monotonic() + GIT_SECONDS)
             if not existing:
                 install(seed, seed.fd, name, content.encode())
                 installed = seed._note(name, [name], False)

@@ -583,6 +583,13 @@ def test_explicit_emergency_intent_bypasses_scheduling_gates_but_preserves_cance
         deploy.check_request(request)
 
 
+def process_state(stat):
+    try:
+        return stat.read_text().rsplit(')', 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):  # reaped, also between opening and reading
+        return 'gone'
+
+
 def test_a_withdrawn_request_ends_the_running_suite_with_its_children(tmp_path):
     code = ("import os, pathlib, subprocess, sys, time\n"
             "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
@@ -591,8 +598,11 @@ def test_a_withdrawn_request_ends_the_running_suite_with_its_children(tmp_path):
     with pytest.raises(deploy_script.Stop, match='withdrawn') as stopped:
         deploy_script.run([sys.executable, '-c', code, str(pids)], timeout=50, withdrawn=lambda: pids.exists() and pids.read_text())
     assert stopped.value.status == 'cancelled' and time.monotonic() - started < 20
-    fields = Path(f'/proc/{pids.read_text()}/stat')
-    assert not fields.exists() or fields.read_text().rsplit(')', 1)[1].split()[0] == 'Z'
+    # SIGKILL is sent before run() returns, but the kernel ends the child when it next gets a CPU: wait for that.
+    child, deadline = Path(f'/proc/{pids.read_text()}/stat'), time.monotonic() + 20
+    while (state := process_state(child)) not in ('gone', 'Z') and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert state in ('gone', 'Z')  # the child itself would sleep for 60 s
     done = deploy_script.run([sys.executable, '-c', 'print(1)'], timeout=50, withdrawn=lambda: False)
     assert done.returncode == 0 and done.stdout == '1\n'
 

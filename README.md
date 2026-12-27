@@ -276,7 +276,8 @@ error output); injected instructions must not reach root, keys or the host agent
   cache, and the network (installs and downloads keep working). It cannot read `~/.config/linko-bot-manager*.env`,
   `~/.ssh`, the service user's provider login files (its current Claude login is handed over per turn, see below), the database, the repair spool, deploy files, backups or other
   projects' checkouts. The app opens a task's workspace and project checkout with ACLs on its own files when the run
-  starts (`setfacl`; no root needed) and closes them (`u:linko-worker:---`) when it ends. Default ACLs keep files
+  starts (`setfacl`; no root needed) and closes them (`u:linko-worker:---`) when it ends; tasks running beside each other share the
+  checkout, so the last of them closes it, and Git files that disappear while it is opened are ignored. Default ACLs keep files
   created by either user usable by both, so checks and merges as the service user work unchanged. When a workspace is
   opened again (resume, Continue, restart), worker-owned entries in it that lost these ACLs, for example a file replaced
   by `sed -i`, are first repaired by the worker user (`acl_repair.py`, at most 30 seconds per attempt, repeated only
@@ -464,7 +465,8 @@ to see the literal note. Wiki refreshes the index from disk for owner turns, inc
 It writes `Wiki/README.md` when available and uses a separate `README Wiki.md` or numbered variant if the preferred
 name is occupied. The generated index lists relative article paths, short descriptions from headings or summary
 lines, and line counts. The index skips its own files. On large or slow stores, context and search can be partial
-or temporarily busy or unavailable when the bounded refresh cannot finish. The manager can use the Wiki tools
+or temporarily busy or unavailable when the bounded refresh cannot finish. A turn waits a fraction of a second for
+the refresh, including one an earlier turn or save still has running. The manager can use the Wiki tools
 to search and read articles. The refresh uses local files and no model calls. If notes cannot be saved, for example
 because the folder is not writable, the manager's Wiki context carries a `write_problem` with the cause.
 

@@ -168,7 +168,9 @@ class Isolation:
         """Apply ACLs where we own the inode and verify inherited access on worker-created entries.
 
         An entry without the required access is refused. With a list `missing`, those the worker user may repair (its own,
-        below root and outside any .git) are added to it as names relative to root instead."""
+        below root and outside any .git) are added to it as names relative to root instead. An entry below root that
+        disappears meanwhile needs no access: parallel tasks' Git commands create and remove lock and temporary files in
+        the shared .git all the time."""
         uid = os.geteuid()
         until = time.monotonic() + ACL_SECONDS
         dirs, files = [], []
@@ -177,13 +179,21 @@ class Isolation:
         spec = f'u:{self.user}:{perms}'
         default = f'd:u:{self.user}:{perms},d:u:{self.service_user}:rwX'
 
+        def apply(entries, paths):
+            while paths:
+                try:
+                    return self.setfacl('-P', '-m', entries, '--', *paths)
+                except subprocess.CalledProcessError:
+                    left = [path for path in paths if os.path.lexists(path)]
+                    if len(left) == len(paths):  # nothing disappeared: a real refusal
+                        raise
+                    paths = left
+
         def flush():
-            if dirs:
-                self.setfacl('-P', '-m', f'{spec},{default}', '--', *dirs)
-                dirs.clear()
-            if files:
-                self.setfacl('-P', '-m', spec, '--', *files)
-                files.clear()
+            apply(f'{spec},{default}', list(dirs))
+            dirs.clear()
+            apply(spec, list(files))
+            files.clear()
 
         def refuse(path, repairable):
             parts = path.relative_to(root).parts
@@ -193,6 +203,14 @@ class Isolation:
 
         def check(path):
             """True when the entry was added to `missing`."""
+            try:
+                return inspect(path)
+            except FileNotFoundError:
+                if path == root:
+                    raise
+                return False
+
+        def inspect(path):
             nonlocal worker_uid
             if time.monotonic() >= until:
                 raise TimeoutError('Worker workspace ACL preparation timed out')
@@ -223,6 +241,8 @@ class Isolation:
             return False
 
         def unreadable(error):
+            if isinstance(error, FileNotFoundError) and Path(error.filename) != root:
+                return
             if not isinstance(error, PermissionError) or not check(Path(error.filename)):
                 raise error
 

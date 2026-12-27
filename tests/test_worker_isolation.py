@@ -556,6 +556,83 @@ def test_installer_creates_missing_data_folders_owner_only_and_is_idempotent(hos
     assert ((host.data / 'repair').stat().st_mode & 0o777) == 0o700
 
 
+@pytest.mark.parametrize('moment', ['before-lstat', 'before-setfacl', 'directory'])
+def test_a_git_lock_file_that_disappears_does_not_stop_a_worker_from_starting(tmp_path, monkeypatch, moment):
+    """A parallel task's Git command removes its lock while the shared .git is opened for this worker."""
+    shared, workspace = tmp_path / 'project', tmp_path / 'assignment'
+    other = shared / '.git' / 'worktrees' / 'other'
+    other.mkdir(parents=True)
+    workspace.mkdir()
+    lock, kept = other / 'HEAD.lock', other / 'HEAD'
+    lock.write_text('x')
+    kept.write_text('x')
+    real_lstat = Path.lstat
+
+    def lstat(path):
+        if path == lock and moment == 'before-lstat':
+            lock.unlink(missing_ok=True)
+        info = real_lstat(path)
+        if path == other and moment == 'directory':
+            shutil.rmtree(other)
+        return info
+
+    monkeypatch.setattr(Path, 'lstat', lstat)
+
+    class Real(Recorder):
+        refused = None
+
+        def setfacl(self, *args):
+            if str(lock) in args and moment == 'before-setfacl':
+                lock.unlink(missing_ok=True)
+            names = args[args.index('--') + 1:] if '--' in args else args[-1:]
+            if self.refused in names or not all(os.path.lexists(name) for name in names):
+                raise subprocess.CalledProcessError(1, args)
+            super().setfacl(*args)
+
+    acl = Real()
+    acl.open(workspace, shared)
+    assert not lock.exists()
+    assert any(str(kept) in call for call in acl.calls) == (moment != 'directory')  # the others still get their entry
+    assert ('setfacl', '-m', 'u:linko-worker:rwx', str(shared / '.git')) in acl.calls
+    acl.refused = str(shared / '.git')
+    with pytest.raises(subprocess.CalledProcessError):  # an entry that is still there is a real refusal
+        acl.open(workspace, shared)
+
+
+def test_the_first_parallel_task_to_end_leaves_the_checkout_open_for_the_others(world, monkeypatch):  # noqa: F811
+    import asyncio
+    world.deployable(False)
+    recorder = Recorder()
+    monkeypatch.setattr(core_module.isolation, 'detect', lambda: recorder)
+    monkeypatch.setattr(core_module.isolation, 'no_new_privileges', lambda: False)
+    shut = ('setfacl', '-m', 'u:linko-worker:---', str(world.app))
+    tasks = [world.tasks.add(world.project['id'], name, parallel=name == 'beside') for name in ('first', 'beside')]
+
+    async def scenario():
+        release, ordinary = asyncio.Event(), world.lab.default
+
+        async def work(root, prompt):
+            if prompt['objective'] == 'beside':
+                await release.wait()
+            return await ordinary(root, prompt)
+
+        world.lab.default = work
+        await world.core.runner.tick()
+        jobs = [world.core.jobs[world.tasks.get(t['id'])['lease_owner']] for t in tasks]
+        await asyncio.wait_for(jobs[0], 60)
+        done = world.tasks.get(tasks[0]['id'])
+        assert done['state'] == 'done', done['blocker']
+        assert ('setfacl', '-m', 'u:linko-worker:---', done['workspace']) in recorder.calls  # its own folder is shut
+        assert shut not in recorder.calls  # the other worker's Git still needs the project's .git
+        release.set()
+        await asyncio.wait_for(jobs[1], 60)
+
+    asyncio.run(scenario())
+    done = world.tasks.get(tasks[1]['id'])
+    assert done['state'] == 'done', done['blocker']
+    assert recorder.calls[-1] == shut and not world.core.gates
+
+
 @pytest.mark.parametrize('mask', [0, 4])
 def test_workspace_acl_does_not_setfacl_worker_owned_git_objects_and_checks_service_access(tmp_path, monkeypatch, mask):
     shared = tmp_path / 'project'

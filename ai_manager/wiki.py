@@ -66,6 +66,9 @@ MASKED = ("Values that look like secrets are shown as [masked secret ...]. The f
 # rather than to its current chat, and they never come from a manager turn.
 UPDATE = object()
 UNCHANGED = "already has this content."
+# An owner turn waits at most CONTEXT_SECONDS for the topic index; inside it, preparing the folder, a short writer in the
+# database and another Wiki operation get SCOPE_SECONDS each. wiki_index.py bounds the scan and the index publication.
+CONTEXT_SECONDS, SCOPE_SECONDS = 0.24, 0.08
 FENCE_WAIT = 30  # seconds a background step waits for a merge or deploy to release the checkout
 POLITE = r"(?:please[ ,]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?"
 SAVE = re.compile(POLITE + r"(?:add|save|record|capture|put|append|write|document)\b"
@@ -209,13 +212,13 @@ class Wiki:
 
     def refresh(self, project_id, conversation_id):
         # Keep the file scan and Git subprocesses outside SQLite's writer transaction.
-        if not self.operation_lock.acquire(blocking=False):
+        if not self.operation_lock.acquire(timeout=SCOPE_SECONDS):
             return {"status": "busy"}
         try:
             with self.chat.deploy_fence(), closing(self.db.connect()) as conn:
-                conn.execute("PRAGMA busy_timeout=0")
+                conn.execute(f"PRAGMA busy_timeout={int(SCOPE_SECONDS * 1000)}")
                 conn.execute("BEGIN IMMEDIATE")
-                with self.scope(conn, project_id, conversation_id, deadline=time.monotonic() + 0.08) as (
+                with self.scope(conn, project_id, conversation_id, deadline=time.monotonic() + SCOPE_SECONDS) as (
                         project, root, seed, _):
                     conn.commit()
                     entries, limited, _ = wiki_index.scan(seed)
@@ -232,13 +235,17 @@ class Wiki:
             self.operation_lock.release()
 
     async def context(self, project_id, conversation_id):
-        if self.refresh_task and not self.refresh_task.done():
-            return {"status": "busy"}
-        self.refresh_task = asyncio.create_task(asyncio.to_thread(self.refresh, project_id, conversation_id))
-        done, _ = await asyncio.wait([self.refresh_task], timeout=0.24)
-        if done:
-            return self.refresh_task.result()
-        return {"status": "busy"}
+        """This turn's topic index, or busy after CONTEXT_SECONDS. A refresh that still runs (an earlier turn's, or the one
+        after a save) is waited for within that time, then this one starts: skipping it would leave the index outdated."""
+        until = time.monotonic() + CONTEXT_SECONDS
+        while (running := self.refresh_task) and not running.done():
+            done, _ = await asyncio.wait([running], timeout=max(0, until - time.monotonic()))
+            if not done:
+                return {"status": "busy"}
+        self.refresh_task = refresh = asyncio.create_task(
+            asyncio.to_thread(self.refresh, project_id, conversation_id))
+        done, _ = await asyncio.wait([refresh], timeout=max(0, until - time.monotonic()))
+        return refresh.result() if done else {"status": "busy"}
 
     async def turn_call(self, execution_id, turn_id, selected, raw, conversation):
         result = await asyncio.to_thread(self.chat_call, execution_id, turn_id, selected, raw)

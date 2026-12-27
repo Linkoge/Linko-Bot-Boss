@@ -17,10 +17,10 @@ When: a disposable browser server copies the application check's environment.
 Symptom: the harness picker has unexpected `Admin` and `Browser` options under Main.
 Do: set `AI_MANAGER_MACHINE_ROLE` explicitly in the subprocess, empty for the shared fixture and `main` for Main-only coverage.
 
-### Doctor fixtures can pick up installed worker isolation (last helped 2026-12-20)
-When: a doctor test supplies a temporary home and repo while running as a service user with worker isolation installed.
-Symptom: `test_all_good` or `test_cli_does_not_prepare_data` fails on the launcher match or isolation probe.
-Do: pass a disposable `isolation_config` to `Doctor` and test installed launchers and probes with controlled fixtures.
+### Tests can pick up the installed worker isolation (last helped 2026-12-28)
+When: a test fails only in the deploy suite: it runs as the service user, where `ai_manager/isolation.py` detects the real installation (Doctor, and every `FakeServer` task run); a worker's own run has none.
+Symptom: `test_all_good` or `test_cli_does_not_prepare_data` fails on the launcher match, or a fake task ends `failed` with a `setfacl` or lock file error.
+Do: pass a disposable `isolation_config` to `Doctor`; reproduce task runs with its detect function patched to return an `Isolation` for another existing user (`tests/test_worker_isolation.py`).
 
 ### Claude tool flags can move in the argument list (last helped 2026-12-19)
 When: Claude CLI flags are reordered in `ai_manager/claude_host.py`.

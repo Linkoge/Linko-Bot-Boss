@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from pathlib import Path
 
 from . import browser_tests, cloud_access, delivery, dependencies, fast_lane, fence, isolation, lessons, permissions, scratch, session_env, stops, taint, writing
@@ -600,6 +601,7 @@ class Core:
         self.tasks, self.factory, self.gate, self.stall = Tasks(db), server_factory, gate, stall
         self.jobs, self.servers, self.cancelling = {}, {}, set()
         self.gates = {}  # execution id -> directories opened to the isolated worker user, closed when the run ends
+        self.gate_locks = defaultdict(asyncio.Lock)  # project checkout -> opening and closing it never overlap
         self.resume = Resume(self)  # automatic resume of interrupted tasks: ai_manager/resume.py
         self.captures = RealCapture(self)  # real-screen shots taken by the app for a running worker: ai_manager/real_capture.py
         self.stops = stops.Stops(self)  # the one stop operation: ai_manager/stops.py
@@ -656,8 +658,7 @@ class Core:
         finally:
             self.captures.revoke(eid)
             await server.close()
-            if gate := self.gates.pop(eid, None):
-                await asyncio.to_thread(gate[0].close, *gate[1])
+            await self.close_workspace(eid)
             self.servers.pop(eid, None)
             if eid not in self.cancelling:
                 self.stops.forget(eid)
@@ -696,7 +697,18 @@ class Core:
         shared = Path(self.registry.allowed_path(project["path"]))
         paths = [root] if shared.resolve() == Path(root).resolve() else [root, shared]
         self.gates[eid] = (found, paths)
-        await asyncio.to_thread(self.grant_workspace, found, root, shared, len(paths) == 2)
+        async with self.gate_locks[str(shared)]:
+            await asyncio.to_thread(self.grant_workspace, found, root, shared, len(paths) == 2)
+
+    async def close_workspace(self, eid):
+        """Shut what this run opened, except what a run beside it (parallel send, fast lane) still works in: the shared
+        checkout is closed by the last of them."""
+        if eid not in self.gates:
+            return
+        async with self.gate_locks[str(self.gates[eid][1][-1])]:
+            found, paths = self.gates.pop(eid)
+            used = {str(path) for _, others in self.gates.values() for path in others}
+            await asyncio.to_thread(found.close, *[path for path in paths if str(path) not in used])
 
     @staticmethod
     def grant_workspace(found, root, shared, worktree):

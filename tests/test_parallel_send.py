@@ -26,6 +26,12 @@ def states(world, *tasks):
     return [world.tasks.get(t["id"])["state"] for t in tasks]
 
 
+def ended(world, *tasks):
+    """Each task's state, with the recorded reason beside every state but done, so a failed run explains itself."""
+    rows = [world.tasks.get(t["id"]) for t in tasks]
+    return [t["state"] if t["state"] == "done" else (t["state"], t["blocker"], t["history"]) for t in rows]
+
+
 async def finish(world):
     world.lab.release.set()
     while world.core.jobs:
@@ -46,7 +52,7 @@ async def test_parallel_tasks_start_beside_the_running_one_up_to_the_cap(lab):
     await finish(lab)
     await lab.core.runner.tick()
     await finish(lab)
-    assert states(lab, first, *flagged) == ["done"] * 4
+    assert ended(lab, first, *flagged) == ["done"] * 4
 
 
 @pytest.mark.asyncio
