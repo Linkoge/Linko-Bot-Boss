@@ -4,7 +4,7 @@
 import sys
 from pathlib import Path
 
-VERSION = "2026.12.27.2"
+VERSION = "2026.12.27.3"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

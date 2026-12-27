@@ -1,7 +1,13 @@
 """Observed price changes, corrections, partial price pages, retries and exact estimates from reported details."""
 
+import io
 import json
 import re
+from email.message import Message
+from http.client import IncompleteRead
+from pathlib import Path
+from urllib.request import HTTPSHandler
+from urllib.response import addinfourl
 
 import pytest
 from test_usage_minutes import MAIN, MODEL, NOW, add_event, config_for, remote_pull, turn
@@ -332,3 +338,155 @@ def test_prices_never_leave_their_bounds(tmp_path):
         with pytest.raises(ValueError):
             usage_prices.validate_model({**doc, **change}, key)
     assert usage_protocol.model_witness(*MODEL)[0] == key
+
+
+PAGES = {provider: (Path(__file__).parent / "price_pages" / f"{provider}.md").read_bytes() for provider in usage_prices.URLS}
+
+
+def test_the_published_pages_of_27_december_are_read_completely():
+    prices, skipped = usage_prices.parse("anthropic", PAGES["anthropic"])
+    assert skipped == {} and len(prices) == 23
+    assert prices["claude-opus-5-6"] == ([[4 * MILLION, 200_000, 5 * MILLION, 8 * MILLION, 20 * MILLION]], 0)
+    assert prices["claude-sonnet-5-6"].rates[0][0] == 2 * MILLION
+    assert prices["claude-opus-4-1"].rates[0][4] == 75 * MILLION  # its label carries a linked remark
+    assert prices["claude-haiku-5-5"].over == 100_000 and len(prices["claude-haiku-5-5"].rates) == 2
+    prices, skipped = usage_prices.parse("openai", PAGES["openai"])
+    assert skipped == {} and len(prices) == 24
+    assert prices["gpt-6.2-sol"].rates[0] == [2 * MILLION, 100_000, 2_500_000, 5 * MILLION, 10 * MILLION]
+    assert prices["gpt-5.4-mini"].rates == [[750_000, 75_000, None, None, 4_500_000]]  # the second table of the section
+
+
+def reshape(page, header, order, extra):
+    """Reorder the columns of the table under this header and add one."""
+    lines, inside = page.decode().split("\n"), False
+    for index, line in enumerate(lines):
+        inside = line.startswith("|") and (inside or line == header)
+        if inside:
+            cells = line[1:-1].split("|")
+            lines[index] = "|" + "|".join([extra if set(cells[0]) - set(" :-") else " --- ", *(cells[i] for i in order)]) + "|"
+    return "\n".join(lines).encode()
+
+
+CLAUDE_HEADER = CLAUDE.decode().split("\n")[3]
+
+
+@pytest.mark.parametrize("provider, change", [
+    ("anthropic", lambda page: page.replace(b"Cache hits and refreshes |", b"  Cache Hits  &  Refreshes<sup>1</sup> |")),
+    ("anthropic", lambda page: page.replace(b"Base input tokens", b"**[Base Input Tokens](https://example.com/a)**")),
+    ("anthropic", lambda page: page.replace(b"## Model pricing", b"##  Model  Pricing ")),
+    ("anthropic", lambda page: page.replace(b"Claude Opus 5.5 |", b"[Claude  Opus 5.5](https://example.com/b)<sup>4</sup> |")),
+    ("anthropic", lambda page: page.replace(b"Claude Opus 5.5 |", b"Claude Opus 5.5 ([retired (soon)](https://example.com/b)) |")),
+    ("anthropic", lambda page: page.replace(b"$20 / MTok", b"$20 USD/MTok")),
+    ("anthropic", lambda page: reshape(page, CLAUDE_HEADER, (5, 0, 3, 1, 2, 4), " Notes ")),
+    ("openai", lambda page: page.replace(b"| Model | Input | Output |", b"| MODEL |  input | `Output` |")),
+    ("openai", lambda page: page.replace(b"### Standard pricing data\n", b"###  Standard Pricing Data\n\nText.\n\n")),
+    ("openai", lambda page: reshape(page, "| Model | Input | Output | Cached input |", (3, 2, 0, 1), " Context ")),
+])
+def test_harmless_presentation_changes_keep_the_same_prices(provider, change):
+    page = PROVIDER_DOCS[provider]
+    assert change(page) != page
+    assert usage_prices.parse(provider, change(page)) == usage_prices.parse(provider, page)
+
+
+@pytest.mark.parametrize("label", [b"Claude Opus 5.5 (batch)", b"Claude Opus 5.5 (retired for prompts over 200,000 tokens)"])
+def test_a_remark_that_may_change_the_price_is_not_ignored(label):
+    prices, skipped = usage_prices.parse("anthropic", CLAUDE.replace(b"Claude Opus 5.5", label))
+    assert prices.keys() == {"claude-haiku-5-5"} and "claude-opus-5-5" in skipped
+
+
+@pytest.mark.parametrize("provider, page, reason", [
+    ("anthropic", CLAUDE.replace(b"## Model pricing", b"## Prices"), "no model pricing section"),
+    ("anthropic", CLAUDE.replace(b"in USD", b"in EUR"), "unit is not USD per million tokens"),
+    ("anthropic", CLAUDE.replace(b"5m cache writes", b"Cache writes"), "expected columns not found"),
+    ("anthropic", CLAUDE.replace(b"1h cache writes", b"1h cache writes | 1H cache writes"), "expected columns not found"),
+    ("anthropic", CLAUDE.replace(b"/ MTok", b"/ KTok"), "no readable price rows"),
+    ("openai", OPENAI.replace(b"\n\n### Batch", b"\n| gpt-a | ask | - | - |\n| gpt-b | ask | - | - |\n\n### Batch"),
+     "too many unreadable rows"),
+    ("openai", b"\xff", "not UTF-8 text"),
+])
+def test_a_rejected_page_names_the_failing_check(provider, page, reason):
+    with pytest.raises(usage_prices.PageError, match=f"^table not recognised: {reason}$"):
+        usage_prices.parse(provider, page)
+
+
+def serve(monkeypatch, status=200, kind="text/markdown; charset=utf-8", body=b"", error=None):
+    """Answer the fixed URL without a network, through urllib's own status and redirect handling."""
+    sent = []
+
+    class Https(HTTPSHandler):
+        def https_open(self, request):
+            sent.append(request)
+            if error:
+                raise error
+            headers = Message()
+            headers["Content-Type"], headers["Location"] = kind, "https://example.com/"
+            response = addinfourl(io.BytesIO(body), headers, request.full_url, status)
+            response.msg, response.read1 = "secret page text", response.fp.read1
+            return response
+
+    monkeypatch.setattr(usage_prices, "HTTPSHandler", Https)
+    return sent
+
+
+BANNED = b"---\nerror_code: 1010\nerror_name: browser_signature_banned\n---\n# Error 1010: Access denied\n"
+
+
+@pytest.mark.parametrize("answer, reason", [
+    ({"status": 403, "body": BANNED}, "HTTP status 403"),
+    ({"status": 302}, "HTTP status 302"),
+    ({"kind": "text/html"}, "wrong content type"),
+    ({"body": b"x" * (usage_prices.PRICE_BYTES + 1)}, "page too large"),
+    ({"error": OSError("secret")}, "could not connect"),
+    ({"error": IncompleteRead(b"secret")}, "could not connect"),
+    ({"body": BANNED}, "table not recognised: no {} section"),
+])
+def test_a_failed_check_reports_its_safe_reason(tmp_path, monkeypatch, caplog, answer, reason):
+    three_turns(tmp_path)
+    sent = serve(monkeypatch, **answer)
+    usage_sync.refresh(tmp_path, now=NOW)
+    assert sorted(request.full_url for request in sent) == sorted(usage_prices.URLS.values())  # nothing was followed
+    pricing = usage_sync.local_view(tmp_path, MAIN, now=NOW)["pricing"]
+    for provider, title in (("openai", "standard pricing data"), ("anthropic", "model pricing")):
+        assert pricing[provider]["error"] == reason.format(title)
+        assert caplog.messages.count(f"Usage price check failed for {provider}: {reason.format(title)}") == 1
+    assert "secret" not in caplog.text and "1010" not in caplog.text
+
+
+def test_the_request_names_a_client_that_is_not_the_refused_default(monkeypatch):
+    sent = serve(monkeypatch, body=PAGES["anthropic"])
+    assert usage_prices.fetch("anthropic") == PAGES["anthropic"]
+    assert sent[0].get_header("User-agent") == "usage-price-check/1.0"
+
+
+def test_an_update_retries_at_once_and_prices_earlier_usage_of_the_day(tmp_path, monkeypatch):
+    main, vm = tmp_path / "main", tmp_path / "vm"
+    turn(Database(main / "manager.sqlite3"), "opus", 202612270900, [(202612270905, MILLION)], model="claude-opus-5-6")
+    # A model used only on another installation arrives as a number and is named from the page.
+    turn(Database(vm / "manager.sqlite3"), "sonnet", 202612270900, [(202612270905, MILLION)], model="claude-sonnet-5-6")
+    config, opus, sonnet = config_for(vm), model_id("anthropic", "claude-opus-5-6"), model_id("anthropic", "claude-sonnet-5-6")
+    assert sonnet == 3710211625087775
+
+    def refused(provider):
+        raise usage_prices.PageError("HTTP status 403")
+
+    usage_sync.cycle(main, config, pull=remote_pull(vm), fetch=refused, now=NOW)
+    with usage_sync.writer(main) as state:
+        for check in state["pricing"].values():
+            del check["app"]  # as recorded by the version before this one
+        usage_sync.save(main, state)
+    view = usage_sync.combined_view(main, config, now=NOW)
+    assert view["api_equivalent"]["unpriced_rows"] == 2 and view["api_equivalent"]["known_usd_low"] == 0
+    calls = []
+    usage_sync.cycle(main, config, pull=remote_pull(vm), fetch=lambda p: calls.append(p) or PAGES[p], now=NOW + 60)
+    assert sorted(calls) == ["anthropic", "openai"]
+    view = usage_sync.combined_view(main, config, now=NOW + 60)
+    assert cost(view, opus) == pytest.approx(4, abs=1e-3) and cost(view, sonnet) == pytest.approx(2, abs=1e-3)
+    assert view["models"][sonnet]["model"] == "claude-sonnet-5-6" and view["unpriced_models"] == []
+    assert view["api_equivalent"]["assumed"] and view["api_equivalent"]["unpriced_rows"] == 0
+    assert view["pricing"]["anthropic"]["error"] is None
+    calls.clear()
+    usage_sync.cycle(main, config, pull=remote_pull(vm), fetch=calls.append, now=NOW + 120)
+    assert calls == []
+    monkeypatch.setattr(usage_sync, "app_version", lambda: "next")
+    usage_sync.cycle(main, config, pull=remote_pull(vm), fetch=lambda p: calls.append(p) or PAGES[p], now=NOW + 180)
+    assert sorted(calls) == ["anthropic", "openai"]

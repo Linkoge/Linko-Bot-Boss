@@ -10,6 +10,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 from . import usage_archive as archive
@@ -460,9 +461,11 @@ def refresh_prices(state, seen, known, names, fetch, now):
            if (seen or docs) and check_due(state["pricing"].get(provider, {}), seen, now)]
     with ThreadPoolExecutor(max_workers=2) as pool:
         captures = list(pool.map(lambda provider: price_capture(provider, fetch), due))
-    for provider, table in zip(due, captures):
+    for provider, (table, error) in zip(due, captures):
         check = state["pricing"].setdefault(provider, {"checked_at": 0, "skipped": {}, "seen": []})
-        check.update(attempted_at=now, error="" if table else "The price page could not be fetched or was not recognized")
+        check.update(attempted_at=now, error=error, app=app_version())
+        if error:
+            log.warning("Usage price check failed for %s: %s", provider, error)
         if table:
             found, skipped = table
             check.update(checked_at=now, skipped=skipped, seen=sorted(seen))
@@ -474,7 +477,16 @@ def refresh_prices(state, seen, known, names, fetch, now):
     stage(state, {f"models/{key}.json": doc for key, doc in docs.items()})
 
 
+@cache
+def app_version():
+    """The running version. An update may read a page that the previous version could not, or read more of it."""
+    from .self_update import version_info  # not needed by the read-only exports
+    return version_info()["commit"]
+
+
 def check_due(check, seen, now):
+    if check.get("app") != app_version():
+        return True
     if check.get("error"):
         # A failed provider alone is tried again soon, at most twice an hour.
         return now - check["attempted_at"] >= RETRY
@@ -482,10 +494,15 @@ def check_due(check, seen, now):
 
 
 def price_capture(provider, fetch):
+    """(table, "") or (None, a specific reason that is safe to show)."""
     try:
-        return prices.parse(provider, fetch(provider))
+        return prices.parse(provider, fetch(provider)), ""
+    except prices.PageError as error:
+        return None, str(error)
+    except OSError:
+        return None, "could not connect"
     except ERRORS:
-        return None
+        return None, "table not recognised: unexpected values"
 
 
 def apply_table(docs, provider, found, skipped, seen, known, now):

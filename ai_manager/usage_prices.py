@@ -5,6 +5,8 @@ import time
 from bisect import bisect_right
 from collections import namedtuple
 from decimal import Decimal
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from .usage_base import CONTEXT_EDGES, minute, model_id
@@ -14,17 +16,23 @@ URLS = {
     "openai": "https://developers.openai.com/api/docs/pricing.md",
     "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing.md",
 }
+# Truthful and generic. Without it urllib sends its anonymous default, which Anthropic's site refuses with status 403.
+USER_AGENT = "usage-price-check/1.0"
 PRICE_BYTES = 256 * 1024
+FETCH_SECONDS = 7
 MAX_RATE = 1_000_000_000_000  # microdollars per million tokens
 STALE_SECONDS = 2 * 86400
 # Each rate vector is input, read, short-write, long-write, output. A model has one vector, or two when the price
 # depends on the prompt size: `over` is then the largest prompt at the first price (0 when the page does not state it).
 RATE_NAMES = ("input", "cache_read", "cache_write_short", "cache_write_long", "output")
 Price = namedtuple("Price", "rates over")
-OPENAI_FLAT = ["Model", "Input", "Output", "Cached input"]
-OPENAI_TIERS = ["Model", *(f"{tier} context {field}" for tier in ("Short", "Long")
-                           for field in ("input", "output", "cached input", "30m write", "12h write"))]
-CLAUDE = ["Model", "Base input tokens", "5m cache writes", "1h cache writes", "Cache hits and refreshes", "Output tokens"]
+# Columns are found by their normalised names, so their order and any further columns do not matter.
+OPENAI_FLAT = ("model", "input", "output", "cached input")
+OPENAI_TIERS = ("model", *(f"{tier} context {field}" for tier in ("short", "long")
+                           for field in ("input", "output", "cached input", "30m write", "12h write")))
+CLAUDE = ("model", "base input tokens", "5m cache writes", "1h cache writes", "cache hits and refreshes", "output tokens")
+# Remarks about who can use a model. One that mentions a condition of the price is not such a remark.
+CLAUDE_NOTE = r"(?: \((?:limited availability|retired|deprecated)\b(?!.*(?:prompt|context|token|batch|price|pricing)).*\))?"
 CLAUDE_ID = r"claude-(?:opus|sonnet|haiku|fable|mythos)-[0-9]{1,2}(?:-[0-9]{1,2})?(?:-[0-9]{8})?"
 OPENAI_ID = r"(?:gpt|o[1-9]|codex)[a-z0-9.-]{0,79}"
 MODEL_PATTERNS = {"openai": OPENAI_ID, "anthropic": CLAUDE_ID}
@@ -40,56 +48,102 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class PageError(ValueError):
+    """A failed price check. The message is one of this module's own fixed reasons and never contains page text."""
+
+
+def expect(condition, reason):
+    if not condition:
+        raise PageError(reason)
+
+
+def recognized(condition, check):
+    expect(condition, f"table not recognised: {check}")
+
+
 def fetch(provider):
     opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler())
-    request = Request(URLS[provider], headers={"Accept": "text/markdown"})
-    with opener.open(request, timeout=5) as response:
-        require(response.headers.get_content_type() in ("text/markdown", "text/plain"))
-        parts, size, deadline = [], 0, time.monotonic() + 7
-        while part := response.read1(16384):
-            size += len(part)
-            require(size <= PRICE_BYTES and time.monotonic() <= deadline)
-            parts.append(part)
+    request = Request(URLS[provider], headers={"Accept": "text/markdown", "User-Agent": USER_AGENT})
+    try:
+        with opener.open(request, timeout=5) as response:
+            expect(response.headers.get_content_type() in ("text/markdown", "text/plain"), "wrong content type")
+            parts, size, deadline = [], 0, time.monotonic() + FETCH_SECONDS
+            while part := response.read1(16384):
+                size += len(part)
+                expect(size <= PRICE_BYTES, "page too large")
+                expect(time.monotonic() <= deadline, "could not connect: time limit reached")
+                parts.append(part)
+    except HTTPError as error:
+        error.close()
+        raise PageError(f"HTTP status {int(error.code)}") from None
+    except (OSError, HTTPException):
+        raise PageError("could not connect") from None
     return b"".join(parts)
 
 
-def table_rows(lines, headers):
-    current = None
-    for line in lines:
-        if not line.startswith("|") or not line.endswith("|"):
-            current = None
+def plain(text):
+    """Text without its presentation: links, footnote marks, emphasis, letter case, "&" and spacing."""
+    text = re.sub(r"\[([^\[\]]*)\]\([^()\s]*\)", r"\1", text)
+    text = re.sub(r"<sup>[0-9*, ]{1,8}</sup>|[*`]", "", text).replace("&amp;", "&").replace("&", " and ")
+    return " ".join(re.sub("[\u2010\u2011]", "-", text).split()).casefold()
+
+
+def section(text, title):
+    """(the text before a heading, its section up to the next heading of the same or a higher level)."""
+    found = next((match for match in re.finditer(r"(?m)^(#{1,6})[ \t]+(.+)$", text) if plain(match[2]) == title), None)
+    recognized(found, f"no {title} section")
+    rest = text[found.end():]
+    end = re.search(r"(?m)^#{1,%d}[ \t]" % len(found[1]), rest)
+    return text[:found.start()], rest[:end.start()] if end else rest
+
+
+def table_rows(text, layouts):
+    """(layout, model label, its cells in the layout's order or None) from every table with all columns of a layout."""
+    places = width = None
+    known = inside = False
+    for line in map(str.strip, text.splitlines()):
+        if len(line) < 2 or not line.startswith("|") or not line.endswith("|"):
+            inside = False
             continue
-        cells = [value.strip() for value in line[1:-1].split("|")]
-        if cells in headers:
-            current = cells
-        elif current and not all(re.fullmatch(r":?-+:?", c) for c in cells):
-            yield current, cells
+        cells = [plain(value) for value in line[1:-1].split("|")]
+        if not inside:
+            inside, places, width = True, None, len(cells)
+            for layout in layouts:
+                if all(cells.count(name) == 1 for name in layout):
+                    known, places = True, (layout, [cells.index(name) for name in layout])
+                    break
+        elif places and not all(re.fullmatch(r":?-+:?", c) for c in cells):
+            layout, (label, *columns) = places
+            if len(cells) == width:
+                yield layout, cells[label], [cells[column] for column in columns]
+            elif label < len(cells):
+                yield layout, cells[label], None
+    recognized(known, "expected columns not found")
 
 
 def rate(cell, provider):
-    if cell == "-":
+    if cell in ("-", "\u2013", "\u2014"):
         return None
-    unit = r" / MTok(?:<sup>[1-3]</sup>)?" if provider == "anthropic" else ""
+    unit = r"(?: usd)? ?/ ?mtok" if provider == "anthropic" else ""
     match = re.fullmatch(r"\$(\d{1,6}(?:\.\d{1,6})?)" + unit, cell)
     require(match is not None)
     return number(int(Decimal(match[1]) * 1_000_000), high=MAX_RATE)
 
 
-def openai_row(header, cells):
+def openai_row(layout, label, cells):
     """(model, tiers): no tiers for a label with unknown wording, None for unreadable cells."""
-    label, *cells = cells
     if not (found := re.match(OPENAI_ID, label)):
         return None, None
-    match = re.fullmatch(f"({OPENAI_ID})(?: \\(<([1-9][0-9]{{0,4}})K context length\\))?", label)
+    match = re.fullmatch(f"({OPENAI_ID})(?: \\(<([1-9][0-9]{{0,4}})k context length\\))?", label)
     if not match:
         return found[0], []
-    if len(cells) != len(header) - 1:
+    if cells is None:
         return match[1], None
     try:
         prices = [rate(v, "openai") for v in cells]
     except ValueError:
         return match[1], None
-    if header == OPENAI_FLAT:
+    if layout == OPENAI_FLAT:
         i, o, r = prices
         return match[1], [("flat", 0, [i, r, None, None, o])]
     # "<272K" is a strict bound, so the largest prompt at the first price is one token less.
@@ -103,23 +157,23 @@ def openai_row(header, cells):
 
 
 def openai_tables(text):
-    before, sep, block = text.partition("### Standard pricing data\n")
-    require(sep and re.search(r"(?m)^\s*Prices per 1M tokens\.\s*$", before))
-    for header, cells in table_rows(block.split("\n\n", 1)[0].splitlines(), [OPENAI_FLAT, OPENAI_TIERS]):
-        yield openai_row(header, cells)
+    before, block = section(text, "standard pricing data")
+    recognized(any(re.fullmatch(r"prices (?:are )?per (?:1m|1 million|million) tokens\.?", plain(line))
+                   for line in before.splitlines()), "unit is not USD per million tokens")
+    for row in table_rows(block, (OPENAI_FLAT, OPENAI_TIERS)):
+        yield openai_row(*row)
 
 
-def anthropic_row(header, cells):
-    label, *cells = cells
+def anthropic_row(layout, label, cells):
     # The first-party ID naming convention for these table labels is exact. No family fallback is applied.
-    found = re.match(r"Claude (Opus|Sonnet|Haiku|Fable|Mythos) ([0-9]{1,2}(?:\.[0-9]{1,2})?)(?![0-9.])", label)
+    found = re.match(r"claude (opus|sonnet|haiku|fable|mythos) ([0-9]{1,2}(?:\.[0-9]{1,2})?)(?![0-9.])", label)
     if not found:
         return None, None
-    model = f"claude-{found[1].lower()}-{found[2].replace('.', '-')}"
-    tier = re.fullmatch(r"(?: \(for prompts (up to|over) ([1-9][0-9]{0,2}(?:,[0-9]{3})+) tokens\))?", label[found.end():])
+    model = f"claude-{found[1]}-{found[2].replace('.', '-')}"
+    tier = re.fullmatch(r"(?: \(for prompts (up to|over) ([1-9][0-9]{0,2}(?:,[0-9]{3})+) tokens\))?" + CLAUDE_NOTE, label[found.end():])
     if not tier:
         return model, []
-    if len(cells) != len(header) - 1:
+    if cells is None:
         return model, None
     try:
         i, short, long, r, o = (rate(v, "anthropic") for v in cells)
@@ -130,20 +184,25 @@ def anthropic_row(header, cells):
 
 
 def anthropic_tables(text):
-    before, sep, block = text.partition("## Model pricing\n")
-    require(sep and "All prices are in USD." in before and "MTok:** Million tokens." in block)
-    for header, cells in table_rows(block.split("\n## ", 1)[0].splitlines(), [CLAUDE]):
-        yield anthropic_row(header, cells)
+    before, block = section(text, "model pricing")
+    recognized("all prices are in usd" in plain(before) and "mtok: million tokens" in plain(block),
+               "unit is not USD per million tokens")
+    for row in table_rows(block, (CLAUDE,)):
+        yield anthropic_row(*row)
 
 
 def parse(provider, raw):
     """({model: Price}, {model: why its row was skipped}). One bad row costs only its own model.
 
     A page without the known structure and units, or with more unreadable rows than good ones, is rejected as a whole."""
-    require(len(raw) <= PRICE_BYTES)
+    expect(len(raw) <= PRICE_BYTES, "page too large")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise PageError("table not recognised: not UTF-8 text") from None
     parser = {"openai": openai_tables, "anthropic": anthropic_tables}[provider]
     found, skipped, unreadable = {}, {}, 0
-    for model, tiers in parser(raw.decode("utf-8")):
+    for model, tiers in parser(text):
         if model is None:
             continue  # another product, not one of the models this page prices per token
         kept = found.setdefault(model, {})
@@ -163,7 +222,9 @@ def parse(provider, raw):
             continue
         prices[model] = Price([tiers[t][1] for t in ("flat", "short", "long") if t in tiers],
                               next(iter(tiers.values()))[0])
-    require(prices and len(prices) >= unreadable and len(found) <= 512)
+    recognized(prices, "no readable price rows")
+    recognized(len(prices) >= unreadable, "too many unreadable rows")
+    recognized(len(found) <= 512, "too many models")
     return prices, skipped
 
 

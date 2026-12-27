@@ -308,10 +308,19 @@ provider: percentage, reset and observation time, and no account detail.
 ## API-equivalent pricing
 
 Every installation refreshes the fixed public provider tables daily and when it sees new model IDs, for its own dashboard.
-Main's list also covers what it collects. The parsers check the exact table, USD per million tokens and the cache-tier
-format. A page with an unknown structure or unit is rejected. One unreadable row skips only its model and is reported. A
-failed provider is retried alone after 30 minutes. Requests use no provider credentials, proxies, redirects, source
-names, model IDs, or AI calls. See [OpenAI standard pricing](https://developers.openai.com/api/docs/pricing.md)
+Main's list also covers what it collects. The parsers need the standard price section, its statement of USD per million
+tokens and a table with every expected column. Columns are found by name, so their order, additional columns, letter
+case, spacing, `&`, links and footnote marks do not matter.
+A page with an unknown structure or unit is rejected. One unreadable row skips only its model and is reported. A failed
+provider is retried alone after 30 minutes, and every provider is read again at the first collection after an update.
+Requests identify themselves as `usage-price-check`, because Anthropic's site refuses Python's default client name with
+status 403. They use no provider credentials, proxies, redirects, source names, model IDs, or AI calls.
+
+A failed check gives its reason in `pricing.<provider>.error` and in one log line, never with text from the page:
+`could not connect` (also with `: time limit reached`), `HTTP status N`, `wrong content type`, `page too large`, or
+`table not recognised:` with the check that failed. A redirect is reported as its HTTP status.
+
+See [OpenAI standard pricing](https://developers.openai.com/api/docs/pricing.md)
 and [Anthropic model pricing](https://platform.claude.com/docs/en/about-claude/pricing.md).
 
 Tokens and prices are stored apart, and every estimate is calculated when it is read.
