@@ -18,6 +18,7 @@ SPACING = 300
 SAME_WINDOW = 3600
 MINIMUM_PERCENT, ROUGH_PERCENT = 1, 5
 BEHIND = 45 * 60
+FIGURES = ("usd", "usd_low", "usd_high", "usd_best")
 NOTICE = ("Estimates compare usage recorded by Bot Boss with the account's own percentage. Usage outside Bot Boss, and "
           "machines signed in to a different account, make them wrong.")
 REASONS = {
@@ -132,7 +133,7 @@ def scaled(value, percent):
 def describe(source, provider, kept, live, stale, now, scope):
     result = {"provider": provider, "state": "unavailable", "used_percent": None, "resets_at": None, "window_start": None,
               "window_minutes": WEEK, "observed_at": None, "age_seconds": None, "recorded": None}
-    estimate = {"status": "unavailable", "tokens": None, "usd": None, "usd_low": None, "usd_high": None,
+    estimate = {"status": "unavailable", "tokens": None, **dict.fromkeys(FIGURES), "best_assumed": False,
                 "reading_at": None, "reading_percent": None}
     blocking, rough = [], []
     if not kept:
@@ -157,7 +158,7 @@ def describe(source, provider, kept, live, stale, now, scope):
         rough += notes
         figures = cost.view()
         result["recorded"] = {"from": first, "to": stop, "tokens": sum(amounts), **dict(zip(TOKEN_COLUMNS, amounts)),
-                              **{key: figures[key] for key in ("usd", "usd_low", "usd_high", "assumed")}}
+                              **{key: figures[key] for key in (*FIGURES, "best_assumed", "assumed")}}
         if not sum(amounts):
             blocking.append("nothing_recorded")
     if percent < MINIMUM_PERCENT:
@@ -175,7 +176,7 @@ def describe(source, provider, kept, live, stale, now, scope):
     if not blocking:
         recorded = result["recorded"]
         estimate.update(status="rough" if rough else "ok", tokens=round(scaled(recorded["tokens"], percent)),
-                        **{key: scaled(recorded[key], percent) for key in ("usd", "usd_low", "usd_high")})
+                        best_assumed=recorded["best_assumed"], **{key: scaled(recorded[key], percent) for key in FIGURES})
         if recorded["usd_low"] is None:
             rough.append("unpriced")
     return {**result, "estimate": {**estimate, "reasons": reasons_of(blocking + rough)}}

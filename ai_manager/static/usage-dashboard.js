@@ -23,7 +23,7 @@ const labels = {model: 'Model', project: 'Project', machine: 'Machine', agent: '
 const filters = new Map();
 const tokenFields = ['fresh_input', 'cache_read', 'cache_write', 'output'];
 const sumFields = [...tokenFields, 'tokens', 'elapsed_ms', 'missing_elapsed', 'missing_usage',
-  'unattributed_models', 'completed_jobs', 'repair_attempts', 'low', 'high', 'priced', 'unpriced'];
+  'unattributed_models', 'completed_jobs', 'repair_attempts', 'low', 'high', 'best', 'priced', 'unpriced'];
 const state = {
   metric: 'share', group: 'model', preset: 'all', sort: 'total', direction: -1,
   rows: [], sources: [], chart: [], activeBucket: -1,
@@ -110,7 +110,7 @@ function unpack(data) {
     if (row.day && !days.has(row.day)) days.set(row.day, fromKey(row.day));
     return {...row, date: days.get(row.day), tokens, machine: source.machine_id, installation: source.slot,
       model: row.model_id, project: row.project_id, agent: row.worker_type,
-      low: price?.usd_low ?? 0, high: price?.usd_high ?? 0,
+      low: price?.usd_low ?? 0, high: price?.usd_high ?? 0, best: price?.usd_best ?? 0,
       priced: Number(price?.usd_low != null), unpriced: Number(tokens > 0 && price?.usd_low == null),
     };
   });
@@ -136,8 +136,16 @@ function money(value) {
 
 function priceLabel(total) {
   if (!total.priced && (total.unpriced || total.missing_usage)) return 'Unknown';
-  const low = money(total.low), high = money(total.high);
-  return low === high ? low : low + '–' + high;
+  return bestPrice(total);
+}
+
+function bestPrice(price) {
+  return (priceRange(price) ? '≈ ' : '') + money(price.best);
+}
+
+// The bounds of an estimate with missing details, or nothing when it is exact to the cent.
+function priceRange({low, high}) {
+  return money(low) === money(high) ? '' : `range ${money(low)}-${money(high)}, some details missing`;
 }
 
 function pricePartial(total) {
@@ -353,7 +361,7 @@ function selectedRow(dimension, key) {
 function renderRanking({groups, all, dimension, sources}) {
   const rows = byId('rows');
   const focusedKey = document.activeElement?.dataset.groupKey;
-  const sortValue = item => state.metric === 'price' && state.sort === 'total' ? item.total.high : item.total.tokens;
+  const sortValue = item => state.metric === 'price' && state.sort === 'total' ? item.total.best : item.total.tokens;
   const byName = (a, b) => groupName(dimension, a.key).localeCompare(groupName(dimension, b.key), 'en', {numeric: true});
   groups.sort((a, b) => {
     if (state.sort === 'name') return state.direction * byName(a, b);
@@ -445,6 +453,7 @@ function renderRanking({groups, all, dimension, sources}) {
   byId('headline-label').textContent = priced
     ? (partial && all.priced ? 'Partial API estimate · USD' : 'Estimated direct API price · USD')
     : 'Recorded tokens';
+  byId('headline-range').textContent = priced && all.priced ? priceRange(all) : '';
 }
 
 const plot = byId('plot');
@@ -452,7 +461,7 @@ const ctx = plot.getContext('2d');
 const plotArea = {left: 57, right: 12, top: 12, bottom: 29};
 
 function chartAmount(total) {
-  if (state.metric === 'price') return total.priced ? total.high : 0;
+  if (state.metric === 'price') return total.priced ? total.best : 0;
   if (state.metric === 'share') return state.totalTokens ? total.tokens / state.totalTokens : 0;
   return total.tokens;
 }
@@ -838,9 +847,8 @@ function ageText(seconds) {
   return `${Math.floor(minutes / dayMinutes)} days ago`;
 }
 
-function dollarRange({usd_low: low, usd_high: high}) {
-  if (low === null) return 'Unknown';
-  return money(low) === money(high) ? money(low) : `${money(low)}–${money(high)}`;
+function weeklyPrice({usd_low: low, usd_high: high, usd_best: best}) {
+  return low === null ? {text: 'Unknown', range: ''} : {text: bestPrice({low, high, best}), range: priceRange({low, high})};
 }
 
 function weeklyCard(key, item) {
@@ -874,15 +882,17 @@ function weeklyCard(key, item) {
   field('Next reset', item.resets_at === null ? 'Unknown' : timeText(item.resets_at));
   field('Tokens since then', recorded ? tokenAmount(recorded.tokens) : 'Unknown',
     recorded ? `${recorded.from === item.window_start ? '' : `from ${timeText(recorded.from)} `}up to ${timeText(recorded.to)}` : undefined);
-  field('API value since then', recorded?.tokens ? dollarRange(recorded) : recorded ? '—' : 'Unknown',
-    recorded?.assumed ? 'Includes assumed prices' : undefined);
+  const value = recorded?.tokens ? weeklyPrice(recorded) : {text: recorded ? '—' : 'Unknown', range: ''};
+  field('API value since then', value.text,
+    [value.range, recorded?.assumed && 'Includes assumed prices'].filter(Boolean).join(' · '));
   const available = estimate.status !== 'unavailable';
   // Main can only pair the percentage with usage it has already collected, so this may be a slightly earlier reading.
   const paired = available && estimate.reading_at !== item.observed_at
     ? `From the ${percent.format(estimate.reading_percent / 100)} reading at ${timeText(estimate.reading_at)}` : undefined;
   field('Full week, tokens', available ? 'About ' + tokenAmount(estimate.tokens) : 'Unavailable', paired);
+  const week = weeklyPrice(estimate);
   field('Full week, API value', !available ? 'Unavailable'
-    : estimate.usd_low === null ? 'Unknown' : 'About ' + dollarRange(estimate));
+    : estimate.usd_low === null ? 'Unknown' : week.range ? week.text : 'About ' + week.text, week.range);
   card.append(list);
   if (estimate.reasons.length) {
     const reasons = element('div', undefined, 'weekly-reasons'), points = element('ul');

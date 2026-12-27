@@ -25,7 +25,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = '2026.12.27.1'
+VERSION = '2026.12.27.2'
 FINAL = {'succeeded', 'failed'}
 DEFAULT_TURN_SECONDS = 7200
 HOST_HOME = Path('/var/lib/linko-host-repair')
@@ -436,7 +436,7 @@ def request_details(messages):
         prompt = fresh + read + write
         band = 0 if prompt in CONTEXT_EDGES else 1 + sum(prompt > edge for edge in CONTEXT_EDGES)
         if short + long > write:
-            short = long = 0
+            short, long = max(0, write - long), max(0, write - short)
         total = found.setdefault(name, {}).setdefault(str(band), [0] * 6)
         total[:] = [a + b for a, b in zip(total, (fresh, read, write - short - long, short, long, output))]
     return found

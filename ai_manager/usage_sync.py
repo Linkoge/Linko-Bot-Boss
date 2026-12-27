@@ -39,6 +39,7 @@ from .usage_protocol import (
     source_ids,
     witness_parts,
 )
+from .usage_recovery import recover
 from .usage_summary import Capture, atomic, maintain
 from .usage_view import (  # noqa: F401  (RangeError is part of this API)
     DAILY_SOURCE,
@@ -550,11 +551,13 @@ def own_models(capture):
 
 
 def tidy(data_dir, now):
-    """Bound the installation's own ledger. A busy or damaged ledger never stops collection or prices."""
-    try:
-        maintain(data_dir, now)
-    except (*ERRORS, KeyError, TypeError):
-        log.warning("Local usage ledger maintenance failed")
+    """Complete and bound the installation's own ledger. A busy or damaged ledger never stops collection or prices."""
+    for work, failure in ((recover, "Usage details could not be recovered from session logs"),
+                          (maintain, "Local usage ledger maintenance failed")):
+        try:
+            work(data_dir, now)
+        except (*ERRORS, KeyError, TypeError):
+            log.warning(failure)
 
 
 def local_capture(data_dir):
@@ -649,6 +652,13 @@ def price_docs(files):
     return {int(match[1]): doc for path, doc in files.items() if (match := archive.MODEL.fullmatch(path))}
 
 
+def evidence_of(models, entries):
+    evidence = prices.Evidence({key: doc["provider"] for key, doc in models.items()})
+    for (_, _, model, worker, band), values in entries:
+        evidence.add(model, worker, band, values)
+    return evidence
+
+
 class Combined:
     """One consistent reading of Main's cache, for any number of reports."""
 
@@ -673,6 +683,7 @@ class Combined:
             (int(slot), int(when)): digest for slot, entry in self.state["detail"].items()
             for when, digest in entry["days"].items()}
         self.reader = detail.Reader(data_dir, self.expected)
+        self.evidence = evidence_of(self.models, (from_row(row) for _, _, rows in self.days for row in rows))
 
     def describe_sources(self):
         for slot in sorted(self.active.keys() | self.sources.keys()):
@@ -691,7 +702,7 @@ class Combined:
         self.partial = not self.files or bool(self.conflicts) or any(self.sources[slot]["stale"] for slot in self.active)
 
     def report(self, span):
-        report = Report(span, self.models, self.now)
+        report = Report(span, self.models, self.now, self.evidence)
         for slot, when, rows in self.days:
             if span.holds(when):
                 daily = {key[1:]: values for key, values in map(from_row, rows)}
@@ -721,7 +732,9 @@ class Local:
         self.slot, self.state = local.slot, load_view(data_dir)
         self.models, self.names = price_docs(effective(self.state)[0]), capture.totals.models
         self.days = defaultdict(dict)
-        for key, values in capture.daily().items():
+        daily = capture.daily()
+        self.evidence = evidence_of(self.models, daily.items())
+        for key, values in daily.items():
             self.days[key[0]][key[1:]] = tuple(values)
         self.sources = {self.slot: {
             "slot": self.slot, "instance_id": capture.source["instance_id"], "machine_id": local.machine, "observed_at": now,
@@ -729,7 +742,7 @@ class Local:
             "note": None}}
 
     def report(self, span):
-        report = Report(span, self.models, self.now)
+        report = Report(span, self.models, self.now, self.evidence)
         for when, daily in self.days.items():
             report.add_day(self.slot, when, daily, self)
         return report

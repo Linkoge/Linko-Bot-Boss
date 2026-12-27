@@ -2,7 +2,10 @@
 
 `detail` holds minutes of the last 30 days, and `sums` their total per day, changed only together with them. `daily`
 holds what has no minute: helper usage recorded before minutes existed, and days whose detail was pruned. A daily total
-is always `sums` plus `daily`, so nothing is counted twice."""
+is always `sums` plus `daily`, so nothing is counted twice.
+
+`requests` holds the counts of single provider requests recovered from Claude's session logs (usage_recovery.py). They
+are never added to a total. They only tell the prompt size and cache lifetime of tokens that are already counted."""
 
 import fcntl
 import hashlib
@@ -12,7 +15,22 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .usage_base import DETAIL_DAYS, MINUTES, VALUES, Totals, count, day, day_of, detail_digest, shift_day
+from .usage_base import (
+    DETAIL_DAYS,
+    MINUTES,
+    VALUES,
+    Totals,
+    context_band,
+    count,
+    day,
+    day_of,
+    detail_digest,
+    identity,
+    minute,
+    model_key,
+    shift_day,
+    undated,
+)
 
 NAME = "ledger-v3.sqlite3"
 LEGACY = "daily-v1.json"
@@ -28,7 +46,14 @@ CREATE TABLE IF NOT EXISTS daily{ROW};
 CREATE TABLE IF NOT EXISTS digests(day INTEGER PRIMARY KEY, digest TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ids(id INTEGER PRIMARY KEY, witness TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS models(id INTEGER PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS logs(file TEXT PRIMARY KEY, mark TEXT NOT NULL, read_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS requests(session TEXT NOT NULL, message TEXT NOT NULL, model TEXT NOT NULL, at INTEGER NOT NULL,
+ fresh INTEGER NOT NULL, read INTEGER NOT NULL, written INTEGER NOT NULL, short INTEGER NOT NULL, long INTEGER NOT NULL,
+ output INTEGER NOT NULL, helper INTEGER NOT NULL, PRIMARY KEY(session,message)) WITHOUT ROWID;
 """
+TURN, HELPER, USED = 0, 1, 2  # requests.helper: of a turn with its own records, of a helper, and already told to its row
+COUNTS = ("fresh", "read", "written", "short", "long", "output")
+HELPER_TYPE = 7
 ADD = """INSERT INTO {} VALUES(%s) ON CONFLICT DO UPDATE SET %s""" % (
     ",".join("?" * (len(KEYS) + len(VALUES))), ",".join(f"{name}={name}+excluded.{name}" for name in VALUES))
 
@@ -91,7 +116,7 @@ class Snapshot:
 
     def __init__(self, data_dir, days=()):
         self.meta, self.totals = {}, Totals()
-        self.sums, self.detail, self.digests = {}, {}, {}
+        self.sums, self.detail, self.digests, self.requests = {}, {}, {}, {}
         try:
             raw = legacy_bytes(data_dir)  # before the ledger: an import in between is then recognized by its mark
             path = path_of(data_dir)
@@ -108,6 +133,10 @@ class Snapshot:
         self.totals.ids.update(conn.execute("SELECT id,witness FROM ids"))
         self.totals.models.update((key, (provider, name)) for key, provider, name in
                                   conn.execute("SELECT id,provider,name FROM models"))
+        if has_requests(conn):
+            for session, *request in conn.execute(f"SELECT session,at,model,{','.join(COUNTS)} FROM requests WHERE helper=? "
+                                                  "ORDER BY session,at,message", (TURN,)):
+                self.requests.setdefault(session, []).append(request)
         settled = self.meta.get("settled", 0)
         for key, values in entries_of(conn, "daily", 0, MINUTES) + entries_of(conn, "detail", settled * 10000, 10**12):
             self.totals.put(key, values)
@@ -117,6 +146,10 @@ class Snapshot:
             if when in days or when not in held:
                 self.detail[when] = entries_of(conn, "detail", when * 10000, (when + 1) * 10000)
             self.digests[when] = held.get(when) or detail_digest(self.detail[when])
+
+
+def has_requests(conn):
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='requests'").fetchone())
 
 
 def grouped(conn, low, high, size, slot=None):
@@ -149,7 +182,7 @@ def writing(data_dir):
         with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as conn:
             conn.execute(f"PRAGMA synchronous={synchronous(path)}")
             conn.execute("BEGIN IMMEDIATE")
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='models'").fetchone():
+            if not has_requests(conn):
                 for statement in filter(str.strip, SCHEMA.split(";")):
                     conn.execute(statement)
                 path.chmod(0o600)
@@ -215,6 +248,126 @@ def note_digests(data_dir):
         with writing(data_dir) as (conn, _):
             entries = entries_of(conn, "detail", when * 10000, (when + 1) * 10000)
             conn.execute("INSERT OR REPLACE INTO digests VALUES(?,?)", (when, detail_digest(entries)))
+
+
+def keep_requests(conn, meta, requests, helpers, marks, now):
+    """Store logged requests {(session, message): (model, at, *COUNTS)}. A repeated one keeps its largest counts."""
+    larger = ",".join(f"{name}=max({name},excluded.{name})" for name in COUNTS)
+    more = " OR ".join(f"excluded.{name}>{name}" for name in COUNTS)
+    changed = 0
+    for (session, message), (model, at, *counts) in requests.items():
+        new = conn.execute(f"""INSERT INTO requests VALUES({','.join('?' * 11)}) ON CONFLICT DO UPDATE SET {larger} WHERE {more}""",
+                           (session, message, model, at, *counts, HELPER if session in helpers else TURN)).rowcount
+        changed += new
+        if new and day(at) < meta.get("settled", 0):
+            meta["refine"] = 1
+    conn.executemany("INSERT OR REPLACE INTO logs VALUES(?,?,?)", ((name, mark, now) for name, mark in marks.items()))
+    return changed
+
+
+def forget_requests(conn, before, floor):
+    """Drop requests that no unfinished day can still need. A used one is known as long as its row has minutes."""
+    conn.execute("DELETE FROM requests WHERE at<? OR at<? AND helper<>?", (floor, before, USED))
+    conn.execute("DELETE FROM logs WHERE read_at<?", (before,))
+
+
+SHORT, LONG = VALUES.index("cache_write_short"), VALUES.index("cache_write_long")
+DETAILS = (0, 1, 2, 3, SHORT, LONG)
+
+
+def lacking(rows):
+    """Tokens of {band: values} without a prompt size, and cache writes without a lifetime."""
+    return sum((sum(values[:4]) if band == 0 else 0) + values[2] - values[SHORT] - values[LONG] for band, values in rows.items())
+
+
+def by_band(rows):
+    found = {}
+    for (*key, band), values in rows:
+        found.setdefault(tuple(key), {})[band] = values
+    return found
+
+
+def refine(conn, meta, totals):
+    """Give settled minutes the details that a later full reading knows, wherever both hold the same tokens."""
+    end, change = meta.get("settled", 0) * 10000, Totals()
+    full = by_band((key, values) for key, values in totals.rows.items() if MINUTES <= key[0] < end)
+    held = by_band(entries_of(conn, "detail", 0, end)) if full else {}
+    for key, new in full.items():
+        old = held.get(key, {})
+        if lacking(new) < lacking(old) and all(
+                sum(values[index] for values in new.values()) == sum(values[index] for values in old.values()) for index in range(4)):
+            for band in old.keys() | new.keys():
+                row = [0] * len(VALUES)
+                for index in DETAILS:
+                    row[index] = (new[band][index] if band in new else 0) - (old[band][index] if band in old else 0)
+                change.rows[(*key, band)] = row
+    add(conn, meta, change)
+
+
+def lacking_helpers(data_dir):
+    """Whether any recorded helper usage of Claude lacks a detail."""
+    with writing(data_dir) as (conn, _):
+        claude = {key for key, in conn.execute("SELECT id FROM models WHERE provider='anthropic'")}
+        return any(key[2] in claude and lacking(rows) for key, rows in by_band(
+            entry for entry in entries_of(conn, "detail", 0, 10**12) if entry[0][3] == HELPER_TYPE).items())
+
+
+def refine_helpers(conn, meta, before):
+    """Tell recorded helper minutes the details of their logged requests.
+
+    The ledger keeps no session of a helper. A request belongs to the only row of its model in its minute that can hold it
+    and that no report gave any cache lifetime. Otherwise the row stays as it is."""
+    waiting = conn.execute(f"SELECT session,message,model,at,{','.join(COUNTS)} FROM requests WHERE helper=? ORDER BY at,message",
+                           (HELPER,)).fetchall()
+    if not waiting:
+        return
+    held = by_band(entries for entries in entries_of(conn, "detail", 0, before) if entries[0][3] == HELPER_TYPE)
+    held = {key: {band: list(values) for band, values in rows.items()} for key, rows in held.items()
+            if lacking(rows) and not any(values[SHORT] + values[LONG] for values in rows.values())}
+    names = {}
+    for model, provider, name in conn.execute("SELECT id,provider,name FROM models"):
+        names.setdefault((provider, undated(name)), set()).add(model)
+    change = Totals()
+
+    def tell(key, band, index, amount):
+        held[key].setdefault(band, [0] * len(VALUES))[index] += amount
+        change.rows.setdefault((*key, band), [0] * len(VALUES))[index] += amount
+
+    def move(key, band, index, amount):
+        tell(key, 0, index, -amount)
+        tell(key, band, index, amount)
+
+    for session, message, name, at, fresh, read, written, short, long, output in waiting:
+        exact = identity("model", *model_key("anthropic", name))[0]
+        same = names.get(("anthropic", undated(name)), set())
+        models = {exact} & same or (same if len(same) == 1 else set())
+        band, found = context_band(fresh + read + written), []
+        for when in dict.fromkeys((minute(at), minute(at + 60))):
+            for key, rows in held.items():
+                if key[0] == when and key[2] in models:
+                    sources = [source for source in {0, band} if source in rows and all(
+                        have >= need for have, need in zip((rows[source][0], rows[source][1],
+                                                            rows[source][2] - rows[source][SHORT] - rows[source][LONG]),
+                                                           (fresh, read, written)))]
+                    found += [(key, min(sources))] if sources else []
+            if found:
+                break
+        if len(found) != 1 or short + long > written:
+            continue
+        key, source = found[0]
+        tell(key, band if source else 0, SHORT, short)
+        tell(key, band if source else 0, LONG, long)
+        if source == 0 != band:
+            for index, amount in ((0, fresh), (1, read), (2, written), (SHORT, short), (LONG, long)):
+                move(key, band, index, amount)
+            # The end of an answer was recorded with a later report.
+            for following in sorted({key[0], *(minute(at + 60 * late) for late in range(11))}):
+                row = held.get((following, *key[1:]), {}).get(0)
+                if following >= key[0] and row and (part := min(output, row[3])):
+                    move((following, *key[1:]), band, 3, part)
+                    output -= part
+        conn.execute("UPDATE requests SET helper=? WHERE session=? AND message=?", (USED, session, message))
+    add(conn, meta, change)
 
 
 @contextmanager

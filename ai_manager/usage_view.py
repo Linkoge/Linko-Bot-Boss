@@ -97,8 +97,8 @@ class Range:
 class Report:
     """Collect source days, keeping apart what has a minute, what has only a day, and what cannot be divided."""
 
-    def __init__(self, span, models, now):
-        self.span, self.now, self.floor = span, now, detail_floor(now)
+    def __init__(self, span, models, now, evidence):
+        self.span, self.now, self.floor, self.evidence = span, now, detail_floor(now), evidence
         self.lines = {key: prices.Timeline(doc) for key, doc in models.items()}
         self.changes = sorted({at for line in self.lines.values() for at in line.starts})
         self.groups, self.whole_days, self.untimed = {}, [], []
@@ -147,17 +147,17 @@ class Report:
             if any(values):
                 self.add(slot, when, None, key, values, last_minute)
 
-    def price(self, model, band, values, at):
-        return prices.estimate(self.lines.get(model), at, values[:4], self.now, band=band,
-                               short=values[10], long=values[11])
+    def price(self, model, worker, band, values, at):
+        return prices.estimate(self.lines.get(model), at, values[:4], self.now, band=band, short=values[10],
+                               long=values[11], model=model, worker=worker, evidence=self.evidence)
 
     def note_untimed(self, slot, when, whole, rest):
         amounts = [0] * 4
         cost = Cost()
-        for (_, model, _, band), values in rest.items():
+        for (_, model, worker, band), values in rest.items():
             if any(values[:4]):
                 amounts = [a + b for a, b in zip(amounts, values)]
-                cost.add(self.price(model, band, values, when * 10000 + 2359))
+                cost.add(self.price(model, worker, band, values, when * 10000 + 2359))
         if any(amounts):
             self.untimed.append({"slot": slot, "day": when, "included": whole, "tokens": sum(amounts),
                                  **dict(zip(TOKEN_COLUMNS, amounts)), **cost.view()})
@@ -169,7 +169,7 @@ class Report:
             total, cost = merged.setdefault((slot, when, bucket, project, model, worker), ([0] * len(EMPTY), Cost()))
             for index, value in enumerate(values):
                 total[index] += value
-            cost.add(self.price(model, band, values, at))
+            cost.add(self.price(model, worker, band, values, at))
         order = sorted(merged, key=lambda key: (*key[:2], -1 if key[2] is None else key[2], *key[3:]))
         return [(key, *merged[key]) for key in order]
 
@@ -178,7 +178,7 @@ class Cost:
     """A sum of estimates. One unknown part makes the figure unknown, never silently smaller."""
 
     def __init__(self):
-        self.low = self.high = 0
+        self.low = self.high = self.best = 0
         self.priced = self.unknown = self.stale = self.assumed = False
 
     def add(self, estimated):
@@ -191,19 +191,24 @@ class Cost:
                 self.priced = True
                 self.low += estimated["usd_low"]
                 self.high += estimated["usd_high"]
+                self.best += estimated["usd_best"]
 
     def merge(self, other):
-        self.low, self.high = self.low + other.low, self.high + other.high
+        self.low, self.high, self.best = self.low + other.low, self.high + other.high, self.best + other.best
         for name in ("priced", "unknown", "stale", "assumed"):
             setattr(self, name, getattr(self, name) or getattr(other, name))
 
     def view(self):
         if self.unknown or not self.priced:
-            low = high = None
+            low = high = best = None
         else:
-            low, high = self.low, self.high
-        return {"usd": low if same(low, high) else None, "usd_low": low, "usd_high": high,
-                "stale": self.stale, "assumed": self.assumed}
+            low, high, best = self.low, self.high, self.figure()
+        return {"usd": low if same(low, high) else None, "usd_low": low, "usd_high": high, "usd_best": best,
+                "best_assumed": best is not None and not same(low, high), "stale": self.stale, "assumed": self.assumed}
+
+    def figure(self):
+        """The one figure to show: the exact one when every detail is known."""
+        return self.low if same(self.low, self.high) else min(max(self.best, self.low), self.high)
 
 
 def same(low, high):
@@ -287,7 +292,7 @@ def view(report, sources, models, pricing, *, partial, names=None, **status):
         overall.merge(cost)
         result.append([instances[slot], when, project, model, *values[:8], worker, *values[8:], bucket, estimated])
     price_partial = partial or bool(missing_usage or unpriced)
-    figures = {"usd_low": overall.low, "usd_high": overall.high}
+    figures = {"usd_low": overall.low, "usd_high": overall.high, "usd_best": overall.figure()}
     waiting = [item for item in report.untimed if not item["included"]]
     return {
         "version": API_VERSION, "as_of": report.now, "range": applied(report),
@@ -298,7 +303,8 @@ def view(report, sources, models, pricing, *, partial, names=None, **status):
         "api_equivalent": {
             **(dict.fromkeys(figures) if price_partial else figures),
             "usd": overall.low if not price_partial and same(overall.low, overall.high) else None,
-            "known_usd_low": overall.low, "known_usd_high": overall.high,
+            "known_usd_low": overall.low, "known_usd_high": overall.high, "known_usd_best": overall.figure(),
+            "best_assumed": not same(overall.low, overall.high),
             "unpriced_rows": unpriced, "stale": overall.stale, "assumed": overall.assumed, "partial": price_partial},
         "pricing": pricing_view(pricing), "unpriced_models": list(unpriced_models.values()), **status}
 

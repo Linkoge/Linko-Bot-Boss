@@ -22,6 +22,8 @@ COLUMNS = ("day", "project_id", "model_id", *VALUES[:8], "worker_type", *VALUES[
 EMPTY = (0,) * len(VALUES)
 WORKER_TYPES = {0: "Unknown", 1: "Manager", 2: "Coding", 3: "Visual", 4: "Office", 5: "Zero",
                 6: "Humanizer", 7: "Helper", 8: "Emergency repair", 9: "Other worker"}
+# Their Claude turns run with the 1-hour prompt cache (ENABLE_PROMPT_CACHING_1H in claude_host.helpers).
+NATIVE_WORKERS = (2, 3, 4, 5, 6, 9)
 # Prompt sizes at which providers change their price. claude_host.py runs alone and keeps an equal copy.
 # Band 1 is a prompt below the first edge and band 4 above the last. Band 0 is unknown.
 CONTEXT_EDGES = (100_000, 200_000, 272_000)
@@ -101,7 +103,14 @@ def model_name(value):
 
 def model_key(provider, model):
     provider = model_name(provider)
+    if isinstance(model, str):
+        model = re.sub(r"\[[0-9]+[km]\]$", "", model)  # Claude Code's own mark for a context size, not a part of the name
     return {"codex": "openai", "claude": "anthropic"}.get(provider, provider), model_name(model)
+
+
+def undated(name):
+    """A model name without its release date. One run can report the same model with and without it."""
+    return re.sub(r"-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$", "", name)
 
 
 def digest_key(digest):

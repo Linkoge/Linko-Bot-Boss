@@ -16,8 +16,10 @@ from .admin_api import on_main
 from .config import CODE_ROOT
 from .usage_archive import from_clone
 from .usage_base import epoch
+from .usage_logs import DOCUMENT_BYTES, extract
 from .usage_prices import URLS, Price, described
 from .usage_protocol import WIRE_BYTES, calendar, daily_only_export, encode, export, number, require
+from .usage_recovery import import_requests, log_roots
 from .usage_summary import daily_summary
 from .usage_sync import (
     CONFIG_ENV,
@@ -32,7 +34,7 @@ from .usage_sync import (
 )
 from .usage_view import RangeError, moment, stamp
 
-VERSION = "2026.12.27.3"
+VERSION = "2026.12.27.4"
 REFRESH_DELAY = 60  # an installation that collects from nobody has nothing urgent to do at startup
 CYCLE_SECONDS = 300  # sources are read side by side, each for about a minute at most
 EXPORT_FAILED = 3  # not 1, which Main reads as "this installation does not know the current protocol"
@@ -84,6 +86,12 @@ def main(version=VERSION):
     combine.add_argument("--to", dest="stop", metavar="YYYY-MM-DDTHH:MM", help="Tbilisi time, not included")
     modes.add_parser("pull", help="Collect installed sources, refresh prices and publish if enabled")
     modes.add_parser("refresh", help="Maintain this installation's own ledger and price list")
+    extracting = modes.add_parser("extract", help="Print the token counts of Claude's session logs, for import",
+                                  description="Run it as a user who can read the logs. It prints numbers, times, model names "
+                                              "and session and message IDs, never text, and changes nothing.")
+    extracting.add_argument("--logs", type=Path, action="append", metavar="DIR",
+                            help="a Claude directory with a projects folder, repeatable (default: this user's own)")
+    modes.add_parser("import", help="Complete recorded usage with extract's output from standard input")
     restore_mode = modes.add_parser("restore", help="Load a committed archive from an existing clone")
     restore_mode.add_argument("clone", type=Path)
     price = modes.add_parser("correct-price", help="Append a price correction; recorded prices stay visible",
@@ -109,6 +117,14 @@ def main(version=VERSION):
             raw = encode(doc)
             require(len(raw) < WIRE_BYTES)
             sys.stdout.buffer.write(raw + b"\n")
+            return
+        if args.mode == "extract":
+            raw, files = extract(args.logs or log_roots(), time.time())
+            sys.stdout.buffer.write(raw + b"\n")
+            print(f"Read {files} log files", file=sys.stderr)
+            return
+        if args.mode == "import":
+            print(json.dumps(import_requests(data_dir, sys.stdin.buffer.read(DOCUMENT_BYTES + 1).strip()), indent=1))
             return
         if args.mode == "refresh":
             refresh(data_dir)

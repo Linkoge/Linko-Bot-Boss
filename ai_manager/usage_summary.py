@@ -33,6 +33,7 @@ from .usage_base import (
     obj,
     shift_day,
     to_row,
+    undated,
 )
 
 CATEGORIES = {"coding": 2, "visual": 3, "office": 4, "zero-worker": 5, "humanizer": 6}
@@ -44,6 +45,8 @@ PARTS = (0, 0, 0, 0, 0, 0)
 MEASURE = (0, 1, 2, 2, 2, 3)
 READ_SECONDS = 12
 SETTLE_DAYS = 1  # full days before a finished record is folded into the ledger
+LOG_SLACK = 2
+HELPER_SECONDS = 3600  # no helper runs longer, so what it recorded before is no longer replaced by a later report
 OVERLAP = 7 * 86400  # longest accepted run, and the reach of a resumed turn
 USAGE_KINDS = """('thread/tokenUsage/updated','turn/started','worker.started','chat.started','turn/completed',
  'usage/attemptFinished')"""
@@ -150,8 +153,21 @@ class Turn:
             self.models = {key: last}  # no cumulative counter with which to distinguish repeated reports
         if total is not None:
             self.previous = total
-        self.place({(*model, band): part for model, value in self.models.items()
-                    for band, part in split(value, self.known.get(model)).items()}, when)
+        self.place(self.parts(self.known), when)
+
+    def parts(self, *details):
+        details = [aligned(known, self.models) for known in details]
+        return {(*model, band): part for model, value in self.models.items()
+                for band, part in divide(value, *(known.get(model) for known in details)).items()}
+
+    def lacking(self):
+        """Whether the provider's own session log can still tell more about this turn."""
+        return any(provider == "anthropic" and unknown({band: part}) for (provider, _, band), part in self.state.items())
+
+    def recover(self, requests):
+        """Fill in what the reports left unknown from the logged requests of this turn. No token count or time changes."""
+        if requests and self.models:
+            self.place(self.parts(self.known, request_bands(requests)), 0)
 
     def final_models(self, key, total):
         if not self.models or self.models.keys() == {key}:
@@ -240,24 +256,77 @@ def request_details(provider, details):
     return known
 
 
-def split(total, bands):
-    """Divide a model's tokens by context band and cache lifetime, using only what was reported or follows from it."""
-    fresh, read, write, output = total
-    bands = {band: part for band, part in (bands or {}).items() if any(part)}
-    seen = tuple(map(sum, zip(*bands.values()))) if bands else PARTS
-    left = (fresh - seen[0], read - seen[1], write - sum(seen[2:5]), output - seen[5])
-    if min(left) < 0:  # the requests do not belong to this total
-        bands, left = {}, total
-    if sum(total[:3]) < CONTEXT_EDGES[0]:
-        rest = 1  # every single request fits below the first edge
-    elif len(bands) == 1 and not any(left[:3]):
-        rest, = bands  # all prompts are known, and only their final output was reported late
-    else:
-        rest = 0
-    result = dict(bands)
-    if any(left) or not bands:
-        result[rest] = plus(result.get(rest, PARTS), (*left[:3], 0, 0, left[3]))
+def request_bands(requests):
+    """Logged requests [(model, fresh, read, write, short, long, output)] in the form of request_details()."""
+    found = {}
+    for name, fresh, read, write, short, long, output in requests:
+        if short + long > write:
+            short, long = max(0, write - long), max(0, write - short)
+        bands = found.setdefault(model_key("anthropic", name), {})
+        band = context_band(fresh + read + write)
+        bands[band] = plus(bands.get(band, PARTS), (fresh, read, write - short - long, short, long, output))
+    return found
+
+
+def aligned(known, models):
+    """`known` under the names of the totals, when a run names one model with its release date in only one of them."""
+    if known.keys() <= models.keys():
+        return known
+    result = {model: known[model] for model in known.keys() & models.keys()}
+    for model in known.keys() - models.keys():
+        same = [other for other in models if other[0] == model[0] and undated(other[1]) == undated(model[1]) != ""]
+        if len(same) == 1:
+            bands = result[same[0]] = dict(result.get(same[0], {}))
+            for band, part in known[model].items():
+                bands[band] = plus(bands.get(band, PARTS), part)
     return result
+
+
+def split(total, bands):
+    """Divide a model's tokens by context band and cache lifetime, using only what was reported or follows from it.
+
+    Each measure is judged by itself. When the requests hold more of it than the total, the total counts only some of
+    them: of each part, what the others together cannot replace is certain, and the rest keeps what all parts share."""
+    bands = {band: part for band, part in (bands or {}).items() if any(part)}
+    small = sum(total[:3]) < CONTEXT_EDGES[0]
+    if small and bands:  # every single request fits below the first edge
+        bands = {1: tuple(map(sum, zip(*bands.values())))}
+    result, left, excess = {}, [], []
+
+    def put(band, index, amount):
+        if amount:
+            result.setdefault(band, list(PARTS))[index] += amount
+
+    for measure, amount in enumerate(total):
+        cells = {(band, index): part[index] for band, part in bands.items() for index in range(len(PARTS))
+                 if MEASURE[index] == measure and part[index]}
+        over = max(0, sum(cells.values()) - amount)
+        for cell, value in cells.items():
+            put(*cell, max(0, value - over))
+            amount -= max(0, value - over)
+        if over:
+            places, kinds = {band for band, _ in cells}, {index for _, index in cells}
+            put(places.pop() if len(places) == 1 else 0, kinds.pop() if len(kinds) == 1 else MEASURE.index(measure), amount)
+        left.append(0 if over else amount)
+        excess.append(over)
+    prompt = sum(left[:3])
+    # Prompts that no request explains belong to further requests, none of them larger than all of them together.
+    further = 1 if small or 0 < prompt < CONTEXT_EDGES[0] and not any(excess[:3]) else 0
+    possible = bands.keys() | ({further} if prompt or not bands else set())
+    late = min(possible) if len(possible) == 1 else 0  # output is reported last, so it can belong to any of them
+    for measure, amount in enumerate(left):
+        put(late if measure == 3 else further, MEASURE.index(measure), amount)
+    return {band: tuple(part) for band, part in result.items()}
+
+
+def unknown(bands):
+    """How many tokens lack their prompt size, plus how many cache writes lack their lifetime."""
+    return sum((sum(part) if band == 0 else 0) + part[2] for band, part in bands.items())
+
+
+def divide(total, *details):
+    """The split by whichever details leave the least unknown, the first of them when equal."""
+    return min((split(total, bands) for bands in details), key=unknown)
 
 
 def atomic(path, data):
@@ -390,7 +459,7 @@ class Window:
 
     def usage(self):
         """(executions, usage events) in event order."""
-        columns = "id,thread_id,turn_id,project_id,model,usage,started_at,task_id,agent_id"
+        columns = "id,thread_id,turn_id,project_id,model,usage,started_at,finished_at,task_id,agent_id"
         select = f"SELECT seq,execution_id,kind,payload,created_at,project_id FROM events WHERE kind IN {USAGE_KINDS}"
         events = self.conn.execute(f"{select} AND execution_id IS NOT NULL AND seq>=? ORDER BY seq", (self.seq,)).fetchall()
         touched = {row["execution_id"] for row in events}
@@ -440,14 +509,63 @@ class Window:
         return found
 
 
-def usage_history(window, totals):
+class Logged:
+    """The requests recovered from session logs (usage_recovery.py), and the sessions that could still use some."""
+
+    def __init__(self, requests=None):
+        self.requests = requests or {}  # session -> [(time, model, fresh, read, write, short, long, output)]
+        self.lacking = set()
+
+    def between(self, session, begin=0, end=float("inf")):
+        # A request is logged and reported at about the same moment.
+        return [request for at, *request in self.requests.get(session, ()) if begin - LOG_SLACK <= at <= end + LOG_SLACK]
+
+    def complete(self, meter, session, begin=0, end=float("inf")):
+        if isinstance(session, str) and meter.lacking():
+            meter.recover(self.between(session, begin, end))
+            if meter.lacking():
+                self.lacking.add(session)
+
+
+class Spans:
+    """When each provider attempt of a thread ran, so that a logged request finds its own turn."""
+
+    def __init__(self):
+        self.seen, self.starts, self.ends = {}, {}, {}
+
+    def observe(self, scope, attempt, kind, at, execution):
+        slot = (*scope, attempt)
+        self.seen.setdefault(slot, (at, execution))
+        if kind == "turn/started":
+            self.starts.setdefault(slot, at)
+        elif kind in ("usage/attemptFinished", "turn/completed"):
+            self.ends[slot] = at
+
+    def bounds(self):
+        """{slot: (begin, end)}. A thread runs one attempt at a time."""
+        found, previous = {}, {}
+        for slot, (first, execution) in sorted(self.seen.items(), key=lambda item: item[1][0]):
+            before = previous.get(slot[0])
+            begin = self.starts.get(slot)
+            if begin is None:
+                begin = min(first, max(execution["started_at"] if execution else first, found[before][1] if before else 0))
+            if before:
+                found[before] = found[before][0], min(found[before][1], begin)
+            # Older reports have no end of their own attempt, only of the whole turn.
+            end = self.ends.get(slot) or self.ends.get((*slot[:2], 0)) or (execution and execution["finished_at"])
+            found[slot] = begin, end or float("inf")
+            previous[slot[0]] = slot
+        return found
+
+
+def usage_history(window, totals, logged):
     executions, events = window.usage()
     task_categories = window.categories({row["task_id"] for row in executions.values()} - {None})
     categories = {eid: 1 if row["agent_id"] == "manager" else task_categories.get(row["task_id"], 0)
                   for eid, row in executions.items()}
     meters, reporters = {}, {}
     expected, expected_attempts = {}, {}
-    timing = Timing()
+    timing, spans = Timing(), Spans()
     for _, eid, kind, payload, at, project in events:
         execution = executions.get(eid)
         event = obj(payload)
@@ -460,6 +578,8 @@ def usage_history(window, totals):
             project = execution["project_id"]
         if kind != "thread/tokenUsage/updated":
             attempt = count(event.get("usageAttempt"))
+            if kind in ("turn/started", "usage/attemptFinished", "turn/completed"):
+                spans.observe(scope, attempt, kind, at, execution)
             if execution and turn_id and (kind != "chat.started" or event.get("turn_id")):
                 timing.observe(eid, scope, kind, attempt, at)
             if kind not in ("usage/attemptFinished", "chat.started"):
@@ -474,10 +594,13 @@ def usage_history(window, totals):
         slot = (*scope, count(usage.get("usageAttempt")))
         meter, project, category = meters.setdefault(slot, (Turn(), project, category))
         meter.observe(usage, key, minute(at))
+        spans.observe(scope, slot[2], kind, at, execution)
         reporters.setdefault(slot, set()).add(eid)
     observed, seen, measured_attempts = set(), set(), set()
+    bounds = spans.bounds()
     for slot, (meter, project, category) in meters.items():
         meter.settle()
+        logged.complete(meter, slot[0], *bounds[slot])
         if meter.models:
             meter.add(totals, project, category)
             observed |= reporters[slot]
@@ -491,7 +614,8 @@ def usage_history(window, totals):
         key = model_key(usage.get("accountingProvider") or legacy_provider(row["model"]),
                         usage.get("accountingModel") or row["model"])
         category = categories[eid]
-        if stored_usage(totals, row["project_id"], key, usage, minute(row["started_at"]), category):
+        if stored_usage(totals, row["project_id"], key, usage, minute(row["started_at"]), category, lambda meter: logged.complete(
+                meter, row["thread_id"], row["started_at"], row["finished_at"] or float("inf"))):
             seen.add(scope)
             measured_attempts.add((*scope, count(usage.get("usageAttempt"))))
         elif row["turn_id"]:
@@ -540,26 +664,28 @@ def job_history(window, totals):
                        repairs=repairs, category=categories.get(task["id"], 0))
 
 
-def stored_usage(totals, project, key, usage, when, category):
+def stored_usage(totals, project, key, usage, when, category, complete):
     meter = Turn()
     meter.update({**usage, "last": usage.get("turn") or usage.get("last"), "final": True}, key, when)
     if not meter.models:
         return False
+    complete(meter)
     meter.add(totals, project, category)
     return True
 
 
-def reviews(conn, totals):
+def reviews(conn, totals, logged):
     for project, content in conn.execute("SELECT project_id,content FROM memory WHERE name LIKE 'review:%'"):
         review = obj(content)
         usage = obj(review.get("usage"))
         when = minute(review.get("created_at"))
         key = model_key(usage.get("accountingProvider"), usage.get("accountingModel"))
-        if not stored_usage(totals, project, key, usage, when, 7) and review.get("turn_id"):
+        if not stored_usage(totals, project, key, usage, when, 7,
+                            lambda meter: logged.complete(meter, review.get("thread_id"))) and review.get("turn_id"):
             totals.add(when, project, missing=1, category=7)
 
 
-def emergency(data_dir, totals, conversations):
+def emergency(data_dir, totals, conversations, logged):
     """Emergency repair receipts. A receipt or attempt without a usable time is undated, so it is left out."""
     for path in sorted((Path(data_dir) / "repair" / "requests").glob("*.json")):
         try:
@@ -591,14 +717,18 @@ def emergency(data_dir, totals, conversations):
             parts = [(key, value) for key, value in parts if value is not None]
             if not parts:
                 parts = [(key, counts(attempt.get("usage"), fields, "uncached_input_tokens"))]
-            known = request_details(provider, obj(attempt.get("requests")))
+            meter = Turn()
+            meter.known = request_details(model_key(provider, "")[0], obj(attempt.get("requests")))
+            for key, value in parts:
+                if value is not None:
+                    meter.models[key] = plus(meter.models.get(key, ZERO), value)
+            meter.place(meter.parts(meter.known), when)
+            logged.complete(meter, receipt.get("session"), attempt.get("started_at") or 0,
+                            attempt.get("finished_at") or float("inf"))
+            meter.add(totals, project, 8)
             for key, value in parts:
                 if value is None:
                     totals.add(when, project, key, missing=1, category=8)
-                    continue
-                for band, (fresh, read, write, short, long, output) in split(value, known.get(key)).items():
-                    totals.add(when, project, key, (fresh, read, write + short + long, output),
-                               unattributed=int(not all(key)), category=8, band=band, short=short, long=long)
         last_attempt = count(receipt.get("attempts"))
         if last_attempt > len(seen) and last_attempt not in seen:
             totals.add(minute(receipt.get("started_at")), project, repairs=1, missing=1, gap=1, category=8)
@@ -630,14 +760,14 @@ def opened(data_dir, seconds=None):
     return conn
 
 
-def recent(conn, data_dir, meta):
+def recent(conn, data_dir, meta, logged):
     """Usage at or after the ledger's settled boundary, reduced from the retained records."""
     totals, window = Totals(meta.get("settled", 0)), Window(conn, meta)
-    usage_history(window, totals)
+    usage_history(window, totals, logged)
     job_history(window, totals)
-    reviews(conn, totals)
+    reviews(conn, totals, logged)
     emergency(data_dir, totals, dict(conn.execute(
-        "SELECT id,project_id FROM conversations WHERE project_id IS NOT NULL")))
+        "SELECT id,project_id FROM conversations WHERE project_id IS NOT NULL")), logged)
     return totals, window
 
 
@@ -663,7 +793,7 @@ class Capture:
                 "event_watermark": watermark, "event_tail": history_tail(conn, origin, watermark),
                 "checkpoint": checkpoint, "checkpoint_tail": history_tail(conn, origin, checkpoint),
                 "counter_revision": meta.get("revision", 0)}
-            totals.merge(recent(conn, data_dir, meta)[0])
+            totals.merge(recent(conn, data_dir, meta, Logged(self.ledger.requests))[0])
         self.settled = meta.get("settled", 0)
         self.detail = {**self.ledger.detail, **totals.detail()}  # days asked for, and all since the settled day
 
@@ -712,6 +842,7 @@ def maintain(data_dir, now=None):
             ledger.prune(conn, meta, now)
         with closing(opened(data_dir, 90)) as conn:
             conn.execute("BEGIN")
+            logged = Logged(ledger.Snapshot(data_dir).requests)
             goal = shift_day(day(now), -SETTLE_DAYS)
             for (started,) in conn.execute("SELECT started_at FROM executions WHERE finished_at IS NULL AND started_at>=?",
                                            (now - OVERLAP - 86400,)):
@@ -719,10 +850,17 @@ def maintain(data_dir, now=None):
             settled = meta.get("settled", base.START_DAY)
             totals, window = Totals(), Window(conn, meta)
             if goal > settled:
-                totals, window = recent(conn, data_dir, meta)
+                totals, window = recent(conn, data_dir, meta, logged)
             goal = max(goal, settled)
             seq = window.first_seq(epoch(goal), window.seq)
+            full = recent(conn, data_dir, {}, logged)[0] if meta.get("refine") else Totals()
         settle_days(data_dir, meta.get("settled"), settled, goal, totals, seq)
+        with ledger.writing(data_dir) as (conn, meta):
+            ledger.refine(conn, meta, full)  # requests recovered after their day was folded
+            ledger.refine_helpers(conn, meta, minute(now - HELPER_SECONDS))
+            meta["refine"] = 0
+            ledger.forget_requests(conn, epoch(meta.get("settled", base.START_DAY)) - OVERLAP,
+                                   epoch(base.detail_floor(now)))
         ledger.note_digests(data_dir)
 
 

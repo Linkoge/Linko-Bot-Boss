@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 from test_model_picker_browser import PROGRAM, serving
 from test_usage_dashboard_browser import sign_in
+from test_usage_details import HAIKU, OPUS, claude_turn, session, write_log
 from test_usage_minutes import add_task, earlier_counter, remote_pull, turn
 from test_usage_sync import PROVIDER_DOCS
 from test_usage_weekly import account
@@ -17,6 +18,7 @@ from ai_manager import usage_sync
 from ai_manager.db import Database
 from ai_manager.usage_base import epoch
 from ai_manager.usage_prices import Price
+from ai_manager.usage_recovery import recover
 
 NOW = epoch(202701301200)  # minute detail then begins on 31 December
 OPENAI_RESET, CLAUDE_RESET = epoch(202702020900), epoch(202702041800)
@@ -433,3 +435,65 @@ def test_weekly_comparison_shows_available_rough_and_missing_estimates(browser, 
         page.unroute('**/api/usage/weekly')
         page.get_by_role('button', name='Try again').click()
         expect(claude).to_be_visible()
+
+
+def seed_missing_details(root):
+    """Claude usage recorded without prompt sizes and cache lifetimes, whose session logs still hold them."""
+    main = root / 'data'
+    db, config = Database(main / 'manager.sqlite3'), usage_sync.Config((usage_sync.Source(1, 10),))
+    add_task(db, 'job', 'alpha', 202701300930)  # workers are known to run with the 1-hour cache
+    usage_sync.cycle(main, config, fetch=PROVIDER_DOCS.__getitem__, now=NOW - 3600)
+    for number, (model, start, role, requests) in enumerate([
+            (OPUS, 202701291100, 'manager', [(30_000, 9_000_000, 900_000, 1_400_000, 260_000)] * 2),
+            (HAIKU, 202701291500, 'agent', [(20_000, 60_000, 10_000, 0, 1_900_000), (40_000, 800_000, 0, 500_000, 2_100_000)]),
+            (OPUS, 202701300900, 'agent', [(50_000, 12_000_000, 0, 2_600_000, 410_000)])], 1):
+        claude_turn(db, session(number), requests, model=model, start=start, role=role, task='job' if role == 'agent' else None)
+        write_log(root / 'claude', session(number), requests, model=model, start=start)
+    turn(db, 'codex', 202701300800, [(202701300810, 6_000_000)])
+    usage_sync.cycle(main, config, fetch=PROVIDER_DOCS.__getitem__, now=NOW)
+    configure(root)
+
+
+def test_one_price_is_exact_or_marked_as_approximate(browser, tmp_path):
+    with dashboards(browser, tmp_path, seed_missing_details) as start:
+        (tmp_path / 'data/views.json').write_text(json.dumps({'claude': account('claude', 25, NOW - 60, CLAUDE_RESET, NOW)}))
+        page = start()
+        value, note = page.locator('#headline-value'), page.locator('#headline-range')
+        expect(note).to_be_hidden()  # tokens have no price range
+        page.get_by_role('button', name='API estimate', exact=True).first.click()
+        expect(value).to_have_text(re.compile(r'^≈ \$\d+\.\d\d$'))
+        expect(note).to_have_text(re.compile(r'^range \$\d+\.\d\d-\$\d+\.\d\d, some details missing$'))
+        figure = usage_sync.combined_view(tmp_path / 'data', usage_sync.Config((usage_sync.Source(1, 10),)))['api_equivalent']
+        assert value.inner_text() == f"≈ ${figure['usd_best']:.2f}"
+        assert note.inner_text() == f"range ${figure['usd_low']:.2f}-${figure['usd_high']:.2f}, some details missing"
+        assert figure['usd_low'] < figure['usd_best'] < figure['usd_high']
+        assert note.bounding_box()['y'] >= value.bounding_box()['y'] + value.bounding_box()['height'] - 1
+        rows = page.locator('#rows tr')
+        expect(rows).to_contain_text([re.compile(OPUS + r'.*≈ \$'), 'gpt-next', re.compile(HAIKU + r'.*≈ \$')])  # by the best figure
+        expect(rows.nth(1).locator('td.numeric').first).to_have_text('$15.00')  # this row lacks nothing
+        page.locator('#plot').focus()
+        page.keyboard.press('End')
+        expect(page.locator('#chart-value')).to_have_text(re.compile(r' · ≈ \$\d+\.\d\d$'))
+        page.locator('#plot').evaluate('node=>node.blur()')
+        page.get_by_role('button', name='Since weekly reset').click()
+        card = page.get_by_role('article', name='Claude')
+        expect(card).to_contain_text(re.compile(r'API value since then≈ \$[\d.]+range \$[\d.]+-\$[\d.]+, some details missing'))
+        expect(card).to_contain_text(re.compile(r'Full week, API value≈ \$[\d.]+range'))
+        page.get_by_role('button', name='Since weekly reset').click()
+
+        def shots(state):
+            page.set_viewport_size({'width': 1280, 'height': 970})
+            page.screenshot(path=tmp_path / f'{state}-desktop.png', animations='disabled', full_page=True)
+            page.set_viewport_size({'width': 320, 'height': 640})
+            assert fits(page)
+            page.screenshot(path=tmp_path / f'{state}-phone.png', animations='disabled', full_page=True)
+
+        shots('approximate')
+        assert recover(tmp_path / 'data', NOW, roots=[tmp_path / 'claude']) == 5
+        usage_sync.cycle(tmp_path / 'data', usage_sync.Config((usage_sync.Source(1, 10),)), fetch=PROVIDER_DOCS.__getitem__, now=NOW)
+        page.evaluate('refresh()')
+        expect(value).to_have_text(re.compile(r'^\$\d+\.\d\d$'))
+        expect(note).to_be_hidden()
+        expect(page.locator('#rows')).not_to_contain_text('≈')
+        assert figure['usd_low'] <= float(value.inner_text()[1:]) <= figure['usd_high']
+        shots('exact')

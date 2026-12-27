@@ -52,7 +52,9 @@ attributed to the agent, project and installation. Unknown durations are identif
 Open the coverage disclosure for historical gaps, stale or pending sources, and archive status. Its **Prices** part covers
 all recorded usage: models without a price and why, assumed prices, the last successful check of each provider, and each
 model's price history with corrections marked beside the original entries.
-API estimates use historical standard prices and display the known subtotal when coverage is partial.
+API estimates use historical standard prices and display the known subtotal when coverage is partial. An estimate is one
+figure: `$X` when every detail that decides its price is known, and `≈ $X` when a part is [assumed](#one-figure). The range
+of possible prices then stands below it in small text. The chart, breakdown and sorting use the same figure.
 Unknown prices remain visible and subscription charges are separate.
 
 ## Minutes and days
@@ -89,12 +91,13 @@ python scripts/usage_sync.py --data /path/to/instance-data export --start 2026-1
 python scripts/usage_sync.py pull
 python scripts/usage_sync.py refresh
 python scripts/usage_sync.py combine --from 2026-12-27T10:00 --to 2026-12-27T18:30
+python scripts/usage_sync.py extract --logs /path/to/.claude | python scripts/usage_sync.py --data DATA import
 ```
 
 `export` reads this installation's daily totals with optional inclusive ISO dates. The existing
 `python -m ai_manager.cli usage-summary` returns the same. `pull` runs one collection on Main. `refresh` maintains the
 ledger and price list of an installation that collects from nobody. `combine` reads Main's cache without contacting
-sources, the archive or providers. The script uses `AI_MANAGER_DATA` when `--data` is absent.
+sources, the archive or providers. `extract` and `import` [complete missing details](#missing-details). The script uses `AI_MANAGER_DATA` when `--data` is absent.
 
 ### Updating installations
 
@@ -103,7 +106,37 @@ Main asks for the current protocol. An installation that does not know it refuse
 its own protocol. It is shown as `daily only, needs update` and ranges take its days whole. After its update, the next
 collections fill in its minutes from 27 December 2026 without counting anything twice. Emergency repairs report prompt
 sizes and cache lifetimes once the [root-owned launcher](../README.md#emergency-host-repair) is refreshed; until then
-their cost can be a range.
+`extract` can complete them.
+
+### Missing details
+
+The price of a token can depend on the prompt size of its request and on the lifetime of a cache write. Every path records
+both when the provider reports them. When they do not fit a total, every part that is still certain is kept.
+Claude Code's own session logs (`projects/**/*.jsonl` in a Claude directory) hold both for each request, so they can
+complete older usage and reports that lost them. Each installation does this in its regular run for the logs its own user
+can read: `CLAUDE_CONFIG_DIR` or `~/.claude`, or the directories in `AI_MANAGER_USAGE_LOGS`, separated by `:`.
+
+Logs of isolated workers and of root's emergency repairs belong to other users. Run this once per installation as an
+administrator, with the installation's Python and data directory. The part after the pipe runs as the service user.
+
+```sh
+sudo PYTHON scripts/usage_sync.py extract --logs /var/lib/linko-worker/.claude --logs /var/lib/linko-host-repair/.claude \
+  | PYTHON scripts/usage_sync.py --data DATA import
+```
+
+`extract` prints session and message IDs, model names, times and token counts, never text or paths, and changes nothing.
+`import` prints how much is still unknown before and after. Both steps can be repeated without effect.
+
+- Only sessions this installation started are used, and only turns that lack a detail. A request is matched by session,
+  model and the time its turn ran. Lines that repeat a message count once, with the largest counts.
+- Token totals and their minutes never change. What no log explains stays unknown.
+- Days already folded into the ledger are completed as long as they have minute detail. Main collects the changed days as
+  usual. The recovered counts stay in the installation's own ledger, are never exported, and are dropped when their day is
+  settled.
+- The ledger keeps no session of a helper. Its requests are used an hour later at the earliest, and only when exactly one
+  recorded helper row of that model and minute can hold them.
+- Not recoverable: requests Claude Code does not log, such as its own compaction inside a session, deleted logs, and the
+  prompt sizes of Codex emergency repairs, which report only the sum of a turn.
 
 Point `AI_MANAGER_USAGE_CONFIG` at an owner-managed JSON file on Main or pass `--config` before the script mode.
 The default configuration collects only Main's local installation. An example with two independent installations
@@ -240,10 +273,10 @@ that gives at most 200. A reversed, mixed or malformed range is answered with 42
 | `range` | What was applied: `requested`, `timezone`, `precision` (`minute` or `day`), `from`, `to` (null when open, `to_is_exclusive`), `statistics_start`, `minute_detail_from`, `bucket_minutes`. |
 | `range.exact`, `range.whole_days` | `exact` is false when days had to be taken whole. Each entry has `slot`, `first`, `last` and `reason`: `older_than_minute_detail`, `daily_only_source` or `minute_detail_not_collected`. |
 | `unknown_time` | `tokens` left out of this range because their time of day is unknown, and `days` with `slot`, `day`, `included`, token columns and USD. `included` is true for days taken whole. |
-| `columns`, `rows` | Positional rows. `bucket_minute` is the first minute of the day of the bucket, or null for a day. `api_equivalent` has `usd` (null for a range), `usd_low`, `usd_high`, `stale`, `assumed`. |
+| `columns`, `rows` | Positional rows. `bucket_minute` is the first minute of the day of the bucket, or null for a day. `api_equivalent` has `usd` (null for a range), `usd_low`, `usd_high`, `usd_best`, `best_assumed`, `stale`, `assumed`. |
 | `sources` | Per installation also `slot`, `status`, `stale`, `last_ok`, `protocol`, `detail` (`minute` or `daily`), `needs_update` and `note`. |
 | `models` | Per model ID `provider`, `model`, `resolved`, `priced_as`, `price_verified_at` and `price_history`. |
-| `api_equivalent` | Overall `usd`, `usd_low`, `usd_high`, `known_usd_low`, `known_usd_high`, `unpriced_rows`, `stale`, `assumed`, `partial`. |
+| `api_equivalent` | Overall `usd`, `usd_low`, `usd_high`, `usd_best`, `best_assumed`, `known_usd_low`, `known_usd_high`, `known_usd_best`, `unpriced_rows`, `stale`, `assumed`, `partial`. |
 | `pricing` | Per provider `source`, `last_success_at`, `last_attempt_at`, `error`, `skipped_models`. |
 | `unpriced_models` | `model_id`, `provider`, `model`, `reason`: `fetch failed`, `not on the price page`, `row not understood`, `unknown name` or `not checked yet`. |
 
@@ -277,7 +310,8 @@ sub-agent tokens can appear under several model IDs and share the parent attempt
 One-shot helper and review tokens have their own category and contribute no separate runtime.
 
 Native Codex cumulative token reports are deduplicated across retained events. Claude final per-model reports
-supersede provisional message totals for that attempt. Stored usage serves as a fallback for turns, reviews and
+supersede provisional message totals for that attempt. A run that is stopped or crashes before its total counts every
+message up to its last report. Stored usage serves as a fallback for turns, reviews and
 host-repair attempts when available. Historic helpers with no retained counters and provider crashes without a
 usage report can leave gaps. Tokens outside Bot Boss and non-token usage such as audio duration are outside
 this accounting.
@@ -295,8 +329,8 @@ For each of `providers.openai` and `providers.anthropic`:
 | `state` | `available`, `stale`, `last_known` (not readable now, the last reading is shown) or `unavailable`. |
 | `used_percent`, `observed_at`, `age_seconds` | The latest reading and its age. |
 | `resets_at`, `window_start`, `window_minutes` | The window starts one window length before its reset. |
-| `recorded` | `from`, `to`, `tokens`, the token columns, `usd`, `usd_low`, `usd_high`, `assumed`: usage from the window start up to the reading that is used, never later usage. |
-| `estimate` | The full weekly allowance = recorded amount / used percent: `status` (`ok`, `rough`, `unavailable`), `tokens`, `usd`, `usd_low`, `usd_high`, `reading_at`, `reading_percent` and `reasons` with `code` and `text`. |
+| `recorded` | `from`, `to`, `tokens`, the token columns, `usd`, `usd_low`, `usd_high`, `usd_best`, `best_assumed`, `assumed`: usage from the window start up to the reading that is used, never later usage. |
+| `estimate` | The full weekly allowance = recorded amount / used percent: `status` (`ok`, `rough`, `unavailable`), `tokens`, `usd`, `usd_low`, `usd_high`, `usd_best`, `best_assumed`, `reading_at`, `reading_percent` and `reasons` with `code` and `text`. |
 
 Main collects other installations every 15 minutes, so the estimate uses the newest reading that collection has already
 reached. The estimate is unavailable when the window began before the statistics, the percentage is below 1, nothing was
@@ -332,9 +366,23 @@ Tokens and prices are stored apart, and every estimate is calculated when it is 
   no price of its own. `priced_as` names the model used. No other alias or family price is applied.
 - The last verified rates remain available with a stale flag after a failed refresh, or when verification is over two
   days old. A missing applicable rate is unknown, and a partial overall estimate has null totals.
-- An estimate is a single figure when the size of the prompt and the lifetime of cache writes are known, and a range only
+- An estimate is exact when the size of the prompt and the lifetime of cache writes are known, and has a range only
   when they are not. Claude's own requests report both. Codex reports the prompt size of each request. A turn below
-  100,000 prompt tokens cannot contain a larger request. Older records without these details stay a range.
+  100,000 prompt tokens cannot contain a larger request.
+
+### One figure
+
+`usd_best` is the figure to show. It equals `usd` when that is known. Otherwise it lies between `usd_low` and `usd_high`,
+and `best_assumed` is true. It is null when a price is unknown. `assumed` is separate: it marks usage from before the first
+observed price, and does not make a figure approximate. Every unknown part is priced by the first rule that applies:
+
+| Unknown | Assumed |
+| --- | --- |
+| Lifetime of a cache write | 1. One hour for Claude workers, whose turns are started with that setting. 2. The share of 5-minute and 1-hour writes recorded for the same model and worker type. 3. The short (5-minute) lifetime, the providers' standard. |
+| Prompt size, for a model with two prices | 1. The share of tokens recorded for the same model on each side of the limit, separately for input, cache reads, cache writes and output. 2. The price of prompts below the limit. |
+
+Recorded shares are taken from everything the installation or Main holds, not from the chosen range, so parts of a range
+always add up.
 
 To correct a wrong price, append a correction on the installation that shows it. Main and each installation have their
 own list.

@@ -14,6 +14,8 @@ from pathlib import Path
 from . import safe_env, scratch
 from .config import Settings, provider_binary
 from .tool_content import ImageResult
+from .usage_base import context_band
+from .usage_summary import counts
 from .usage_transport import UsageTransport
 
 _RULES_SOURCE = (Path(__file__).resolve().parents[1] / "RULES.md").read_text()
@@ -46,6 +48,7 @@ class TurnUsage:
     def __init__(self):
         self.seen = set()
         self.turn = {}
+        self.requests = {}  # by model and prompt size, as claude_host.request_details: a sum hides how large each one was
 
     def record(self, usage):
         if usage.get("final"):  # the provider's authoritative total for this run replaces the running sum
@@ -58,7 +61,10 @@ class TurnUsage:
             for key, value in usage.get("last", {}).items():
                 if isinstance(value, int):
                     self.turn[key] = self.turn.get(key, 0) + value
-        return {**usage, "turn": self.turn.copy(), "usageReports": len(self.seen)}
+            if usage.get("accountingModel") and not usage.get("runCumulative") and (last := counts(usage.get("last"))):
+                found = self.requests.setdefault(usage["accountingModel"], {}).setdefault(str(context_band(sum(last[:3]))), [0] * 6)
+                found[:] = [a + b for a, b in zip(found, (*last[:3], 0, 0, last[3]))]
+        return {**({"requests": self.requests} if self.requests else {}), **usage, "turn": self.turn.copy(), "usageReports": len(self.seen)}
 
 
 def process_start(pid: int) -> str | None:

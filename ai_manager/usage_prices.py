@@ -9,7 +9,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
-from .usage_base import CONTEXT_EDGES, minute, model_id
+from .usage_base import CONTEXT_EDGES, NATIVE_WORKERS, minute, model_id
 from .usage_protocol import array, fields, number, require
 
 URLS = {
@@ -364,26 +364,79 @@ def tier(entry, band):
     return rates
 
 
-def estimate(timeline, when, tokens, now, *, band=0, short=0, long=0):
-    """USD for one group of tokens at its minute, or None without tokens. A single figure unless details are unknown."""
+class Evidence:
+    """What recorded details show about usage that lacks them, over everything the reader holds, not just a chosen range."""
+
+    # Without any evidence: the providers' standard short cache lifetime, and the price of a prompt below the size limit.
+    LONG_WRITES = LARGE_PROMPTS = 0
+
+    def __init__(self, providers):
+        self.providers = providers  # model ID -> provider
+        self.writes, self.bands = {}, {}
+
+    def add(self, model, worker, band, values):
+        short, long = values[10], values[11]
+        if short or long:
+            seen = self.writes.setdefault((model, worker), [0, 0])
+            seen[0] += short
+            seen[1] += long
+        if band:
+            for measure, amount in enumerate(values[:4]):
+                if amount:
+                    seen = self.bands.setdefault((model, measure), {})
+                    seen[band] = seen.get(band, 0) + amount
+
+    def long_writes(self, model, worker):
+        """The share of cache writes of unknown lifetime that take the 1-hour price."""
+        if worker in NATIVE_WORKERS and self.providers.get(model) == "anthropic":
+            return 1  # how these runs are configured
+        short, long = self.writes.get((model, worker), (0, 0))
+        return long / (short + long) if short + long else self.LONG_WRITES
+
+    def large_prompts(self, model, measure, entry):
+        """The share of tokens of unknown prompt size that take the price of large prompts."""
+        sizes = [0, 0]
+        for band, amount in self.bands.get((model, measure), {}).items():
+            if len(vectors := tier(entry, band)) == 1:
+                sizes[vectors[0] is entry["rates"][1]] += amount
+        return sizes[1] / sum(sizes) if any(sizes) else self.LARGE_PROMPTS
+
+
+UNPRICED = {"usd_low": None, "usd_high": None, "usd_best": None}
+
+
+def estimate(timeline, when, tokens, now, *, band=0, short=0, long=0, model=0, worker=0, evidence=None):
+    """USD for one group of tokens at its minute, or None without tokens. A single figure unless details are unknown.
+
+    `usd_best` is that figure, or the most likely one between the lowest and the highest by `evidence`."""
     if not any(tokens):
         return None
     applied = timeline.at(when) if timeline else None
     if not applied:
-        return {"usd_low": None, "usd_high": None, "stale": False, "assumed": False}
+        return {**UNPRICED, "stale": False, "assumed": False}
+    evidence = evidence or Evidence({})
     entry, assumed, _ = applied
     flags = {"stale": now >= timeline.stale_after, "assumed": assumed}
     fresh, read, write, output = tokens
-    low = high = 0
-    for amount, columns in ((fresh, (0,)), (read, (1,)), (short, (2,)), (long, (3,)),
-                            (write - short - long, (2, 3)), (output, (4,))):
+    low = high = best = 0
+    vectors = tier(entry, band)
+    for measure, amount, columns in ((0, fresh, (0,)), (1, read, (1,)), (2, short, (2,)), (2, long, (3,)),
+                                     (2, write - short - long, (2, 3)), (3, output, (4,))):
         if amount:
-            options = [vector[column] for vector in tier(entry, band) for column in columns]
-            if None in options:
-                return {"usd_low": None, "usd_high": None, **flags}
-            low += amount * min(options)
-            high += amount * max(options)
-    return {"usd_low": low / 10**12, "usd_high": high / 10**12, **flags}
+            options = [[vector[column] for column in columns] for vector in vectors]
+            flat = [value for option in options for value in option]
+            if None in flat:
+                return {**UNPRICED, **flags}
+            low += amount * min(flat)
+            high += amount * max(flat)
+            prices = options[0]
+            if len(options) == 2:  # a known size that the page's limit still divides says nothing about its own share
+                share = Evidence.LARGE_PROMPTS if band else evidence.large_prompts(model, measure, entry)
+                prices = [a + (b - a) * share for a, b in zip(*options)]
+            if len(prices) == 2:
+                prices = [prices[0] + (prices[1] - prices[0]) * evidence.long_writes(model, worker)]
+            best += amount * prices[0]
+    return {"usd_low": low / 10**12, "usd_high": high / 10**12, "usd_best": min(max(best, low), high) / 10**12, **flags}
 
 
 def dollars(vector):

@@ -30,6 +30,8 @@ os.environ['AI_MANAGER_HOST_HELPER_DIR'] = '/nonexistent/linko-host-helper'
 os.environ['AI_MANAGER_CLOUD_APPROVER_SOCKET'] = '/nonexistent/linko-cloud-approver/approver.sock'
 os.environ['AI_MANAGER_CLOUD_APPROVER_DIR'] = '/nonexistent/linko-cloud-approver'
 os.environ['AI_MANAGER_CLOUD_UPDATER_SOCKET'] = '/nonexistent/linko-cloud-update/update.sock'
+# Nor any real Claude session log (ai_manager/usage_recovery.py): the usage tests write their own.
+os.environ['AI_MANAGER_USAGE_LOGS'] = '/nonexistent/linko-claude'
 # Never open a window on the machine's real VNC desktop; sign-in tests start their own Xvfb.
 os.environ['AI_MANAGER_BROWSER_DISPLAY'] = 'none'
 # Playwright looks for browsers under $HOME/.cache/ms-playwright; a test that changes HOME must not hide them from

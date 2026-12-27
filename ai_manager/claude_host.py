@@ -90,8 +90,8 @@ def request_details(messages):
         prompt = usage['inputTokens']
         band = 0 if prompt in CONTEXT_EDGES else 1 + sum(prompt > edge for edge in CONTEXT_EDGES)
         read, write = usage['cachedInputTokens'], usage['cacheCreationInputTokens']
-        if short + long > write:
-            short = long = 0
+        if short + long > write:  # keep what holds for whichever writes were counted: all of one kind, or the overlap
+            short, long = max(0, write - long), max(0, write - short)
         part = (prompt - read - write, read, write - short - long, short, long, usage['outputTokens'])
         total = found.setdefault(name, {}).setdefault(str(band), [0] * len(part))
         total[:] = [a + b for a, b in zip(total, part)]
@@ -650,8 +650,8 @@ class Host:
     async def pump(self, thread_id, turn_id, process, login=None, again=None):
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
-        per_message, final, rejected = {}, None, None
-        open_messages = {}  # sub-agent or main thread -> the message its stream is writing
+        per_message, final, rejected, reported = {}, None, None, {}
+        open_messages = {}  # sub-agent or main thread -> the message its stream is writing, as it was started
         attempt = 2 if again and again[2] else 1
         reported_model = ''
 
@@ -674,6 +674,17 @@ class Host:
 
         def details():
             return request_details(value for (identified, _), value in per_message.items() if identified)
+
+        async def report(last=None):
+            """The run so far. Without `last` only what no earlier report held, if there is any."""
+            nonlocal reported
+            total = sum_counts(part for _, part, _ in per_message.values())
+            last = last or {key: value - reported.get(key, 0) for key, value in total.items()}
+            if any(last.values()) or not reported:
+                models, reported = observed_models(), total
+                await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
+                    'total': total, 'last': last, 'modelContextWindow': None, 'modelUsage': models, 'requests': details(),
+                    'runCumulative': True, 'usageAttempt': attempt, 'noStableMessages': not models}})
         try:
             async for line in process.stdout:
                 try:
@@ -693,10 +704,11 @@ class Host:
                     # The end of a message carries its real output count. It goes out with the next report.
                     inner, parent = event.get('event') or {}, event.get('parent_tool_use_id')
                     if inner.get('type') == 'message_start':
-                        open_messages[parent] = (inner.get('message') or {}).get('id')
-                    elif inner.get('type') == 'message_delta' and (True, open_messages.get(parent)) in per_message:
-                        if has_token_counts(inner.get('usage'), TOKEN_FIELDS):
-                            observe(open_messages[parent], inner['usage'])
+                        open_messages[parent] = inner.get('message') or {}
+                    elif inner.get('type') == 'message_delta':
+                        identity = open_messages.get(parent, {}).get('id')
+                        if (True, identity) in per_message and has_token_counts(inner.get('usage'), TOKEN_FIELDS):
+                            observe(identity, inner['usage'])
                 if kind == 'stream_event' and not event.get('parent_tool_use_id'):
                     inner = event.get('event') or {}
                     if inner.get('type') == 'content_block_start':
@@ -721,13 +733,8 @@ class Host:
                         texts += [c['text'] for c in message.get('content', []) if c.get('type') == 'text' and c.get('text')]
                     if has_token_counts(message.get('usage'), TOKEN_FIELDS):
                         # One API message can arrive in multiple content blocks.
-                        last = observe(message.get('id'), message['usage'],
-                                       message.get('model') or (reported_model if not child else ''))
-                        models = observed_models()
-                        await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
-                            'total': sum_counts(part for _, part, _ in per_message.values()), 'last': last,
-                            'modelContextWindow': None, 'modelUsage': models, 'requests': details(), 'runCumulative': True,
-                            'usageAttempt': attempt, 'noStableMessages': not models}})
+                        await report(observe(message.get('id'), message['usage'],
+                                             message.get('model') or (reported_model if not child else '')))
                 elif kind == 'rate_limit_event':
                     info = event.get('rate_limit_info') or {}
                     if isinstance(info, dict):
@@ -738,6 +745,15 @@ class Host:
                     reported_model = event.get('model') or reported_model
                     final = result_usage(event)
             await process.wait()
+            if final and not final['totalTokens'] and per_message:
+                final = None  # an error result without counts does not undo what its messages reported
+            if not final:  # stopped or crashed: also count the last message's end, or its prompt when it never got that far
+                for message in open_messages.values():
+                    if message.get('id') and (True, message['id']) not in per_message and has_token_counts(
+                            message.get('usage'), TOKEN_FIELDS):
+                        observe(message['id'], message['usage'], message.get('model') or '')
+                if per_message:
+                    await report()
             if final:  # the CLI's own run total (every step and sub-agent) replaces the per-message sum
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                     'total': final, 'last': final, 'final': True, 'modelContextWindow': None,
