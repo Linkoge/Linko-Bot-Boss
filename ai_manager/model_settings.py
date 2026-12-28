@@ -667,12 +667,18 @@ async def repair_route(db, server, args, repair, project_id=None, *, owner_typed
     return {'provider': provider, **pair, 'rationale': rationale, 'bootstrap': bootstrap}
 
 
-async def submit_repair(db, server, repair, key, instructions, conversation, args, project_id=None, *, owner_typed=False):
+async def submit_repair(db, server, repair, key, instructions, conversation, args, project_id=None, *, owner_typed=False,
+                        reserve=None):
+    """`reserve(conn)` records an automatic step in the transaction that spans the submission; its refusal prevents it."""
     if existing := repair.existing(key, conversation):
         return existing
     route = await repair_route(db, server, args, repair, project_id, owner_typed=owner_typed)
     if route['bootstrap'] and isinstance(instructions, str) and instructions.strip():
         instructions = BOOTSTRAP_NOTE + instructions
+    if reserve:
+        with db.transaction() as conn:
+            reserve(conn)
+            return repair.submit(key, instructions, conversation, **route)
     return repair.submit(key, instructions, conversation, **route)
 
 
@@ -682,7 +688,7 @@ def repair_context(db, server, repair, project_id=None):
     state = repair.availability(provider)
     context = {'provider': provider, 'available': state['ready'], 'instruction': (
         'The emergency agent uses the worker provider and has no settings of its own; this replaces any earlier '
-        'privileged_administration context. For emergency_repair on an explicit owner request, choose a tier or model '
+        'privileged_administration context. For emergency_repair within an owner request, choose a tier or model '
         'and a supported effort from `worker` for this host operation’s complexity and risk. Pass model, effort and a '
         'brief rationale describing why the pair fits.') if state['ready'] else state['reason']}
     if state.get('update'):

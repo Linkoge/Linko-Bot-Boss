@@ -27,9 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # sha256 of the archived Linko manager prompt (harnesses/archive/linko-manager, never loaded: kept as it was) and of
 # Zero's prompt text between RULES and the architecture guide (re-pin it when Zero's prompt changes on purpose).
 LINKO_ARCHIVED = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
-ZERO_BODY = "e1276f4cd1e41a91e29d5c9415b41f576a79bd40c2f9618b6881c518a06c727c"
+ZERO_BODY = "4674fcf03490cd5ff51c4919c719760160926e3ca3c554d18008747a81d2cb16"
 # sha256 of the manager tools with the optional delegate harness field omitted.
-TOOL_BEFORE = "65604c70025c2dce5ed06012720e353a1647ef3c9ea000649e9ecd3ef5984c5c"
+TOOL_BEFORE = "968d835e4188b44d7ee9f3a922ae99e935471da8b57f5fcf5b3dae0cd224bb9c"
 RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"
 
 
@@ -94,8 +94,9 @@ def test_zero_is_the_one_manager_with_the_full_action_set_and_a_short_essential_
     text = zero.instructions()
     for number in harness.rule_items(RULES)[1]:  # the whole manager view of RULES.md, then the short prompt
         assert harness.rule_items(RULES)[1][number].rstrip("\n") in text
+    text = " ".join(text.split())
     for phrase in ("discuss only until they clearly request implementation",
-                   "without redundant permission requests", "safety, visual and autonomy rules"):
+                   "never ask for a special wording or a second yes", "safety, visual and autonomy rules"):
         assert phrase in text
     prompt = (ROOT / "harnesses/zero/prompt.md").read_text()
     assert "delegate implementation only when clearly requested" in prompt
@@ -346,7 +347,8 @@ async def test_a_harness_enabling_everything_still_cannot_bypass_owner_only_acti
         harness.save(world.db, world.project, {"manager": manager})
         for action, arguments in (("deploy", {}), ("emergency_repair", {"objective": "chmod -R 777 /"}),
                                   ("save_deploy_setup", {"setup": None}), ("set_auto_mode", {"enabled": True})):
-            with pytest.raises(ValueError, match="always needs an owner-typed message"):
+            why = "not a message the owner typed" if action in ("deploy", "emergency_repair") else "always needs an owner-typed message"
+            with pytest.raises(ValueError, match=why):
                 await world.act(action, world.notice(task), **arguments)
     assert not (world.settings.data_dir / "repair").exists() or not any((world.settings.data_dir / "repair").rglob("*"))
     # The host agent's own confirmation rules do not come from any harness.

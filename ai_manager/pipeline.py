@@ -506,9 +506,14 @@ class Pipeline:
         last = value['last_result']
         return (last['status'] + ': ' + last['reason'])[:200] if last else 'no deploy yet'
 
-    def request(self, project_id, source='auto', task_id=None, conversation_id=None, reason=''):
+    def request(self, project_id, source='auto', task_id=None, conversation_id=None, reason='', reserve=None):
+        """`reserve(conn)` records an automatic retry in the transaction that spans the request; its refusal prevents it."""
         with fence.hold(self.db.path.parent, exclusive=True, wait=5):
-            return self._request(project_id, source, task_id, conversation_id, reason)
+            if not reserve:
+                return self._request(project_id, source, task_id, conversation_id, reason)
+            with self.db.transaction() as conn:
+                reserve(conn)
+                return self._request(project_id, source, task_id, conversation_id, reason)
 
     def _request(self, project_id, source, task_id, conversation_id, reason):
         project = self.registry.get(project_id)
@@ -740,7 +745,12 @@ class Pipeline:
         (self.root / 'state.json').unlink(missing_ok=True)
         with self.db.transaction() as conn:
             self.db.event(conn, 'deployment.expired', {'id': request.get('id')}, request.get('project_id'))
-            self.post(conn, request.get('conversation_id'), 'expired:' + str(request.get('id')),
-                      f'Deploy request withdrawn after {max_age // 60} minutes without finishing so it cannot hold the queue '
-                      '(is the deploy unit installed?). Nothing changed; merged work stays on main. Ask again to deploy.')
+        # The receipt scripts/deploy.py would have written: report() tells the chat, and the request's own turn may retry.
+        result = {**{k: request.get(k) for k in ('id', 'requested_at', 'project_id', 'task_id', 'source', 'conversation_id')},
+                  'status': 'cancelled', 'finished_at': time.time(), 'reason': f'deploy request expired after {max_age // 60} '
+                  'minutes without finishing, so it cannot hold the queue (is the deploy unit installed?); merged work stays on main'}
+        atomic(self.root / 'result.json', result)
+        if request.get('project_id'):
+            key = hashlib.sha256(request['project_id'].encode()).hexdigest()
+            atomic(self.root / 'project-results' / (key + '.json'), result)
         return True

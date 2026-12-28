@@ -31,7 +31,7 @@ from .todos import Todos
 MANAGER_TOOL = {
     "type": "function",
     "name": "manager_action",
-    "description": "Read project code directly with list_files, search_code and read_document (read-only; no execution). Inspect UI with screenshot. Record To-Dos, delegate/control tasks and projects, or retrieve evidence/history. Passing work always merges and deploys if the project has a saved setup; otherwise the application auto-queues a Create deploy setup task (report its status). Use deploy for an owner-requested deploy, save_deploy_setup to replace one setup, deployment_status to inspect it. emergency_repair runs host work the owner explicitly asks for in their own chat message (installs, permissions, users, services, config); never a normal deploy. model/effort apply to Automatic delegation and to emergency_repair with rationale. Reads support offset pagination.",
+    "description": "Read project code directly with list_files, search_code and read_document (read-only; no execution). Inspect UI with screenshot. Record To-Dos, delegate/control tasks and projects, or retrieve evidence/history. Passing work always merges and deploys if the project has a saved setup; otherwise the application auto-queues a Create deploy setup task (report its status). Use deploy for an owner-requested deploy, save_deploy_setup to replace one setup, deployment_status to inspect it. emergency_repair does host work the owner's request needs (installs, permissions, users, services, config); never a normal deploy. In a turn started by a worker result, deploy retries this request's failed deploy and emergency_repair fixes a host cause; both need reason. model/effort apply to Automatic delegation and to emergency_repair with rationale. Reads support offset pagination.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -167,7 +167,7 @@ class Scheduler:
             sources = self.db.setting('execution_todo_sources:' + str(params.get('manager_execution_id')))
             if sources:
                 args = {**args, 'todos': sources}
-        if internal and action in {"delegate", "continue"} and (autonomy or harnesses.DEFAULT_AUTONOMY) == "ask":
+        if internal and action in {"delegate", "continue", "deploy", "emergency_repair"} and (autonomy or harnesses.DEFAULT_AUTONOMY) == "ask":
             raise refuse("the manager harness autonomy is 'ask': report the result to the owner and wait")
         if fast := args.get("fast", False):
             if fast is not True or action != "delegate":
@@ -176,9 +176,11 @@ class Scheduler:
                 raise ValueError(RESTRICTED)
             if internal:
                 raise refuse("the fast lane needs the owner's own typed message")
-        # A result notice is not the owner: only reads, idea To-Dos and a bounded delegate/continue get through.
+        # A result notice is not the owner: only reads, idea To-Dos and bounded steps of the owner's request get through.
         followup = self.followups.authorize(action, args, selected_project, params) if internal else None
-        chain_root = followup["root"] if followup else params.get("manager_execution_id")
+        chain_root = followup.get("root") if followup else params.get("manager_execution_id")
+        # A deploy retry or host repair is counted right before it starts, in the same transaction.
+        reserve = (lambda conn: self.followups.recovery.reserve(conn, followup, params)) if followup and "project" in followup else None
         if action == "set_auto_mode":  # owner-typed only: followups.authorize rejects it in a notice turn
             return self.followups.auto.set(args.get("enabled"))
         if action == "auto_summary":
@@ -197,9 +199,13 @@ class Scheduler:
                 from .repair_agent import compact_summary
                 return compact_summary(self.settings.data_dir)  # bounded: the full receipts overflowed the tool output
             from .model_settings import submit_repair
+            if followup:  # a step of the owner's earlier request (routine_recovery.py); a repeated call gets its receipt
+                args = {**args, 'objective': '' if followup.get('replay') else self.followups.recovery.order(
+                    args['objective'], followup)}
             return await submit_repair(self.db, self.chat.server, repair,
                                        'manager:' + str(params.get('manager_execution_id')), args.get('objective', ''),
-                                       params['conversation_id'], args, selected_project, owner_typed=not internal)
+                                       params['conversation_id'], args, followup['project'] if reserve else selected_project,
+                                       owner_typed=not internal, reserve=reserve)
         if action == 'cancel':  # the owner's own typed message only
             return await self.core.stops.from_chat(args, selected_project, params, self.restricted)
         if action in {'deployment_status', 'save_deploy_setup'}:
@@ -211,6 +217,11 @@ class Scheduler:
             if not project_id or 'setup' not in args:
                 raise ValueError('Select a project and provide setup (or null to remove)')
             return self.pipeline.save_setup(project_id, args['setup'])
+        if action == 'deploy' and followup:
+            if followup.get('replay'):
+                return {'status': 'already requested by this result', **self.pipeline.status(selected_project)}
+            return self.pipeline.request(followup['project'], 'auto', followup['parent'], params['conversation_id'],
+                                         'automatic follow-up: ' + followup['reason'], reserve=reserve)
         if action == 'deploy':
             project_id = args.get('project_id') or selected_project
             if not project_id or (selected_project and project_id != selected_project):
@@ -525,7 +536,9 @@ class Scheduler:
             await asyncio.to_thread(self.flaky_todos)
             await asyncio.to_thread(Todos(self.db).reconcile)
             if receipt := self.pipeline.report():
-                await asyncio.to_thread(self.core.repair_deploy, receipt)
+                if not await asyncio.to_thread(self.core.repair_deploy, receipt):
+                    await asyncio.to_thread(self.followups.recovery.deploy_failed, receipt)
+            await asyncio.to_thread(self.followups.recovery.tick)  # a finished host repair: the manager finishes the request
             await asyncio.to_thread(self.fast_lane.tick)  # results of the fast lane; a failed deploy is taken back
             await self.core.runner.tick()  # first: no chat state can keep queued work from starting
             await self.core.stops.tick()  # carry on every requested stop, also after a restart

@@ -57,7 +57,7 @@ Other components worth knowing:
 | Database and migrations | `ai_manager/db.py`, `history.py` |
 | Settings and paths | `ai_manager/config.py`, `model_settings.py` |
 | Worker isolation (separate Linux user) | `ai_manager/isolation.py`, `acl_repair.py`, `fence.py` |
-| Auto mode and follow-ups | `auto_mode.py`, `followups.py` |
+| Auto mode and follow-ups; deploy retry and host repair within an owner request | `auto_mode.py`, `followups.py`, `routine_recovery.py` |
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
 | Wiki reference context, owner-directed editing, history and publication | `wiki.py`, `wiki_index.py`, `wiki_source.py`, `wiki_files.py`, `wiki_secrets.py`, `wiki_errors.py`, `wiki_migration.py` |

@@ -237,7 +237,7 @@ def test_deploy_withdrawal_by_the_existing_expiry_clears_it(world):
     db, tasks, pipeline, (one, _) = world
     request(pipeline, one, requested_at=time.time() - DEPLOY_WAIT - 5)
     assert step(db, pipeline, one) == 'Requested'
-    assert pipeline.expire()
+    assert pipeline.expire() and pipeline.report()
     assert activity(db, pipeline, one) == IDLE
 
 

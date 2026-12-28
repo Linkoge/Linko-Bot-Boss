@@ -79,5 +79,6 @@ def start(db):
     with db.transaction() as conn:
         for prefix in OLD_ROWS:
             conn.execute('DELETE FROM settings WHERE substr(key,1,?)=?', (len(prefix), prefix))
-        conn.execute('DELETE FROM settings WHERE substr(key,1,?)=? AND substr(key,?) NOT IN (SELECT id FROM executions WHERE finished_at IS NULL)',
-                     (len(TYPED), TYPED, len(TYPED) + 1))  # of turns that are over
+        # Of turns that are over, except the requests tasks came from: routine_recovery.py checks who typed them.
+        conn.execute('DELETE FROM settings WHERE substr(key,1,?)=? AND substr(key,?) NOT IN (SELECT id FROM executions WHERE finished_at IS NULL '
+                     'UNION SELECT chain_root FROM tasks WHERE chain_root IS NOT NULL)', (len(TYPED), TYPED, len(TYPED) + 1))

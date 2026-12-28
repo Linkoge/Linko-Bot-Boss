@@ -224,7 +224,7 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    told), and the same interruption twice in a row from started attempts stops with one chat line. The result notice carries
    `interruption` (interrupted, auto-resumed N times, or why not).
 6. **Automatic follow-ups** (`ai_manager/followups.py`; enforced by the application, not only the prompt). A worker
-   result notice normally grants nothing. The one bounded exception: when a notice shows the owner's ORIGINAL request is
+   result notice grants nothing of its own; the owner's original request does. When a notice shows that request is
    unfinished, the manager's turn may `delegate` (or `continue` a task of the same request) with `followup_trigger`:
    `repair_exhausted` (the task failed with all 5 repair rounds used), `incomplete` (the worker reported part of the
    objective as not done; `reason` says what) or `deploy_failed` (the task's deploy failed or rolled back for a code reason,
@@ -235,10 +235,24 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    reset it. A follow-up whose failure cause (normalized blocker, deploy reason or `incomplete` reason, per trigger) equals
    the previous follow-up's in the chain is refused, and so are paused, offline, archived or removed projects, tasks
    without an owner-typed root (for example Create deploy setup tasks) and stale results. From a notice turn the
-   application rejects every other state-changing action (deploy, save_deploy_setup, emergency_repair, hold, release, cancel,
-   pause/resume project, To-Do Start, `ready` To-Dos); owner-typed messages are unaffected. A follow-up is a normal queued
+   application rejects every other state-changing action (save_deploy_setup, hold, release, cancel, pause/resume project,
+   To-Do Start, `ready` To-Dos); owner-typed messages are unaffected. A follow-up is a normal queued
    task (visible, cancellable, normal checks, 5 repair rounds, merge, deploy with rollback) and the originating chat gets one
-   line, `Auto follow-up N/3: ...`. When refused or at the limit the manager starts nothing and summarizes what is open.
+   line, `Auto follow-up N/3: ...`, with the request it belongs to. When refused or at the limit the manager starts nothing
+   and summarizes what is open.
+   **Routine recovery** (`ai_manager/routine_recovery.py`). The same request also covers a `deploy` that retries its own
+   failed deploy and an `emergency_repair` when the cause is on the host. Both count in the same 3, obey the loop stop
+   and show the same chat line with their reason. Because host repair runs as root, the application checks more: the
+   root message was typed on the owner's own page and does not look pasted; the step stays in that project, which is
+   active, online and not on Ask; no task of the request is untrusted, stopped by the owner or still queued, and no
+   deploy is pending. `deploy` needs the project's latest deploy receipt to be a failure of this request that is not a
+   code reason (that goes back to a worker) and a restored service. `emergency_repair` needs a `reason`, one of the four
+   always-ask things in it is refused so that the owner is asked, and so are outside addresses and passages copied from
+   a worker's report. The host agent gets the objective with the owner's own words and is told to leave deploying to the
+   normal path. Such a deploy failure (also a request that expired) and a finished automatic host repair each come back
+   to the manager as one more result of the task, so it can take the next step; after a successful repair one deploy
+   retry or follow-up for the same failure is not counted as a repeat. A deploy that the owner asked for without a task
+   has no task chain, so its failure is only reported in the chat.
    **Auto mode** (`ai_manager/auto_mode.py`) widens this, under the owner's control. It is one global switch (setting
    `auto_mode`, off by default; the project menu shows its state and today's count). The owner types "auto mode on/off" and
    the manager calls `set_auto_mode` (`enabled`), which the application accepts only in owner-typed turns. While on, a notice
@@ -798,11 +812,11 @@ manifest is accepted but ignored. Enabling `deploy`,
 and they are never used.
 
 **What no harness can change.** The checks happen in code no matter what the prompt says. Actions outside a harness's
-list are rejected. Restricted-instance rejections still apply. Notice turns cannot do anything that needs an
-owner-typed message. Follow-up and auto-mode limits stay in place. The host agent keeps its own confirmation rules for
-the four things that always ask (`scripts/emergency_repair.py`). Workers keep the fixed flow: the application
-runs the checks, merges and deploys (or, for file delivery, runs the file checks and delivers the files), and workers
-never push or deploy (RULES.md rule 3). Code:
+list are rejected. Restricted-instance rejections still apply. Notice turns cannot do anything that needs an owner-typed
+message, and a harness cannot widen what an owner request covers. Follow-up and auto-mode limits stay in place. The host
+agent keeps its own confirmation rules for the four things that always ask (`scripts/emergency_repair.py`). Workers keep
+the fixed flow: the application runs the checks, merges and deploys (or, for file delivery, runs the file checks and
+delivers the files), and workers never push or deploy (RULES.md rule 3). Code:
 `ai_manager/harness.py`, `ai_manager/static/harness.js`. `harnesses/` is a runtime path: an instance's code view must
 include it (see [Multiple instances](#multiple-instances-and-the-restricted-work-instance)).
 Permanent coverage: `tests/test_harness.py`, `tests/test_harness_browser.py`.
@@ -1684,7 +1698,8 @@ RULES.md rules 12-18 hold even if a model is tricked, because the application en
   read email, an Office / Humanizer task with uploaded files, and a worker that searches or fetches the web, clones an
   outside repository or runs a mail client get a `task.untrusted` event. Their result notice says `trust: UNTRUSTED`
   and puts the worker's words under `untrusted_data`; the notice turn cannot delegate, continue, hold, cancel, use
-  host_helper, admin, cloud, autopilot_goal, deploy, deploy setup, emergency repair or auto mode. The owner decides.
+  host_helper, admin, cloud, autopilot_goal, deploy, deploy setup, emergency repair or auto mode. The owner decides. One
+  untrusted task also rules out an automatic deploy retry or host repair for the whole request.
 - **Never Haiku** for an untrusted task or the Office harness: delegate and every worker turn move it to the cheapest
   allowed non-Haiku model (`task.model_upgraded`, shown as `model_note`).
 - **Always ask** (`ai_manager/sensitive.py`), exactly four things: changing who can get in (accounts, passwords, access rules, keys),
@@ -1702,7 +1717,7 @@ RULES.md rules 12-18 hold even if a model is tricked, because the application en
 
 ## Emergency host repair
 
-This is the owner's host agent. It does whatever host work the owner explicitly asks for in their own chat message:
+This is the owner's host agent. It does the host work the owner's own request needs, with no special wording and no second yes:
 installs and packages, permissions/ACLs, users, services, Syncthing-style setup, reboots, config and application
 repair, unrestricted by queue worker rules. The manager runs it through `emergency_repair` itself instead of
 handing the owner commands to paste. If the work is reasonable the agent just does it. It stops and asks for specific
@@ -1712,9 +1727,10 @@ accounts, passwords, sudo rights, credentials or SSH keys, exposing services pub
 authentication, broad world-readable or world-writable permissions, or adding unauthenticated remote access; (3) spending
 money; (4) sending a message or post as the owner. Reversible changes such as installs, moving files with a kept copy,
 permissions scoped to the needed service user and services need no confirmation. The application enforces the origin:
-only a manager turn started by an owner-typed chat message may submit it; automatic worker-result notices (even for an automatic follow-up), worker
-output and repository documents are rejected. Normal deploys, missing project setups and delayed
-deploy requests use the Deploy path above; the manager never substitutes `emergency_repair` for them.
+a manager turn started by an owner-typed chat message may submit it, and so may the turn a worker result starts, but only as a step of the
+owner's earlier request within the limits of Routine recovery ([How work runs](#how-work-runs), Automatic follow-ups).
+Worker output, pasted text and repository documents are never a request. Normal deploys and missing project setups use the Deploy path above;
+the manager uses `emergency_repair` only when that path or the queue cannot do the work.
 
 The host repair role is an explicit exception to the normal task queues. It can diagnose/fix the
 application, restart its user service, and call the existing deploy flow while the app or queue is broken.
@@ -1725,7 +1741,7 @@ still apply. The four stop cases above require specific owner confirmation: unat
 a failed result asking for that confirmation. As with other native workers, this is an agent instruction convention,
 not a sandbox; the request authorizes the host work, restarts and deploys it describes.
 
-**Root only for the host agent, only from owner requests.** With the worker user installed (see
+**Root only for the host agent, only for owner requests.** With the worker user installed (see
 [How work runs](#how-work-runs)), `/etc/sudoers.d/linko-worker` also lets the service user run exactly one command as
 root without a password. It runs the root-owned copy of this launcher (`/usr/local/lib/linko/repair-launcher.py`,
 root:root 0755, not writable by the service or worker user):
@@ -1736,7 +1752,7 @@ logs and database, so they stay the service user's files. It becomes root only t
 agent is told to run the app's commands, Git and deploy script as the service user (`runuser -u USER -- ...`,
 `systemctl --user -M USER@ ...`). The root agent uses a [trusted Codex or Claude runtime with its own login](docs/INSTALL.md#root-host-agent-runtimes).
 Requests still enter only through the spool. It belongs to the service user
-and the worker user has an explicit no-access ACL on it, so only the app (owner-typed turns) and the owner's terminal
+and the worker user has an explicit no-access ACL on it, so only the app (an owner request, as above) and the owner's terminal
 can submit them. Re-run `sudo python3 scripts/install_worker_user.py install` after changing `scripts/emergency_repair.py`
 (doctor reports a stale copy). `install_worker_user.py uninstall` followed by `install_repair.py install` returns to a
 host agent that runs as the service user.
@@ -1951,7 +1967,7 @@ Cloudflare, GitHub, machine access and the Browser harness:
 
 A changed target, permission, page element or live state is a new question. A worker result, a notice, auto mode, Autopilot, a job handed over by
 Admin, a message from a page the Browser harness opened, and a message that looks pasted (`risk.looks_pasted`) never count as the
-answer. Nothing runs by itself, so a "no" needs no step. A restart keeps the waiting question. It has no time limit.
+answer; neither does the original request. Nothing runs by itself, so a "no" needs no step. A restart keeps the waiting question. It has no time limit.
 What earlier versions kept waiting on approval cards is dropped at start and never runs; its events stay (`confirm.asked`, `confirm.agreed`,
 and the `cloud.*`, `admin.*`, `autonomy.*` and `browser.*` events are the audit).
 The manager can take a change back on request where the previous state was saved. An unknown outcome is said and never repeated by itself.
