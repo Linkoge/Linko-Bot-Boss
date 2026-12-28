@@ -386,7 +386,7 @@ shows each line as title · step · elapsed time.
 - **In line**: every queued job that starts by itself. Not counted: held tasks, tasks in a paused project, scheduled tasks
   before their time, failed or finished work, and ordinary manager replies. They stay listed below.
 - **Host agent**: an active request is one line ("Host agent · Working · 2 min", "Possibly stuck") in the project of
-  its conversation and in All Projects, or everywhere when that conversation is unknown.
+  its conversation and in the All view, or everywhere when that conversation is unknown.
 - **Bounds**: lease reconciliation and the 30-minute deploy withdrawal end their steps; a deploy request older than 3.5 hours,
   or whose script process is gone and silent for 2 minutes, is not shown; a result that is not picked up within 5 minutes of
   the chat being free is no longer ongoing. After 90 seconds without a successful poll the page hides the number and the panel
@@ -395,7 +395,7 @@ shows each line as title · step · elapsed time.
 Permanent coverage: `tests/test_progress.py`, `tests/test_progress_browser.py`.
 
 Project manager chats receive the registered repository's real `project.path` and use that directory as their
-working directory, including projects other than Linko Bot Boss. All Projects includes each repository path and
+working directory, including projects other than Linko Bot Boss. The All view includes each repository path and
 requires `project_id` for code inspection. Questions and advice are answered directly after reading the relevant code;
 only changes, tests or other execution work are delegated to the worker queue.
 
@@ -407,7 +407,7 @@ files and generated/dependency directories (`.git`, `.venv`, `venv`, `node_modul
 `dist`) and has a five-second budget; narrow `path` when needed. Explicit reads/listings can still inspect these
 directories. These repository actions provide read access. Codex uses its read-only sandbox with
 shell and patch tools disabled; Claude exposes only Read (also used for attachments) and the application tools.
-The scratch directory is used only for All Projects and
+The scratch directory is used only for the All view and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
 
 ### Repositories without a commit
@@ -555,7 +555,7 @@ One update runs per project at a time. Newer messages from a second request wait
 line in the chat, such as "Wiki: 2 pages updated: hiring, servers · Undo". A page name opens that page in a read-only
 window. **Undo** restores the previous versions and archives pages the job created, and leaves and names a page
 that was edited afterwards. A failed line gives the reason and **Retry**, which continues from the original chat copy
-without repeating saved edits. A restart shows an unfinished update as failed. All Projects has no Wiki, so the
+without repeating saved edits. A restart shows an unfinished update as failed. The All view has no Wiki, so the
 controls are unavailable there and under the Browser harness.
 
 API: `POST /api/wiki/updates`, `POST /api/wiki/updates/{id}/retry` or `/undo`, `PUT /api/chat/compact/wiki`,
@@ -751,7 +751,7 @@ Humanizer's default rates.
 **Choosing.** The round ☼ button left of the chat menu (▾) opens the harness picker for the current chat. It has the
 manager harness, its autonomy (a separate setting) and, for a project, the **Default worker**, each with a short
 description. Every
-change saves at once (`GET`/`PUT /api/harnesses?project_id=`). All Projects has its own manager choice. A manager change
+change saves at once (`GET`/`PUT /api/harnesses?project_id=`). The All view has its own manager choice. A manager change
 applies from the next manager turn and posts a short notice in that chat. A new prompt or tool starts a fresh native
 thread, which still gets the recent chat history.
 
@@ -759,7 +759,7 @@ thread, which still gets the recent chat history.
 and a task it names no worker for runs Coding. Automatic is stored as no saved worker, so it is never a harness on a
 task: the card always shows the real worker. Choosing Coding, Visual, Office or another worker instead forces it: tasks
 use it unless the owner names another one in chat. The manager context says which case applies
-(`harness.worker_choice`); in All Projects it also lists the projects with a forced worker. The id `automatic` is
+(`harness.worker_choice`); in the All view it also lists the projects with a forced worker. The id `automatic` is
 reserved, so an external harness cannot use it.
 
 **Environments (Main only).** When the deploy registry (`DATA/deploy/installed.json` `instances`, the list deploy and
@@ -769,7 +769,7 @@ environment the panel looks and works the same as for Main: manager harness, aut
 project, the default worker. It has no model controls; models are chosen only in the model picker (⚙), which
 has the same Environment selector (“Owner-selected user models”). Main reads and writes the instance's own existing
 `manager.sqlite3`. No HTTP call or restart is needed: the instance reads them at its next manager turn. Manager and
-autonomy are written to its All Projects scope and to each live project's scope (a restricted instance's chat is its one
+autonomy are written to its All-view scope and to each live project's scope (a restricted instance's chat is its one
 fixed project); the worker harness to each live project. If the database cannot be opened, the panel shows “NAME is
 unreachable” with the reason and changes nothing. API (owner, Main only): `GET /api/environments`; `GET`/`PUT
 /api/instance-harness?name=` with `manager`, `autonomy` and/or `worker`. Code: `ai_manager/instance_models.py`.
@@ -839,7 +839,7 @@ Permanent coverage: `tests/test_harness.py`, `tests/test_harness_browser.py`.
 
 Before giving UI/design advice, the manager reads the relevant project code and takes screenshots of the actual
 page with `manager_action` action `screenshot`. Both Codex and Claude receive native image blocks, not image paths
-or base64 embedded in text. Select a project (`project_id` is required in All Projects) and provide an HTTP(S) `url`.
+or base64 embedded in text. Select a project (`project_id` is required in the All view) and provide an HTTP(S) `url`.
 Only pages reachable from the server can be captured, including localhost previews and Tailscale sites when the
 host has access. Login-protected pages, session/cookie import and automated login are out of scope.
 
@@ -1028,11 +1028,11 @@ calls per request, offline projects excluded). Rendering never calls GitHub. Tes
 
 Git projects under `AI_MANAGER_PROJECT_ROOTS` are discovered at startup. The project menu (▾ left of the model picker, main
 instance only) holds the project list, the project actions and
-**Settings**. **All Projects** is always at the end of both the project tab strip and the menu's list. Tapping a project,
+**Settings**. **All** (the view across all projects) is always at the end of both the project tab strip and the menu's list. Tapping a project,
 creating one or importing one always opens its **Conversation** view; refreshes and other internal reselection keep the view
 you are on.
 
-Each browser remembers the open project (All Projects included) in `localStorage`, and reopening, reloading or signing in
+Each browser remembers the open project (All included) in `localStorage`, and reopening, reloading or signing in
 again opens it. Open windows keep their own project; a new window opens the one selected last. With nothing saved, or a
 project that is hidden or gone, the most recently used one opens.
 
@@ -1484,7 +1484,7 @@ run in their usual branch/worktree flow on that one project (a Git repository). 
 
 - **One project.** `POST /api/projects`, `POST /api/github/import` and a status change to `archived`/`removed` are
   rejected; startup registers only the fixed project and hides any other project left in an older database. There is no
-  All Projects view: every project-scoped request (portfolio, chat, history, To-Dos, attachments, project routes) is
+  All view: every project-scoped request (portfolio, chat, history, To-Dos, attachments, project routes) is
   the fixed project when `project_id` is omitted and a 403 for any other id.
 - **No deploy.** Deployment status/cancel, deploy-setup read/save, and the manager actions `deploy`,
   `deployment_status`, `save_deploy_setup` are rejected; a stored setup is ignored, so merges are merges only and no
@@ -1664,7 +1664,7 @@ Permanent coverage: `tests/test_provider_switch.py` and `tests/test_provider_swi
 Without `everything`, saved manager pairs and explicit worker providers remain overrides. Before a default is saved, it
 comes from the global manager's provider. A project record that contains only a manager pair
 uses the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
-`{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for All Projects
+`{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for the All view
 or specify a locked project. When saving a pair that matches an inherited projection, clients can send
 `"override":["manager"]` (or `"worker"`) to make the selection explicit. Use `PATCH /api/chat-memory/settings`
 with `{"reset":"route","revision":0}` to follow the instance default provider while keeping the compaction thresholds.
@@ -2370,7 +2370,7 @@ header is a toggle: ON creates `model_choice:<project_id>` as a copy of the curr
 One resolution rule applies everywhere: use the repo record if it exists, otherwise global. Every manager model/effort,
 worker provider, and savings preference edit that scope. Unlocked repos share global changes; locked repos
 keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
-even when delivered to an All Projects conversation. All Projects edits global and has no repo toggle.
+even when delivered to a conversation in the All view. The All view edits global and has no repo toggle.
 
 `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
 `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
@@ -2464,7 +2464,7 @@ The notice is `compaction_notice` (`text`, `state` running/done/failed) in
 `push_diagnosis` secret patterns, provider tokens, URL credentials, `password: ...` style assignments) replaced with
 `[redacted]`.
 
-**Memory tiers.** Memory lives in the `memory` table, per project (All Projects: `project_id` NULL): `chat_memory`
+**Memory tiers.** Memory lives in the `memory` table, per project (the All view: `project_id` NULL): `chat_memory`
 (active) and `chat_memory_archive`. Short-term items carry `last_used`; a compaction that keeps or updates an item
 refreshes it, and one reused in 3 compactions becomes long-term. Short-term memory covers only
 what we are doing now, what waits on the owner and what is next. Size is the only reason to archive, never age: when a tier is
@@ -2689,7 +2689,7 @@ and paint times (`python -m pytest -q -s tests/test_chat_switch_browser.py`).
 
 Task and worker history opens with the last **20 events** and up to **20 execution references** per page.
 **Tasks tab** (`ai_manager/task_board.py`, portfolio `tasks`): what runs now and what is lined up, for the selected
-project or for every project in All Projects. It has no page limit, so an unfinished task is never missing.
+project or for every project in the All view. It has no page limit, so an unfinished task is never missing.
 - **Running now**: a panel with one line per ongoing job, deploys and the host agent included (see "Progress indicator" in
   [How work runs](#how-work-runs)).
 - **Running tasks**: each card has the phase, Stop, and **What the agent is doing** with the worker's latest output (a tail of

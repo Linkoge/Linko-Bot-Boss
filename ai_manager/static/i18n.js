@@ -7,9 +7,7 @@ const LANGUAGE_KEY='linko-language';
 const KA={
   'Chats':'ჩატები','Search chats':'ჩატების ძიება','Search chats…':'ჩატების ძიება…','Settings':'პარამეტრები',
   'Start a new chat':'ახალი ჩატის დაწყება','+ New':'+ ახალი','Conversation':'საუბარი','Search in chat':'ძიება ჩატში',
-  'To-Do':'გასაკეთებელი','Ideas':'იდეები','Tasks':'ამოცანები','Memory':'მეხსიერება',
-  'Agreed and specific. Press Start when you want one done.':'შეთანხმებული და კონკრეტული. დააჭირეთ „დაწყებას“, როცა გსურთ შესრულება.',
-  'Not decided yet. Talk an idea through in the chat, then move it to To-Do.':'ჯერ გადაუწყვეტელია. განიხილეთ იდეა ჩატში, შემდეგ გადაიტანეთ გასაკეთებელში.',
+  'All':'ყველა','◈ All':'◈ ყველა','All projects':'ყველა პროექტი','To-Do':'გასაკეთებელი','Ideas':'იდეები','Tasks':'ამოცანები','Memory':'მეხსიერება',
   'Add To-Do':'გასაკეთებლის დამატება','Add idea':'იდეის დამატება','Delete selected':'მონიშნულის წაშლა','Start':'დაწყება',
   'Move to To-Do':'გასაკეთებელში გადატანა','Move to Ideas':'იდეებში გადატანა','Running now':'ახლა სრულდება','Up next':'შემდეგი რიგში',
   'Running tasks':'მიმდინარე ამოცანები','Working':'მუშაობს','Starting':'იწყება','Running checks':'მოწმდება','Merging':'ერთიანდება',

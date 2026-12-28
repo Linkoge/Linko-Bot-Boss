@@ -167,7 +167,7 @@ def test_ideas_have_their_own_tab_without_start_and_can_be_moved(page, browser_c
     # One tap moves the idea, keeping its text; the reverse works too.
     ideas.get_by_role('button', name='Move to To-Do').click()
     expect(ideas).to_have_count(0)
-    expect(page.locator('#todo-ideas-list .empty')).to_be_visible()
+    expect(page.locator('#todo-ideas-list > *')).to_have_count(0)
     assert db.one('SELECT title,details,kind FROM todos WHERE id=?', (idea['id'],)) == {
         'title': 'Rough thought', 'details': 'Needs chat', 'kind': 'ready'}
     page.locator('.tabs [data-view=todo]').click()

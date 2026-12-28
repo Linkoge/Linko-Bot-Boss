@@ -702,7 +702,7 @@ class Compactor:
                 raise ValueError("the chat was cleared or archived meanwhile")
             if not title:
                 project = self.chat.registry.get(project_id) if project_id else None
-                label = (project["display_name"] or project["name"]) if project else "All Projects"
+                label = (project["display_name"] or project["name"]) if project else "All"
                 title = f"{label} · {datetime.fromtimestamp(now, timezone.utc):%Y-%m-%d %H:%M UTC} · before compaction"
             archive_id, count = self.chat.archive_messages(conn, conversation, project_id, title, now,
                                                            first["position"] if first else cut["position"] + 1)

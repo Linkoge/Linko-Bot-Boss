@@ -102,8 +102,8 @@ def test_the_tab_reads_as_plain_words_in_every_state(page, width, height):
         colors.append(found.pop('color'))
         assert found == plain, state
     assert colors[0] != colors[2]  # the word's own active colour, and the number follows it
-    assert number.get_attribute('title') == '1 ongoing, 2 in line · All Projects'
-    assert tab.get_attribute('aria-label') == 'Tasks · 1 ongoing, 2 in line · All Projects'
+    assert number.get_attribute('title') == '1 ongoing, 2 in line · All'
+    assert tab.get_attribute('aria-label') == 'Tasks · 1 ongoing, 2 in line · All projects'
     show(page, holder, IDLE)
     assert tab.evaluate('n=>n.innerText') == 'Tasks' and number.is_hidden()
 

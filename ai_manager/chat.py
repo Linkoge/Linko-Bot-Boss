@@ -324,7 +324,7 @@ class Chat:
             if archive:
                 if not title:
                     project = self.registry.get(project_id) if project_id else None
-                    label = (project["display_name"] or project["name"]) if project else "All Projects"
+                    label = (project["display_name"] or project["name"]) if project else "All"
                     title = f"{label} · {datetime.fromtimestamp(now, timezone.utc):%Y-%m-%d %H:%M UTC}"
                 if keep_last:
                     archive_id, count = self.archive_messages(conn, conversation, project_id, title, now, cutoff)

@@ -189,10 +189,10 @@ function localTime(timestamp){
 }
 function timestamp(label,value){const time=element('time',label+' '+localTime(value),'record-time');if(value!==null&&value!==undefined)time.dateTime=new Date(value*1000).toISOString();return time;}
 
-const displayName = p => p ? p.display_name || p.name : 'All Projects';
+const displayName = p => p ? p.display_name || p.name : 'All';
 const compareContexts = (a,b) => displayName(a).localeCompare(displayName(b),undefined,{sensitivity:'base'})||(a?.id||'').localeCompare(b?.id||'');
 const contextRecency = p => p ? p.last_used_at||0 : state.portfolio.global_last_used_at||0;
-// The project open on this device, saved as it is selected. 'all' is All Projects; nothing saved is null.
+// The project open on this device, saved as it is selected. 'all' is the All view; nothing saved is null.
 const openContextKey='linko-open-project';
 function savedContext(){try{return localStorage.getItem(openContextKey);}catch{return null;}}
 function rememberContext(id){try{localStorage.setItem(openContextKey,id||'all');}catch{}}
@@ -376,7 +376,8 @@ function renderProjectMenu(){
   const group=label=>{const section=element('div',undefined,'project-menu-group');section.setAttribute('role','group');section.setAttribute('aria-label',label);content.append(section);return section;};
   if(!state.restricted){const ideas=element('button','Project ideas');ideas.dataset.project='ideas';ideas.onclick=()=>{closeProjectMenu(true);showView('ideas');};group('Future projects').append(ideas);const addUser=element('button','Add user');addUser.dataset.project='add-user';addUser.onclick=action(openOnboarding);group('Users').append(addUser);renderMachines(group('Machines'));}
   const projects=group('Projects and stashed projects');
-  const global=element('button','◈ All Projects · global context',!state.project?'selected':'');
+  const global=element('button','◈ All',!state.project?'selected':'');
+  global.setAttribute('aria-label','All projects');
   global.dataset.project='';global.setAttribute('aria-pressed',String(!state.project));
   global.onclick=action(async()=>{closeProjectMenu(true);await openProject(null);});
   const addRow=(p,parent,stashed)=>{
@@ -491,7 +492,7 @@ async function selectProject(id,gone,listing=null){
   if(selection===state.selection&&submissions.has(id))await sendSubmission();
 }
 
-function projectName(id){const p=state.portfolio?.projects.find(p=>p.id===id);return p?displayName(p):'All Projects';}
+function projectName(id){const p=state.portfolio?.projects.find(p=>p.id===id);return p?displayName(p):'All';}
 async function loadMemory(selection=state.selection){if(!state.project){renderMemory();return;}const project=state.project;const data=await api(`/api/projects/${project}/memory-page`);if(selection!==state.selection||project!==state.project)return;state.memoryPage=data;renderMemory();}
 // Compact host-agent line in the harness menu (idle / running / waiting / stuck / login expired); a red dot on the button when it needs the owner.
 function hostAgentText(a){
@@ -531,7 +532,7 @@ function renderActivity(tasks){
   const parts=[`${running.length} ongoing`,`${now?.queued||0} in line`,held&&`${held} held or paused`,scheduled&&`${scheduled} scheduled`,failed.length&&'host agent failed'].filter(Boolean);
   const label=stale?'not updated':parts.join(', ')+' · '+projectName(state.project);
   const number=$('task-count');setLine(number,count?String(count):'');number.hidden=!count;number.title=label;
-  document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(stale||count||parts.length>2?' · '+label:''));
+  document.querySelector('.tabs [data-view=tasks]').setAttribute('aria-label','Tasks'+(stale||count||parts.length>2?' · '+label+(state.project||stale?'':' projects'):''));
   const lines=stale?[]:withStopLines(running);
   $('activity').hidden=!lines.length;renderActivityLines($('activity-lines'),lines,elapsed);
   $('activity-failed').hidden=!failed.length;renderActivityLines($('activity-failed'),failed,at=>elapsed(at)+' ago');
@@ -1308,7 +1309,7 @@ updateViewport();
 
 // One list per kind: agreed To-Dos and ideas. View 'ideas' is the separate global Project ideas notebook.
 // Refresh keeps text selection, focus and unsaved edits intact; context switches clear selection.
-const todoViews={todo:{kind:'ready',name:'To-Do',empty:'No To-Dos in this context.'},'todo-ideas':{kind:'idea',name:'idea',empty:'No ideas in this context.'}};
+const todoViews={todo:{kind:'ready',name:'To-Do'},'todo-ideas':{kind:'idea',name:'idea'}};
 function clearTodoSelection(){state.todoSelection={ready:new Set(),idea:new Set()};}
 const todosOf=kind=>state.todos.filter(t=>(t.kind==='idea'?'idea':'ready')===kind);
 clearTodoSelection();state.todos=[];
@@ -1360,7 +1361,7 @@ function renderTodos(force=false){
   for(const view of Object.keys(todoViews)){renderTodoList(view,force);renderTodoExtra(view);}
 }
 function renderTodoList(view,force){
-  const {kind,empty}=todoViews[view],entries=todosOf(kind),chosen=state.todoSelection[kind];
+  const {kind}=todoViews[view],entries=todosOf(kind),chosen=state.todoSelection[kind];
   const list=$(view+'-list'),signature=JSON.stringify(entries);
   $(view+'-delete').disabled=!chosen.size;
   if(list.dataset.signature!==signature){
@@ -1383,7 +1384,6 @@ function renderTodoList(view,force){
       move.type='button';move.dataset.todoMove=entry.id;move.onclick=action(()=>moveTodo(entry));
       controls.append(edit,move);row.append(controls);list.append(row);
     }
-    if(!entries.length)list.append(element('p',empty,'empty'));
     if(listFocused&&focusId)list.querySelector(`[data-todo="${focusId}"][type="${focusKind}"]`)?.focus({preventScroll:true});
   }
   for(const box of list.querySelectorAll('input[type=checkbox]'))box.checked=chosen.has(box.dataset.todo);

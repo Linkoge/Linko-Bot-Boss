@@ -1358,7 +1358,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 "manager_lock": lock,
                 "project_id": project_id, "locked": locked(db, project_id),
                 "repo_name": (db.one("SELECT COALESCE(display_name,name) AS name FROM projects WHERE id=?", (project_id,))["name"]
-                              if project_id else "All Projects"),
+                              if project_id else "All"),
                 "providers": providers, "provider_visibility": provider_visibility(db, providers)}
         panel["routing"] = {
             "default_provider": default_provider(global_settings), "revision": global_settings["revision"],
