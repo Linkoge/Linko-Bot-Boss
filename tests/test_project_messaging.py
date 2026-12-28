@@ -303,8 +303,8 @@ def test_http_exchange_accepts_only_main_on_the_existing_peer_transport(tmp_path
     main_ip, vm_ip, other_ip = "100.64.1.1", "100.64.1.2", "100.64.1.3"
     shared = tmp_path / "machines.json"
     shared.write_text(json.dumps({"machines": [
-        {"name": name, "url": f"http://{ip}:8787"}
-        for name, ip in (("Main", main_ip), ("Coding", vm_ip), ("Other", other_ip))
+        {"name": "kitmint", "url": f"http://{main_ip}:8787", "main": True},
+        {"name": "Coding", "url": f"http://{vm_ip}:8787"}, {"name": "Main", "url": f"http://{other_ip}:8787"},
     ]}))
     monkeypatch.setenv(machines.SHARED_ENV, str(shared))
     settings = Settings(data_dir=tmp_path / "vm-data", project_roots=(tmp_path,), secure_cookie=False)
@@ -327,7 +327,7 @@ def test_http_exchange_accepts_only_main_on_the_existing_peer_transport(tmp_path
     assert unauthorized.post(machine_projects.PATH, json=packet).status_code == 403
     capability = {"X-Linko-Project-Messaging": "1"}
     assert direct.get(machine_projects.PATH, headers=capability).json()["project_messaging"] == 1
-    assert "project_messaging" not in unauthorized.get(machine_projects.PATH, headers=capability).json()
+    assert unauthorized.get(machine_projects.PATH, headers=capability).json()["project_messaging"] == 0
     reply = direct.post(machine_projects.PATH, json=packet)
     assert reply.status_code == 200, reply.text
     main.messaging.poll_reply(vm, reply.json())

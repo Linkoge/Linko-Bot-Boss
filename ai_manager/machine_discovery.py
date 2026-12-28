@@ -225,9 +225,11 @@ class Discovery:
                     entry['name'] = f"{entry['name']} ({peer['ip']})"
                 known.append(entry)
                 added.append({**entry, 'peer': peer['name']})
-        if added:
+        claimed = machines.claim_main(known, own, self.port)
+        if added or claimed:
             if machines.write_shared(known, self.path):
                 machines.commit_shared(self.path or None)
+        if added:
             log.info('machine discovery added %d machine(s): %s', len(added), ', '.join(a['name'] for a in added))
         details = [f"{row['peer']} ({row['ip']}): " + '; '.join(f"{x['url']} → {x['result']}" for x in row['results'])
                    for row in rows] or ['No online peers to probe']

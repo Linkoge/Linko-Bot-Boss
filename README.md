@@ -1355,10 +1355,12 @@ http/https URL (a bare `100.x.y.z:8787` or MagicDNS name gets `http://`).
 The list is the union of two sources, served by the owner-only `GET`/`PUT /api/machines` (`ai_manager/machines.py`; local
 entries: http/https only, no credentials, query or fragment, unique names/URLs, at most 50):
 
-- **Shared list**, `ai_manager/machines.json` (committed: only `name`, `url`, optional tailscale `hostname`; no secrets). On
-  read only tailnet addresses are kept (100.64.0.0/10, `*.ts.net`, a bare MagicDNS name); anything else is dropped with a log
+- **Shared list**, `ai_manager/machines.json` (committed: only `name`, `url`, optional tailscale `hostname`, and `main` on
+  Main's own entry; no secrets). On read only tailnet addresses are kept (100.64.0.0/10, `*.ts.net`, a bare MagicDNS name); anything else is dropped with a log
   line, so a repo change cannot add outside links. Every machine shows it, in its order: Main's entry comes first (Main moves
-  it there, whatever it is named).
+  it there, whatever it is named). Main also keeps `"main": true` on its own entry and on no other. The other machines
+  recognise Main only by that mark and the entry's Tailscale address: names, local entries and request headers never
+  count, and with no mark or several they refuse Main's project messages.
 - **Local entries** in this instance's settings (`machines`, plus `machines_hidden` for shared entries removed here). A local
   entry with the same url (or hostname and port) overrides the shared one (rename, hide).
 
@@ -2326,17 +2328,21 @@ and running Bot Boss project pair. To start a request for a Main project, type t
 To change the pairs, open the Bot Boss project on Main, tap the machine button and press **Connections**
 (`static/connections.js`). The list shows each pair with its machines. **Delete** asks once, then Main refuses new
 requests between the two; requests it already accepted finish. **+ Connect** lists the projects by machine and connects
-all ticked ones with each other. Offline machines show their last known projects, and a machine that never
-joined the bridge, such as a restricted instance, is `unavailable`. A deleted SYSadmin and Bot Boss pair stays in the list with **Connect**.
+all ticked ones with each other. Machines that are not connected show their last known
+projects. A small note after a machine's name says what Main's last poll, at most 35 seconds ago, proved: `offline`,
+`needs an update` (its version is too old to say whether it accepts Main), `refused Main` (also a restricted instance),
+`no projects`, `unavailable` (it answered with something else) or `not checked` (no recent poll).
+A deleted SYSadmin and Bot Boss pair stays in the list with **Connect**.
 
 The Connections API accepts only the owner's signed-in page: `GET /api/connections?project_id=...` and, on Main,
 `PUT /api/connections` with `projects` (two or more, all connected or none), or with `left`, `right` and boolean
 `connected` for one pair. Use the endpoint IDs returned in `projects`; only `selectable` ones on a listed machine are
 accepted. The response includes `pairs`, the `builtin` pair, `machines`, available `targets` for the selected source and
-bridge status. At most 4000 pairs are stored. Tests: `tests/test_connections.py`, `tests/test_connections_browser.py`.
+bridge status. At most 4000 pairs are stored. Tests: `tests/test_connections.py`, `tests/test_connections_main.py`,
+`tests/test_connections_browser.py`.
 The existing machine list provides the outbound Tailnet transport. Main sends and receives project messages through
-`POST /api/peer/projects` on the already listed VMs. VMs authenticate Main by its Tailnet address from the shared
-Main entry. They do not call Main or each other to deliver a message.
+`POST /api/peer/projects` on the already listed VMs. VMs authenticate Main by the Tailnet address of the
+one shared entry marked `main` ([Machines switcher](#machines-switcher)). They do not call Main or each other to deliver a message.
 
 Requests and receipts survive restarts. A task can ask up to three times, with one request open at a time.
 It parks for at most 30 minutes and gives its queue slot to the next task. The chat shows the waiting target and
@@ -2347,7 +2353,7 @@ task without a manager turn.
 
 For rollout, update Main and its participating unrestricted VMs through the normal release process. Until both
 ends support the exchange and Main can poll the VM over the existing Tailnet route, the bridge reports
-disconnected. The shared machine list must identify Main and each participating VM, and the Browser harness
+disconnected. The shared machine list must hold Main's marked entry and each participating VM, and the Browser harness
 requires Main's explicit machine role. The SYSadmin pair seeds once both projects are registered on Main.
 Recipient code tasks require the installed worker isolation and a Git worktree. They go through normal checks
 and merge, with deployment and deploy setup left to the destination owner. Existing handoff chat and task

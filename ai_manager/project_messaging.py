@@ -183,7 +183,6 @@ class Messaging:
             seed = self.seed(conn)
             local = self.local(conn)
             catalog = self.catalog(conn, local)
-            known = self.peers(conn)
             edges = (list(conn.execute("SELECT * FROM project_connections ORDER BY left_endpoint,right_endpoint"))
                      if self.main() else setting(conn, "project_bridge_pairs", []))
             source = f"{local}:{project}"
@@ -193,7 +192,8 @@ class Messaging:
                 "projects": [{"id": key, "name": name, "machine": machine(key),
                               "online": self.online(conn, machine(key)), "selectable": self.selectable(key, machines)}
                              for key, name in sorted(catalog.items()) if key != BROWSER],
-                "machines": [{**m, "online": self.online(conn, m["id"]), "known": m["id"] in known}
+                "machines": [{**m, "online": (online := self.online(conn, m["id"])),
+                              "state": "online" if online else self.bridge.state(m["id"]) if self.bridge else None}
                              for m in machines or []],
                 "builtin": list(seed) if seed else None,
                 "pairs": [list(edge) for edge in edges],
@@ -892,7 +892,14 @@ class Bridge:
         self.messaging, self.entries, self.transport = messaging, entries, transport
         self.next = 0
         self.jobs = {}
+        self.states = {}  # peer: (what its last poll proved, when)
         self.scan = None
+
+    def state(self, peer):
+        """Why a peer is not online, as its last poll proved it ('offline', 'update', 'refused' or 'unavailable');
+        None without a recent failed poll."""
+        state, at = self.states.get(peer, (None, 0))
+        return state if state != "online" and self.messaging.clock() - at <= ONLINE else None
 
     def start(self):
         if not self.messaging.main() or time.monotonic() < self.next or (self.scan and not self.scan.done()):
@@ -911,14 +918,16 @@ class Bridge:
                 self.jobs[peer] = asyncio.create_task(self.poll(row))
 
     async def poll(self, row):
-        peer = row["id"]
+        peer, state = row["id"], "unavailable"
         try:
-            reply = await asyncio.to_thread(self.transport, row["url"], self.messaging.outgoing(peer))
-            if reply:
+            answered, reply = await asyncio.to_thread(self.transport, row["url"], self.messaging.outgoing(peer))
+            if answered == "online":
                 self.messaging.poll_reply(peer, reply)
+            state = answered
         except (OSError, ValueError, KeyError, TypeError):
             pass  # Last successful poll ages out. Keep the journal for the next authorized connection.
         finally:
+            self.states[peer] = state, self.messaging.clock()
             self.jobs.pop(peer, None)
 
     async def close(self):

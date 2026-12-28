@@ -9,6 +9,7 @@ shown as text only.
 import ipaddress
 import json
 import re
+import ssl
 import threading
 import time
 import urllib.error
@@ -136,8 +137,8 @@ class Access:
         # An instance on this same computer has this address too, so only this instance's own entry is left out.
         peers = [m for m in listed if not m.get('self')]
         if main_only:
-            # Local overrides and caller-supplied headers cannot select Main.
-            mains = [m for m in machines.read_shared() if m["name"].casefold() == "main"]
+            # Only the mark in the shared list selects Main: no name, local override or caller-supplied header does.
+            mains = [m for m in machines.read_shared() if m.get('main')]
             if len(mains) != 1 or not any(machines.same(m, mains[0]) for m in peers):
                 return False
             peers = mains
@@ -147,6 +148,19 @@ class Access:
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+def failure(error) -> str:
+    """The state a failed request proves: 'offline', 'update' (no such page there: an older version), 'refused', or
+    'unavailable' when it answered with something else."""
+    if isinstance(error, urllib.error.HTTPError):
+        error.close()
+        # Tailscale Serve answers 502 for a Bot Boss that is not running.
+        return {401: 'refused', 403: 'refused', 404: 'update', 502: 'offline', 503: 'offline',
+                504: 'offline'}.get(error.code, 'unavailable')
+    if isinstance(error, (ValueError, RecursionError)) or isinstance(getattr(error, 'reason', None), ssl.SSLError):
+        return 'unavailable'
+    return 'offline'  # refused, unresolvable, timed out, broken off or not HTTP at all
 
 
 def fetch(url, headers=None, timeout=FETCH_SECONDS):
@@ -165,24 +179,20 @@ def fetch(url, headers=None, timeout=FETCH_SECONDS):
                 if time.monotonic() > deadline:
                     return 'offline', None
         projects = clean_answer(json.loads(body))
-    except urllib.error.HTTPError as error:
-        error.close()
-        # Tailscale Serve answers 502 for a Bot Boss that is not running.
-        return {404: 'update', 502: 'offline', 503: 'offline', 504: 'offline'}.get(error.code, 'unavailable'), None
-    except (ValueError, RecursionError):
-        return 'unavailable', None
-    except Exception:  # refused, unresolvable, timed out, broken off or not HTTP at all
-        return 'offline', None
+    except Exception as error:
+        state = failure(error)
+        return ('unavailable' if state == 'refused' else state), None
     return ('unavailable', None) if projects is None else ('online', projects)
 
 
 def exchange(url, packet, timeout=FETCH_SECONDS):
-    """Use the same Main-to-peer address and no-redirect transport as the project catalog."""
+    """(state, reply) over the same Main-to-peer address and no-redirect transport as the project catalog: 'online' with
+    the peer's reply, else a state of `failure` and None."""
     if not machines.tailnet_host(machines.host_of(url)):
-        return None
+        return 'unavailable', None
     body = json.dumps(packet, ensure_ascii=False, allow_nan=False).encode()
     if len(body) > MESSAGE_BYTES:
-        return None
+        return 'unavailable', None
     opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
     address = url.rstrip('/') + PATH
     deadline = time.monotonic() + timeout
@@ -192,19 +202,24 @@ def exchange(url, packet, timeout=FETCH_SECONDS):
         with opener.open(request, timeout=max(0.05, deadline - time.monotonic())) as response:
             while chunk := response.read1(16384):
                 size += len(chunk)
-                if size > limit or time.monotonic() > deadline:
+                if size > limit:
                     raise ValueError("Peer exchange exceeded its limits")
+                if time.monotonic() > deadline:
+                    raise TimeoutError
                 chunks.append(chunk)
         return json.loads(b"".join(chunks))
 
     try:
         hello = read(urllib.request.Request(address, headers={"X-Linko-Project-Messaging": "1"}), MAX_BYTES)
-        if not isinstance(hello, dict) or hello.get("project_messaging") != 1 or time.monotonic() >= deadline:
-            return None
-        return read(urllib.request.Request(address, data=body, headers={"Content-Type": "application/json"}),
+        if clean_answer(hello) is None:
+            return 'unavailable', None
+        if hello.get("project_messaging") != 1:
+            # A current version always says whether it accepts this caller; an answer without the field is an older one.
+            return ('refused' if "project_messaging" in hello else 'update'), None
+        return 'online', read(urllib.request.Request(address, data=body, headers={"Content-Type": "application/json"}),
                     MESSAGE_BYTES)
-    except (OSError, ValueError, RecursionError):
-        return None
+    except Exception as error:
+        return failure(error), None
 
 
 class PeerProjects:

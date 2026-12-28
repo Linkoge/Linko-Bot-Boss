@@ -401,7 +401,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         def other_machines(identity):
             return [dict(row, id=machine_list.shared_id(row["url"])) for row in
                     machine_list.mark_self(listed_machines(), identity, "", settings.port)
-                    if not row.get("self") and row["name"].casefold() != "main"
+                    if not row.get("self") and not row.get("main")
                     and machine_list.tailnet_host(machine_list.host_of(row["url"]))]
 
         def outbound_peers():
@@ -786,9 +786,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(403, 'Only for the Bot Boss machines on this list')
         projects = await asyncio.to_thread(machine_projects.own_projects, db, settings.fixed_project)
         response = {"projects": projects}
-        if (request.headers.get("x-linko-project-messaging") == "1" and messaging and not updater.main()
-                and await asyncio.to_thread(machine_access.allowed, request, trusted_proxies, main_only=True)):
-            response["project_messaging"] = 1
+        if request.headers.get("x-linko-project-messaging") == "1":  # 0 tells the caller that it is refused
+            response["project_messaging"] = int(bool(messaging) and not updater.main() and await asyncio.to_thread(
+                machine_access.allowed, request, trusted_proxies, main_only=True))
         return response
 
     @app.post(machine_projects.PATH)
@@ -1527,8 +1527,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if not updater.main():
             raise HTTPException(403, 'Add machines on Main')
         try:
-            saved = await asyncio.to_thread(save_main, db, body.get('machines'))
-            return {'machines': mark_self(saved, await asyncio.to_thread(discovery.identity), request.headers.get('host', ''), settings.port)}
+            identity = await asyncio.to_thread(discovery.identity)
+            saved = await asyncio.to_thread(save_main, db, body.get('machines'), None, identity, settings.port)
+            return {'machines': mark_self(saved, identity, request.headers.get('host', ''), settings.port)}
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
 

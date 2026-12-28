@@ -71,9 +71,9 @@ def test_the_list_never_outgrows_what_machines_accept(main, monkeypatch):
 def test_view_marks_machines_and_the_builtin_pair(main):
     messaging = main.messaging
     view = messaging.view()
-    assert view["machines"] == [{"id": "coding", "name": "Coding", "online": True, "known": True},
-                                {"id": "office", "name": "Office", "online": True, "known": True},
-                                {"id": "locked", "name": "Locked", "online": False, "known": False}]
+    assert view["machines"] == [{"id": "coding", "name": "Coding", "online": True, "state": "online"},
+                                {"id": "office", "name": "Office", "online": True, "state": "online"},
+                                {"id": "locked", "name": "Locked", "online": False, "state": None}]
     assert {p["id"] for p in view["projects"] if p["selectable"]} == {"coding:a", "coding:b", "office:c"}
     messaging.connect(*main.builtin, False)
     view = messaging.view()
@@ -102,7 +102,7 @@ async def test_delete_blocks_a_request_even_before_the_machine_hears_of_it(tmp_p
 def app_on(tmp_path, monkeypatch, role):
     monkeypatch.setenv("AI_MANAGER_MACHINE_ROLE", role)
     shared = tmp_path / "machines.json"
-    shared.write_text(json.dumps({"machines": [{"name": "Main", "url": "http://mainbox:8787"},
+    shared.write_text(json.dumps({"machines": [{"name": "kitmint", "url": "http://mainbox:8787", "main": True},
                                                {"name": "Coding", "url": "http://codebox:8787"}]}))
     monkeypatch.setenv(machines.SHARED_ENV, str(shared))
     checkout = tmp_path / "Bot Boss"
@@ -149,7 +149,7 @@ def test_only_the_owners_page_on_main_changes_the_list(tmp_path, monkeypatch):
     saved = owner.put("/api/connections", json=body)
     assert saved.status_code == 200, saved.text
     assert saved.json()["pairs"] == [body["projects"]]
-    assert saved.json()["machines"] == [{"id": coding, "name": "Coding", "online": True, "known": True}]
+    assert saved.json()["machines"] == [{"id": coding, "name": "Coding", "online": True, "state": "online"}]
     assert owner.get("/api/machines").json()["connections_project"] == app.state.boss
 
 

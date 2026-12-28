@@ -1,10 +1,11 @@
 """Saved machines (other Bot Boss instances) for the header menu's one-click instance switcher.
 
-Two sources, merged on every read: the shared list `ai_manager/machines.json` (committed; only name, url and an
-optional tailscale hostname; Main's discovery writes it, see machine_discovery.py) and this instance's own settings
-rows (`machines`: local additions, renames; `machines_hidden`: shared entries this instance hides). A local entry with
+Two sources, merged on every read: the shared list `ai_manager/machines.json` (committed; only name, url, an
+optional tailscale hostname and `main` on Main's own entry; only Main writes it, see also machine_discovery.py) and
+this instance's own settings rows (`machines`: local additions, renames; `machines_hidden`: shared entries this instance hides). A local entry with
 the same url or hostname overrides the shared one. The shared list's order is the order every machine shows; Main keeps
-its own entry first. Each instance keeps its own login.
+its own entry first and marks it (`claim_main`): the others recognise Main by that mark, never by its
+name. Each instance keeps its own login.
 """
 import hashlib
 import ipaddress
@@ -135,7 +136,8 @@ def read_shared(path=None) -> list[dict]:
         if url.lower() in urls:
             continue
         urls.add(url.lower())
-        out.append({'name': name, 'url': url, **({'hostname': hostname} if hostname else {})})
+        out.append({'name': name, 'url': url, **({'hostname': hostname} if hostname else {}),
+                    **({'main': True} if item.get('main') is True else {})})
     return out
 
 
@@ -155,11 +157,11 @@ def vm_role() -> bool:
 
 
 def write_shared(entries, path=None) -> bool:
-    """Atomically write the shared file (name, url, optional hostname only; no duplicate name or address); False when
-    nothing changed."""
+    """Atomically write the shared file (name, url, optional hostname and Main's mark only; no duplicate name or
+    address); False when nothing changed."""
     path = Path(path) if path else shared_path()
     entries = dedupe(entries)
-    body = json.dumps({'machines': [{k: e[k] for k in ('name', 'url', 'hostname') if e.get(k)} for e in entries]},
+    body = json.dumps({'machines': [{k: e[k] for k in ('name', 'url', 'hostname', 'main') if e.get(k)} for e in entries]},
                       indent=2) + '\n'
     try:
         if path.read_text() == body:
@@ -209,7 +211,7 @@ def read(db, shared=None, main=True) -> list[dict]:
         override = next((m for m in local if same(entry, m)), None)
         if override:  # the local entry replaces the shared one, in its place
             used.append(override)
-            out.append(override)
+            out.append({**override, **({'main': True} if entry.get('main') else {})})
         else:
             out.append({'id': shared_id(entry['url']), **entry, 'shared': True})
     return out + [m for m in local if m not in used]
@@ -270,9 +272,32 @@ def uncommitted(path) -> bool:
 IDENTITY = ['-c', 'user.name=Linko Bot Boss', '-c', 'user.email=bot-boss@linko.invalid']
 
 
-def save_main(db, items, path=None) -> list[dict]:
+def own_index(shared, identity, port=DEFAULT_PORT) -> int | None:
+    """Where this machine's own entry is, by its tailscale identity; None when it is not listed or not known."""
+    mine = self_entry(identity, port)
+    if not mine:
+        return None
+    at = next((i for i, s in enumerate(shared) if same(s, mine)), None)
+    if at is None:  # listed under its bare tailnet name or a web port
+        at = next((i for i, s in enumerate(mark_self(shared, identity, port=port)) if s.get('self')), None)
+    return at
+
+
+def claim_main(shared, identity, port=DEFAULT_PORT) -> bool:
+    """Main: put the mark on its own entry and on no other. While its own entry is unknown the marks stay as they are.
+    True when that changed `shared`."""
+    at = own_index(shared, identity, port)
+    if at is None or [i for i, s in enumerate(shared) if s.get('main')] == [at]:
+        return False
+    shared[:] = [{**{k: v for k, v in s.items() if k != 'main'}, **({'main': True} if i == at else {})}
+                 for i, s in enumerate(shared)]
+    return True
+
+
+def save_main(db, items, path=None, identity=(), port=DEFAULT_PORT) -> list[dict]:
     """Main: the hand-edited list becomes the shared file (tailnet entries: name, url, hostname only); anything else
-    (a non-tailnet URL) stays a local row on Main. Returns what Main now shows."""
+    (a non-tailnet URL) stays a local row on Main. Main's mark comes from the old list and `identity`, never from
+    `items`. Returns what Main now shows."""
     path = Path(path) if path else shared_path()
     cleaned = clean(items)
     old = read_shared(path)
@@ -281,9 +306,11 @@ def save_main(db, items, path=None) -> list[dict]:
         if tailnet_host(host_of(m['url'])):
             known = next((o for o in old if same(o, m)), None)
             shared.append({'name': m['name'], 'url': m['url'],
-                           **({'hostname': known['hostname']} if known and known.get('hostname') and known['url'].lower() == m['url'].lower() else {})})
+                           **({'hostname': known['hostname']} if known and known.get('hostname') and known['url'].lower() == m['url'].lower() else {}),
+                           **({'main': True} if known and known.get('main') else {})})
         else:
             local.append(m)
+    claim_main(shared, identity, port)
     if write_shared(shared, path):
         commit_shared(path)
     db.set_setting(KEY, local)
@@ -307,8 +334,9 @@ def self_entry(identity, port=DEFAULT_PORT, name='Main') -> dict | None:
 
 
 def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
-    """Main: move its old local tailnet entries into the shared file and make sure Main itself is listed, first (under
-    whatever name the list gives it); commit like a hand edit. Idempotent; True when the file changed. Does nothing on a VM."""
+    """Main: move its old local tailnet entries into the shared file and make sure Main itself is listed, first and
+    marked (under whatever name the list gives it); commit like a hand edit. Idempotent; True when the file
+    changed. Does nothing on a VM."""
     if vm_role():
         return False
     path = Path(path) if path else shared_path()
@@ -320,10 +348,9 @@ def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
             shared.append({'name': m['name'], 'url': m['url']})
     mine = self_entry(identity, port)
     if mine:
-        at = next((i for i, s in enumerate(shared) if same(s, mine)), None)
-        if at is None:  # listed under its bare tailnet name or a web port
-            at = next((i for i, s in enumerate(mark_self(shared, identity, port=port)) if s.get('self')), None)
+        at = own_index(shared, identity, port)
         shared.insert(0, mine if at is None else shared.pop(at))
+        claim_main(shared, identity, port)
     changed = write_shared(shared[:MAX_MACHINES], path)
     if time.monotonic() - STARTED >= COMMIT_GRACE and (changed or uncommitted(path)):
         commit_shared(path)  # never right after startup: a new HEAD there makes the deploy health check fail
