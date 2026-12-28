@@ -28,7 +28,7 @@ UPLOAD_HARNESSES = frozenset({"office", "humanizer"})
 # A notice turn for an untrusted result may only read and record idea To-Dos; these always wait for the owner.
 BLOCKED = frozenset({"delegate", "continue", "host_helper", "admin", "cloud", "autopilot_goal", "deploy", "save_deploy_setup",
                      "emergency_repair", "set_auto_mode", "pause_project", "resume_project", "hold", "release",
-                     "cancel"})
+                     "cancel", "archive_todo"})
 LOCAL_HOSTS = re.compile(r"^(localhost|127(\.\d+){3}|0\.0\.0\.0|::1|\[::1\]|[^.]+|.*\.(local|localhost|internal|lan|"
                          r"test|example|invalid|ts\.net))$", re.I)
 URL = re.compile(r"\b(?:https?|git|ssh|ftp)://[^\s'\"<>)]+|\bgit@[\w.-]+:[\w./-]+", re.I)

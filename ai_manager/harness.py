@@ -72,7 +72,7 @@ SELECTION = "harness_selection:"  # + project id or "global"
 TASK_EVENT = "task.harness"
 # Every manager action the application has (the manager tool's enum); a harness can only narrow this list.
 MANAGER_ACTIONS = ("deploy", "deployment_status", "save_deploy_setup", "emergency_repair", "repair_status",
-                   "list_todos", "save_todo", "delegate", "continue", "hold", "release", "cancel", "read_document",
+                   "list_todos", "save_todo", "archive_todo", "delegate", "continue", "hold", "release", "cancel", "read_document",
                    "list_files", "search_code", "screenshot", "read_memory", "read_project", "list_memory",
                    "list_history", "read_task", "read_result", "list_tasks", "read_history", "pause_project",
                    "resume_project", "set_auto_mode", "auto_summary")

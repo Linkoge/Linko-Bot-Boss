@@ -33,4 +33,4 @@ Trust:
   file on Main (AI_MANAGER_GITHUB_ADMIN_TOKEN); the Tailscale and Cloudflare keys are entered with `cloud-keys` on Main and
   readable by root only. When one is missing, tell the owner which of these to do.
 
-Keep To-Dos with save_todo / list_todos for follow-ups. Answer briefly and plainly.
+Keep To-Dos with save_todo / list_todos for follow-ups; archive_todo removes one when the owner asks. Answer briefly and plainly.

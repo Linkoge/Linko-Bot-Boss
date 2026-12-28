@@ -239,6 +239,32 @@ class Todos:
                 self.db.event(conn, "todo.archived", {"todo_id": row["id"]}, row["project_id"])
         return {"archived": len(ids)}
 
+    def remove(self, entry_id, project_id, done_task=None, execution_id=None):
+        """The manager's archive_todo: the same reversible archive for one entry; repeating it changes nothing.
+        done_task: the finished task that made the entry unnecessary, kept in the event as the reason."""
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM todos WHERE id=?", (entry_id,)).fetchone()
+            if not row or row["project_id"] != project_id:
+                raise ValueError("To-Do belongs to another project or does not exist")
+            if done_task:
+                task = conn.execute("SELECT project_id,state FROM tasks WHERE id=?", (done_task,)).fetchone()
+                if not task or task["project_id"] != project_id:
+                    raise ValueError("That task belongs to another project or does not exist")
+                if task["state"] != "done":
+                    raise ValueError("That task is not done, so it cannot be the reason to archive a To-Do")
+            if row["archived_at"] is None:
+                # last_task_id: a failed try that was continued works on this entry again.
+                if conn.execute("SELECT 1 FROM tasks WHERE id IN (?,?) AND state IN ('queued','running')",
+                                (row["task_id"], row["last_task_id"])).fetchone():
+                    raise ValueError("This To-Do's task is still queued or running; cancel or finish that task first")
+                now = time.time()
+                conn.execute("UPDATE todos SET archived_at=?,updated_at=? WHERE id=?", (now, now, entry_id))
+                self.db.event(conn, "todo.archived", {"todo_id": entry_id, "by": "manager",
+                                                      **({"completed_by": done_task} if done_task else {})},
+                              project_id, done_task, execution_id)
+        return {"todo_id": entry_id, "title": row["title"], "kind": row["kind"], "status": "archived",
+                "already": row["archived_at"] is not None, "restore": "the owner can restore it from Archive"}
+
     def consume(self, conn, ids, project_id, task_id, reason="Started on owner request"):
         """Mark the started To-Dos in progress (task_id set, hidden from the list) inside the accepting task transaction; a replayed start is a no-op."""
         if not ids or len(ids) > 200 or len(set(ids)) != len(ids):

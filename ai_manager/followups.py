@@ -180,6 +180,13 @@ class Followups:
                 if not entry or entry["kind"] != "idea":
                     raise refuse("a notice may not change a To-Do that is not an idea")
             return None
+        if action == "archive_todo":  # finished work clears its leftover copy; Todos.remove checks the task and the project
+            if not self.source(params.get("manager_execution_id")):
+                raise refuse("there is no worker result in this turn")
+            entry = self.db.one("SELECT kind FROM todos WHERE id=?", (args.get("todo_id"),))
+            if not entry or entry["kind"] != "ready" or not args.get("task_id"):
+                raise refuse("a notice may only archive a ready To-Do, with the task_id of the done task that finished it")
+            return None
         if action in NOTICE_READS:
             return None
         if action in RECOVERY:

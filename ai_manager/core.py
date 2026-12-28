@@ -1,5 +1,5 @@
 """Task-execution core: one queue per project (one running task each, projects in parallel; on Main an owner's
-parallel-send or fast-lane task may run beside it, at most MAX_PARALLEL), durable repair rounds, a watchdog. See README.md.
+parallel or fast-lane task may run beside it, at most MAX_PARALLEL), durable repair rounds, a watchdog. See README.md.
 
 States: queued -> running -> done | failed. `held` is a flag on a queued task (skipped until released); order within
 a project is the only dependency. A worker implements on an isolated branch, the application runs the permanent checks
@@ -34,6 +34,7 @@ from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
 from .deploy_auto import ACCEPTANCE, OBJECTIVE, SETUP_FILE, TITLE
 from .fence import Busy, main_branch
+from .git_commands import git_bytes
 from . import harness as harnesses
 from .harness import builtin
 from .listing import CARD_WINDOW, bounded_listing
@@ -163,6 +164,26 @@ def changed_files(root, base):
     except ValueError:  # not a repository or unknown base
         return set()
     return paths
+
+
+FILES_SHOWN = 100
+
+
+def files_so_far(root, base):
+    """What a running task has touched, for the manager's judgement about parallel work: committed, uncommitted and new
+    files. Unlike changed_files, a failed or partial read is `unknown`, never an empty list. It takes no Git locks."""
+    found, problem = set(), ""
+    for args in (("diff", "--name-only", "--no-renames", "-z", base, "--"),
+                 ("ls-files", "--others", "--exclude-standard", "-z")):
+        result = git_bytes(root, "-c", "core.fsmonitor=false", *args, check=False, timeout=15, env={"GIT_OPTIONAL_LOCKS": "0"})
+        if result.returncode or result.stderr.strip():  # an unreadable folder is only a warning to Git
+            problem = "Git could not read the whole workspace"
+        if not result.returncode:
+            found |= {name.decode(errors="replace") for name in result.stdout.split(b"\0") if name}
+    files = {"files": [name[:300] for name in sorted(found)[:FILES_SHOWN]], "total": len(found)}
+    if problem:
+        return {"status": "unknown", "reason": problem, **({"seen": files} if found else {})}
+    return {"status": "known", **files}
 
 
 def docs_only(root, base):
@@ -346,7 +367,7 @@ class Tasks:
             model_route=None, todos=None, reuse_objective=True, chain_root=None, chain_parent=None, on_create=None,
             harness=None, parallel=False, start_at=None, fast=False):
         """harness: a worker harness id, else the project's default (Coding under Automatic); recorded once and kept (shown = dispatched).
-        parallel: the owner's parallel send (Main only, checked by the caller): may run beside the project's running
+        parallel: the owner's parallel send or chat request (Main only, checked by the caller): may run beside the project's running
         tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge.
         fast: the owner's fast lane (Main only, checked by the caller; fast_lane.py), claimed like parallel but first.
         start_at: the owner's schedule, already checked by start_time()."""
@@ -535,6 +556,25 @@ class Tasks:
                 claimed = task["id"]
                 break
         return self.get(claimed) if claimed else None
+
+    def run_beside(self, task_id):
+        """The owner asked in chat (Main only, checked by the caller) to start a waiting task beside the running one: the
+        parallel-send flag, and a hold ends."""
+        with self.db.transaction() as conn:
+            task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not task or task_id in self.db.setting("archived_tasks", {}):
+                raise ValueError("Unknown or archived task")
+            self.available(conn, task["project_id"])
+            if task["state"] != "queued":
+                raise ValueError("This task is already running" if task["state"] == "running" else "This task has already finished")
+            now = time.time()
+            if task["start_at"] and task["start_at"] > now:
+                raise ValueError("This task waits for the start time the owner set; they can start it now on its card")
+            if task["held"] or not (task["parallel"] or task["fast"]):
+                conn.execute("UPDATE tasks SET held=0,parallel=?,revision=revision+1,updated_at=? WHERE id=?",
+                             (int(not task["fast"]), now, task_id))
+                self.db.event(conn, "task.parallel", {"released": bool(task["held"])}, task["project_id"], task_id)
+        return self.get(task_id)
 
     def request_merge(self, task_id):
         """Owner asked to deploy a finished task whose branch never reached main: it goes round again at the merge stage,
@@ -964,6 +1004,15 @@ class Core:
                          (str(root), branch, base, task["id"]))
             self.db.event(conn, "task.workspace", {"path": str(root), "branch": branch, "base": base}, project["id"], task["id"])
         return root
+
+    def changed_so_far(self, task, project):
+        """read_task's evidence for a running task: files_so_far of its own workspace, else an explicit unknown."""
+        try:
+            if not task["workspace"] or not task["workspace_base"]:
+                raise ValueError("The task has no separate workspace yet")
+            return files_so_far(self.workspace(task, project), task["workspace_base"])
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            return {"status": "unknown", "reason": str(error)[:200] or "The workspace could not be read"}
 
     def visual_howto(self):
         tool = (harnesses.BUILTIN_DIR / "visual").resolve() / "tools" / "visual.py"

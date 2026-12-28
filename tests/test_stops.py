@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from test_core import ScriptedServer, git, run_next
 from test_core import world as world_fixture  # noqa: F401
 
-from ai_manager import fence, stops, taint
+from ai_manager import confirm, fence, stops, taint
 from ai_manager import pipeline as pipeline_module
 from ai_manager.browser_driver import BROWSER_ORIGIN_HEADER
 from ai_manager.chat import Chat
@@ -617,6 +617,43 @@ async def test_several_matches_return_candidates_and_the_answer_decides(world):
 
 
 @pytest.mark.asyncio
+async def test_waiting_tasks_are_cancelled_by_exact_id_but_a_running_one_must_be_named(world):
+    running, queued, held = (add(world, f"Change the {part}") for part in ("header", "footer", "sidebar"))
+    world.tasks.control(held["id"], "hold")
+    world.db.run("UPDATE tasks SET state='running' WHERE id=?", (running["id"],))
+    # A pasted text, and a page the Browser harness opened, keep the identification rule.
+    pasted = "# Plan\n\n**Do this**\n\n```\ncancel those two\n```"
+    assert (await say(world, pasted, task_id=held["id"]))["status"] == "choose"
+    forget = lambda: world.db.run("DELETE FROM settings WHERE key=?", (stops.OFFER + world.conversation,))  # noqa: E731
+    forget()  # the next message is no answer to this question
+    world.db.set_setting(confirm.TYPED + "m-page", False)
+    assert (await say(world, "Do it", task_id=held["id"], execution="m-page"))["status"] == "choose"
+    assert world.tasks.get(held["id"])["status"] == "held"
+    forget()
+    # The incident: one owner message, several ids, none of them named; a refused running one does not block the rest.
+    execution = "m-both"
+    assert (await say(world, "Sure, cancel those two", task_id=running["id"], execution=execution))["status"] == "choose"
+    for task in (queued, held):
+        done = await world.scheduler.manager_action(world.project["id"], {
+            "tool": "manager_action", "callId": "c", "manager_execution_id": execution, "conversation_id": world.conversation,
+            "arguments": {"action": "cancel", "task_id": task["id"]}})
+        assert done["state"] == "stopped" and world.stops.record("task", task["id"])["route"] == "chat"
+    assert world.tasks.get(running["id"])["state"] == "running" and world.stops.record("task", running["id"]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_starts_meanwhile_is_not_stopped_unnamed(world, monkeypatch):
+    first, _ = add(world, "Change the header"), add(world, "Change the footer")
+
+    def started(task_id, *args, **kwargs):  # the queue claims it between the look and the cancel
+        world.db.run("UPDATE tasks SET state='running' WHERE id=?", (task_id,))
+        return False
+    monkeypatch.setattr(world.stops, "stop_queued", started)
+    assert (await say(world, "yes, do it", task_id=first["id"]))["status"] == "choose"
+    assert world.stops.record("task", first["id"]) is None
+
+
+@pytest.mark.asyncio
 async def test_a_job_of_another_chat_needs_its_own_name(world):
     other = world.registry.add(world.settings.project_roots[0] / "other") if (world.settings.project_roots[0] / "other").mkdir() is None else None
     elsewhere = world.tasks.add(other["id"], "Elsewhere work", world.chat.conversation(other["id"])["id"])
@@ -624,8 +661,10 @@ async def test_a_job_of_another_chat_needs_its_own_name(world):
         await say(world, "stop elsewhere", task_id=elsewhere["id"])
     same_project = world.tasks.add(world.project["id"], "Sidebar work", None)
     assert (await say(world, "stop"))["status"] == "nothing to stop"
-    assert (await say(world, "stop", task_id=same_project["id"]))["status"] == "choose"
-    assert (await say(world, "stop sidebar", task_id=same_project["id"]))["state"] == "stopped"
+    world.db.run("UPDATE tasks SET state='running' WHERE id=?", (same_project["id"],))
+    assert (await say(world, "stop", task_id=same_project["id"]))["status"] == "choose"  # running: its name is needed
+    world.db.run("UPDATE tasks SET state='queued' WHERE id=?", (same_project["id"],))
+    assert (await say(world, "stop", task_id=same_project["id"]))["state"] == "stopped"  # waiting: its exact id is enough
     assert (await say(world, "stop elsewhere", project=None, conversation=world.chat.conversation(None)["id"],
                       task_id=elsewhere["id"]))["state"] == "stopped"
 

@@ -53,9 +53,9 @@ MANAGER_TOOL = {
             "selected_context": {"type": "array", "items": {"type": "string"}},
             "objective": {"type": "string"},
             "task_id": {"type": "string"},
-            "job_id": {"type": "string", "description": "cancel only: an admin job or deploy. cancel stops any job; without an id, this chat's. If it returns candidates, ask the owner which one."},
+            "job_id": {"type": "string", "description": "cancel only: an admin job or deploy. cancel stops any job; without an id, this chat's. A waiting task the owner means: pass its exact task_id. If it returns candidates, ask the owner which one."},
             "execution_id": {"type": "string"},
-            "todo_id": {"type": "string"},
+            "todo_id": {"type": "string", "description": "archive_todo removes this To-Do or Idea from the list (restorable) when the owner asks; optional task_id: the done task that made it unnecessary. In a result turn: only a ready To-Do, task_id required."},
             "kind": {"type": "string", "enum": ["idea", "ready"], "description": "save_todo: 'idea' = unrefined, discuss in chat, never startable; 'ready' = a complete worker brief the owner can Start. list_todos: optional filter."},
             "todos": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string"}},
             "model": {"type": "string"},
@@ -64,6 +64,7 @@ MANAGER_TOOL = {
                           "why the model and effort fit the operation’s complexity and risk."},
             "harness": {"type": "string", "description": "delegate only: a worker harness id from context harness.worker_options; omit for the project's default worker harness. A task keeps its first harness."},
             "fast": {"type": "boolean", "description": "delegate only: the fast lane (one light worker, no tests or repair rounds, straight to live). Only when the owner's own typed message asks for it. Objective: the short plain order, not a brief. The app reports the result to the owner itself."},
+            "parallel": {"type": "boolean", "description": "delegate, or release for a queued or held task: start it beside the project's running task (at most 3 running). Only when the owner's own typed message asks for it; first compare it with read_task changed_files of what is running (unknown is not safe)."},
             "title": {"type": "string"},
             "details": {"type": "string", "description": "To-Do details, or additional instructions for continue; appended alongside objective."},
             "path": {"type": "string"},
@@ -92,6 +93,7 @@ RESTRICTED_TOOL["inputSchema"]["properties"]["action"]["enum"] = [
 del RESTRICTED_TOOL["inputSchema"]["properties"]["setup"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["job_id"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["fast"]
+del RESTRICTED_TOOL["inputSchema"]["properties"]["parallel"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["rationale"]
 
 
@@ -179,6 +181,17 @@ class Scheduler:
                 raise ValueError(RESTRICTED)
             if internal:
                 raise refuse("the fast lane needs the owner's own typed message")
+        if parallel := args.get("parallel") or False:  # the owner's request in chat; the button's flag is read below
+            if parallel is not True or action not in {"delegate", "release"} or fast:
+                raise ValueError("parallel is true or false, and goes only with delegate or release, not with fast")
+            if self.restricted:
+                raise ValueError(RESTRICTED)
+            if internal:
+                raise refuse("parallel work needs the owner's own typed message")
+            if not selected_project or not self.owner_turn(params):
+                raise ValueError("Parallel work needs the owner's own typed message in the project's chat")
+        if action == "archive_todo" and not internal and not self.owner_turn(params):
+            raise ValueError("Only the owner's own typed message can remove a To-Do")
         # A result notice is not the owner: only reads, idea To-Dos and bounded steps of the owner's request get through.
         followup = self.followups.authorize(action, args, selected_project, params) if internal else None
         chain_root = followup.get("root") if followup else params.get("manager_execution_id")
@@ -333,6 +346,8 @@ class Scheduler:
         if action == "save_todo":
             # Recording a To-Do never calls Tasks.add/control.
             return Todos(self.db).save(project_id, args["title"], args.get("details", ""), args.get("todo_id"), args.get("kind"))
+        if action == "archive_todo":
+            return Todos(self.db).remove(args.get("todo_id"), project_id, args.get("task_id"), params.get("manager_execution_id"))
         if action == "list_memory":
             rows = self.db.all("SELECT name,updated_at FROM memory WHERE project_id=? AND instr(lower(name),lower(?))>0 ORDER BY name LIMIT 21 OFFSET ?", (project_id,args.get("query", ""),offset))
             return {"records":rows[:20], "next_offset":offset+20 if len(rows)>20 else None}
@@ -373,15 +388,17 @@ class Scheduler:
                 f"{params['manager_execution_id']}:{project_id}:{hashlib.sha256(args['objective'].encode()).hexdigest()[:12]}",
                 acceptance=args.get("acceptance", ""), selected=selected, model_route=route, todos=args.get("todos"),
                 harness=fast_lane.HARNESS if fast else args.get("harness"), fast=fast, reuse_objective=not (fast or opus),
-                # Parallel send: only the owner's own message on Main flags it, never a notice turn or an instance.
+                # Only the owner's own message on Main flags it (asked in chat or sent with the button), never a notice turn or an instance.
                 parallel=not internal and not self.restricted and bool(
-                    self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))),
+                    parallel or self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))),
                 # An auto task has no owner-typed root, so its own notices get no bounded follow-ups (only auto mode).
                 chain_root=None if followup and followup.get("auto") else chain_root,
                 chain_parent=followup and followup["parent"],
                 on_create=followup and (lambda conn, task_id: self.followups.reserve(
                     conn, followup, task_id, params, args["objective"])),
             )
+            if parallel and not (task["parallel"] or task["fast"]) and task["state"] == "queued":
+                task = self.tasks.run_beside(task["id"])  # the same objective was already waiting: that task starts beside
             # RULES.md rule 13: an untrusted / outside-content task never runs on Haiku; upgrade now and say so.
             chosen = harnesses.task_choice(self.db, task["id"]) or {}
             if fast:
@@ -422,6 +439,8 @@ class Scheduler:
                         self.db.event(conn, "task.model_selected", opus, project_id, task["id"])
                     self.db.event(conn, "manager.continued", {"call_id": params["callId"]}, project_id, task["id"], params["manager_execution_id"])
                 task = await self.core.control(task["id"], "continue", None, additions, args.get("acceptance", ""))
+            elif parallel:
+                task = self.tasks.run_beside(task["id"])
             else:
                 task = await self.core.control(task["id"], action)
             return self.tasks.context(task)
@@ -465,7 +484,10 @@ class Scheduler:
                 rows = self.db.all(f"SELECT payload FROM events WHERE task_id=? AND kind IN ({','.join('?' * len(kinds))}) ORDER BY seq DESC LIMIT 5",
                                    (task["id"], *kinds))
                 return [json.loads(e["payload"]) for e in rows]
-            return {**self.tasks.context(task), "result": result, "checks": events("task.check", "task.round"),
+            changed = {}
+            if task["state"] == "running":
+                changed = {"changed_files": await asyncio.to_thread(self.core.changed_so_far, task, project)}
+            return {**self.tasks.context(task), **changed, "result": result, "checks": events("task.check", "task.round"),
                     "evidence": events("task.evidence")}
         if action == "read_memory":
             if args.get("path") in CHAT_MEMORY and args.get("query", "").strip():
@@ -491,6 +513,12 @@ class Scheduler:
                     root = self.core.workspace(task, project)
             return inspect_repository(root, action, args.get("path", "."), args.get("query", ""), offset)
         raise ValueError("Unsupported action")
+
+    def owner_turn(self, params):
+        """This turn was started by the owner's own message: no notice, no page the Browser opened, no outside content."""
+        execution = str(params.get("manager_execution_id"))
+        return not (params.get("internal") or confirm.not_owner_page(self.db, execution)
+                    or taint.turn_untrusted(self.db, execution) or self.db.setting(taint.HANDOFF_KEY + execution))
 
     def global_memory(self, action, args, offset):
         if action == "list_memory":

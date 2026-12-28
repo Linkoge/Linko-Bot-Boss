@@ -27,10 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # sha256 of the archived Linko manager prompt (harnesses/archive/linko-manager, never loaded: kept as it was) and of
 # Zero's prompt text between RULES and the architecture guide (re-pin it when Zero's prompt changes on purpose).
 LINKO_ARCHIVED = "a2c69dcec1ac686df944c6016ab67da2755b000a949c6475a3c5fa4244d95c0a"
-ZERO_BODY = "4674fcf03490cd5ff51c4919c719760160926e3ca3c554d18008747a81d2cb16"
+ZERO_BODY = "4c344a4c481db319937719098d5d3583c0e2103e36d4035c24817a74fe10bfce"
 # sha256 of the manager tools with the optional delegate harness field omitted.
-TOOL_BEFORE = "968d835e4188b44d7ee9f3a922ae99e935471da8b57f5fcf5b3dae0cd224bb9c"
-RESTRICTED_TOOL_BEFORE = "7aff26e106671ef2536fa92af301329bf3d66c42f5919b3e640056f6314a40ce"
+TOOL_BEFORE = "740f52cc5a352b5630f03c614b53f5d21e69ddb2f57a02e43819af330056d420"
+RESTRICTED_TOOL_BEFORE = "7fde01aed301e0f9a80009f1b68567fe0e970b9c4e8f1b619e18d2812174bf91"
 
 
 def digest(text):

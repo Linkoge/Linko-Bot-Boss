@@ -21,8 +21,8 @@ and report the generated initial owner password to them once, in chat.
 
 ## How work runs
 
-One queue per project: at most one running task per project, in strict queue order, while tasks of different
-projects run in parallel (no global cap, no exceptions per project). A deploy repair (see **Repair rounds** below) is its
+One queue per project: one running task per project, in strict queue order, unless the owner asks for parallel work (below),
+while tasks of different projects run in parallel (no global cap). A deploy repair (see **Repair rounds** below) is its
 project's next task, because every later deploy would fail on the same `main`. States: **queued → running → done | failed**. A
 **held** task is a queued task with the hold flag set; it is skipped until released. Order within a project is the only
 dependency. The code is `ai_manager/core.py`.
@@ -59,6 +59,11 @@ that ran beside a parallel task is re-tested on the current main and merged fast
 brings the new main in and is tested again). A conflict with main goes back to its worker as a merge repair round to redo the
 change on top of main, never as "(AI version)" copies. Instances never render the button; their server rejects the flag (403)
 and their queue ignores it.
+The owner can also ask for it in the project's chat: the manager sets the same flag with `parallel` on `delegate`, or on `release`
+for a task that is already queued or held (`Tasks.run_beside`; a task with a future start time is refused). The application
+accepts it only in the owner's own typed turn on Main. For a running task `read_task` returns `changed_files`: up to 100 paths
+changed so far against its base, uncommitted ones included, or `status: unknown` when its workspace cannot be read. The manager
+compares the work first and warns the owner before starting something that is likely to collide; that is guidance, not a gate.
 
 **Fast lane (Main only).** For small, low-stakes work where speed matters more than quality (`ai_manager/fast_lane.py`, the
 flag `tasks.fast`). There are two ways in:
@@ -239,7 +244,8 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    the previous follow-up's in the chain is refused, and so are paused, offline, archived or removed projects, tasks
    without an owner-typed root (for example Create deploy setup tasks) and stale results. From a notice turn the
    application rejects every other state-changing action (save_deploy_setup, hold, release, cancel, pause/resume project,
-   To-Do Start, `ready` To-Dos); owner-typed messages are unaffected. A follow-up is a normal queued
+   To-Do Start, saving `ready` To-Dos, parallel work); it may archive a `ready` To-Do only with the id of a done task of the same
+   project. Owner-typed messages are unaffected. A follow-up is a normal queued
    task (visible, cancellable, normal checks, 5 repair rounds, merge, deploy with rollback) and the originating chat gets one
    line, `Auto follow-up N/3: ...`, with the request it belongs to. When refused or at the limit the manager starts nothing
    and summarizes what is open.
@@ -464,8 +470,11 @@ script, with `protect "LABEL" -- COMMAND`; the mark ends with that process. Afte
 only on the owner's page and never for a deploy. An admin job's turn deadline stays the upper bound of the wait.
 
 **In chat.** Only the owner's own message can stop a job, and it stops at once; result notices, untrusted turns and Browser handoffs are
-refused. Without an id the action means the jobs this chat started. Several matches return `candidates` and nothing stops until the
-owner names one. A job of another chat needs its id or a distinctive word of its title in the owner's message.
+refused. A waiting (queued or held) task of the chat's project is cancelled directly when the manager passes its exact `task_id`,
+unless the message looks pasted or the manager is answering its own question in the same turn. For running tasks, admin jobs and
+deploys the owner's words must identify the job: without an id the action means the jobs this chat started, several matches return
+`candidates` and nothing stops until the owner names one, and a job of another chat needs its id or a distinctive word of its title
+in the owner's message.
 
 **On the page** (`static/stop-jobs.js`). **Stop** in the ▾ chat menu lists the selected project's jobs, or every job in All
 Projects, and choosing one stops it; **Stop** on a task card stops that task. The same dialog then shows what happens. (**Stop
@@ -2471,7 +2480,8 @@ retains the original conversation and complete source, and marks the entry in pr
 The scheduler tick (`Todos.reconcile`) then follows the task: done archives the entry
 (`archived_at`, never deleted; the collapsed **Archive** in the To-Do and Ideas tabs has a Restore button,
 `POST /api/todos/{id}/restore`), failed or cancelled returns it to the list with a short
-`note` ("Last try failed: …"). Flaky-test To-Dos (`ai_manager/flaky.py`) are archived when
+`note` ("Last try failed: …"). In chat the manager's `archive_todo` puts an entry in the same Archive when the owner asks
+(`Todos.remove`; an optional done task is recorded as the reason; refused while the entry's task is queued or running). Flaky-test To-Dos (`ai_manager/flaky.py`) are archived when
 the journal records the test fixed; 3+ tests sharing an error signature make one grouped To-Do;
 new auto-created ones (`todos.auto`) appear once in the manager prompt as `new_auto_todos`. A durable per-entry handoff makes repeat clicks,
 concurrent requests and retries after a lost response return the original task. Catalog,

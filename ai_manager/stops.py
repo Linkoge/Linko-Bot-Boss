@@ -700,11 +700,12 @@ class Stops:
 
     async def from_chat(self, args, selected_project, params, restricted=False):
         """The manager's `cancel`: only for the owner's own typed message of this very turn, never to force a protected step.
+        A waiting task of the chat's project named by its exact id is cancelled at once; anything else must be identified.
         Result notices are refused before this (followups.authorize, taint.refusal)."""
         execution_id, conversation = params.get("manager_execution_id"), params["conversation_id"]
         message = self.db.one("SELECT content FROM messages WHERE execution_id=? AND role='user' AND conversation_id=?",
                               (execution_id, conversation))
-        from . import taint
+        from . import confirm, risk, taint
         if (params.get("internal") or not message or taint.turn_untrusted(self.db, execution_id)
                 or self.db.setting(taint.HANDOFF_KEY + str(execution_id))):
             raise ValueError("Only the owner's own typed message can stop a job")
@@ -719,20 +720,30 @@ class Stops:
         elif not own:
             return {"status": "nothing to stop", "note": "No job of this chat is waiting or running. Name another job by its id."}
         else:
-            return self.offer(conversation, execution_id, own)
+            return self.offer(conversation, execution_id, own, unnamed=True)
+        # Not in answer to the question this very turn just raised, nor for a pasted text or a page the Browser opened.
+        if (target["kind"] == "task" and selected_project and not (offer.get("execution") == execution_id and offer.get("unnamed"))
+                and not risk.looks_pasted(text) and not confirm.not_owner_page(self.db, execution_id)
+                and self.stop_queued(target["id"], route="chat")):  # False once it started: then the rule below holds
+            self.db.run("DELETE FROM settings WHERE key=?", (OFFER + conversation,))
+            return self.stopped_from_chat(target, self.view("task", target["id"]))
         is_own = any((c["kind"], c["id"]) == (target["kind"], target["id"]) for c in own)
         answered = [target["kind"], target["id"]] in offered
         if not (answered or len(own) == 1 and is_own or names(text, target, own)):
             view = self.view(target["kind"], target["id"])
             return self.offer(conversation, execution_id, own if is_own else [*own, {**target, "state": view["state"]}])
         self.db.run("DELETE FROM settings WHERE key=?", (OFFER + conversation,))
-        state = await self.stop(target["kind"], target["id"], route="chat")
+        return self.stopped_from_chat(target, await self.stop(target["kind"], target["id"], route="chat"))
+
+    def stopped_from_chat(self, target, state):
         context = self.core.tasks.context(self.core.tasks.get(target["id"])) if target["kind"] == "task" else {}
         return {**context, **state, "title": target["title"]}
 
-    def offer(self, conversation, execution_id, jobs):
+    def offer(self, conversation, execution_id, jobs, unnamed=False):
+        before = self.db.setting(OFFER + conversation) or {}
+        unnamed = unnamed or before.get("execution") == execution_id and before.get("unnamed", False)
         with self.db.transaction() as conn:
             conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         (OFFER + conversation, json.dumps({"at": time.time(), "execution": execution_id,
+                         (OFFER + conversation, json.dumps({"at": time.time(), "execution": execution_id, "unnamed": unnamed,
                                                             "jobs": [[j["kind"], j["id"]] for j in jobs]})))
         return {"status": "choose", "note": CHOOSE, "candidates": jobs}
