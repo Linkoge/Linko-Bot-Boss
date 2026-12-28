@@ -71,6 +71,8 @@ function restoreCachedChat(selection){
 function clearChatCache(){clearTimeout(chatCacheWrite);chatCache.clear();sessionStorage.removeItem(chatCacheKey);}
 const submissionKey = 'linko-chat-submissions-v1';
 const submissions = new Map(JSON.parse(sessionStorage.getItem(submissionKey)||'[]'));
+const handoffCommand=/^\/bot-boss(?=\s|$)/;
+let typedDraft='', typedEdit=false;
 // Settings intents and owner chat acceptance share one order, including background favorite recall.
 let modelIntentQueue=Promise.resolve(),modelSelectionError=null;
 function orderModelIntent(run){const next=modelIntentQueue.then(run);modelIntentQueue=next.catch(()=>{});return next;}
@@ -474,6 +476,7 @@ async function selectProject(id,gone,listing=null){
   state.project=id;if(typeof setUsageProvider==='function')setUsageProvider(null,true);state.detail=null;state.memoryPage=null;clearTimeout(state.memoryTimer);renderMemory();state.source?.close();state.source=null;
   state.execution=null;state.history=null;$('messages').replaceChildren();state.olderLoaded=false;state.olderHasMore=false;updateChatActions();
   $('message-input').value=state.drafts.get(id)||submissions.get(id)?.content||'';state.draftContextReady=true;
+  typedDraft='';typedEdit=false;
   $('stop-chat').hidden=true;$('send').disabled=state.pending.has(id);renderAttachments();renderAudio();
   state.preview=false;
   state.portfolio={projects:[],...state.portfolio,scope_project_id:undefined,tasks:[],questions:[],activity:null,stoppable:null};
@@ -1119,7 +1122,12 @@ async function sendSubmission(bound=null,parallel=false,fast=false){
   const project=bound?bound.project_id:state.project,selection=state.selection;
   if(state.pending.has(project))return;
   let submission=submissions.get(project);
-  if(!submission){submission={request_id:crypto.randomUUID(),project_id:project,content:bound?bound.content:$('message-input').value,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(typeof opusOn==='function'&&opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}}
+  if(!submission){
+    const content=bound?bound.content:$('message-input').value;
+    submission={request_id:crypto.randomUUID(),project_id:project,content,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(typeof opusOn==='function'&&opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};
+    if(!bound&&handoffCommand.test(content)&&content===typedDraft)submission.handoff_typed=true;
+    submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}
+  }
   state.pending.add(project);$('send').disabled=true;renderAttachments();
   let accepted=false;
   try{
@@ -1137,7 +1145,19 @@ async function sendSubmission(bound=null,parallel=false,fast=false){
   }finally{state.pending.delete(project);if(selection===state.selection){$('send').disabled=state.pending.has(project);updateChatActions();renderAttachments();}}
 }
 $('chat-form').onsubmit=action(async event=>{event.preventDefault();if(!$('message-input').value.trim()&&!attachmentDraft(state.project).length&&!submissions.has(state.project))return;await sendSubmission();});
-$('message-input').addEventListener('input',()=>{state.drafts.set(state.project,$('message-input').value);saveDrafts();});
+// Only a fresh draft composed here may authorize a handoff. Paste, drop, restored drafts and
+// programmatic changes cannot acquire provenance by appending a typed character.
+$('message-input').addEventListener('beforeinput',event=>{
+  const value=event.target.value;
+  typedEdit=event.isTrusted&&(!value||value===typedDraft)&&
+    /^(insertText|insertCompositionText|deleteContentBackward|deleteContentForward)$/.test(event.inputType);
+});
+$('message-input').addEventListener('input',event=>{
+  const value=event.target.value;
+  typedDraft=event.isTrusted&&typedEdit?value:'';
+  typedEdit=false;
+  state.drafts.set(state.project,value);saveDrafts();
+});
 // Cancel only pointer press focus transfer. Click/keyboard activation remains native;
 // in particular file-picker activation must stay synchronous inside its trusted click.
 function preserveDraftFocus(event){

@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 
 from . import (
-    admin_api, browser_agent, chat_memory, cloud_access, confirm, fast_lane, flaky, host_helper, office_work, scratch, taint)
+    admin_api, browser_agent, chat_memory, cloud_access, confirm, fast_lane, flaky, host_helper, office_work, scratch,
+    sysadmin_handoff, taint)
 from . import harness as harnesses
 from .chat import internal_result
 from .chat_memory import NAMES as CHAT_MEMORY
@@ -137,6 +138,14 @@ class Scheduler:
         )
         if execution and (execution["stop_requested"] or execution["finished_at"] is not None):
             raise ValueError("This manager execution has stopped")
+        if source := sysadmin_handoff.result_source(
+                self.db, params.get("manager_execution_id"), params.get("conversation_id")):
+            if (self.restricted or action != "read_result" or args.get("project_id") not in (None, source["project_id"])
+                    or args.get("task_id") not in (None, source["task_id"])
+                    or args.get("execution_id") not in (None, source["id"])):
+                raise ValueError("This handoff result can only read its own worker execution")
+            args = {**args, "execution_id": source["id"]}
+            selected_project = source["project_id"]
         internal = params.get('internal', False)
         # RULES.md rule 15: a turn started by an untrusted result notice only reads; the owner decides what is next.
         if reason := taint.refusal(self.db, action, params):

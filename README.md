@@ -2298,6 +2298,18 @@ Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser
 Opening a chat positions the loaded history at its latest end; streaming, polling, sends and loading older messages preserve
 the reader's scroll position afterwards. Permanent coverage: `tests/test_chat_open_start_browser.py`.
 
+### Queue Bot Boss work from SYSadmin
+
+In the **SYSadmin** project chat on Main (`AI_MANAGER_MACHINE_ROLE=main`), type a fresh single-line
+request such as `/bot-boss Add a regression test for archived task search` and tap Send. The server uses
+the project registered at the running Bot Boss checkout. The request enters its normal tested queue,
+and both the worker report and any deploy outcome appear in the originating SYSadmin conversation.
+
+Type the entire command in the composer. Pasted or quoted commands, restored drafts, attachments and
+special send modes cannot submit a handoff. Manager replies, worker reports and webpages cannot queue
+one. The worker gets the request text without the SYSadmin chat history. Use the existing approval
+flows for operations that need a separate owner decision.
+
 ### Global instructions
 
 The manager gets two sets of global instructions. **Settings → Instructions** is this machine's own saved text

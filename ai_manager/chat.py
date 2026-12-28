@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -13,7 +14,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
-from . import dependencies, lessons, office_work, resume, taint, usage_cost
+from . import dependencies, lessons, office_work, resume, sysadmin_handoff, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, locked, new_id, patiently
 from .history import CHAT_WINDOW
@@ -559,6 +560,20 @@ class Chat:
 
     def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None, *,
                repair_enabled=False, wiki_context=None):
+        source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
+        if source:
+            source = {**source, "task_usage": usage_cost.task_line(self.db, source["task_id"]),
+                      "task_cost": usage_cost.task_cost(self.db, source["task_id"])}
+            result = self.result_notice(source, self.repeated_failures(source), resume.note(self.db, source["task_id"]),
+                                        self.safety(source["task_id"]))
+            if sysadmin_handoff.result_source(self.db, execution_id, conversation["id"]):
+                if result["deployment"] == "unverified; consult deployment_status":
+                    result["deployment"] = "Any deploy outcome is reported separately in the chat."
+                return {
+                    "message": ("Report the Bot Boss assignment to the owner in this SYSadmin chat. "
+                                "Use read_result for this execution's evidence."),
+                    "worker_result": result,
+                }, {}
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
         context['deployment'] = Pipeline(self.db, self.registry).summary(conversation['project_id'])
@@ -582,7 +597,6 @@ class Chat:
         if from_owner and not self.restricted and self.host_incidents:
             if (incidents := self.host_incidents.context()) is not None:
                 context['host_incidents'] = incidents
-        source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
         context['worker'] = worker_context(self.db, self.server,
                                            source['project_id'] if source else conversation['project_id'])
         from .auto_mode import AutoMode
@@ -622,10 +636,7 @@ class Chat:
                 context['autopilot'] = {**context.get('autopilot', {}), **note}
         prompt = {"message": "Internal worker completion; retrieve evidence before deciding next steps." if source else content}
         if source:
-            source = {**source, "task_usage": usage_cost.task_line(self.db, source["task_id"]),
-                      "task_cost": usage_cost.task_cost(self.db, source["task_id"])}
-            prompt["worker_result"] = self.result_notice(source, self.repeated_failures(source), resume.note(self.db, source["task_id"]),
-                                                         self.safety(source["task_id"]))
+            prompt["worker_result"] = result
         elif from_owner and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
         if self.restricted and from_owner:  # about this one message, so outside the thread's context snapshot
@@ -943,11 +954,16 @@ class Chat:
         usage = TurnUsage()
         turn_id, started, ended = None, 0, None  # `ended`: the native turn once the provider finished it
         try:
+            handoff_result = sysadmin_handoff.result_source(self.db, execution_id, conversation["id"])
             if not route.get("model") and (provider := self.db.setting("manager_queued_provider:" + execution_id)):
                 route = {**route, "provider": provider}
             # The scope's manager harness, read at each turn start: a change applies from the next turn. A changed
             # prompt or tool changes the schema below, so the turn starts a fresh thread with the recent history.
-            harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
+            if handoff_result:
+                harness = harnesses.get(self.db, "manager", harnesses.DEFAULTS["manager"])
+                autonomy = "ask"
+            else:
+                harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
             if self.db.setting(taint.HANDOFF_KEY + execution_id):  # whatever the chat's choice is by now
                 harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
             retained = self.db.setting(EXECUTION_HARNESS + execution_id)
@@ -984,24 +1000,30 @@ class Chat:
                     conn.execute("DELETE FROM settings WHERE key=?", ("manager_queued_provider:" + execution_id,))
             await patiently(keep_route)
             tool = harnesses.manager_tool(harness, self.restricted)
-            if self.autopilot and self.autopilot.config():  # only where this machine's own env sets the config lock
+            if not handoff_result and self.autopilot and self.autopilot.config():
                 from .autopilot import extend_tool
                 tool = extend_tool(tool)
-            if not self.restricted and host_helper.available():  # only where the owner installed the root helper
+            if not handoff_result and not self.restricted and host_helper.available():
                 tool = host_helper.extend_tool(tool)
             if harness.id == admin_api.HARNESS and admin_api.available(self.restricted):  # Admin harness, Main only
                 tool = admin_api.extend_tool(tool)
             instructions = harness.instructions(self.restricted)
             # The owner's per-project switch, or Admin: only on Main with the root cloud approver installed.
-            if not browsing and self._cloud(conversation["project_id"], harness.id == admin_api.HARNESS):
+            if not handoff_result and not browsing and self._cloud(conversation["project_id"], harness.id == admin_api.HARNESS):
                 tool = cloud_access.extend_tool(tool)
             # Autonomy on: separate machine tools (autonomy.py); off: none, and the schema is exactly today's.
             # Never for Admin: a shell or file tool would reach Browser results and everything else on this machine.
             admin = harness.id == admin_api.HARNESS
-            extra = self.autonomy.tools() if self.autonomy and not self.restricted and not admin else []
+            extra = self.autonomy.tools() if self.autonomy and not self.restricted and not admin and not handoff_result else []
+            if handoff_result:
+                tool = copy.deepcopy(tool)
+                tool["description"] = "Read the worker output and evidence for this Bot Boss assignment."
+                props = tool["inputSchema"]["properties"]
+                tool["inputSchema"]["properties"] = {"action": {"type": "string", "enum": ["read_result"]},
+                                                     "offset": props["offset"]}
             if browsing:  # its own tools only: no manager tool, so no delegate, deploy, admin or host_helper
                 tool, *extra = browser_agent.tools()
-            wiki_enabled = self.wiki and not browsing and self.wiki.chat_enabled(
+            wiki_enabled = self.wiki and not browsing and not handoff_result and self.wiki.chat_enabled(
                 conversation["project_id"], execution_id, harness)
             wiki_context = None
             if wiki_enabled:
@@ -1009,7 +1031,7 @@ class Chat:
                 wiki_context = await self.wiki.context(conversation["project_id"], conversation["id"])
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
                                      + (json.dumps(extra, sort_keys=True) if extra else "")).encode()).hexdigest()
-            prior = conversation["thread_id"]
+            prior = None if handoff_result else conversation["thread_id"]
             if self.db.setting("manager_tool_schema:" + conversation["id"]) != schema:
                 prior = None
             if prior and isinstance(self.server, ProviderServer):
@@ -1028,7 +1050,7 @@ class Chat:
                 if wiki_enabled and params.get("tool") == WIKI_TOOL:
                     return self.wiki.turn_call(execution_id, params.get("turnId"), harness,
                                               params.get("arguments"), conversation)
-                if self.autonomy and not admin and params.get("tool") in AUTONOMY_TOOLS:
+                if self.autonomy and not admin and not handoff_result and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],
                         "project_id": conversation["project_id"]})
@@ -1068,7 +1090,7 @@ class Chat:
                 prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
             else:
                 repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
-                if isinstance(self.server, ProviderServer):
+                if not handoff_result and isinstance(self.server, ProviderServer):
                     source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
                     project_id = source['project_id'] if source else conversation['project_id']
                     providers = [worker_provider(saved(self.db, project_id)) or self.server.active()]

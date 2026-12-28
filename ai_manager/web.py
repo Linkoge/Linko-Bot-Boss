@@ -53,7 +53,7 @@ from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, report_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
-from . import deploy_health, deploy_install, real_capture, self_update
+from . import deploy_health, deploy_install, real_capture, self_update, sysadmin_handoff
 from . import machine_projects
 from . import machines as machine_list
 from .machine_discovery import Discovery
@@ -172,6 +172,7 @@ class MessageBody(BaseModel):
     fast: bool = False  # fast lane (Main only): the words become a task directly, without a manager turn (fast_lane.py)
     parallel: bool = False  # parallel send (Main only): the delegated task may run beside the project's running one
     opus: bool = False  # the O button (office mode only): this message and its tasks run on Opus at low effort
+    handoff_typed: bool = Field(default=False, strict=True)
 
 
 class ChatResetBody(BaseModel):
@@ -1898,6 +1899,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post("/api/chat", dependencies=[Depends(require_owner)])
     async def submit(body: MessageBody, request: Request):
+        if sysadmin_handoff.COMMAND.match(body.content):
+            if restricted or not admin_api.on_main():
+                raise HTTPException(403, "The SYSadmin handoff works only on Main")
+            if not owners_page(request):
+                raise HTTPException(403, "The SYSadmin handoff requires the owner's own chat")
+            if not body.handoff_typed:
+                raise ValueError("Type /bot-boss and the request directly in the chat composer")
+            return sysadmin_handoff.order(chat, core.tasks, updater.root, body)
         if body.fast:
             unrestricted()
             owner_cloud(request)
