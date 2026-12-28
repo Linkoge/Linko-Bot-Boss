@@ -225,25 +225,62 @@ async function setProjectVisibility(p,visible){
 }
 let machinesLoaded=false;
 function sameOrigin(url){try{const u=new URL(url);return u.origin===location.origin;}catch{return false;}}
+// One-tap way back. Machines are different origins, so a switch carries the machine being left in the URL fragment.
+// The fragment is untrusted: it only selects an entry of this installation's own list, whose URL is the one opened.
+const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_BACK_KEY='ai-manager-machine-back';
+function machineKey(url){try{const u=new URL(url);return u.origin+u.pathname.replace(/\/+$/,'');}catch{return '';}}
+function takeMachineFragment(){
+  if(typeof location==='undefined'||!location.hash?.startsWith('#from='))return;
+  const from=new URLSearchParams(location.hash.slice(1)).getAll('from').slice(0,2);
+  history.replaceState(history.state,'',location.pathname+location.search);
+  try{localStorage.setItem(MACHINE_FROM_KEY,JSON.stringify(from));}catch{}
+}
+function switchMachine(m){
+  const url=new URL(m.url),from=new URLSearchParams(),self=(state.machines||[]).find(x=>x.self||sameOrigin(x.url));
+  // The listed address is what the other machine's list most likely holds; the current one is the fallback.
+  if(self)from.append('from',self.url);
+  from.append('from',location.origin);url.hash=from.toString();location.assign(url.href);
+}
+function machineLetters(m,list){
+  const letters=x=>Array.from(x.name.replace(/\s+/g,'')),first=x=>(letters(x)[0]||'').toLocaleUpperCase();
+  return first(m)+(list.some(x=>x.id!==m.id&&first(x)===first(m))?letters(m)[1]||'':'');
+}
+function renderMachineBack(){
+  const button=$('machine-back-button'),list=state.machines;if(!list)return;
+  const others=list.filter(m=>!m.self&&!sameOrigin(m.url));let back=null;
+  try{
+    const from=localStorage.getItem(MACHINE_FROM_KEY);
+    if(from!==null){
+      localStorage.removeItem(MACHINE_FROM_KEY);
+      for(const url of JSON.parse(from)){const found=others.find(m=>machineKey(m.url)===machineKey(url));if(found){localStorage.setItem(MACHINE_BACK_KEY,found.url);break;}}
+    }
+    const saved=localStorage.getItem(MACHINE_BACK_KEY);back=others.find(m=>m.url===saved);
+  }catch{}
+  button.hidden=!back||!!state.restricted;
+  if(button.hidden)return;
+  const label='Go to '+back.name;button.textContent=machineLetters(back,list);button.title=label;button.setAttribute('aria-label',label);
+  button.onclick=()=>switchMachine(back);
+}
+takeMachineFragment();
 // A rejected save keeps the form open and says why in one short line under it (state.machineNote), not only in a toast.
 async function saveMachines(list){
   let r;try{r=await api('/api/machines',{method:'PUT',body:JSON.stringify({machines:list})});}
   catch(error){state.machineNote=error.message;renderProjectMenu();return false;}
-  state.machines=r.machines;state.machineForm=false;state.machineDraft=null;state.machineNote='';renderProjectMenu();if(typeof loadMachineVersions==='function')loadMachineVersions(true);return true;
+  state.machines=r.machines;renderMachineBack();state.machineForm=false;state.machineDraft=null;state.machineNote='';renderProjectMenu();if(typeof loadMachineVersions==='function')loadMachineVersions(true);return true;
 }
 async function findMachines(){
-  try{const r=await api('/api/machines/discover',{method:'POST',body:'{}'});state.machines=r.machines;state.machineNote=(r.added.length?`Found ${r.added.length} new: ${r.added.map(a=>a.name).join(', ')}. `:'')+(r.summary||`No new machines (${r.probed} probed)`);state.machineDetails=r.details||[];if(typeof loadMachineVersions==='function')loadMachineVersions(true);}
+  try{const r=await api('/api/machines/discover',{method:'POST',body:'{}'});state.machines=r.machines;renderMachineBack();state.machineNote=(r.added.length?`Found ${r.added.length} new: ${r.added.map(a=>a.name).join(', ')}. `:'')+(r.summary||`No new machines (${r.probed} probed)`);state.machineDetails=r.details||[];if(typeof loadMachineVersions==='function')loadMachineVersions(true);}
   catch(error){state.machineNote=error.message;state.machineDetails=[];}
   renderProjectMenu();
 }
-function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;}).catch(()=>{machinesLoaded=false;});}
+function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();}).catch(()=>{machinesLoaded=false;});}
 function renderMachines(section){
   const list=state.machines||[],editable=state.machinesMain!==false;
-  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
+  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
   for(const m of list){
     const row=element('div',undefined,'project-menu-machine');
     if(m.self||sameOrigin(m.url)){row.append(element('span','✓ '+m.name,undefined),typeof machineVersion==='function'?machineVersion(m):'');row.classList.add('current');}
-    else{const go=element('button',m.name);go.title=m.url;go.dataset.machine=m.id;go.onclick=()=>{location.assign(m.url);};row.append(go,typeof machineVersion==='function'?machineVersion(m):'');}
+    else{const go=element('button',m.name);go.title=m.url;go.dataset.machine=m.id;go.onclick=()=>switchMachine(m);row.append(go,typeof machineVersion==='function'?machineVersion(m):'');}
     const edit=element('button','✎');edit.type='button';edit.setAttribute('aria-label','Edit '+m.name);edit.onclick=()=>{const name=prompt('Machine name',m.name);if(name===null)return;const url=prompt('Machine URL',m.url);if(url===null)return;action(()=>saveMachines(list.map(x=>x.id===m.id?{...x,name,url}:x)))();};
     const del=element('button','×');del.type='button';del.setAttribute('aria-label','Remove '+m.name);del.onclick=action(()=>saveMachines(list.filter(x=>x.id!==m.id)));
     if(editable)row.append(edit,del);section.append(row);

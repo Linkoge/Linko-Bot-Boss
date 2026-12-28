@@ -230,7 +230,7 @@ def test_the_ui_hides_the_controls_a_restricted_instance_rejects():
     html, script, style = ((static / name).read_text() for name in ('index.html', 'app.js', 'style.css'))
     assert 'id="deployment-panel"' in html and 'state.restricted=!!auth.restricted' in script
     rule = next(line for line in style.splitlines() if line.startswith('.restricted '))
-    controls = ('#all-projects', '#project-menu-button', '#deployment-panel',
+    controls = ('#all-projects', '#machine-back-button', '#project-menu-button', '#deployment-panel',
                 '#model-settings-button', '#models-panel', '#model-dialog')
     for control in controls:
         assert '.restricted ' + control in rule and f'id="{control[1:]}"' in html

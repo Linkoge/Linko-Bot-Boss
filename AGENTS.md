@@ -66,3 +66,8 @@ Do: grep all of `tests/` for `setattr(<module>, '<name>'` (either quote style) a
 When: `ai_manager/static/app.js` calls a function defined in another static script.
 Symptom: `test_provider_usage_display_and_send_independence` fails with `CalledProcessError` from `node -e`; browser tests pass.
 Do: guard the call with `typeof name==='function'` and run the non-browser tests that start `node`.
+
+### A test server with the Main role probes the real tailnet (last helped 2026-12-28)
+When: a disposable server runs with `AI_MANAGER_MACHINE_ROLE=main`.
+Symptom: the machine list gains this host's real peers, e.g. `Actual value: Ma` where a one-letter label was expected.
+Do: put a fake `tailscale` first on its `PATH`, as `tests/test_machine_back_browser.py` does.

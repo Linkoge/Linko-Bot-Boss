@@ -1358,6 +1358,13 @@ writes and commits the file (a machine with another role never does); the normal
 VMs get it with their auto-update. A saved list never holds two entries with the same name or address (the first wins). Each
 instance keeps its own login.
 
+After a switch (from this list or the button below), a button left of ▾ in the top row opens the machine you came from in
+one tap. It shows that machine's first letter (two letters when another listed machine starts with the same one) and is
+named "Go to <machine>". The machine being left travels in the URL fragment (`#from=`); the destination accepts it only
+when it matches an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own
+entry's URL. The button is hidden before the first switch, when that machine is no longer listed, and on a restricted
+instance. Both machines need this version for it to work in both directions.
+
 Each saved machine shows its version next to its name: green **latest** (same or newer commit count than this machine),
 orange **behind by N** (commits on main), or **offline** (unreachable, or no Bot Boss answer). This server fetches every
 saved address's `GET /api/version` over the tailnet in parallel with a 3-second timeout (owner-only
