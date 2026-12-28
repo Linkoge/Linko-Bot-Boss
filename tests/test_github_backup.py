@@ -267,9 +267,8 @@ def test_ui_exposes_safe_backup_status(world):
     assert world.registry.list()[0]['github_backup'] == status
     source = (Path(__file__).parents[1] / 'ai_manager/static/app.js').read_text()
     assert "p?.github_backup?.state==='needs-attention'" in source
-    assert 'GitHub waiting for deploy' in source
+    assert 'GitHub backup: waiting for deploy' in source
     assert 'GitHub commit:' in source
-    assert 'GitHub needs attention' in source
     assert 'Local commits retained; retrying automatically.' in source
 
 

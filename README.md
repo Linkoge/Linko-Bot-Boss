@@ -933,9 +933,9 @@ request a push; a successful repair deploy requests the next backup. Projects wi
 attempt after merge. Startup schedules repositories without a receipt using the same deploy gate. Offline projects never push. Failures retry the same target every
 five minutes without holding the queue.
 Durable per-project receipts in SQLite settings (`github_backup:<project-id>`) preserve pending work and retry times
-across restarts. Project tabs show the last backed-up commit in their tooltip, **GitHub waiting for deploy** while gated,
-and **GitHub needs attention** on failure; project API/manager records include the reason
-and retry timestamp. Backup failures do not fail tasks, consume repair rounds, or prevent merge/deploy.
+across restarts. A project's top-row button shows only its name; its tooltip has the last backed-up commit and the
+waiting-for-deploy or failure details, and the ▾ project menu shows why a failed backup needs attention. Project
+API/manager records include the reason and retry timestamp. Backup failures do not fail tasks, consume repair rounds, or prevent merge/deploy.
 Stuck pushes are never silent: the receipt keeps `waiting_since` (when main first got ahead of GitHub without a
 successful push). When a project has waited for a deploy, or a failed attempt waits for its retry, for over an hour while
 local main still has commits GitHub lacks, the app posts one plain notice in the project's chat with the reason (latest
@@ -1301,7 +1301,7 @@ health check and rollback; self-updates use the same installed self-deploy adapt
 Task dispatch waits for this check and any requested deploy. A failed fetch retries once (each Git command has a
 60-second timeout), warns, and allows work to proceed. Other projects continue while the fetch runs.
 
-Diverged branches show “Out of sync with GitHub, needs attention” and stop automatic fetch/update attempts until the
+Diverged branches show “Out of sync with GitHub, needs attention” in the ▾ project menu and the button tooltip, and stop automatic fetch/update attempts until the
 owner reconciles local main and its origin tracking ref. Tasks can still run with the warning. No automatic merge,
 rebase, reset or force operation resolves divergence. A failed incoming step records its **operation** (`fetch`, `refs`,
 `merge`, `deploy`, or `update` for an unexpected error) and a **cause** (`auth-denied`, `repository-not-found`,

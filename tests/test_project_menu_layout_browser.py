@@ -196,3 +196,36 @@ def test_machine_form_survives_background_refresh(browser_app):
         assert page.locator('#project-menu .project-menu-machine-form input').first.input_value() == ''
     finally:
         page.close()
+
+
+@pytest.mark.parametrize('field,status,in_menu', [
+    ('github_backup', {'state': 'waiting-for-deploy', 'reason': 'waiting-for-deploy'}, False),
+    ('github_backup', {'state': 'needs-attention', 'message': 'GitHub denied access.'}, True),
+    ('github_sync', {'state': 'warning', 'reason': 'Uncommitted changes; update skipped.'}, True),
+    ('github_sync', {'state': 'diverged', 'reason': 'Both main branches have moved.'}, True),
+    ('github_sync', {'state': 'busy', 'reason': 'Checkout is busy; update deferred.'}, True),
+])
+def test_top_row_button_shows_only_the_name(browser_app, field, status, in_menu):
+    context, url = browser_app
+    page = context.new_page()
+    page.set_default_timeout(10000)
+    try:
+        page.goto(url)
+        page.wait_for_function('()=>state.ready&&!!state.history&&!pollRunning')
+        page.evaluate('()=>clearTimeout(pollTimer)')
+        read = """()=>{renderProjects();
+          const p=state.portfolio.projects.find(p=>p.name==='Plain'),b=document.querySelector(`#projects [data-project="${p.id}"]`);
+          return {text:b.innerText,width:b.getBoundingClientRect().width,title:b.title,children:b.childElementCount};}"""
+        plain = page.evaluate(read)
+        page.evaluate("""([field,status])=>{state.portfolio.projects.find(p=>p.name==='Plain')[field]=status;}""",
+                      [field, status])
+        marked = page.evaluate(read)
+        assert (marked['text'], marked['width'], marked['children']) == ('Plain', plain['width'], 0)
+        reason = 'waiting for deploy' if not in_menu else status.get('message') or status['reason']
+        assert reason in marked['title']
+        if in_menu:
+            page.locator('#project-menu-button').click()
+            row = page.locator('#project-menu .project-menu-row').filter(has=page.get_by_role('button', name='Plain', exact=True))
+            assert row.locator('.project-menu-status').get_by_text(reason).is_visible()
+    finally:
+        page.close()

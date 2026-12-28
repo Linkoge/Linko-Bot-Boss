@@ -215,19 +215,12 @@ function renderProjects(){
     b.classList.toggle('selected',state.project===id);b.title=p?p.path:'Global manager conversation and portfolio';
     if(p?.github_backup){
       b.title+=`\nGitHub commit: ${p.github_backup.commit||'unknown'}`;
-      if(p.github_backup.state==='waiting-for-deploy'){
-        b.append(element('span',' · GitHub waiting for deploy','muted'));
-        b.title+='\nGitHub backup: waiting for deploy';
-      }
+      if(p.github_backup.state==='waiting-for-deploy')b.title+='\nGitHub backup: waiting for deploy';
     }
     if(unverifiedNote(p?.github_backup))b.title+='\n'+unverifiedNote(p.github_backup);
-    if(p?.github_backup?.state==='needs-attention'){
-      b.append(element('span',' · GitHub needs attention','muted'));
-      b.title+=`\nGitHub backup: ${backupSummary(p.github_backup)}. Local commits retained; retrying automatically.`;
-    }
+    if(p?.github_backup?.state==='needs-attention')b.title+=`\nGitHub backup: ${backupSummary(p.github_backup)}. Local commits retained; retrying automatically.`;
     if(p?.github_sync?.busy_note&&!['warning','diverged'].includes(p.github_sync.state))b.title+='\nGitHub sync deferred: '+p.github_sync.busy_note;
-    if(['warning','diverged','busy'].includes(p?.github_sync?.state)){const sync=p.github_sync;
-      b.append(element('span',sync.state==='diverged'?' · Out of sync with GitHub, needs attention':sync.state==='busy'?' · GitHub sync deferred':' · GitHub sync warning',sync.state==='busy'?'muted':'warning'));b.title+='\n'+sync.reason;}
+    if(['warning','diverged','busy'].includes(p?.github_sync?.state))b.title+='\n'+p.github_sync.reason;
     b.dataset.project=id||'';b.setAttribute('aria-pressed',String(state.project===id));
     b.onclick=action(()=>openProject(id));$('projects').append(b);
   }
