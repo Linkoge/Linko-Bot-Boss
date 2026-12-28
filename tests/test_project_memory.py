@@ -404,6 +404,7 @@ def test_oversize_errors_state_the_actual_size_and_limit(system):
         activate(memory, project, big)
 
 
+@pytest.mark.smoke
 def test_oversized_brief_and_envelope_never_block_sending(system):
     project, memory, before = ready(system)
     chat = system[2]
