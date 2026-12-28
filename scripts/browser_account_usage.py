@@ -1,4 +1,5 @@
 """Disposable authenticated navigation/usage interaction and viewport acceptance."""
+import asyncio
 import json
 import os
 import re
@@ -49,11 +50,19 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     pass
                 time.sleep(.1)
             from types import SimpleNamespace
-            usage = AccountUsage(SimpleNamespace())
-            usage.update({'rateLimitsByLimitId': {'codex': {'planType':'plus', 'primary':{
-                'usedPercent':12.5,'windowDurationMins':300,'resetsAt':time.time()+22320},'secondary':{
-                'usedPercent':100,'windowDurationMins':10080,'resetsAt':time.time()+476100}}}})
-            response = usage.view()
+            async def reading():
+                async def identity():
+                    return 'fixture-account'
+
+                usage = AccountUsage(SimpleNamespace(account_identity=identity))
+                await usage.confirm()
+                usage.update({'rateLimitsByLimitId': {'codex': {'planType':'plus', 'primary':{
+                    'usedPercent':12.5,'windowDurationMins':300,'resetsAt':time.time()+22320},'secondary':{
+                    'usedPercent':100,'windowDurationMins':10080,'resetsAt':time.time()+476100}}}})
+                await usage.keeping
+                return usage.view()
+
+            response = asyncio.run(reading())
             with sync_playwright() as p:
                 browser = p.chromium.launch()
                 context = browser.new_context(has_touch=True, timezone_id="Asia/Tbilisi", locale="en-GB")
@@ -157,15 +166,16 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.wait_for_function('() => !usageRequest')
                 assert page.locator('#usage-last-refresh').inner_text() == successful_footer
                 assert page.locator('#usage-provider-codex .usage-remaining.stale').count() == 2
-                assert page.locator('#usage-provider-codex .usage-remaining').all_text_contents() == ['Unavailable', 'Unavailable']
-                # Browser/network failure clears readings instead of keeping stale numbers.
+                assert page.locator('#usage-provider-codex .usage-remaining').all_text_contents() == ['87.5%', '0%']
+                assert page.locator('#usage-provider-codex .usage-updated').count() == 2
+                # Browser/network failure keeps the last known readings, marked as old.
                 page.unroute('**/api/account-usage*')
                 page.route('**/api/account-usage*', lambda route: route.abort())
                 page.locator('#usage-refresh').click()
                 page.wait_for_function('() => !usageRequest')
-                assert page.locator('#usage-last-refresh').inner_text() == 'Last refresh Never'
-                assert page.locator('#usage-provider-codex .usage-remaining').all_text_contents() == ['Unavailable', 'Unavailable']
-                assert page.locator('#usage-five').inner_text() == 'unavailable'
+                assert page.locator('#usage-last-refresh').inner_text() == successful_footer
+                assert page.locator('#usage-provider-codex .usage-remaining.stale').all_text_contents() == ['87.5%', '0%']
+                assert page.locator('#usage-five.stale').inner_text() == '88%'
                 page.screenshot(path=str(evidence/'failed-refresh.png'))
                 recovered = json.loads(json.dumps(response))
                 recovered['last_successful_refresh_at'] += 600
@@ -175,14 +185,15 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.wait_for_function('() => !usageRequest')
                 assert page.locator('#usage-last-refresh').inner_text() != successful_footer
                 assert page.locator('#usage-provider-codex .usage-remaining.stale').count() == 0
-                page.evaluate("usageData.buckets[0].windows[1].duration_minutes=15;usageData.buckets[0].windows[1].label='15-minute allowance';renderUsage()")
+                page.evaluate("usageData.last_known=[];usageData.buckets[0].windows[1].duration_minutes=15;usageData.buckets[0].windows[1].label='15-minute allowance';renderUsage()")
                 assert page.locator('#usage-provider-codex .usage-remaining').nth(0).inner_text() == '87.5%'
                 assert page.locator('#usage-provider-codex .usage-remaining').nth(1).inner_text() == 'Unavailable'
-                page.evaluate("usageData.buckets[0].windows[0].resets_at=usageNow()-1;renderUsage()")
-                assert 'stale' in page.locator('#usage-button').get_attribute('aria-label')
+                page.evaluate("""usageData.buckets[0].windows[0].resets_at=usageNow()-1;
+                  usageData.last_known=[usageData.buckets[0].windows[0]];renderUsage()""")
+                assert 'last known reading' in page.locator('#usage-button').get_attribute('aria-label')
                 assert page.locator('#usage-provider-codex .usage-remaining.stale').count() == 1
-                assert page.locator('#usage-provider-codex .usage-reset').nth(0).inner_text() == 'Reset time unavailable'
-                page.evaluate('usageData.buckets[0].windows[0].resets_at=null;renderUsage()')
+                assert page.locator('#usage-provider-codex .usage-reset').nth(0).inner_text().startswith('Reset was at ')
+                page.evaluate('usageData.last_known=[];usageData.buckets[0].windows[0].resets_at=null;renderUsage()')
                 assert page.locator('#usage-provider-codex .usage-reset').nth(0).inner_text() == 'Reset time unavailable'
                 assert page.evaluate('usageDuration(usageNow()+22320)') == '6h 12m'
                 assert page.evaluate('usageDuration(usageNow()+1)') == '1m'
@@ -199,7 +210,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 (evidence/'format-boundaries.json').write_text(json.dumps(boundaries,indent=2))
                 page.unroute('**/api/account-usage*')
                 page.route('**/api/account-usage*', lambda route: route.abort())
-                page.evaluate("usageData=null;renderUsage()")
+                page.evaluate("usageData=null;usageKept={};renderUsage()")
                 page.locator('#usage-refresh').click()
                 page.wait_for_function('() => !usageRequest')
                 assert page.locator('#usage-provider-codex .usage-remaining').all_text_contents() == ['Unavailable', 'Unavailable']
@@ -263,7 +274,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     page.locator('[data-view=chat]').tap()
                     receipts.append({'project_menu_viewport':[width,height],**surface,'selection_rename_dismissal':'passed','sticky_document_scroll':'passed'})
                 assert not errors, errors
-                (evidence/'browser.json').write_text(json.dumps({'viewports':receipts,'page_errors':errors,'refresh_checks':{'successful_footer':successful_footer,'backend_failure_preserved':True,'network_failure_unavailable':True,'recovery_advanced':True,'never_placeholder':True},'baseline_overlap_reproduced':True},indent=2))
+                (evidence/'browser.json').write_text(json.dumps({'viewports':receipts,'page_errors':errors,'refresh_checks':{'successful_footer':successful_footer,'backend_failure_preserved':True,'network_failure_keeps_last_known':True,'recovery_advanced':True,'never_placeholder':True},'baseline_overlap_reproduced':True},indent=2))
                 browser.close()
             print('Account usage desktop/mobile/narrow, exact values, unavailable/stale/error, scrolling, keyboard/touch passed')
         finally:

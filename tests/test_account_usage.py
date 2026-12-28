@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +8,7 @@ from test_web import sign_in
 
 from ai_manager.account_usage import AccountUsage
 from ai_manager.codex import AppServer
+from ai_manager.provider_settings import usage_limit
 
 
 def snapshot(used=48, duration=300, reset=2000):
@@ -156,7 +158,8 @@ def test_authenticated_api_real_shape_and_throttling(web_client):  # noqa: F811
     second = browser.get('/api/account-usage?project_id=' + project).json()
     assert first['buckets'][0]['windows'][0]['remaining_percent'] == 52
     assert first['buckets'] == second['buckets']
-    assert calls == ['account/rateLimits/read']
+    # One throttled limits read, with the account confirmed before and after it.
+    assert calls == ['account/read', 'account/rateLimits/read', 'account/read']
     assert not app.state.db.all('SELECT * FROM executions')
 
 
@@ -381,3 +384,193 @@ def test_usage_api_resolves_same_saved_manager_as_dispatch_with_provider_isolati
         assert failed_codex['providers']['claude']['buckets'][0]['windows'][0]['remaining_percent'] == 75
         set_lock(db, locked, {'revision': current(db, server, locked)['revision'], 'locked': False}, server)
         assert browser.get('/api/account-usage', params={'project_id': locked}).json()['provider'] == 'codex'
+
+
+class Account:
+    """A runtime whose signed-in account and limit reads the test controls."""
+
+    def __init__(self, path, identity='account-a'):
+        self.identity, self.payload, self.now = identity, payload(), 1000
+        self.path = path
+        self.start_hook = None
+        self.boot()
+
+    def boot(self):
+        """A fresh process over the same saved file: an app restart."""
+        self.usage = AccountUsage(self, clock=lambda: self.now, monotonic=lambda: self.now,
+                                  provider='codex', path=self.path)
+
+    async def start(self):
+        if self.start_hook:
+            self.start_hook()
+
+    async def account_identity(self):
+        if isinstance(self.identity, Exception):
+            raise self.identity
+        return self.identity
+
+    async def request(self, method, params, timeout):
+        if self.payload is None:
+            raise RuntimeError('private diagnostics')
+        return self.payload
+
+    async def read(self, later=61):
+        self.now += later
+        return await self.usage.read()
+
+
+def known(view):
+    return {w['duration_minutes']: w['remaining_percent'] for w in view['last_known']}
+
+
+@pytest.mark.asyncio
+async def test_last_known_survives_failure_restart_reconnect_and_returns_fresh(tmp_path):
+    account = Account(tmp_path / 'last.json')
+    first = await account.read()
+    assert known(first) == {300: 52, 10080: 59} and not first['buckets'][0]['windows'][0]['stale']
+    account.payload = None
+    failed = await account.read()
+    assert failed['status'] == 'stale' and known(failed) == {300: 52, 10080: 59}
+    account.boot()
+    restarted = await account.read()
+    assert not restarted['buckets'] and known(restarted) == {300: 52, 10080: 59}
+    assert {w['observed_at'] for w in restarted['last_known']} == {1061}
+    account.start_hook = account.usage.invalidate  # account/updated on reconnect
+    reconnected = await account.read()
+    assert known(reconnected) == {300: 52, 10080: 59}
+    account.start_hook, account.payload = None, {'rateLimits': {'primary': snapshot(10, 300, 9000)}}
+    fresh = await account.read()
+    assert not fresh['buckets'][0]['windows'][0]['stale'] and known(fresh) == {300: 90, 10080: 59}
+
+
+@pytest.mark.asyncio
+async def test_passed_reset_keeps_the_last_percentage(tmp_path):
+    account = Account(tmp_path / 'last.json')
+    await account.read()
+    account.payload = None
+    view = await account.read(later=5000)
+    assert view['buckets'][0]['windows'][0]['reset_passed']
+    assert view['last_known'][0] == {'duration_minutes': 300, 'remaining_percent': 52, 'resets_at': 2000,
+                                     'observed_at': 1061}
+
+
+@pytest.mark.asyncio
+async def test_another_account_sign_out_or_unknown_account_never_sees_old_readings(tmp_path):
+    account = Account(tmp_path / 'last.json')
+    await account.read()
+    good = account.payload
+    for identity in ('', None, RuntimeError('no status'), 'account-b'):
+        account.identity, account.payload = identity, None
+        view = await account.read()
+        assert view['last_known'] == [] and not view['buckets'], identity
+        account.boot()
+        assert (await account.read())['last_known'] == [], identity
+    account.identity = 'account-a'
+    assert known(await account.read()) == {300: 52, 10080: 59}  # its own saved reading
+    account.identity, account.payload = 'account-b', good
+    assert known(await account.read()) == {300: 52, 10080: 59}
+    account.identity, account.payload = 'account-a', None
+    assert account.usage.kept['accounts'].keys() == {'account-a', 'account-b'}
+
+
+@pytest.mark.asyncio
+async def test_previous_accounts_disk_reading_and_a_switch_during_a_read_are_discarded(tmp_path):
+    account = Account(tmp_path / 'last.json')
+    old = {'observedAt': 1000, 'rateLimits': {'primary': snapshot(48, 300, 90000)}}
+    account.payload = old
+    await account.read()
+    account.identity = 'account-b'  # The Claude host still returns the reading it saved for account A.
+    view = await account.read()
+    assert view['last_known'] == [] and not view['buckets'][0]['windows']
+
+    async def switching(*args, **kwargs):
+        account.identity = 'account-c'
+        return payload()
+
+    account.request = switching
+    view = await account.read()
+    assert view['last_known'] == [] and not view['buckets']
+
+
+@pytest.mark.asyncio
+async def test_never_read_and_saved_file_holds_only_limit_data(tmp_path):
+    account = Account(tmp_path / 'last.json')
+    account.payload = None
+    assert (await account.read())['last_known'] == []
+    account.payload = {**payload(), 'email': 'owner@example.invalid'}
+    await account.read()
+    saved = json.loads((tmp_path / 'last.json').read_text())
+    assert set(saved['accounts']['account-a']) == {'300', '10080'}
+    assert set(saved['accounts']['account-a']['300']) == {'remaining_percent', 'resets_at', 'observed_at'}
+    assert (tmp_path / 'last.json').stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.asyncio
+async def test_notification_is_saved_and_old_readings_never_mark_a_limit(tmp_path):
+    account = Account(tmp_path / 'last.json')
+    await account.read()
+    account.now += 1
+    account.usage.update({'rateLimits': {'primary': snapshot(100, 300, 90000)}})
+    await account.usage.keeping
+    account.boot()
+    account.payload = None
+    view = await account.read()
+    assert known(view)[300] == 0
+    assert usage_limit(view, 'codex', account.now) is None
+
+
+@pytest.mark.asyncio
+async def test_account_identity_is_a_digest_of_the_signed_in_account(tmp_path):
+    server = AppServer(SimpleNamespace(data_dir=tmp_path))
+    answer = {}
+
+    async def request(method, params, timeout):
+        assert method == 'account/read' and params == {'refreshToken': False}
+        return answer
+
+    server.request = request
+    assert await server.account_identity() is None
+    answer = {'account': None}
+    assert await server.account_identity() == ''
+    answer = {'account': {'type': 'chatgpt'}}
+    assert await server.account_identity() is None
+    answer = {'account': {'type': 'chatgpt', 'email': 'one@example.invalid', 'planType': 'plus'}}
+    one = await server.account_identity()
+    assert len(one) == 64 and 'one@' not in one and one == await server.account_identity()
+    answer = {'account': {**answer['account'], 'email': 'two@example.invalid'}}
+    assert await server.account_identity() != one
+
+
+def test_authenticated_api_keeps_last_known_across_an_app_restart(tmp_path):
+    from fake_codex import FakeServer
+    from fastapi.testclient import TestClient
+
+    from ai_manager.config import Settings
+    from ai_manager.web import create_app
+
+    (tmp_path / 'projects').mkdir()
+    settings = Settings(data_dir=tmp_path / 'data', project_roots=(tmp_path / 'projects',), secure_cookie=False)
+    offline = False
+
+    class Server(FakeServer):
+        async def account_identity(self):
+            return 'account-a'
+
+        async def request(self, method, params, timeout=30):
+            if method != 'account/rateLimits/read':
+                return await super().request(method, params, timeout)
+            if offline:
+                raise RuntimeError('offline')
+            return payload()
+
+    app = create_app(settings, Server(settings), FakeServer)
+    with TestClient(app, base_url='http://localhost') as browser:
+        sign_in(browser, app, settings)
+        assert browser.get('/api/account-usage').json()['last_known'][0]['remaining_percent'] == 52
+        cookies = browser.cookies
+    offline = True
+    with TestClient(create_app(settings, Server(settings), FakeServer), base_url='http://localhost') as browser:
+        browser.cookies = cookies
+        data = browser.get('/api/account-usage').json()
+    assert data['status'] == 'unavailable' and data['buckets'] == []
+    assert data['providers']['codex']['last_known'][0]['remaining_percent'] == 52

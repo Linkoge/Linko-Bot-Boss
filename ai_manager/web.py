@@ -343,7 +343,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     # Send the exclusion through the existing protocol, including to an older installed Browser driver.
     chat.browser.excluded_hosts = tuple(host.lower().rstrip(".") for host in settings.allowed_hosts)
     usage_backends = getattr(chat.server, 'backends', {'codex': chat.server})
-    account_usage = {name: AccountUsage(backend, provider=name) for name, backend in usage_backends.items()}
+    account_usage = {name: AccountUsage(backend, provider=name, path=settings.data_dir / f'usage-last-{name}.json')
+                     for name, backend in usage_backends.items()}
 
     def invalidate_usage():
         for reader in account_usage.values():

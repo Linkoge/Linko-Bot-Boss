@@ -108,7 +108,9 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent-focus);outli
 .usage-bar{height:6px;border-radius:4px;overflow:hidden;background:var(--bg)}
 .usage-bar span{display:block;height:100%;border-radius:inherit;background:var(--accent)}
 .usage-bar.unavailable{border:1px dashed var(--muted)}
-.usage-window .usage-reset{font-size:12px;color:var(--muted);margin-top:4px}
+.usage-bar.stale span{background:#e4c58b}
+.usage-window .usage-reset,.usage-window .usage-updated{font-size:12px;color:var(--muted);margin-top:4px}
+.usage-window .usage-reset.stale{color:#e4c58b}
 .usage-metadata{border-top:1px solid var(--border);padding-top:8px;margin:12px 0 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .usage-metadata summary{font-size:12px;color:var(--muted)}
 .usage-metadata p{margin:6px 0 0}

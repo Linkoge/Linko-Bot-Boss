@@ -2630,9 +2630,22 @@ See [Usage accounting](docs/USAGE_SUMMARY.md#usage-dashboard) for dashboard cont
 [weekly allowance](docs/USAGE_SUMMARY.md#weekly-allowance) comparison of both providers.
 
 The upper bar is the five-hour allowance; the lower bar is weekly. Opening the widget always shows **OpenAI / Codex** and
-**Claude** together, regardless of the selected manager, each with its own Unavailable states and **Credits & resets**.
-Missing, expired, failed or stale readings display **unavailable**
-instead of a previous percentage (stale after three minutes or a passed reset). Claude's reader accepts
+**Claude** together, regardless of the selected manager, each with its own states and **Credits & resets**.
+
+Each provider's five-hour and weekly limit is judged separately. A current reading is white. When there is none
+(older than three minutes, a passed reset, or a failed refresh), the button and the dialog show the account's last
+known percentage, bar and reset time in yellow, with **Last updated** and the time (with the day if not today); titles
+and accessible names say it is the last known reading. A passed reset reads **Reset was at …** and the percentage is
+never assumed to be back to 100%. A fresh reading returns to white. **Unavailable** means no reading was ever saved for
+the signed-in account.
+
+The server keeps these values (percentage, reset and reading time per account digest) in `usage-last-<provider>.json`
+in the data directory, so they survive reloads, reconnects and restarts. The account is confirmed with the CLI's
+`account/read` (email and workspace or organization, stored only as a digest); after a sign-out, or when the account
+cannot be confirmed, no old reading is shown. These values are for display only: limit detection, readiness,
+switching and dispatch never read them.
+
+Claude's reader accepts
 both nested `unifiedWindows` and flat `rateLimitType`/`utilization` events, because CLI versions emit either.
 Separate five-hour/weekly events merge without refreshing the other
 window's observation time. Claude readings retain their original event time across disk reads and
@@ -2645,8 +2658,7 @@ the token is never logged, persisted or returned, an expired token is not refres
 discarded. The five-hour and weekly utilization and reset times are normalized into the saved
 `claude-rate-limits.json` snapshot (primary 300 min, secondary 10080 min), so the 60-second refresh picks up new
 values after a reset. Passive `rate_limit_event` updates still merge in. On any failure (no login, network/HTTP error,
-unexpected shape) the last saved reading is returned and shows as stale; with none it shows unavailable.
-unexpected shape) the last saved reading is returned and shows as stale; with none it shows unavailable.
+unexpected shape) the host's last saved reading is returned and counts as old once past three minutes.
 
 The metadata-only `account/rateLimits/read` request includes available reset-credit details. The dialog
 shows each provider's available reset count, individual available-credit expiration dates, and reported
@@ -2654,7 +2666,7 @@ credit balance/unlimited status. Counts are never inferred from the detail list:
 unavailable. Explicit null expiration means no expiration; absent/invalid expiration is Unavailable.
 Balance expiration is unavailable in the current protocol. Claude supplies
 windows only, so its reset credits, balance and expiration remain Unavailable unless authoritative metadata
-is supplied. Unsupported data is never represented as zero. Account/provider changes discard old readings.
+is supplied. Unsupported data is never represented as zero. An account change discards the live readings.
 There is no reset/redeem action. Cached limits, empty balances, unavailable metadata and refresh failures
 never disable Send or preflight a message. Real provider errors still follow the existing queue behavior.
 

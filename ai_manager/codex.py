@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -263,6 +264,19 @@ class AppServer:
 
     async def read_account(self):
         return await self.request("account/read", {"refreshToken": False})
+
+    async def account_identity(self):
+        """Whose allowance this runtime reads: a digest, '' when signed out, None when that cannot be told."""
+        found = await self.request("account/read", {"refreshToken": False}, timeout=10)
+        if "account" not in found:
+            return None
+        account = found["account"]
+        if not account:
+            return ""
+        if not (account.get("email") or account.get("orgId")):
+            return None
+        parts = [self.provider, *(account.get(k) for k in ("email", "orgId", "workspaceName", "planType"))]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
     async def refresh_catalog(self, force=False):
         """Metadata only; atomic complete snapshots and bounded stale-cache use."""

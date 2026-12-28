@@ -8,6 +8,14 @@ from test_chat_switch_browser import make_project
 from test_model_picker_browser import SONNET, browser_context, choose, open_panel, page, server  # noqa: F401
 
 
+YELLOW = 'rgb(228, 197, 139)'
+
+
+def last_known(windows, now):
+    return [{'duration_minutes': minutes, 'remaining_percent': remaining, 'observed_at': now,
+             'resets_at': now + 3600} for minutes, remaining in windows]
+
+
 def test_limits_switch_with_repo_lock_manager_and_unavailable_provider(page, browser_context):
     held, mode = [], {'hold': False, 'unavailable': False, 'stale': False}
 
@@ -16,7 +24,10 @@ def test_limits_switch_with_repo_lock_manager_and_unavailable_provider(page, bro
         data = response.json()  # The real endpoint resolves the saved effective manager.
         provider = data['provider']
         now = time.time()
-        data.update(observed_at=now, metadata_stale=False, buckets=[] if mode['unavailable'] else [
+        kept = [] if mode['unavailable'] else last_known(
+            [(300, 75 if provider == 'claude' else 20), (10080, 60)], now)
+        data.update(observed_at=now, metadata_stale=False, last_known=kept, providers={},
+                    buckets=[] if mode['unavailable'] else [
             {'id': provider, 'windows': [
                 {'duration_minutes': minutes, 'remaining_percent': remaining,
                  'observed_at': now, 'resets_at': now+3600, 'stale': mode['stale']}
@@ -71,14 +82,17 @@ def test_limits_switch_with_repo_lock_manager_and_unavailable_provider(page, bro
     held.clear()
     page.wait_for_function("()=>$('usage-five').textContent==='75%'")
     page.locator('#model-close').click()
-    # Stale or unsupported data must never retain a numeric percentage.
-    for key in ('stale', 'unavailable'):
+    # A stale reading is the yellow last known one; a reading never saved stays unavailable.
+    for key, five, week in (('stale', '75%', '60%'), ('unavailable', 'unavailable', 'unavailable')):
         mode[key] = True
         page.evaluate("()=>setUsageProvider('claude',true)")
         page.wait_for_function('()=>usageRequest===null')
-        assert page.locator('#usage-five').inner_text() == 'unavailable'
-        assert page.locator('#usage-week').inner_text() == 'unavailable'
+        assert page.locator('#usage-five').inner_text() == five
+        assert page.locator('#usage-week').inner_text() == week
         assert page.locator('#usage-five').evaluate('n=>n.scrollWidth<=n.clientWidth')
+        if key == 'stale':
+            assert page.locator('#usage-five').evaluate('n=>getComputedStyle(n).color') == YELLOW
+            assert 'last known reading' in page.locator('#usage-button').get_attribute('aria-label')
         mode[key] = False
     # A global save started in another context must also refresh the current
     # unlocked repo if the owner switches while that save is in flight.
@@ -114,6 +128,7 @@ def test_expanded_limits_show_both_provider_cards_for_either_manager(page, width
             providers[provider] = {
                 'provider': provider, 'observed_at': now, 'metadata_stale': False,
                 'last_successful_refresh_at': now,
+                'last_known': [] if mode['unavailable'] == provider else last_known(zip((300, 10080), values), now),
                 'buckets': [] if mode['unavailable'] == provider else [{
                     'id': provider, 'credits': {'balance': '12' if provider == 'codex' else '34'},
                     'windows': [
@@ -170,12 +185,27 @@ def test_expanded_limits_show_both_provider_cards_for_either_manager(page, width
                 mode[kind] = failed
                 page.locator('#usage-refresh').click()
                 page.wait_for_function('()=>!usageRequest')
-                assert page.locator('#usage-provider-' + failed + ' .usage-remaining').all_inner_texts() == ['Unavailable'] * 2
-                assert page.locator('#usage-provider-' + failed + ' .usage-bar[aria-valuenow]').count() == 0
+                card = page.locator('#usage-provider-' + failed)
+                old = ['20%', '35%'] if failed == 'codex' else ['75%', '90%']
+                if kind == 'stale':
+                    assert card.locator('.usage-remaining.stale').all_inner_texts() == old
+                    assert card.locator('.usage-bar.stale[aria-valuenow]').count() == 2
+                    assert card.locator('.usage-updated').count() == 2
+                    for part, style in (('.usage-remaining', 'color'), ('.usage-reset', 'color'),
+                                        ('.usage-bar span', 'backgroundColor')):
+                        assert card.locator(part).first.evaluate(f'n=>getComputedStyle(n).{style}') == YELLOW
+                    assert dialog.evaluate('n=>n.scrollWidth<=n.clientWidth')
+                    dialog.screenshot(path=str(tmp_path / f'old-{width}-{failed}.png'))
+                else:
+                    assert card.locator('.usage-remaining').all_inner_texts() == ['Unavailable'] * 2
+                    assert card.locator('.usage-bar[aria-valuenow]').count() == 0
                 healthy = 'claude' if failed == 'codex' else 'codex'
                 assert page.locator('#usage-provider-' + healthy + ' .usage-remaining').all_inner_texts() == (
                     ['75%', '90%'] if healthy == 'claude' else ['20%', '35%'])
-                assert page.locator('#usage-five').inner_text() == ('unavailable' if failed == provider else compact)
+                assert page.locator('#usage-five').inner_text() == (
+                    'unavailable' if failed == provider and kind == 'unavailable' else compact)
+                assert page.locator('#usage-five.stale').count() == (failed == provider and kind == 'stale')
+                assert page.locator('#usage-provider-' + healthy + ' .stale').count() == 0
                 mode[kind] = None
         page.locator('#usage-refresh').click()
         page.wait_for_function('()=>!usageRequest')
