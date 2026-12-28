@@ -199,7 +199,6 @@ def test_write_shared_keeps_only_allowed_keys(shared):
 
 
 def test_api_merges_marks_self_and_discovery_is_main_only(client, shared, monkeypatch):
-    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
     browser, app, settings = client
     sign_in(browser, app, settings)
     write(shared, [{'name': 'Shared VM', 'url': 'http://100.64.0.2:8787'}, {'name': 'Outside', 'url': 'http://example.com'}])
@@ -207,6 +206,7 @@ def test_api_merges_marks_self_and_discovery_is_main_only(client, shared, monkey
     found.status = lambda: STATUS
     found.probe = lambda url, timeout: (url in ('http://100.64.0.2:8787', 'http://100.64.0.4:8787'), 'x')
     found.path = shared
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')  # last: Main's bridge starts polling with these fakes
     got = browser.get('/api/machines').json()['machines']
     assert [m['name'] for m in got] == ['Main', 'Shared VM'] and got[1]['shared']  # Main lists itself
     assert got[0]['url'] == f'http://100.64.0.1:{settings.port}'

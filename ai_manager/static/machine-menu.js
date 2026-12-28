@@ -39,6 +39,7 @@ function machineSection(m){
 }
 // Only a section that changed is replaced, so an answer from one machine never moves a button of another under a finger.
 function renderMachineMenu(){
+  if(typeof renderConnectionsButton==='function')renderConnectionsButton();
   const content=$('machine-menu-content'),rows=machineMenuRows(),old=new Map([...content.children].map(n=>[n.dataset.machine,n]));
   const key=machineMenu.contains(document.activeElement)?document.activeElement.dataset.key:null,scroll=content.scrollTop;
   const sections=rows.map(m=>{
@@ -85,8 +86,8 @@ function closeMachineMenu(focus=true){
 }
 $('machine-menu-close').onclick=()=>closeMachineMenu();
 machineMenu.addEventListener('cancel',event=>{event.preventDefault();closeMachineMenu();});
-machineMenu.addEventListener('close',()=>{if(history.state?.machineMenu)history.back();});  // the one place that drops the entry
-window.addEventListener('popstate',()=>closeMachineMenu());
+machineMenu.addEventListener('close',()=>{if(history.state?.machineMenu)history.go(-1-(history.state.depth||0));});  // the one place that drops the entry, with those of connections.js above it
+window.addEventListener('popstate',()=>{if(!history.state?.machineMenu)closeMachineMenu();});  // connections.js adds entries above the menu's own
 window.addEventListener('pageshow',event=>{if(event.persisted)closeMachineMenu(false);});  // back from another machine
 if(history.state?.machineMenu)history.replaceState(null,'');  // reloaded while it was open
 

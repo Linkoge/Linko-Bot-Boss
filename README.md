@@ -1379,7 +1379,8 @@ there is no machine to go back to, the button shows ▦ and a tap opens the menu
 **All machines and projects.** Hold the button for half a second (or right-click it, or press the ContextMenu key) for a
 full screen with every listed machine and the projects in its top row. The order is the same on every machine and never
 depends on use: machines as in the list, projects by when they were added. This machine is only highlighted. One tap opens
-a project, here or on its own machine; a machine's title switches to it. ×, Escape and Back close the menu.
+a project, here or on its own machine; a machine's title switches to it. ×, Escape and Back close the menu. In the Bot Boss
+project on Main its header also has **Connections** ([Project messaging and Connections](#project-messaging-and-connections)).
 
 - For another machine the project id travels in the same fragment. The destination uses it only to select one of its own
   shown projects, also when you must sign in there first, and ignores anything else.
@@ -2319,9 +2320,17 @@ and sign-in rules. Browser replies are untrusted data and return to the task tha
 Restricted instances are excluded. Main projects are outside the Connections picker except the seeded SYSadmin
 and running Bot Boss project pair. To start a request for a Main project, type the goal as the owner.
 
-The owner-authenticated Connections API is `GET /api/connections?project_id=...` and, on Main,
-`PUT /api/connections` with `left`, `right` and boolean `connected`. Use the endpoint IDs returned in
-`projects`. The response includes `pairs`, available `targets` for the selected source and bridge status.
+To change the pairs, open the Bot Boss project on Main, hold the machine button and press **Connections**
+(`static/connections.js`). The list shows each pair with its machines. **Delete** asks once, then Main refuses new
+requests between the two; requests it already accepted finish. **+ Connect** lists the projects by machine and connects
+all ticked ones with each other. Offline machines show their last known projects, and a machine that never
+joined the bridge, such as a restricted instance, is `unavailable`. A deleted SYSadmin and Bot Boss pair stays in the list with **Connect**.
+
+The Connections API accepts only the owner's signed-in page: `GET /api/connections?project_id=...` and, on Main,
+`PUT /api/connections` with `projects` (two or more, all connected or none), or with `left`, `right` and boolean
+`connected` for one pair. Use the endpoint IDs returned in `projects`; only `selectable` ones on a listed machine are
+accepted. The response includes `pairs`, the `builtin` pair, `machines`, available `targets` for the selected source and
+bridge status. At most 4000 pairs are stored. Tests: `tests/test_connections.py`, `tests/test_connections_browser.py`.
 The existing machine list provides the outbound Tailnet transport. Main sends and receives project messages through
 `POST /api/peer/projects` on the already listed VMs. VMs authenticate Main by its Tailnet address from the shared
 Main entry. They do not call Main or each other to deliver a message.

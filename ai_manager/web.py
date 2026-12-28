@@ -398,15 +398,18 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     peer_projects = machine_projects.PeerProjects(db)
     messaging = None if restricted else project_messaging.Messaging(db, chat, core.tasks, updater.main, updater.root)
     if messaging:
-        def outbound_peers():
-            identity = discovery.identity()
-            if not identity:
-                return []
+        def other_machines(identity):
             return [dict(row, id=machine_list.shared_id(row["url"])) for row in
                     machine_list.mark_self(listed_machines(), identity, "", settings.port)
                     if not row.get("self") and row["name"].casefold() != "main"
                     and machine_list.tailnet_host(machine_list.host_of(row["url"]))]
 
+        def outbound_peers():
+            identity = discovery.identity()
+            return other_machines(identity) if identity else []
+
+        messaging.listed = lambda: [{"id": row["id"], "name": machine_projects.clean_name(row["name"]) or "Machine"}
+                                    for row in other_machines(discovery.identity())]
         messaging.bridge = project_messaging.Bridge(messaging, outbound_peers, machine_projects.exchange)
         core.messaging = chat.messaging = messaging
     if not restricted:
@@ -813,8 +816,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.put("/api/connections", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def connections_set(request: Request, body: dict):
         owner_cloud(request)
+        if set(body) == {"projects"}:
+            return await asyncio.to_thread(messaging.connect_all, body["projects"])
         if set(body) != {"left", "right", "connected"} or type(body["connected"]) is not bool:
-            raise ValueError("Send two project endpoints and a connected flag")
+            raise ValueError("Send the projects to connect, or two project endpoints and a connected flag")
         return await asyncio.to_thread(messaging.connect, body["left"], body["right"], body["connected"])
 
     @app.get('/api/machines/projects', dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1459,7 +1464,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         identity = await asyncio.to_thread(discovery.identity)
         if updater.main():
             await asyncio.to_thread(sync_main, db, identity, settings.port)
-        return {'main': updater.main(), 'machines': mark_self(read(db, main=updater.main()), identity, request.headers.get('host', ''), settings.port)}
+        home = await asyncio.to_thread(messaging.home)
+        return {'main': updater.main(), **({'connections_project': home} if home else {}),
+                'machines': mark_self(read(db, main=updater.main()), identity, request.headers.get('host', ''), settings.port)}
 
     @app.post('/api/machines/discover', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def discover_machines(request: Request):

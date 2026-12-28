@@ -323,10 +323,10 @@ async function findMachines(){
   catch(error){state.machineNote=error.message;state.machineDetails=[];}
   renderProjectMenu();
 }
-function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();}).catch(()=>{machinesLoaded=false;});}
+function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;state.connectionsProject=r.connections_project;renderMachineBack();}).catch(()=>{machinesLoaded=false;});}
 function renderMachines(section){
   const list=state.machines||[],editable=state.machinesMain!==false;
-  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
+  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;state.connectionsProject=r.connections_project;renderMachineBack();if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
   for(const m of list){
     const row=element('div',undefined,'project-menu-machine');
     if(m.self||sameOrigin(m.url)){row.append(element('span','✓ '+m.name,undefined),typeof machineVersion==='function'?machineVersion(m):'');row.classList.add('current');}

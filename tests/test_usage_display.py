@@ -21,7 +21,7 @@ class Node {
   get text(){return [this.textContent,...this.children.map(n=>n.text)].join('\n');}
 }
 const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new Node());return nodes.get(id);};
-const context={$,PROVIDER_LOGOS:{codex:'<svg></svg>'},element:(tag,text,className)=>Object.assign(new Node(text),{tag,className}),document:{hidden:false,addEventListener(){}},
+const context={$,typedDraft:'',PROVIDER_LOGOS:{codex:'<svg></svg>'},element:(tag,text,className)=>Object.assign(new Node(text),{tag,className}),document:{hidden:false,addEventListener(){}},
   Date,Number,Math,setInterval,clearInterval,setTimeout,clearTimeout,localTime:t=>'date:'+t,
   api:async()=>{throw Error('offline');},closeChatMenu(){},closeProjectMenu(){},
   state:{project:null,selection:1,pending:new Set(),drafts:new Map()},

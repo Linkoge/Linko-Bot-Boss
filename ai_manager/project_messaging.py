@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import time
+from itertools import combinations
 from pathlib import Path
 
 from . import confirm, risk, sensitive, taint, wiki_secrets
@@ -21,6 +22,7 @@ POLL = 10
 ONLINE = 35
 MAX_TASK_REQUESTS = 3
 BATCH = 24
+MAX_PAIRS = 4000
 TERMINAL = {"answer", "success", "failure", "expired"}
 WAKE = {"question", "failure", "expired"}
 TARGET_EVENTS = {"received", "progress", "repair", "retry", "question", "answer", "success", "failure"}
@@ -101,6 +103,7 @@ class Messaging:
     def __init__(self, db, chat, tasks, main, root, clock=time.time):
         self.db, self.chat, self.tasks, self.main, self.root, self.clock = db, chat, tasks, main, Path(root), clock
         self.bridge = None
+        self.listed = None  # The machines Main polls, as [{"id", "name"}]. None leaves the catalog unfiltered.
 
     def local(self, conn):
         return MAIN if self.main() else setting(conn, "project_bridge_identity")
@@ -112,6 +115,12 @@ class Messaging:
                 for row in conn.execute("SELECT id,COALESCE(display_name,name) AS label FROM projects "
                                         "WHERE status IN ('active','paused')")}
 
+    def home(self):
+        """The running Bot Boss project on Main, the only place that shows the Connections screen."""
+        row = self.main() and self.db.one("SELECT id FROM projects WHERE path=? AND status IN ('active','paused')",
+                                          (str(self.root),))
+        return row["id"] if row else None
+
     def seed(self, conn):
         if not self.main():
             return None
@@ -120,10 +129,9 @@ class Messaging:
             return tuple(seed)
         sources = conn.execute("SELECT id FROM projects WHERE status IN ('active','paused') "
                                "AND (lower(name)='sysadmin' OR lower(display_name)='sysadmin')").fetchall()
-        target = one(conn, "SELECT id FROM projects WHERE path=? AND status IN ('active','paused')",
-                     (str(self.root),))
-        if len(sources) == 1 and target and sources[0]["id"] != target["id"]:
-            seed = pair(MAIN + ":" + sources[0]["id"], MAIN + ":" + target["id"])
+        target = self.home()
+        if len(sources) == 1 and target and sources[0]["id"] != target:
+            seed = pair(MAIN + ":" + sources[0]["id"], MAIN + ":" + target)
             conn.execute("INSERT OR IGNORE INTO project_connections VALUES(?,?)", seed)
             save(conn, "project_connection_seed", seed)
             return seed
@@ -161,11 +169,21 @@ class Messaging:
                             (left, right)))
         return [left, right] in setting(conn, "project_bridge_pairs", [])
 
+    def machines(self):
+        return self.listed() if self.main() and self.listed else None
+
+    @staticmethod
+    def selectable(key, machines):
+        """Restricted instances never join the bridge, so they have no project here."""
+        return machine(key) != MAIN and (machines is None or any(machine(key) == m["id"] for m in machines))
+
     def view(self, project=None):
+        machines = self.machines()
         with self.db.transaction() as conn:
-            self.seed(conn)
+            seed = self.seed(conn)
             local = self.local(conn)
             catalog = self.catalog(conn, local)
+            known = self.peers(conn)
             edges = (list(conn.execute("SELECT * FROM project_connections ORDER BY left_endpoint,right_endpoint"))
                      if self.main() else setting(conn, "project_bridge_pairs", []))
             source = f"{local}:{project}"
@@ -173,27 +191,52 @@ class Messaging:
                 "main": self.main(), "bridge": "connected" if self.online(conn) else "disconnected",
                 "source": source if source in catalog else None,
                 "projects": [{"id": key, "name": name, "machine": machine(key),
-                              "online": self.online(conn, machine(key)), "selectable": machine(key) != MAIN}
+                              "online": self.online(conn, machine(key)), "selectable": self.selectable(key, machines)}
                              for key, name in sorted(catalog.items()) if key != BROWSER],
+                "machines": [{**m, "online": self.online(conn, m["id"]), "known": m["id"] in known}
+                             for m in machines or []],
+                "builtin": list(seed) if seed else None,
                 "pairs": [list(edge) for edge in edges],
                 "targets": [{"id": key, "name": name, "online": self.online(conn, machine(key))}
                             for key, name in sorted(catalog.items()) if self.allowed(conn, source, key)],
             }
 
     def connect(self, left, right, connected):
+        edge = pair(left, right)
+        if connected:
+            return self.link([edge])
         if not self.main():
             raise ValueError("Connections are managed on Main")
-        edge = pair(left, right)
+        with self.db.transaction() as conn:
+            self.seed(conn)  # a first seed must not bring the deleted pair back
+            conn.execute("DELETE FROM project_connections WHERE left_endpoint=? AND right_endpoint=?", edge)
+        return self.view()
+
+    def connect_all(self, projects):
+        """Connect every chosen project with every other one, or change nothing."""
+        if not isinstance(projects, list) or len(chosen := {endpoint(p) for p in projects[:MAX_PAIRS]}) < 2:
+            raise ValueError("Choose two or more projects")
+        if len(chosen) * (len(chosen) - 1) // 2 > MAX_PAIRS:
+            raise ValueError("Too many connections")
+        return self.link([pair(*edge) for edge in combinations(sorted(chosen), 2)])
+
+    def link(self, edges):
+        if not self.main():
+            raise ValueError("Connections are managed on Main")
+        machines = self.machines()
         with self.db.transaction() as conn:
             seed = self.seed(conn)
-            if connected:
-                if any(machine(p) == MAIN for p in edge) and edge != seed:
+            chosen = {part for edge in edges for part in edge}
+            if edges != [seed]:
+                if any(machine(p) == MAIN for p in chosen):
                     raise ValueError("Main projects are excluded from the Connections picker")
-                if not set(edge) <= self.catalog(conn, MAIN).keys():
+                if not all(self.selectable(p, machines) for p in chosen):
                     raise ValueError("Choose projects from the Connections catalog")
-                conn.execute("INSERT OR IGNORE INTO project_connections VALUES(?,?)", edge)
-            else:
-                conn.execute("DELETE FROM project_connections WHERE left_endpoint=? AND right_endpoint=?", edge)
+            if not chosen <= self.catalog(conn, MAIN).keys():
+                raise ValueError("Choose projects from the Connections catalog")
+            conn.executemany("INSERT OR IGNORE INTO project_connections VALUES(?,?)", edges)
+            if one(conn, "SELECT count(*) AS n FROM project_connections")["n"] > MAX_PAIRS:
+                raise ValueError("Too many connections")
         return self.view()
 
     def origin(self, conn, execution, project, task_id=None):
@@ -739,7 +782,7 @@ class Messaging:
         online = packet["online"]
         if not isinstance(online, list) or len(online) > 100 or any(not isinstance(i, str) or not IDENT.fullmatch(i) for i in online):
             raise ValueError("Invalid bridge status")
-        if not isinstance(edges, list) or len(edges) > 4000:
+        if not isinstance(edges, list) or len(edges) > MAX_PAIRS:
             raise ValueError("Invalid Connections list")
         edges = [list(pair(*edge)) for edge in edges if isinstance(edge, list) and len(edge) == 2]
         with self.db.transaction() as conn:
