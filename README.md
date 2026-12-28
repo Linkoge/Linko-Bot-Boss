@@ -2282,6 +2282,19 @@ Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser
 Opening a chat positions the loaded history at its latest end; streaming, polling, sends and loading older messages preserve
 the reader's scroll position afterwards. Permanent coverage: `tests/test_chat_open_start_browser.py`.
 
+### Global instructions
+
+The manager gets two sets of global instructions. **Settings → Instructions** is this machine's own saved text
+(`global_instructions`). [`ai_manager/global-instructions.md`](ai_manager/global-instructions.md) ships with every
+release, so all machines and instances get the same rules through normal updates; only a commit to Main changes it.
+**The file may be public: never put secrets or private details in it.**
+
+Every manager turn gets both (the file as `shared_instructions`, never copied into the saved text), once per AI thread
+and again only when changed. The machine's own text wins a conflict, and the file never overrides `RULES.md`, safety
+rules or restricted-instance limits. Workers and the Browser harness get neither. Only the installed release's file is
+read, never a project's file of the same name. A missing, empty, non-UTF-8 or over-4000-character file adds nothing
+(and withdraws an earlier version from a running thread). Permanent coverage: `tests/test_shared_instructions.py`.
+
 ### Model settings
 
 There is one global manager/worker choice (`model_choice`) and an optional lock per repository. The repo name in the picker's

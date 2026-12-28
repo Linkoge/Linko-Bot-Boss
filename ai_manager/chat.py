@@ -7,6 +7,7 @@ import time
 import re
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+from pathlib import Path
 
 from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
@@ -46,6 +47,12 @@ BUSY_UNSENT = "The app's database stayed busy, so nothing was sent to the AI. Pl
 BUSY_STOPPED = ("The app's database stayed busy, so this reply was stopped and may be incomplete. Actions it already "
                 "took are kept. Please send your message again.")
 BUSY_INTERRUPT_SECONDS = 15
+# The global instructions bundled with this release: the installed code's own file, never a project's.
+SHARED_INSTRUCTIONS = Path(__file__).with_name("global-instructions.md")
+SHARED_INSTRUCTIONS_LIMIT = 4000
+SHARED_NOTE = ("Shipped with this Bot Boss release, the same on every machine. Follow it together with `instructions`, "
+               "this machine's own; where they conflict, `instructions` wins. It never overrides RULES.md, safety rules "
+               "or restricted-instance limits.")
 log = logging.getLogger(__name__)
 
 
@@ -99,6 +106,18 @@ def quiet_recovery(row, now):
             and now - since < RECOVERY_QUIET_SECONDS
             and (not row.get('retry_at') or row['retry_at'] - now <= RECOVERY_QUIET_SECONDS))
 PROCESS_LOST_NOTE = "\n\n(The manager's process stopped before the turn finished; later steps may be missing.)"
+
+
+def shared_instructions():
+    """The release's global instructions for the manager context; {} when the file is missing, empty or unusable."""
+    try:
+        with SHARED_INSTRUCTIONS.open(encoding="utf-8") as file:
+            text = file.read(SHARED_INSTRUCTIONS_LIMIT + 1)
+    except (OSError, UnicodeDecodeError):
+        return {}
+    if len(text) > SHARED_INSTRUCTIONS_LIMIT or not text.strip():
+        return {}
+    return {"shared_instructions": {"note": SHARED_NOTE, "text": text.strip()}}
 
 
 class Chat:
@@ -479,13 +498,14 @@ class Chat:
                     for p in sorted(self.registry.list(), key=lambda p: p["id"])
                 ],
                 "instructions": self.db.setting("global_instructions", ""),
-                **self.chat_memory(None), **self.remote_note(),
+                **shared_instructions(), **self.chat_memory(None), **self.remote_note(),
             }
         p = self.registry.get(project_id)
         context = {"project": {k: p[k] for k in ("id", "name", "path")}}
         if about := lessons.about(p["path"]):  # the repo's own `## About this project` (at most 5 short lines)
             context["about"] = about
-        return {**context, **self.chat_memory(project_id), **self.remote_note(), "instructions": self.db.setting("global_instructions", "")}
+        return {**context, **self.chat_memory(project_id), **self.remote_note(), **shared_instructions(),
+                "instructions": self.db.setting("global_instructions", "")}
 
     def chat_memory(self, project_id):
         """Only active chat memory goes to the manager; archived items stay retrievable with read_memory."""
@@ -611,6 +631,8 @@ class Chat:
         if self.restricted and from_owner:  # about this one message, so outside the thread's context snapshot
             prompt["request_size"] = self.office.request_size(execution_id)
         if prior and saved.get("thread_id") == thread_id:
+            if "shared_instructions" in saved.get("context", {}):
+                context.setdefault("shared_instructions", "")  # an update emptied the file: withdraw it, once
             updates = {k: v for k, v in context.items() if saved.get("context", {}).get(k) != v}
             if "worker" in updates:
                 prompt["worker"] = updates.pop("worker")
