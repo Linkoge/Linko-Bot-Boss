@@ -19,6 +19,8 @@ import time
 from datetime import datetime, timezone
 
 from . import fence, resume
+from .model_settings import pinned_assignment
+from .providers import provider_of
 from .recovery import (
     LIMIT_LABELS,
     delay,
@@ -151,15 +153,23 @@ class Runner:
         now = time.time()
         seconds = delay(waits, failure.kind)
         retry_at = max(now + 1, failure.retry_at) if failure.retry_at else now + seconds
+        provider = self.provider(task, eid)
         self.core.event(task, eid, "worker.retry_scheduled", {
-            "kind": failure.kind, "retry_at": retry_at, "known_reset": failure.retry_at,
+            "kind": failure.kind, "retry_at": retry_at, "known_reset": failure.retry_at, "provider": provider,
         })
         if limit:
             reason = waiting_text(failure, retry_at)
         else:
             when = datetime.fromtimestamp(retry_at, timezone.utc).strftime("%H:%M:%S UTC")
             reason = f"Waiting for the connection; retrying at {when}"
-        self.core.requeue(eid, reason, retry_at, connection_waits=0 if limit else waits)
+        self.core.requeue(eid, reason, retry_at, limited=provider if limit else None, connection_waits=0 if limit else waits)
+
+    def provider(self, task, eid):
+        """The provider this run used, or was starting when it never got a model."""
+        run, move = self.core.db.one("SELECT model FROM executions WHERE id=?", (eid,)), self.core.moving(task)
+        if run and run["model"]:
+            return provider_of(run["model"])
+        return move["provider"] if move else provider_of((pinned_assignment(self.core.db, task) or {}).get("model"))
 
     def activity(self, eid):
         db = self.core.db

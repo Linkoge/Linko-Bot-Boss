@@ -3,6 +3,8 @@ import copy
 import json
 import logging
 import re
+import time
+from contextlib import contextmanager
 
 from .providers import provider_of, route_provider, start_for
 
@@ -221,7 +223,7 @@ def set_lock(db, project_id, value, server=None):
     key = repo_key(db, project_id)
     # Resolve legacy Automatic before taking the write lock: catalog-backed migration also writes settings.
     global_settings = current(db, server) if value['locked'] else None
-    with db.transaction() as conn:
+    with db.transaction() as conn, tasks_follow(conn):
         if saved(db, project_id)['revision'] != value['revision']:
             raise ValueError('Settings changed; reopen the panel before editing')
         if value['locked'] and not locked(db, project_id):
@@ -359,7 +361,8 @@ def manager_lock(db, server, project_id=None):
     if not locked_to:
         return None
     return {'harness': locked_to.name, 'pair': harness.opus_route(locked_to, manager_route(db, project_id)),
-            'choices': [c for c in choices(server, 'claude', {harness.OPUS}) if c['model'] == harness.OPUS]}
+            # The harness's own release can be older than the newest Opus, which would then show its full model id.
+            'choices': [{**c, 'name': 'Opus'} for c in choices(server, 'claude', {harness.OPUS}) if c['model'] == harness.OPUS]}
 
 
 def check_harness_model(db, server, manager, project_id=None):
@@ -388,21 +391,26 @@ def save(db, server, value, project_id=None, expected_locked=None):
         legacy = validate_pool(server, worker) if automatic(worker) else validate_pair(server, worker)
         worker = automatic_worker(legacy['provider'] if automatic(legacy) else provider_of(legacy['model']))
     new = {'revision': value['revision'] + 1, 'manager': validate_pair(server, value['manager']), 'worker': worker}
-    with db.transaction() as conn:
+    with db.transaction() as conn, tasks_follow(conn):
         is_locked = locked(db, project_id)
         if expected_locked is not None and is_locked != expected_locked:
             raise ValueError('Settings scope changed; reopen the panel before editing')
         before = saved(db, project_id)
         if before['revision'] != value['revision']:
             raise ValueError('Settings changed; reopen the panel before editing')
+        shown = current(db, server, project_id, migrate=False)
+        manager_changed_provider = (route_provider(manager_route(db, project_id)) !=
+                                    provider_of(new['manager']['model']))
+        if manager_changed_provider:
+            new['worker'] = automatic_worker(provider_of(new['manager']['model']),
+                                             worker.get('favor_savings', False))
         if 'default_provider' in before:
             # The existing picker submits both displayed roles even when only one was edited.
             # Project inherited values without saving a read-time catalog projection as an override.
             inherited = {role for role in DEFAULT if role not in explicit and inherits_role(before, role)}
             if inherited:
-                shown = current(db, server, project_id, migrate=False)
                 for role in inherited:
-                    if value[role] == shown[role]:
+                    if value[role] == shown[role] and not (role == 'worker' and manager_changed_provider):
                         new[role] = before[role]
             if not is_locked:
                 new['default_provider'] = before['default_provider']
@@ -445,7 +453,7 @@ def update_default(db, revision, provider=None, *, reset=(), project_id=None, ev
     from . import chat_memory
     if everything and (project_id or reset or provider not in FAMILIES):
         raise ValueError('Switching everything needs a provider and applies to the whole instance')
-    with db.transaction() as conn:
+    with db.transaction() as conn, tasks_follow(conn):
         scoped = scoped_choice(db, project_id)
         before = scoped if scoped is not None else global_choice(db.setting)
         if before['revision'] != revision:
@@ -744,7 +752,7 @@ async def start_worker(db, server, project_id, selection=None):
 
 
 def assignment_route(db, server, task):
-    """The pair this task runs on, recorded when it is first resolved; a continued task keeps it."""
+    """The pair this task runs on, recorded when it is first resolved; only a requested move changes it."""
     selected = pinned_assignment(db, task)
     if not selected:
         try:
@@ -766,6 +774,219 @@ def assignment_route(db, server, task):
     except ValueError as error:
         raise RouteBlocked(str(error)) from error
     return pair
+
+
+# --- moving a task to another pair ----------------------------------------------------------------------------------------
+# `tasks.move` holds what the owner asked for: {"provider"} from a settings change, or {"provider","model","effort"} from
+# the chat. It is applied when the task's next run starts (dispatch_route), never during a turn, in one transaction.
+COUNTERPART = {'claude': {'Luna': 'Haiku', 'Terra': 'Sonnet', 'Sol': 'Opus', 'Astra': 'Opus'},
+               'codex': {'Haiku': 'Luna', 'Sonnet': 'Terra', 'Opus': 'Sol'}}
+
+
+class Within:
+    """The database as an open transaction sees it, for the readers above that take a `db`."""
+    def __init__(self, conn):
+        self.conn = conn
+
+    def one(self, sql, params=()):
+        row = self.conn.execute(sql, params).fetchone()
+        return dict(row) if row else None
+
+    def setting(self, key, default=None):
+        row = self.one('SELECT value FROM settings WHERE key=?', (key,))
+        return json.loads(row['value']) if row else default
+
+
+def scope_providers(conn):
+    view = Within(conn)
+    return {row['id']: effective_worker_provider(view, row['id']) for row in conn.execute('SELECT id FROM projects').fetchall()}
+
+
+@contextmanager
+def tasks_follow(conn):
+    """Around a settings change, in its transaction: tasks of every project whose worker provider changed move along.
+
+    Finished tasks are marked too, because a failed deploy or Continue can bring one back."""
+    before = scope_providers(conn)
+    yield
+    # An instance's database is written from Main and can still lack the column until that instance starts.
+    if not any(row['name'] == 'move' for row in conn.execute('PRAGMA table_info(tasks)')):
+        return
+    for project_id, provider in scope_providers(conn).items():
+        if provider != before.get(project_id):
+            request_move(conn, {'provider': provider}, 'project_id', project_id)
+
+
+def request_move(conn, move, column, value):
+    """Record a move for one task (`id`) or a project's tasks (`project_id`) and end limit waits of a provider they leave."""
+    if column not in ('id', 'project_id'):
+        raise ValueError('Unknown move scope')
+    conn.execute(f'UPDATE tasks SET move=? WHERE {column}=?', (json.dumps(move), value))
+    view, now = Within(conn), time.time()
+    for task in conn.execute(f"SELECT id,retry_at,move FROM tasks WHERE {column}=? AND state='queued' AND retry_at>?",
+                             (value, now)).fetchall():
+        if moves(pinned_assignment(view, task), move) is not None and limited_by(view, task) not in (None, move['provider']):
+            conn.execute("UPDATE tasks SET retry_at=NULL,blocker='',updated_at=? WHERE id=?", (now, task['id']))
+
+
+def limited_by(view, task):
+    """The provider whose usage limit this queued task waits for, or None for any other wait."""
+    row = view.one("SELECT payload,execution_id FROM events WHERE task_id=? AND kind='worker.retry_scheduled' ORDER BY seq DESC LIMIT 1",
+                   (task['id'],))
+    wait = json.loads(row['payload']) if row else {}
+    if wait.get('kind') not in ('usage_limit', 'throttled') or wait.get('retry_at') != task['retry_at']:
+        return None
+    if wait.get('provider'):
+        return wait['provider']
+    run = view.one('SELECT model FROM executions WHERE id=?', (row['execution_id'],))
+    return provider_of((run or {}).get('model') or (pinned_assignment(view, task) or {}).get('model'))
+
+
+def requested_move(db, task_id):
+    row = db.one('SELECT move FROM tasks WHERE id=?', (task_id,))
+    return json.loads(row['move']) if row and row['move'] else None
+
+
+def moves(selected, move):
+    """The requested move of a task that runs on `selected`: False when it changes nothing, None when it may not move."""
+    if (selected or {}).get('opus_only'):
+        return None  # the O button: no other model
+    if not move:
+        return False
+    if move.get('model'):
+        return not selected or any(move[k] != selected.get(k) for k in ('model', 'effort'))
+    return bool(selected) and provider_of(selected['model']) != move['provider']
+
+
+def next_route(selected, move):
+    """What task context shows beside the recorded pair until a requested move is applied, else None."""
+    return {k: move[k] for k in ('provider', 'model', 'effort') if k in move} if moves(selected, move) else None
+
+
+def haiku_allowed(db, task):
+    from . import harness, taint
+    return not taint.needs_upgrade(db, task['id'], (harness.task_choice(db, task['id']) or {}).get('id'), 'haiku')
+
+
+def moved_pair(server, selected, move, haiku_ok=True):
+    """The pair on the new provider: the owner's own choice, or the comparable tier at its newest installed version."""
+    provider = move['provider']
+    if move.get('model'):
+        return server.route(**resolve_pair(server, {k: move[k] for k in ('model', 'effort')}))
+    entries, names = newest(server, provider), FAMILIES[provider]
+    family = _family(selected['model'])
+    wanted = names.index(COUNTERPART[provider].get(family[0] if family else None, FAST_TIER[provider]))
+    found = [name for name in names if tier_id(name) in entries and (haiku_ok or name != 'Haiku')]
+    if found:  # a missing tier: the nearest one, a tie goes up; Astra only when nothing else is installed
+        name = min(found, key=lambda n: (n == 'Astra', abs(names.index(n) - wanted), -names.index(n)))
+        entry = entries[tier_id(name)]
+    else:  # a catalog without named tiers: its default model
+        listed = [m for m in provider_catalog(server, provider) if haiku_ok or 'haiku' not in m['model'].lower()]
+        entry = next((m for m in listed if m.get('isDefault')), listed[0] if listed else None)
+    if not entry:
+        raise ValueError(f'{TITLES[provider]} has no model this task may run on')
+    return server.route(entry['model'], nearest(selected.get('effort'), _levels(entry)))
+
+
+def record_move(db, conn, task, pair):
+    """The one way a recorded pair is replaced by another choice. A native thread stays with the provider that owns it."""
+    view = Within(conn)
+    old = pinned_assignment(view, task)
+    db.event(conn, 'task.model_selected', pair, task['project_id'], task['id'])
+    conn.execute('UPDATE tasks SET move=NULL WHERE id=?', (task['id'],))
+    if old and provider_of(old['model']) != provider_of(pair['model']):
+        conn.execute('UPDATE tasks SET native_thread=NULL WHERE id=?', (task['id'],))
+        db.event(conn, 'task.provider_moved', {'from': {k: old[k] for k in ('model', 'effort')},
+                                               'to': {k: pair[k] for k in ('model', 'effort')}}, task['project_id'], task['id'])
+
+
+async def dispatch_route(db, server, task):
+    """Start the provider of this run and return its pair, after applying a requested move. The move stays requested until
+    its provider has started, so an unready provider or a restart loses nothing."""
+    from .recovery import limit_failure
+    from .resume import kind_of
+    while True:
+        selected, move = pinned_assignment(db, task), requested_move(db, task['id'])
+        if not moves(selected, move):
+            break
+        title = TITLES[move['provider']]
+        try:
+            await start_for(server, move['provider'])
+            pair = moved_pair(server, selected, move, haiku_allowed(db, task))
+        except Exception as error:
+            if requested_move(db, task['id']) != move:
+                continue  # the owner chose again meanwhile
+            if limit_failure(error) or kind_of(error):
+                raise  # a limit or lost connection waits like any other start
+            why = (str(error) or type(error).__name__).rstrip('. ')
+            raise RouteBlocked(f"{title} is not ready, so this task has not moved to it: {why}. Its work and branch are kept. "
+                               f"Fix {title} and continue the task, or move it back") from error
+        with db.transaction() as conn:
+            if requested_move(Within(conn), task['id']) == move:
+                record_move(db, conn, task, pair)
+                break
+    await start_worker(db, server, task['project_id'], pinned_assignment(db, task))
+    return assignment_route(db, server, task)
+
+
+async def chosen_move(db, server, task, model=None, effort=None):
+    """Validate the owner's chat request to move one task; ValueError says why it is refused, and nothing changed."""
+    selected = pinned_assignment(db, task)
+    if moves(selected, {}) is None:
+        raise ValueError('This task was sent with the O button and runs only on Opus')
+    for value in (model, effort):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError('Name a tier or model, and an effort')
+    asked = requested_move(db, task['id'])
+    base = selected or {}
+    if not (model or asked or selected):
+        raise ValueError('Choose a model or tier for this task')
+    provider = (provider_of(tier_id(model.strip())) if model else asked['provider'] if asked
+                else provider_of(selected['model']))
+    try:
+        await start_for(server, provider)
+        if moves(selected, asked):
+            base = moved_pair(server, selected, asked, haiku_allowed(db, task))
+    except Exception as error:
+        raise ValueError(f'{TITLES[provider]} is not ready, so the task was not changed: {error}') from error
+    if not (model or base):
+        raise ValueError('Choose a model or tier for this task')
+    model = resolve_model(server, model.strip() if model else base['model'])
+    entry = next((m for m in provider_catalog(server, provider) if m['model'] == model), None)
+    if not entry:
+        raise ValueError(f'{model} is not available from {TITLES[provider]}; the task was not changed')
+    if effort and effort not in _levels(entry):
+        raise ValueError(f'{model} supports these efforts: {", ".join(_levels(entry))}; the task was not changed')
+    if 'haiku' in model.lower() and not haiku_allowed(db, task):
+        raise ValueError('This task is untrusted or reads outside content, so it never runs on Haiku; choose Sonnet or Opus')
+    keep = base.get('effort') or entry['defaultReasoningEffort']
+    return {'provider': provider, 'model': model, 'effort': effort or nearest(keep, _levels(entry))}
+
+
+def handoff(db, task, execution_id=None):
+    """For the first turn after a provider change: whose work this is and the failure it left, else None."""
+    moved = db.one("SELECT seq FROM events WHERE task_id=? AND kind='task.provider_moved' ORDER BY seq DESC LIMIT 1", (task['id'],))
+    turns = moved and db.one("SELECT MIN(seq) AS first,MAX(seq) AS last FROM events WHERE task_id=? AND kind='worker.started'",
+                             (task['id'],))
+    if not turns or turns['first'] is None or turns['first'] > moved['seq'] or turns['last'] > moved['seq']:
+        return None
+    value = {'instruction': 'Another agent did the earlier work on this task, and its conversation is not available. Read the '
+                            'branch log and the diff from the base first. Keep finished work, do not repeat it or replay '
+                            'uncertain operations, and continue from there.'}
+    # The run that ended before this one; a run that never reached a turn (a wait, an unready provider) says nothing new.
+    last = db.one("""SELECT id,status,error,output FROM executions WHERE task_id=? AND id IS NOT ? AND finished_at IS NOT NULL
+        AND status IN ('completed','failed') AND (status='completed' OR turn_id IS NOT NULL OR id NOT IN (
+            SELECT execution_id FROM events WHERE task_id=? AND kind='worker.queued'))
+        ORDER BY rowid DESC LIMIT 1""", (task['id'], execution_id, task['id']))
+    if last and last['status'] == 'failed':
+        check = db.one("SELECT payload FROM events WHERE execution_id=? AND kind='task.check' ORDER BY seq DESC LIMIT 1", (last['id'],))
+        check = json.loads(check['payload']) if check else {}
+        value['last_failure'] = {'reason': (last['error'] or '')[:1500],
+                                 **({'failures': check['failures'][:20]} if check.get('ok') is False else {})}
+        tail = (last['output'] or '').rpartition('hecks failed:\n')
+        if tail[1]:
+            value['last_failure']['output_tail'] = tail[2][-2500:]
+    return value
 
 
 def favorites(db, server):

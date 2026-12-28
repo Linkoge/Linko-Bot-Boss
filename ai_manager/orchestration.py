@@ -32,7 +32,7 @@ from .todos import Todos
 MANAGER_TOOL = {
     "type": "function",
     "name": "manager_action",
-    "description": "Read project code directly with list_files, search_code and read_document (read-only; no execution). Inspect UI with screenshot. Record To-Dos, delegate/control tasks and projects, or retrieve evidence/history. Passing work always merges and deploys if the project has a saved setup; otherwise the application auto-queues a Create deploy setup task (report its status). Use deploy for an owner-requested deploy, save_deploy_setup to replace one setup, deployment_status to inspect it. emergency_repair does host work the owner's request needs (installs, permissions, users, services, config); never a normal deploy. In a turn started by a worker result, deploy retries this request's failed deploy and emergency_repair fixes a host cause; both need reason. model/effort apply to Automatic delegation and to emergency_repair with rationale. Reads support offset pagination.",
+    "description": "Read project code directly with list_files, search_code and read_document (read-only; no execution). Inspect UI with screenshot. Record To-Dos, delegate/control tasks and projects, or retrieve evidence/history. Passing work always merges and deploys if the project has a saved setup; otherwise the application auto-queues a Create deploy setup task (report its status). Use deploy for an owner-requested deploy, save_deploy_setup to replace one setup, deployment_status to inspect it. emergency_repair does host work the owner's request needs (installs, permissions, users, services, config); never a normal deploy. In a turn started by a worker result, deploy retries this request's failed deploy and emergency_repair fixes a host cause; both need reason. model/effort apply to Automatic delegation and to emergency_repair with rationale; with continue, when the owner typed that request, they move that one task (also queued, held or running: from its next round) to this tier or model on either provider. Reads support offset pagination.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -87,7 +87,8 @@ RESTRICTED_TOOL = copy.deepcopy(MANAGER_TOOL)
 RESTRICTED_TOOL["description"] = (
     "Read project files directly with list_files, search_code and read_document (read-only; no execution). Inspect a page "
     "with screenshot. Record To-Dos, delegate/control tasks, or retrieve evidence/history for the one project. "
-    "model/effort apply to delegate when the worker setting is Automatic. Reads support offset pagination.")
+    "model/effort apply to delegate when the worker setting is Automatic; with continue, when the owner typed that request, "
+    "they move that one task (also queued, held or running: from its next round) to this tier or model on either provider. Reads support offset pagination.")
 RESTRICTED_TOOL["inputSchema"]["properties"]["action"]["enum"] = [
     a for a in MANAGER_TOOL["inputSchema"]["properties"]["action"]["enum"] if a not in RESTRICTED_ACTIONS]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["setup"]
@@ -190,6 +191,9 @@ class Scheduler:
                 raise refuse("parallel work needs the owner's own typed message")
             if not selected_project or not self.owner_turn(params):
                 raise ValueError("Parallel work needs the owner's own typed message in the project's chat")
+        moving = action == "continue" and (args.get("model") is not None or args.get("effort") is not None)
+        if moving and (internal or not self.owner_turn(params)):
+            raise ValueError("Moving a task to another model needs the owner's own typed message")
         if action == "archive_todo" and not internal and not self.owner_turn(params):
             raise ValueError("Only the owner's own typed message can remove a To-Do")
         # A result notice is not the owner: only reads, idea To-Dos and bounded steps of the owner's request get through.
@@ -415,10 +419,19 @@ class Scheduler:
             if task["project_id"] != project_id:
                 raise ValueError("Task belongs to another project")
             if action == "continue":
+                from .model_settings import record_move, request_move
                 # Both fields are accepted by the tool. Preserve distinct details
                 # even when an objective is supplied, without repeating identical text.
                 additions = "\n\n".join(dict.fromkeys(
                     text.strip() for text in (args.get("objective", ""), args.get("details", "")) if text.strip()))
+                move = None
+                if moving and not opus:
+                    from .model_settings import chosen_move
+                    if task["id"] in self.db.setting("archived_tasks", {}):
+                        raise ValueError("Task was archived; its history is preserved")
+                    if task["state"] == "running" and (additions or args.get("acceptance")):
+                        raise ValueError("Task is running: it can move from its next round, but takes no new instructions now")
+                    move = await chosen_move(self.db, self.chat.server, task, args.get("model"), args.get("effort"))
                 with self.db.transaction() as conn:
                     previous = conn.execute(
                         "SELECT 1 FROM events WHERE kind='manager.continued' AND execution_id=? AND task_id=?",
@@ -436,8 +449,14 @@ class Scheduler:
                             context[key] = list(context.get(key, [])) + [v for v in values if v not in context.get(key, [])]
                         self.db.event(conn, "task.context", context, project_id, task["id"])
                     if opus and conn.execute("SELECT 1 FROM tasks WHERE id=? AND state!='running'", (task["id"],)).fetchone():
-                        self.db.event(conn, "task.model_selected", opus, project_id, task["id"])
+                        record_move(self.db, conn, task, opus)
+                    if move:
+                        request_move(conn, move, "id", task["id"])
+                        self.db.event(conn, "task.move_requested", move, project_id, task["id"], params["manager_execution_id"])
+                        state = conn.execute("SELECT state FROM tasks WHERE id=?", (task["id"],)).fetchone()["state"]
                     self.db.event(conn, "manager.continued", {"call_id": params["callId"]}, project_id, task["id"], params["manager_execution_id"])
+                if move and state in {"queued", "running"} and not (additions or args.get("acceptance")):
+                    return self.tasks.context(self.tasks.get(task["id"]))  # it keeps its place, or its hold, and moves at its next run
                 task = await self.core.control(task["id"], "continue", None, additions, args.get("acceptance", ""))
             elif parallel:
                 task = self.tasks.run_beside(task["id"])

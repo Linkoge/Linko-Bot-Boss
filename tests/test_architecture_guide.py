@@ -118,7 +118,8 @@ async def test_guide_refreshes_existing_manager_threads_and_delegation_stays_ung
     project = registry.list()[0]['id']
     scope = project if project_chat else None
     worker = {'model': SONNET if manager == SOL else SOL, 'effort': 'high'}
-    save(db, server, {**current(db, server), 'manager': {'model': manager, 'effort': 'low'},
+    save(db, server, {**current(db, server), 'manager': {'model': manager, 'effort': 'low'}})
+    save(db, server, {**current(db, server),  # workers followed the manager's provider; the owner sets them apart
                       'worker': {'mode': 'automatic', 'provider': 'codex', 'allowed_models': [SOL],
                                  'allowed_efforts': ['high']} if automatic else worker})
     conversation = chat.conversation(scope)

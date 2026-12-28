@@ -88,6 +88,7 @@ async def test_explicit_sol_dispatch_is_pinned_even_with_a_claude_manager(system
     project = registry.list()[0]['id']
     save(db, server, {**current(db, server), 'manager': {'model': SONNET, 'effort': 'high'},
                               'worker': {'model': SOL, 'effort': 'medium'}})
+    save(db, server, {**current(db, server), 'worker': codex_worker()})
     assert current(db, server)['worker'] == codex_worker() and active(db) == 'claude'
     params = {'tool': 'manager_action', 'callId': 'c', 'manager_execution_id': 'manager-test', 'mode': 'auto',
               'conversation_id': chat.conversation(project)['id'],
@@ -348,7 +349,7 @@ def test_old_per_provider_settings_migrate_to_the_most_recently_edited_choice(sy
     assert delegation(db, server)['model'] == SOL  # the stale Claude store no longer wins
 
 
-def test_favorites_set_only_the_manager_across_providers(system):
+def test_favorites_switch_worker_with_manager_provider(system):
     db, _, _, server, *_ = system
     save(db, server, {**current(db, server), 'manager': {'model': SONNET, 'effort': 'high'}})
     insert_favorite(db, server, 0)
@@ -356,9 +357,36 @@ def test_favorites_set_only_the_manager_across_providers(system):
     assert favorites(db, server)[0]['pair'] == {'model': SONNET, 'effort': 'high'}
     recall_favorite(db, server, 0)
     config = current(db, server)
-    assert config['manager'] == {'model': SONNET, 'effort': 'high'} and config['worker'] == codex_worker()
+    assert config['manager'] == {'model': SONNET, 'effort': 'high'} and config['worker'] == CLAUDE_AUTO
     with pytest.raises(ValueError, match='unavailable'):
         recall_favorite(db, server, 1)
+
+
+def test_provider_changes_preserve_savings_and_independent_worker_choice(system):
+    db, _, settings, server, *_ = system
+    original = save(db, server, {**current(db, server), 'worker': codex_worker(True)})
+    claude = save(db, server, {**original, 'manager': {'model': SONNET, 'effort': 'high'}})
+    assert claude['worker'] == {**CLAUDE_AUTO, 'favor_savings': True}
+    override = save(db, server, {**claude, 'worker': codex_worker(True)})
+    assert override['manager'] == claude['manager']
+    edited = save(db, server, {**override, 'manager': {'model': SONNET, 'effort': 'low'}})
+    assert edited['worker'] == codex_worker(True)
+    back = save(db, server, {**edited, 'manager': {'model': SOL, 'effort': 'low'}})
+    assert back['worker'] == codex_worker(True)
+    assert current(Database(settings.db_path), server) == back
+    with pytest.raises(ValueError):
+        save(db, server, {**back, 'manager': {'model': SONNET, 'effort': 'low'}, 'worker': {'model': SOL}})
+    assert current(db, server) == back
+
+
+def test_provider_change_replaces_inherited_legacy_worker(system):
+    db, _, _, server, *_ = system
+    db.set_setting('model_choice', {'revision': 2, 'default_provider': 'codex',
+                                    'manager': {'effort': 'low'}, 'worker': {'effort': 'medium'}})
+    choice = current(db, server)
+    changed = save(db, server, {**choice, 'manager': {'model': SONNET, 'effort': 'low'}})
+    assert changed['worker'] == CLAUDE_AUTO
+    assert db.setting('model_choice')['worker'] == CLAUDE_AUTO
 
 
 def test_api_saves_exactly_what_the_panel_sent(tmp_path):
@@ -376,9 +404,9 @@ def test_api_saves_exactly_what_the_panel_sent(tmp_path):
         assert [c['name'] for c in panel['providers']['claude']['choices']] == ['Haiku', 'Sonnet', 'Opus']
         choice = {**panel['settings'], 'manager': {'model': SONNET, 'effort': 'high'}, 'worker': {'model': SOL, 'effort': 'medium'}}
         assert client.put('/api/model-settings', json=choice, headers={'X-CSRF-Token': 'bad'}).status_code == 403
-        assert client.put('/api/model-settings', json=choice).json()['worker'] == codex_worker()
+        assert client.put('/api/model-settings', json=choice).json()['worker'] == CLAUDE_AUTO
         panel = client.get('/api/model-settings').json()
-        assert panel['provider'] == 'claude' and panel['settings']['worker'] == codex_worker()
+        assert panel['provider'] == 'claude' and panel['settings']['worker'] == CLAUDE_AUTO
         assert client.put('/api/model-settings', json=choice).status_code == 409  # stale revision
         auto = {**client.get('/api/model-settings').json()['settings'], 'worker': codex_worker(True)}
         assert client.put('/api/model-settings', json=auto).json()['worker'] == codex_worker(True)  # Automatic worker

@@ -155,6 +155,7 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    the same worker as a repair round, at most 5 times; the task then stops with a plain reason and the manager reports it.
    Within one execution, the repair prompt uses the existing native thread for the brief and sends the failure names,
    count and any additional diagnostic output. A restarted execution receives the objective and current check command.
+   A task that [moved to the other provider](#moving-a-task-to-the-other-provider) receives the whole brief again.
    The same counter covers deploy failures: when the deploy of a task's own merge (request with `task_id`) ends `failed` or
    `rolled_back` because the full test suite or the health check failed (the receipt's `repairable` flag), the application
    itself re-queues that task as a repair round (`Core.repair_deploy`, run when the receipt is reported). The failure text
@@ -193,7 +194,8 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    workers. Subscription exhaustion honors a provider-reported reset. When the reset is unavailable,
    the affected work retries after an hour. Transient throttling honors Retry-After and otherwise waits
    five minutes. The manager reply or task shows the retry time, including the UTC date. A worker wait
-   preserves its workspace, assigned model and repair budget and allows other eligible tasks to run.
+   preserves its workspace, assigned model and repair budget and allows other eligible tasks to run. It ends early only
+   when the owner moves the task to the other provider.
    Manager messages in the same conversation wait in order and Stop cancels a waiting reply.
    Permission, authentication and CLI configuration failures are shown immediately. A reply cut off by
    service shutdown resumes immediately after restart from retained history. The app registers tools before
@@ -903,9 +905,10 @@ and rollback. Keep guidance concise within the existing prompt.
 Deliberately removed machinery and its replacements:
 
 - **Model restrictions / permitted pairs; Pin/Global:** hidden pair policies and overlapping controls could reject or
-  misrepresent a saved choice. Manager and worker providers remain independent.
+  misrepresent a saved choice. Workers follow a manager provider change and can be set apart.
   One global manager/worker record remains. A repo lock owns a complete copy; unlocked repos follow global.
-  Codex and Claude workers use Automatic with a savings preference. A task retains its first execution pair.
+  Codex and Claude workers use Automatic with a savings preference. A task keeps
+  its pair until an owner's provider change or chat request moves it at its next run.
 - **Auto-deploy toggle:** a second delivery policy could strand passing work. Passing Git branches always merge;
   every project with one saved deploy setup requests deployment automatically. Without a setup the application
   queues a Create deploy setup task; the owner is never asked to approve a deploy. Explicit deploy uses the same backup, mandatory health check and rollback path, including this manager.
@@ -1638,8 +1641,8 @@ temporary provider processes and run outside the assignment queue.
 Claude. A tap sends `PUT /api/model-settings/default-provider` with `"everything": true`. After the checks pass, one
 transaction saves the default and clears the manager, worker and compaction choices that point to the other provider.
 Choices already on the chosen provider, effort (moved to the nearest level the new model has), Favor savings,
-compaction thresholds, favorites and logins stay. The manager then runs on the new provider's default model. Running
-and already queued tasks keep their recorded pair, and messages sent during the check wait for its result.
+compaction thresholds, favorites and logins stay. The manager then runs on the new provider's default model.
+Unfinished tasks [move along](#moving-a-task-to-the-other-provider), and messages sent during the check wait for its result.
 
 - The lines show the provider and readiness of Manager, Workers, Compaction and Admin (the emergency host agent, which
   follows the workers): ready, sign-in needed, limit reached with its reset time, or unavailable. The readiness response
@@ -2364,7 +2367,10 @@ even when delivered to an All Projects conversation. All Projects edits global a
 `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
 and scope checks. `PUT /api/projects/{id}/model-lock` accepts `{revision, locked}`. Favorites store manager pairs; Insert reads
 the current scope and Recall edits the current scope.
-Manager and worker can use different providers. The Manager picker shows each provider's three
+Changing the manager provider also moves workers to that provider in the same save, retaining Favor savings.
+The worker selector can then choose either provider independently; edits to the manager model or effort within
+the same provider preserve that choice. This also applies to favorite recall and Main's instance selector.
+The Manager picker shows each provider's three
 family buttons and keeps saved or favorited catalog pairs visible, including older versions and other models.
 Missing catalog models cannot be selected.
 
@@ -2378,13 +2384,31 @@ Missing catalog models cannot be selected.
   models or (for Claude) fails the worker sign-in probe, the section says so and keeps Use Codex/Use Claude
   available. A manager can pass a tier name or a versioned ID. Both resolve to the newest installed
   release of that tier by numeric version, using that release's supported efforts; the manager receives these
-  versions and efforts in context. Tasks retain their first resolved pair across retries, repairs, catalog
-  changes and restarts. Execution history records the actual model and effort used.
+  versions and efforts in context. Tasks retain their resolved pair across retries, repairs, catalog
+  changes and restarts, until the owner moves them (below). Execution history records the actual model and effort used.
 - **Stale pages.** Every response carries `X-Asset-Build`; a page whose `asset-build` meta differs (opened before a
   deploy) shows a Reload banner and the picker shows only Reload instead of reading newer settings with old scripts.
 
 Permanent coverage: `tests/test_model_settings.py`, `tests/test_model_picker_ui.py`,
 `tests/test_model_picker_browser.py` and `tests/test_project_worker_models.py`.
+
+#### Moving a task to the other provider
+
+When the effective worker provider of a project changes (picker, favorite, repository lock, **Use for everything**), its
+unfinished tasks move with it: queued, held and limit-waiting tasks when they next start, failed ones when they are
+continued, and a running one after its current turn, at its next repair round or run. A turn is never interrupted. The
+owner can also ask in chat to move one task to a tier or model (`continue` with `model` and `effort`); held tasks stay
+held. Only an owner-typed turn can do this, and a usage limit never moves a task by itself.
+
+- A settings change maps comparable tiers: Haiku and Luna, Sonnet and Terra, Opus and Sol; Astra goes to Opus. It uses
+  the newest installed version and the nearest supported effort. Untrusted work skips Haiku, and tasks sent with the O
+  button stay on Opus.
+- The workspace, branch, commits, instructions and repair-round count stay. The new provider starts its own conversation
+  with the whole brief, the current failure and a `handoff` note to read the branch and diff first.
+- A usage-limit wait of the provider being left ends. If the new provider is not ready, the task stops with that reason,
+  keeps its work and still moves when it is continued.
+- Until the next run starts, task context shows the recorded pair as `worker_route` and the requested one as
+  `next_worker_route`. Each run keeps the pair it used in history and usage. Coverage: `tests/test_provider_move.py`.
 
 ### Memory page
 

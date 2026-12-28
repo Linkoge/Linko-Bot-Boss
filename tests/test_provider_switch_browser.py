@@ -315,10 +315,10 @@ def test_window_opens_without_routing_details_or_on_a_restricted_page(page, told
         panel = response.json()
         del panel['routing']
         route.fulfill(response=response, json=panel)
-    page.route('**/api/model-settings', partial)
+    page.route('**/api/model-settings*', partial)
     open_panel(page)
     assert page.locator('#provider-switch').is_hidden() and page.locator('#manager-choices .provider-card').count() == 2
-    page.unroute('**/api/model-settings', partial)
+    page.unroute('**/api/model-settings*', partial)
     page.locator('#model-close').click()
     open_panel(page)
     assert page.locator('#provider-switch').is_visible()

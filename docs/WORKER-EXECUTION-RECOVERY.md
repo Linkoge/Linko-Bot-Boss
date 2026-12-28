@@ -21,8 +21,16 @@ worker login on this path. The existing sudo worker transport remains available
 on other installations. When this service has `NoNewPrivileges` and only that
 transport is available, it reports the launch configuration error.
 
-A worker with a recorded model starts that provider even after Settings change.
-New assignments use the effective global or project worker selection. Recovery
+A worker starts the provider of its recorded model. New assignments use the effective
+global or project worker selection. When the owner changes that provider, or asks in chat
+to move one task, the request is saved in `tasks.move` in the same transaction as the
+setting or chat step. `dispatch_route` in `model_settings.py` applies it when the task's
+next run starts: it starts the new provider, then in one transaction records the new pair
+in `task.model_selected`, clears the request and drops the other provider's native thread.
+A restart before that transaction finds the request, and a restart after it finds the new
+pair. The `handoff` note is derived from events until the new provider's first turn has
+started. A provider that is not ready leaves the request and the old pair in place, and the
+task stops with the reason until it is continued. Recovery
 uses the same startup and account checks as the first attempt. There is no
 manager-side cross-provider network or credential probe. The worker's connection
 and launch errors remain in task history.
@@ -137,11 +145,12 @@ plan.
 | Zero worker | Same assignment, launcher and dispatch. The harness changes the prompt and tools. |
 | Visual | Same assignment and launcher on Main. The existing built-in Full-control VM case can use the owner’s display and identity. |
 | Office, Humanizer and custom worker harnesses | Same worker route. File-delivery harnesses change the delivery stage. Claude Haiku can be upgraded within Claude for untrusted tasks. |
+| Moved tasks | An owner's settings change or chat request, applied at the next run by `dispatch_route` on the comparable tier of the new provider. A running turn finishes first. Workspace, branch, instructions and repair rounds stay. |
 | Host administration | The project's effective worker provider. The manager passes tier or model, effort and rationale; the app pins the resolved pair on acceptance and refuses an unavailable provider, runtime or launcher before submission. Watchdog and terminal requests use the global worker provider from its durable copy. |
 | Interrupted work | Workers re-enter their recorded route. Manager reconciliation uses the provider that owns the retained thread and resumes with the recorded model and harness. Host recovery reads the retained receipt and attempt stream under the spool identity. |
-| Automatic retries | Native worker interruptions follow autonomy and retry limits. Other transient worker connection failures back off within a 24-hour window. Subscription exhaustion honors a known reset or waits one hour. Throttling honors Retry-After or waits five minutes. Manager and worker waits survive restart. |
-| Provider fallback | None. App model calls and host repairs retain their provider, including at a usage limit. Pinned and trusted-root repairs recover a verifiable completed result and send uncertain side effects to review. The only exception is the owner-typed launcher update bootstrap, which is reported as such. |
-| Existing tasks | The recorded selection or an older execution's model takes precedence over current Settings. Legacy tasks with neither resolve from the current scope. |
+| Automatic retries | Native worker interruptions follow autonomy and retry limits. Other transient worker connection failures back off within a 24-hour window. Subscription exhaustion honors a known reset or waits one hour. Throttling honors Retry-After or waits five minutes. Manager and worker waits survive restart. A worker's limit wait ends when the owner moves its task to the other provider. |
+| Provider fallback | None. A limit or an unready provider never switches a task; only the owner does. App model calls and host repairs retain their provider, including at a usage limit. Pinned and trusted-root repairs recover a verifiable completed result and send uncertain side effects to review. The only exception is the owner-typed launcher update bootstrap, which is reported as such. |
+| Existing tasks | The recorded selection or an older execution's model is used until the owner changes the worker provider or moves the task. Legacy tasks with neither resolve from the current scope. |
 
 Codex startup checks its own ChatGPT account via the stdio App Server. Claude's
 bridge handles its own stream and login errors. The Claude usage endpoint is

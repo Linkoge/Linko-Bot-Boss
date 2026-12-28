@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import model_settings
 from .db import Database, synchronous
+from .history import install as install_history
 from .providers import provider_of
 
 
@@ -19,7 +20,7 @@ class ExistingDatabase(Database):
     def connect(self):
         # mode=rw refuses missing databases. A bounded busy timeout makes a locked instance a visible error.
         conn = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=1)
-        conn.row_factory = sqlite3.Row
+        install_history(conn)  # reads rows this instance has archived
         conn.execute('PRAGMA foreign_keys=ON')
         conn.execute(f'PRAGMA synchronous={synchronous(self.path)}')  # FULL unless disposable test data (db.py)
         return conn

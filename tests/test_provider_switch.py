@@ -284,7 +284,7 @@ def test_a_failure_inside_the_save_keeps_every_record(instance, monkeypatch):
     assert instance.records() == before
 
 
-def test_running_and_queued_tasks_keep_the_pair_they_were_given(instance):
+def test_running_and_queued_tasks_keep_their_pair_until_their_next_run_moves_them(instance):
     project = instance.app.state.registry.add(instance.project_path)['id']
     tasks = instance.app.state.core.tasks
     for text in ('Running before the switch', 'Queued before the switch'):
@@ -297,6 +297,7 @@ def test_running_and_queued_tasks_keep_the_pair_they_were_given(instance):
     rows = instance.db.all('SELECT * FROM tasks')
     assert next(row['state'] for row in rows if row['id'] == running['id']) == 'running'
     assert [model_settings.assignment_route(instance.db, instance.server, task) for task in rows] == pinned
+    assert [tasks.get(row['id'])['next_worker_route'] for row in rows] == [{'provider': 'claude'}] * 2
     assert instance.dispatched(project)['worker']['model'] == CLAUDE  # new work
 
 

@@ -172,7 +172,8 @@ def test_manager_and_worker_are_independent_and_automatic_persists(page, browser
     choose(page, 'manager-Sonnet')
     choose(page, 'manager-claude-high')
     assert saved(page)['manager'] == {'model': SONNET, 'effort': 'high'}
-    assert saved(page)['worker'] == CODEX_AUTO
+    assert saved(page)['worker'] == {**CODEX_AUTO, 'provider': 'claude'}
+    choose(page, 'worker-codex-provider')
     choose(page, 'worker-favor-savings')
     auto = {**CODEX_AUTO, 'favor_savings': True}
     assert saved(page)['worker'] == auto
@@ -234,6 +235,7 @@ def test_saved_terra_stays_pressed_in_manager_picker_without_a_worker_model_butt
         now = saved(page)
         page.evaluate("choice=>api('/api/model-settings',{method:'PUT',body:JSON.stringify(choice)})",
                       {**original, 'revision': now['revision']})
+        save_worker(page, original['worker'])
 
 
 def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_context):
@@ -266,7 +268,7 @@ def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_co
     choose(page, 'manager-Sonnet')
     choose(page, 'manager-claude-high')
     choose(page, 'worker-favor-savings')
-    assert panel(one)['settings']['worker'] == {**CODEX_AUTO, 'favor_savings': True}
+    assert panel(one)['settings']['worker'] == {**CODEX_AUTO, 'provider': 'claude', 'favor_savings': True}
     assert saved(page)['worker'] == CODEX_AUTO
     assert saved(page)['manager'] == {'model': SOL, 'effort': 'low'}
     page.locator('#model-close').click()
@@ -316,6 +318,7 @@ def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_co
     page.locator('#model-close').click()
     now = saved(page)
     page.evaluate("choice=>api('/api/model-settings',{method:'PUT',body:JSON.stringify(choice)})", {**original, 'revision': now['revision']})
+    save_worker(page, original['worker'])
     page.evaluate('()=>selectProject(null)')
 
 

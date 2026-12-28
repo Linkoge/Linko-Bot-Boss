@@ -21,7 +21,7 @@ def values(db):
 
 
 def apply(target, wanted):
-    with target.transaction() as conn:
+    with target.transaction() as conn, model_settings.tasks_follow(conn):
         source = wanted[model_settings.KEY] or {}
         target_choice = model_settings.global_choice(target.setting)
         local_routing = 'default_provider' in source or 'default_provider' in target_choice

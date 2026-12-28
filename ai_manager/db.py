@@ -227,6 +227,7 @@ class Database:
                 ("parallel", "INTEGER NOT NULL DEFAULT 0"),  # owner's parallel send (Main only): may run beside others
                 ("fast", "INTEGER NOT NULL DEFAULT 0"),  # owner's fast lane (Main only): no tests or repair rounds (fast_lane.py)
                 ("start_at", "REAL"),  # owner's schedule: not before this time; never the recovery wait `retry_at`
+                ("move", "TEXT"),  # the provider or pair the owner asked for, applied at the next run (model_settings.py)
             ):
                 if name not in task_columns:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")

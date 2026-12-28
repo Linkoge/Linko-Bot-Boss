@@ -17,6 +17,7 @@ from ai_manager.model_settings import (
     delegation,
     locked,
     manager_route,
+    resolve_model,
     save,
     saved,
     set_lock,
@@ -54,6 +55,7 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
     pick(db, server, manager=GLOBAL, worker=GLOBAL)
     toggle(db, one, True)
     pick(db, server, one, manager=MANAGER, worker=codex_worker(True))
+    pick(db, server, one, worker=codex_worker(True))
     for project, manager, savings in ((one, MANAGER, True), (two, GLOBAL, False), (None, GLOBAL, False)):
         receipt = await chat.submit(project, 'Explain the selected worker')
         await asyncio.wait_for(asyncio.gather(*chat.jobs.values()), timeout=5)
@@ -72,10 +74,12 @@ async def test_repo_lock_reaches_manager_worker_and_task_evidence(system, global
     pick(db, server, worker=MANAGER)
     task = Tasks(db).claim()
     await workers._run(task)
-    assert db.one('SELECT model,effort FROM executions WHERE id=?', (task['lease_owner'],)) == LOCAL
-    assert {k: CatalogServer.turns[-1][k] for k in ('model', 'effort')} == LOCAL
-    assert CatalogServer.threads[-1]['model'] == LOCAL['model']
-    assert assignment_route(db, server, task) == LOCAL
+    # Unlocking and the global worker change moved the project to Claude, so its queued task ran on the comparable tier.
+    moved = {'model': resolve_model(server, 'Haiku'), 'effort': LOCAL['effort']}
+    assert db.one('SELECT model,effort FROM executions WHERE id=?', (task['lease_owner'],)) == moved
+    assert {k: CatalogServer.turns[-1][k] for k in ('model', 'effort')} == moved
+    assert CatalogServer.threads[-1]['model'] == moved['model']
+    assert assignment_route(db, server, task) == moved
     assert manager_route(db, one) == GLOBAL
     assert delegation(db, server, project_id=one, **MANAGER) == MANAGER
     # Reports are new manager turns in the task's conversation and use its repo manager.
@@ -164,12 +168,12 @@ def test_repo_api_revision_scope_favorites_and_removed_worker_endpoint(system):
         assert client.put(url, json=choice).status_code == 200
         assert client.put(url, json=choice).status_code == 409
         assert panel(two)['settings'] == original['settings']
-        assert panel()['settings']['worker'] == codex_worker(True)
+        assert panel()['settings']['worker'] == {**CLAUDE_AUTO, 'favor_savings': True}
         client.put(f'/api/manager-favorites/0?project_id={one}')
         new = panel()['settings']
         client.put(url, json={**new, 'manager': GLOBAL})
         recalled = client.post(f'/api/manager-favorites/0/recall?project_id={one}&locked=true').json()
-        assert recalled['settings']['manager'] == MANAGER and recalled['settings']['worker'] == codex_worker(True)
+        assert recalled['settings']['manager'] == MANAGER and recalled['settings']['worker'] == {**CLAUDE_AUTO, 'favor_savings': True}
         assert panel(two)['settings']['manager'] == GLOBAL
         assert client.put(endpoint, json={'revision': recalled['settings']['revision'], 'locked': False}).json()['locked'] is False
         # A stale local editor cannot accidentally save to global after an unlock.

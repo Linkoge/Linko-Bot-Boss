@@ -5,7 +5,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from test_model_settings import MODELS, SOL, TERRA, CatalogServer
+from test_model_settings import MODELS, SOL, SONNET, TERRA, CatalogServer
 from test_restricted import sign_in
 
 from ai_manager.config import Settings
@@ -124,6 +124,21 @@ def test_saved_pairs_are_used_by_next_live_chat_and_worker_and_survive_restart(p
     assert any(t['model'] == TERRA and t['effort'] == 'ultra' for t in CatalogServer.turns)
     keys = reopened.all("SELECT key FROM settings WHERE key LIKE 'model%'")
     assert keys == [{'key': 'model_choice'}]  # no shadow source
+
+
+def test_instance_manager_switch_moves_worker_and_preserves_override(pair):
+    owner, _, app, user_app, _, user, _ = pair
+    url = '/api/instance-model-settings?name=Writer'
+    main_before = current(app.state.db)
+    choice = owner.get(url).json()['settings']
+    choice = owner.put(url, json={**choice, 'worker': codex_worker(True)}).json()['settings']
+    choice = owner.put(url, json={**choice, 'manager': {'model': SONNET, 'effort': 'high'}}).json()['settings']
+    assert choice['worker'] == {'mode': 'automatic', 'provider': 'claude', 'favor_savings': True}
+    choice = owner.put(url, json={**choice, 'worker': codex_worker(True)}).json()['settings']
+    choice = owner.put(url, json={**choice, 'manager': {'model': SONNET, 'effort': 'low'}}).json()['settings']
+    assert choice['worker'] == codex_worker(True)
+    assert current(Database(user.db_path), user_app.state.chat.server) == choice
+    assert current(app.state.db) == main_before
 
 
 def test_permission_and_lock_errors_are_visible_and_do_not_change_the_record(pair):

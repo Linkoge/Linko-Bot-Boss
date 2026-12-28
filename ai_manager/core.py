@@ -38,7 +38,8 @@ from .git_commands import git_bytes
 from . import harness as harnesses
 from .harness import builtin
 from .listing import CARD_WINDOW, bounded_listing
-from .model_settings import RouteBlocked, assignment_route, pinned_assignment, start_worker
+from .model_settings import (
+    TITLES, RouteBlocked, dispatch_route, handoff, moves, next_route, pinned_assignment, requested_move)
 from .pipeline import IDENTITY, MainMoved, empty_tree, from_nothing, git, merge_commit, merge_tree, since
 from .push_diagnosis import precheck
 from .real_capture import RealCapture
@@ -312,6 +313,7 @@ class Tasks:
         row["merge"] = json.loads(row["merge"]) if row["merge"] else None
         row["history"] = json.loads(row.pop("gate_history"))
         row["repair_limit"] = REPAIR_ROUNDS
+        row["move"] = json.loads(row["move"]) if row["move"] else None
         row["status"] = "held" if row["held"] and row["state"] == "queued" else row["state"]
         return row
 
@@ -320,14 +322,16 @@ class Tasks:
         if not row:
             raise ValueError("Unknown task")
         selected = self.db.one("SELECT payload FROM events WHERE task_id=? AND kind='task.model_selected' ORDER BY seq DESC LIMIT 1", (task_id,))
-        return {**self.record(row), "worker_route": json.loads(selected["payload"]) if selected else None,
+        task, route = self.record(row), json.loads(selected["payload"]) if selected else None
+        return {**task, "worker_route": route, "next_worker_route": next_route(route, task["move"]),
                 "harness": json.loads(row["harness"]) if row["harness"] else None}
 
     @staticmethod
     def context(task):
         keys = ("id", "description", "acceptance", "status", "blocker", "lease_owner", "revision", "rounds",
                 "workspace", "workspace_branch", "merge", "retry_at", "start_at", "chain_root", "chain_parent", "parallel", "fast")
-        return {k: task.get(k) for k in keys} | {"worker_route": task.get("worker_route"), "harness": task.get("harness")}
+        waiting = {"next_worker_route": task["next_worker_route"]} if task.get("next_worker_route") else {}
+        return {k: task.get(k) for k in keys} | {"worker_route": task.get("worker_route"), "harness": task.get("harness")} | waiting
 
     STATUS = "CASE WHEN held=1 AND state='queued' THEN 'held' ELSE state END"
     # Card fields only. Full objectives, criteria, gate logs, merge receipts
@@ -782,8 +786,8 @@ class Core:
         await self.open_workspace(eid, server, root, project)
         if self.tasks.get(task["id"])["workspace"]:  # a Git worktree only: never write into the shared project folder
             await asyncio.to_thread(self.captures.issue, task, eid, root)
-        await start_worker(self.db, server, task["project_id"], pinned_assignment(self.db, task))
-        route = assignment_route(self.db, server, task)
+        route = await dispatch_route(self.db, server, task)  # applies a move the owner asked for
+        task = self.tasks.get(task["id"])  # a new provider starts its own native thread
         try:
             harness = harnesses.task_harness(self.db, task)  # recorded once: every round runs the same harness
         except ValueError as error:
@@ -818,6 +822,8 @@ class Core:
         while True:
             task = self.tasks.get(task["id"])
             if task["stage"] == "work" or harness.delivers_files:  # a files task never reaches the merge stage
+                if move := self.moving(task):  # between turns: the next run starts on the new pair, with its own usage record
+                    return self.requeue(eid, f"Moving to {TITLES[move['provider']]}")
                 kind = "repair" if task["history"] and not task["history"][-1].get("ok") else "work"
                 prompt = self.prompt(task, project, root, kind, briefed=ran, continuing=continuing)
                 route = await self.safe_route(task, eid, server, harness, route)
@@ -901,6 +907,11 @@ class Core:
                 return self.end(eid, "done", done["reason"], text or None, done.get("merge"))
             if stop := self.next_round(task["id"], done["outcome"]):  # checks failed after syncing main
                 return self.end(eid, "failed", stop, text)
+
+    def moving(self, task):
+        """The move the owner asked for since this run started, when it changes the pair."""
+        move = requested_move(self.db, task["id"])
+        return move if moves(pinned_assignment(self.db, task), move) else None
 
     async def safe_route(self, task, eid, server, harness, route):
         """RULES.md rule 13: an untrusted task, or one whose harness reads outside content, never runs on Haiku."""
@@ -1029,6 +1040,9 @@ class Core:
         fast = bool(task.get("fast"))
         value = {} if fast else {"repair_rounds": {"used": task["rounds"], "limit": REPAIR_ROUNDS}}
         files = self.tasks.delivers_files(task["id"])
+        moved = None if briefed else handoff(self.db, task, task["lease_owner"])
+        if moved:
+            value["handoff"] = moved
         # Same-execution repairs retain their brief. A restarted execution still
         # receives the objective and current check command, since the base can change.
         if kind != "repair" or not briefed:
@@ -1065,7 +1079,9 @@ class Core:
                     value["repair"]["untested_changes_on_main"] = untested
             if resumed := self.resume.continuation(task):
                 value["continuation"] = resumed
-            return value
+            if not moved:  # another provider's new thread needs the whole brief
+                return value
+            moved.pop("last_failure", None)  # `repair` has it in full
         value |= {"acceptance_criteria": task["acceptance"],
                   "project": {k: project[k] for k in ("name", "instructions") if project[k]},
                   "workspace": {"task_id": task["id"], "path": str(root), "branch": task["workspace_branch"],
@@ -1089,7 +1105,7 @@ class Core:
         if self.real_display(task):
             value["real_display"] = ("This machine is a VM with Full control and you run as the owner's user: check "
                                      "the change on the REAL screen (visual.py real-capture), not a private display.")
-        if continuing:
+        if continuing and not moved:
             value["continuation"] = self.resume.continuation(task) or (
                 "This task already has work in the workspace. Inspect it and the git log first; "
                 "do not repeat finished work or replay uncertain operations.")
@@ -1503,9 +1519,10 @@ class Core:
             conn.execute("UPDATE questions SET status='expired' WHERE execution_id=? AND status='pending'", (eid,))
             self.db.event(conn, "worker.finished", {"status": state, "error": reason}, task["project_id"], task["id"], eid)
 
-    def release(self, eid, state_fields, status="waiting"):
+    def release(self, eid, state_fields, status="waiting", limited=None):
         """Give the task back to the queue (queued) without finishing it as a result: no delivery to the manager. A task
-        whose stop was requested never goes back."""
+        whose stop was requested never goes back. limited: the provider whose usage limit it waits for; a task that is
+        moving away from it does not wait."""
         row = self.db.one("SELECT task_id FROM executions WHERE id=?", (eid,))
         if row and self.stops.open("task", row["task_id"]):
             return self.end(eid, "failed", "")
@@ -1514,6 +1531,9 @@ class Core:
             task = conn.execute("SELECT * FROM tasks WHERE id=? AND lease_owner=?", (execution["task_id"], eid)).fetchone() if execution else None
             if not execution or execution["finished_at"] is not None or not task:
                 return
+            move = json.loads(task["move"]) if limited and task["move"] else None
+            if move and move["provider"] != limited and moves(pinned_assignment(self.db, task), move):
+                state_fields = {**state_fields, "retry_at": None, "blocker": f"Moving to {TITLES[move['provider']]}"}
             sets = ",".join(f"{k}=?" for k in state_fields)
             conn.execute(f"UPDATE tasks SET state='queued',lease_owner=NULL,revision=revision+1,updated_at=?,{sets} WHERE id=?",
                          (time.time(), *state_fields.values(), task["id"]))
@@ -1522,8 +1542,8 @@ class Core:
             conn.execute("UPDATE questions SET status='expired' WHERE execution_id=? AND status='pending'", (eid,))
             self.db.event(conn, "task.requeued", {"reason": state_fields.get("blocker", "")}, task["project_id"], task["id"], eid)
 
-    def requeue(self, eid, reason, retry_at=None, **extra):
-        self.release(eid, {"blocker": reason, "retry_at": retry_at, **extra})
+    def requeue(self, eid, reason, retry_at=None, limited=None, **extra):
+        self.release(eid, {"blocker": reason, "retry_at": retry_at, **extra}, limited=limited)
 
     async def close(self):
         for job in list(self.jobs.values()):
