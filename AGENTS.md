@@ -22,11 +22,6 @@ When: a test fails only in the deploy suite: it runs as the service user, where 
 Symptom: `test_all_good` or `test_cli_does_not_prepare_data` fails on the launcher match, or a fake task ends `failed` with a `setfacl` or lock file error.
 Do: pass a disposable `isolation_config` to `Doctor`; reproduce task runs with its detect function patched to return an `Isolation` for another existing user (`tests/test_worker_isolation.py`).
 
-### Claude tool flags can move in the argument list (last helped 2026-12-19)
-When: Claude CLI flags are reordered in `ai_manager/claude_host.py`.
-Symptom: `test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets` reads an empty allowlist.
-Do: read `--allowedTools` values up to the next flag and assert the complete allowlist.
-
 ### Fresh SQLite tables are pinned by name (last helped 2026-12-19)
 When: you add or remove a table in `ai_manager/db.py`.
 Symptom: smoke fails at `test_fresh_schema_contains_only_current_storage` with extra or missing tables.
