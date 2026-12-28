@@ -52,11 +52,6 @@ When: you add a label, switch or focusable control to `#harness-menu` (`ai_manag
 Symptom: `tests/test_harness_browser.py` fails on the label list or Shift+Tab order; `tests/test_autopilot_browser.py` on the group's height.
 Do: update the label list, focus steps and height bound in the same commit; run both files.
 
-### Browser test reads a wall-clock label after a round trip (last helped 2026-12-06)
-When: a Playwright test asserts a text driven by the browser clock or timers (the recording clock `00:00` in `tests/test_audio_continuity.py`).
-Symptom: deploy full suite fails once with `assert '00:01' == '00:00'` on a loaded host.
-Do: freeze the page clock (override its now function) before starting, as `test_starting_microphone_shows_starting_text` does.
-
 ### Test fakes pin internal signatures outside the targeted files (last helped 2026-12-27)
 When: you change the parameters of a module function that tests monkeypatch (such as `suite` or `execute` in `ai_manager/core.py`).
 Symptom: turn checks pass, then the full suite fails with `positional arguments but`.

@@ -114,3 +114,8 @@ Wiki refusals name the step and cause (`wiki_errors.py`), and a folder that cann
 The owner can delete a project's local folder with the registered projects inside it (`project_delete.py`, warnings from `local_only.py`); GitHub is untouched, and an explicit add or import revives the `removed` project.
 UI is plain JS/CSS under `ai_manager/static/`; pages opened before a deploy detect the newer `X-Asset-Build` and offer Reload; `tests/` holds pytest suites plus Playwright browser tests.
 Memory: lessons below (`ai_manager/lessons.py` keeps them small, old ones go to `AGENTS-archive.md`).
+
+### Browser test reads a wall-clock label after a round trip (last helped 2026-12-06; archived 2026-12-28)
+When: a Playwright test asserts a text driven by the browser clock or timers (the recording clock `00:00` in `tests/test_audio_continuity.py`).
+Symptom: deploy full suite fails once with `assert '00:01' == '00:00'` on a loaded host.
+Do: freeze the page clock (override its now function) before starting, as `test_starting_microphone_shows_starting_text` does.
