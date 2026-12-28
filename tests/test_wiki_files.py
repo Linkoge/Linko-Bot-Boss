@@ -265,7 +265,8 @@ def test_admin_harness_reads_its_wiki_and_does_what_the_owner_asked_in_the_same_
     assert server.tools == {"manager_action", CHAT_TOOL}
     assert (folder / "network.md").read_text() == "# Network\nOne tailnet.\nDNS moved.\n"
     assert set(server.results[2]) == {"undo"}
-    assert "Browser" in server.results[3]["error"] and "Wiki" not in server.results[3]["error"]  # no chat uses Browser here
+    assert server.results[3]["error"] == "admin.op is read, propose, undo or list"
+    assert not app.state.db.all("SELECT id FROM project_requests")
     assert json.loads(server.prompts[-1])["context"]["wiki"] == index
     send(writable_world, "/wiki read network.md")
     assert "DNS moved." in message(writable_world)

@@ -71,7 +71,6 @@ function restoreCachedChat(selection){
 function clearChatCache(){clearTimeout(chatCacheWrite);chatCache.clear();sessionStorage.removeItem(chatCacheKey);}
 const submissionKey = 'linko-chat-submissions-v1';
 const submissions = new Map(JSON.parse(sessionStorage.getItem(submissionKey)||'[]'));
-const handoffCommand=/^\/bot-boss(?=\s|$)/;
 let typedDraft='', typedEdit=false;
 // Settings intents and owner chat acceptance share one order, including background favorite recall.
 let modelIntentQueue=Promise.resolve(),modelSelectionError=null;
@@ -559,11 +558,12 @@ function appendTaskControls(controls,t){
 }
 const taskSections={running:'Running tasks',next:'Up next',scheduled:'Scheduled',failed:'Failed, not reported in the chat'};
 const taskSection=t=>t.status==='running'?'running':t.status==='failed'?'failed':t.waiting==='scheduled'?'scheduled':'next';
-function taskChip(t){return t.status==='running'?'Running':t.status==='failed'?'Failed':({held:'Held',retry:'Waiting',project:'Paused',scheduled:'Scheduled'})[t.waiting]||(t.next?'Next':'Queued');}
+function taskChip(t){return t.status==='running'?'Running':t.status==='failed'?'Failed':({held:'Held',retry:'Waiting',help:'Waiting',project:'Paused',scheduled:'Scheduled'})[t.waiting]||(t.next?'Next':'Queued');}
 function taskReason(t){
   if(t.waiting==='held')return 'Skipped until you release it.'+(t.start_at*1000>Date.now()?` It is scheduled for ${startMoment(t.start_at)}.`:'')+(t.blocker?' '+t.blocker:'');
   if(t.waiting==='scheduled')return [t.project_status!=='active'&&`The project is ${t.project_status}, so this waits until it is active again.`,t.blocker].filter(Boolean).join(' ');
   if(t.waiting==='project')return `The project is ${t.project_status}, so this does not start.`+(t.blocker?' '+t.blocker:'');
+  if(t.waiting==='help')return t.blocker||'Waiting for connected help';
   if(t.waiting==='retry')return `${t.blocker||'Waiting to try again'} · Next attempt ${localTime(t.retry_at)}`;
   return t.blocker||(t.start_at&&t.status==='queued'?'Its scheduled time has come. It starts when its turn comes.':'');
 }
@@ -1125,7 +1125,7 @@ async function sendSubmission(bound=null,parallel=false,fast=false){
   if(!submission){
     const content=bound?bound.content:$('message-input').value;
     submission={request_id:crypto.randomUUID(),project_id:project,content,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(typeof opusOn==='function'&&opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};
-    if(!bound&&handoffCommand.test(content)&&content===typedDraft)submission.handoff_typed=true;
+    if(!bound&&content&&content===typedDraft)submission.composed=true;
     submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}
   }
   state.pending.add(project);$('send').disabled=true;renderAttachments();
@@ -1145,12 +1145,12 @@ async function sendSubmission(bound=null,parallel=false,fast=false){
   }finally{state.pending.delete(project);if(selection===state.selection){$('send').disabled=state.pending.has(project);updateChatActions();renderAttachments();}}
 }
 $('chat-form').onsubmit=action(async event=>{event.preventDefault();if(!$('message-input').value.trim()&&!attachmentDraft(state.project).length&&!submissions.has(state.project))return;await sendSubmission();});
-// Only a fresh draft composed here may authorize a handoff. Paste, drop, restored drafts and
+// Only a draft composed here can supply project messaging provenance. Paste, drop, restored drafts and
 // programmatic changes cannot acquire provenance by appending a typed character.
 $('message-input').addEventListener('beforeinput',event=>{
   const value=event.target.value;
   typedEdit=event.isTrusted&&(!value||value===typedDraft)&&
-    /^(insertText|insertCompositionText|deleteContentBackward|deleteContentForward)$/.test(event.inputType);
+    /^(insertText|insertCompositionText|insertFromComposition|insertLineBreak|insertParagraph|deleteContentBackward|deleteContentForward)$/.test(event.inputType);
 });
 $('message-input').addEventListener('input',event=>{
   const value=event.target.value;

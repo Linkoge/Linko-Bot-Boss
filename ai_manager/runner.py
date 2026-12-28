@@ -79,6 +79,8 @@ class Runner:
         return core.db.one("""SELECT t.* FROM tasks t JOIN projects p ON p.id=t.project_id
             WHERE t.state='queued' AND t.held=0 AND p.status='active' AND COALESCE(t.retry_at,0)<=?
             AND COALESCE(t.start_at,0)<=?
+            AND NOT EXISTS(SELECT 1 FROM project_requests r WHERE (r.origin_task=t.id
+                AND r.state NOT IN ('answer','success','failure','expired')) OR (r.target_task=t.id AND r.state='question'))
             AND NOT EXISTS(SELECT 1 FROM tasks r WHERE r.state='running' AND r.project_id=t.project_id)
             ORDER BY t.fast DESC,t.queued_at,t.rowid LIMIT 1""", (now, now))
 
@@ -108,6 +110,9 @@ class Runner:
     def give_back(self, task, why, penalty=True):
         """Requeue a running task once (a hung or dead worker gets a single extra try), else fail it with a reason."""
         core, eid = self.core, task["lease_owner"]
+        if core.messaging and eid and (waiting := core.messaging.waiting(task["id"])):
+            core.requeue(eid, core.messaging.wait_label(waiting["target"]))
+            return
         if eid is None:
             core.db.run("UPDATE tasks SET state='failed',blocker=?,updated_at=? WHERE id=? AND state='running'",
                         (why + " with no run record; stopped", time.time(), task["id"]))
@@ -122,6 +127,8 @@ class Runner:
         """A run ended with an error: a usage limit or lost connection waits in the queue, anything else fails plainly."""
         if self.core.stops.open("task", task["id"]):  # a stopped run's processes were ended on purpose: no wait, no retry
             return self.core.end(eid, "failed", plain(error))
+        if self.core.messaging and (waiting := self.core.messaging.waiting(task["id"])):
+            return self.core.requeue(eid, self.core.messaging.wait_label(waiting["target"]))
         failure = failure or limit_failure(error)
         limit = failure and failure.kind in LIMIT_LABELS
         if (kind := resume.kind_of(error)) and not limit:

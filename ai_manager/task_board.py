@@ -38,6 +38,8 @@ def waits_for(task, now):
         return 'scheduled'  # in a paused project too: the card then says both
     if task['project_status'] != 'active':
         return 'project'
+    if task.get('waiting_on_project'):
+        return 'help'
     return 'retry' if task['retry_at'] and task['retry_at'] > now else ''
 
 
@@ -46,7 +48,10 @@ def board(db, project_id=None, now=None):
     time, then unreported failures."""
     now = now or time.time()
     rows = db.all(f"""SELECT {Tasks.CARD},stage,held,queued_at,rowid AS position,
-        (SELECT status FROM projects p WHERE p.id=tasks.project_id) AS project_status FROM tasks
+        (SELECT status FROM projects p WHERE p.id=tasks.project_id) AS project_status,
+        EXISTS(SELECT 1 FROM project_requests r WHERE (r.origin_task=tasks.id
+            AND r.state NOT IN ('answer','success','failure','expired')) OR
+            (r.target_task=tasks.id AND r.state='question')) AS waiting_on_project FROM tasks
         WHERE (state IN ('queued','running') OR ({UNREPORTED}))""" + (' AND project_id=?' if project_id else ''),
                   (now - UNREPORTED_DAYS * 86400, now - REPORT_WINDOW, *((project_id,) if project_id else ())))
     busy = {row['project_id'] for row in rows if row['state'] == 'running'}
@@ -61,7 +66,7 @@ def board(db, project_id=None, now=None):
             return (6, row['start_at'], *turn)
         if not row['waiting']:  # a fast task goes first; a parallel one starts beside its project's running one
             return (1 if row['fast'] or row['parallel'] and row['project_id'] in busy else 2, *turn)
-        return ({'retry': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)
+        return ({'retry': 3, 'help': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)
 
     for row in rows:
         row['waiting'] = waits_for(row, now) if row['state'] == 'queued' else ''
@@ -77,7 +82,7 @@ def board(db, project_id=None, now=None):
         if row['state'] == 'running':
             row['phase'], row['phase_label'] = (
                 task_phase(db, {**row, 'turn_id': run['turn_id']}) if run else ('agent', 'Starting'))
-        for internal in ('stage', 'held', 'queued_at', 'position'):
+        for internal in ('stage', 'held', 'queued_at', 'position', 'waiting_on_project'):
             del row[internal]
     return rows
 

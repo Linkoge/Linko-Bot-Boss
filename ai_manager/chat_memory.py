@@ -467,15 +467,16 @@ class Compactor:
         """Owner messages and the manager's saved replies only: no reasoning, tool output or internal notices."""
         from .chat import hidden_message
         from .taint import TURN_KEY, WIKI_REFERENCE
+        from .project_messaging import TURN as PROJECT_TURN
         # Untrusted Browser replies and Wiki-derived replies never become instructions in memory.
         rows = self.db.all("SELECT rowid AS position,id,role,content,created_at FROM messages "
                            "WHERE conversation_id=? AND rowid>? AND role IN "
-                           "('user','assistant') AND status='completed' AND NOT " + hidden_message()
+                           "('user','assistant') AND status='completed' AND id NOT GLOB 'project-message-*' AND NOT " + hidden_message()
                            + " AND NOT (role='assistant' AND EXISTS(SELECT 1 FROM settings WHERE "
                            "key IN (? || messages.execution_id, ? || messages.execution_id))) "
                            "AND NOT EXISTS(SELECT 1 FROM settings "
-                           "WHERE key='browser_handoff:' || messages.execution_id) ORDER BY rowid",
-                           (conversation_id, after, TURN_KEY, WIKI_REFERENCE))
+                           "WHERE key IN ('browser_handoff:' || messages.execution_id, ? || messages.execution_id)) ORDER BY rowid",
+                           (conversation_id, after, TURN_KEY, WIKI_REFERENCE, PROJECT_TURN))
         return [r for r in rows if r["content"].strip()]
 
     def size(self, conversation_id):
@@ -486,7 +487,7 @@ class Compactor:
         if cached and cached[0] == last["position"]:
             return cached[1]
         row = self.db.one("SELECT COALESCE(sum(length(history_text(content))),0) AS chars FROM messages WHERE "
-                          "conversation_id=? AND role IN ('user','assistant') AND NOT " + hidden_message(),
+                          "conversation_id=? AND role IN ('user','assistant') AND id NOT GLOB 'project-message-*' AND NOT " + hidden_message(),
                           (conversation_id,))
         self.sizes[conversation_id] = (last["position"], row["chars"])
         return row["chars"]

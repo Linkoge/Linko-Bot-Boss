@@ -49,7 +49,7 @@ def admin_thread(thread):
 
 def private_thread(thread):
     return (thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread)
-            or any(t.get('name') == 'review_source' for t in thread.get('tools') or ()))
+            or any(t.get('name') in {'review_source', 'project_code'} for t in thread.get('tools') or ()))
 
 
 @functools.cache

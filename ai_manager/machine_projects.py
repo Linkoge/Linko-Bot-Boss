@@ -22,6 +22,7 @@ KEY = 'machine_projects'  # settings row: {machine url: [{'id', 'name', 'order'}
 MAX_PROJECTS = 200
 MAX_NAME = 80
 MAX_BYTES = 128 * 1024
+MESSAGE_BYTES = 1024 * 1024
 FETCH_SECONDS = 3
 STATUS_TTL = 30
 FAILED_TTL = 5
@@ -120,7 +121,7 @@ class Access:
                 self.until = self.clock() + (STATUS_TTL if self.cached else FAILED_TTL)
             return self.cached
 
-    def allowed(self, request, trusted) -> bool:
+    def allowed(self, request, trusted, *, main_only=False) -> bool:
         # Anything that came through Cloudflare is public. Tailscale-User-* headers are never read.
         if any(name.startswith('cf-') for name in request.headers.keys()):
             return False
@@ -133,7 +134,14 @@ class Access:
         from .machine_discovery import self_hosts
         listed = machines.mark_self(self.entries(), self_hosts(status), '', self.port)
         # An instance on this same computer has this address too, so only this instance's own entry is left out.
-        return address in listed_addresses(status, [m for m in listed if not m.get('self')])
+        peers = [m for m in listed if not m.get('self')]
+        if main_only:
+            # Local overrides and caller-supplied headers cannot select Main.
+            mains = [m for m in machines.read_shared() if m["name"].casefold() == "main"]
+            if len(mains) != 1 or not any(machines.same(m, mains[0]) for m in peers):
+                return False
+            peers = mains
+        return address in listed_addresses(status, peers)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -166,6 +174,37 @@ def fetch(url, headers=None, timeout=FETCH_SECONDS):
     except Exception:  # refused, unresolvable, timed out, broken off or not HTTP at all
         return 'offline', None
     return ('unavailable', None) if projects is None else ('online', projects)
+
+
+def exchange(url, packet, timeout=FETCH_SECONDS):
+    """Use the same Main-to-peer address and no-redirect transport as the project catalog."""
+    if not machines.tailnet_host(machines.host_of(url)):
+        return None
+    body = json.dumps(packet, ensure_ascii=False, allow_nan=False).encode()
+    if len(body) > MESSAGE_BYTES:
+        return None
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+    address = url.rstrip('/') + PATH
+    deadline = time.monotonic() + timeout
+
+    def read(request, limit):
+        chunks, size = [], 0
+        with opener.open(request, timeout=max(0.05, deadline - time.monotonic())) as response:
+            while chunk := response.read1(16384):
+                size += len(chunk)
+                if size > limit or time.monotonic() > deadline:
+                    raise ValueError("Peer exchange exceeded its limits")
+                chunks.append(chunk)
+        return json.loads(b"".join(chunks))
+
+    try:
+        hello = read(urllib.request.Request(address, headers={"X-Linko-Project-Messaging": "1"}), MAX_BYTES)
+        if not isinstance(hello, dict) or hello.get("project_messaging") != 1 or time.monotonic() >= deadline:
+            return None
+        return read(urllib.request.Request(address, data=body, headers={"Content-Type": "application/json"}),
+                    MESSAGE_BYTES)
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 class PeerProjects:

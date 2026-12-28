@@ -302,6 +302,15 @@ class Wiki:
                     row["wiki_update"] = update
         return data
 
+    def peer_read(self, conversation, raw):
+        args = json.loads(raw) if isinstance(raw, str) else raw
+        if self.check_arguments(args) not in {"read", "search"} or args.get("display") == "owner":
+            raise ValueError("A project request can search or read its project's Wiki")
+        project_id = conversation["project_id"]
+        with self.operation_lock, self.chat.deploy_fence(), self.db.transaction() as conn:
+            with self.scope(conn, project_id, conversation["id"], prepare=False) as (_, root, seed, _):
+                return self.reference(conn, (project_id, root), seed, args)
+
     def chat_call(self, execution_id, turn_id, selected, raw):
         args = json.loads(raw) if isinstance(raw, str) else raw
         operation = self.check_arguments(args)

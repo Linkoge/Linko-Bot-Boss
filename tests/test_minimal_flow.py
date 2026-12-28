@@ -454,6 +454,9 @@ def test_fresh_schema_contains_only_current_storage(system):
     assert tables == {
         "schema_version",
         "projects",
+        "project_connections",
+        "project_requests",
+        "project_messages",
         "tasks",
         "executions",
         "memory",

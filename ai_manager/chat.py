@@ -1,5 +1,4 @@
 import asyncio
-import copy
 import hashlib
 import json
 import logging
@@ -14,7 +13,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
-from . import dependencies, lessons, office_work, resume, sysadmin_handoff, taint, usage_cost
+from . import dependencies, lessons, office_work, resume, project_messaging, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, locked, new_id, patiently
 from .history import CHAT_WINDOW
@@ -85,7 +84,10 @@ def delivered_files(conn, execution_id):
 
 def hidden_message(alias="messages"):
     return (f"({internal_result(alias)} OR EXISTS(SELECT 1 FROM settings hidden "
-            f"WHERE hidden.key='chat_deleted_message:' || {alias}.id))")
+            f"WHERE hidden.key='chat_deleted_message:' || {alias}.id) OR "
+            f"({alias}.role='worker' AND EXISTS(SELECT 1 FROM settings p "
+            f"WHERE p.key='project_message_turn:' || {alias}.execution_id "
+            f"AND json_extract(p.value, '$.kind')='wake')))")
 
 
 PROCESS_RETRIES = 3
@@ -93,7 +95,6 @@ HELD = "chat_held:"  # settings key prefix of owner messages waiting for a deplo
 EXECUTION_HARNESS = "manager_execution_harness:"
 DELIVERED = "execution_delivered_files:"  # + manager execution id: output files of the task result it reports
 PARALLEL = "execution_parallel:"  # owner message sent with parallel send (Main only); its delegated task may run beside
-HANDOFF_NOTE = "Job handed over by Admin (written by the Admin assistant, not typed by you):\n\n"
 PARALLEL_NOTE = ("\n\n[Parallel send: the owner sent this with the parallel button. A task you delegate for this "
                  "message may run in parallel with the project's running task (it is flagged automatically).]")
 RECOVERY_QUIET_SECONDS = 30  # a resume within this long shows no recovery status, only the reply
@@ -130,6 +131,7 @@ class Chat:
         self.unsaved = {}  # execution id -> the write of its outcome that a locked database still holds up
         self.resumed = False
         self.action_handler = None
+        self.messaging = None
         self.restricted = False
         self.autopilot = None  # autopilot.Locks, set by create_app: the tool/context extension needs the config lock
         self.autonomy = None  # autonomy.Autonomy, set by create_app: extra machine tools only while the switch is on
@@ -537,27 +539,6 @@ class Chat:
                 for r in reversed(rows)]
         return prompt, context
 
-    async def handoff(self, from_conversation_id, job):
-        """Admin → Browser, one way: a new turn in a chat whose manager the owner set to Browser. Nothing of that turn
-        ever returns to Admin (taint.browser_sql); its reply is the owner's to read there, labelled untrusted."""
-        if self.restricted:
-            raise admin_api.Refused("The Browser harness works only on Main")
-        scopes = [(None, "All Projects"), *((p["id"], p["name"]) for p in self.registry.list()
-                                            if p["status"] != "removed")]
-        for project_id, name in scopes:
-            try:
-                if harnesses.manager_turn(self.db, project_id)[0].id != browser_agent.HARNESS:
-                    continue
-            except ValueError:
-                continue
-            if self.conversation(project_id)["id"] != from_conversation_id:
-                await self.submit(project_id, HANDOFF_NOTE + job, handoff=True)
-                return {"sent": True, "chat": name,
-                        "note": f"Sent to the Browser chat ({name}). Its result goes only to the owner there; you "
-                                "never see it, so do not wait for it or guess it."}
-        raise admin_api.Refused("No Browser chat: the owner first sets the manager of another chat (All Projects or a "
-                                "project) to Browser, then asks again")
-
     def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None, *,
                repair_enabled=False, wiki_context=None):
         source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
@@ -566,14 +547,6 @@ class Chat:
                       "task_cost": usage_cost.task_cost(self.db, source["task_id"])}
             result = self.result_notice(source, self.repeated_failures(source), resume.note(self.db, source["task_id"]),
                                         self.safety(source["task_id"]))
-            if sysadmin_handoff.result_source(self.db, execution_id, conversation["id"]):
-                if result["deployment"] == "unverified; consult deployment_status":
-                    result["deployment"] = "Any deploy outcome is reported separately in the chat."
-                return {
-                    "message": ("Report the Bot Boss assignment to the owner in this SYSadmin chat. "
-                                "Use read_result for this execution's evidence."),
-                    "worker_result": result,
-                }, {}
         context = self.context(conversation["project_id"])
         from .pipeline import Pipeline
         context['deployment'] = Pipeline(self.db, self.registry).summary(conversation['project_id'])
@@ -639,6 +612,9 @@ class Chat:
             prompt["worker_result"] = result
         elif from_owner and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
+        if (self.messaging and from_owner and self.db.setting(confirm.TYPED + execution_id) is True
+                and (updates := self.messaging.updates(execution_id, conversation["id"]))):
+            prompt["project_updates"] = updates
         if self.restricted and from_owner:  # about this one message, so outside the thread's context snapshot
             prompt["request_size"] = self.office.request_size(execution_id)
         if prior and saved.get("thread_id") == thread_id:
@@ -714,9 +690,12 @@ class Chat:
         yield False
 
     async def submit(self, project_id, content, conversation_id=None, delivery=None, request_id=None,
-                     attachment_ids=None, todos=None, parallel=False, handoff=None, wiki_owner=False, typed=None,
-                     opus=False):
+                     attachment_ids=None, todos=None, parallel=False, wiki_owner=False, typed=None,
+                     opus=False, composed=False, project_message=None):
         display_content = content
+        if project_message and not self.messaging:
+            raise ValueError("Project messaging is unavailable")
+        browser_project = project_message and project_message["kind"] == project_messaging.BROWSER
         if parallel and (self.restricted or delivery or not project_id):
             raise ValueError("Parallel send is available only in a project chat on Main")
         if opus and (not self.restricted or delivery):
@@ -724,6 +703,8 @@ class Chat:
         if opus and not (state := office_work.opus_state(self.db, project_id))["available"]:
             raise ValueError(state["reason"])
         payload = [project_id, conversation_id, content]
+        if composed:
+            payload.append({"composed": True})
         if parallel:
             payload.append({"parallel": True})
         if opus:
@@ -750,9 +731,14 @@ class Chat:
             content += '\nOnly attachments marked native_image are supplied as native image input. Read PDFs via path (including figures where supported). For DOCX, read text_path when listed; a failed text extraction is reported in handling. Other formats require tool inspection; MIME labels do not establish interpretability. Files are available at the exact private paths above. When delegating relevant work, pass the original path and any text_path to the worker; report unreadable/unsupported files honestly.'
         if (not display_content.strip() and not items) or (not delivery and len(display_content) > 64000):
             raise ValueError("Message must be 1–64000 characters")
+        if browser_project:
+            with self.db.transaction() as conn:
+                conn.execute("INSERT OR IGNORE INTO conversations(id,context,created_at) VALUES(?,?,?)",
+                             (new_id(), "project-browser", time.time()))
+            conversation_id = self.db.one("SELECT id FROM conversations WHERE context='project-browser'")["id"]
         conversation = (
             self.db.one("SELECT * FROM conversations WHERE id=? AND project_id IS ?", (conversation_id, project_id))
-            if delivery and conversation_id
+            if (delivery or browser_project) and conversation_id
             else self.conversation(project_id)
         )
         if not conversation or (conversation_id and conversation["id"] != conversation_id):
@@ -770,7 +756,7 @@ class Chat:
                 return original
             if not conn.execute(
                 "SELECT 1 FROM conversations WHERE id=? AND project_id IS ? AND (? OR context=?)",
-                (conversation["id"], project_id, bool(delivery), project_id or "global"),
+                (conversation["id"], project_id, bool(delivery or browser_project), project_id or "global"),
             ).fetchone():
                 raise ValueError("Chat changed. Refresh before sending")
             if project_id and conn.execute("SELECT 1 FROM projects WHERE id=? AND status='removed'",
@@ -786,7 +772,9 @@ class Chat:
                         raise ValueError("To-Do changed. Refresh before starting")
                     Todos.require_ready(row)
                 conn.execute("INSERT INTO settings VALUES(?,?)", ("execution_todo_sources:"+execution_id,json.dumps(todos)))
-            if delivery:
+            if project_message:
+                self.messaging.claim_turn(conn, project_message, execution_id, conversation["id"])
+            if delivery or (project_message and project_message["kind"] == "wake"):
                 if conn.execute("SELECT 1 FROM executions WHERE agent_id='manager' AND conversation_id=? AND finished_at IS NULL", (conversation['id'],)).fetchone():
                     raise ValueError('Conversation already has a pending manager response')
                 if any(self.db.one('SELECT conversation_id FROM executions WHERE id=?', (k,))['conversation_id'] == conversation['id'] for k in self.jobs):
@@ -796,7 +784,7 @@ class Chat:
                 (
                     "result:" + delivery if delivery else new_id(),
                     conversation["id"],
-                    "worker" if delivery else "user",
+                    "worker" if delivery or project_message else "user",
                     display_content if items else content,  # the shown text: never the manager-only notes
                     "completed",
                     execution_id,
@@ -818,16 +806,13 @@ class Chat:
                 content += PARALLEL_NOTE
             if opus:  # with the message, so held, queued, resumed and retried turns all find it
                 conn.execute('INSERT INTO settings VALUES(?,?)', (office_work.OPUS + execution_id, 'true'))
-            if handoff:  # forced to the Browser harness, untrusted from the start (see _run and taint.browser_sql)
-                conn.execute("INSERT INTO settings VALUES(?,?)",
-                             (taint.HANDOFF_KEY + execution_id, json.dumps(handoff)))
-                conn.execute("INSERT INTO settings VALUES(?,?)",
-                             (taint.TURN_KEY + execution_id, json.dumps("job handed over by Admin (Browser harness)")))
-                self.db.event(conn, "chat.handoff", {"to": browser_agent.HARNESS}, project_id,
-                              execution_id=execution_id)
-            if typed is not None and not (delivery or handoff):  # whether the owner's own page sent it (web.py)
+            if browser_project:
+                project_messaging.save(conn, taint.TURN_KEY + execution_id, "Browser project request")
+            if typed is not None and not (delivery or project_message):
                 conn.execute("INSERT INTO settings VALUES(?,?)", (confirm.TYPED + execution_id, json.dumps(typed)))
-            if wiki_owner and not (delivery or handoff):
+                if typed and composed and self.messaging and project_id:
+                    project_messaging.save(conn, "project_typed:" + execution_id, True)
+            if wiki_owner and not (delivery or project_message):
                 conn.execute("INSERT INTO settings VALUES(?, 'true')", (OWNER_TURN + execution_id,))
             if fenced:
                 self._queue(conn, execution_id, project_id, route, now, conversation["id"], content)
@@ -954,17 +939,20 @@ class Chat:
         usage = TurnUsage()
         turn_id, started, ended = None, 0, None  # `ended`: the native turn once the provider finished it
         try:
-            handoff_result = sysadmin_handoff.result_source(self.db, execution_id, conversation["id"])
+            marker = self.db.setting(project_messaging.TURN + execution_id) if self.messaging else None
+            browser_project = marker and marker["kind"] == project_messaging.BROWSER
+            if marker and marker.get("request"):
+                self.messaging.require_turn(marker, execution_id)
             if not route.get("model") and (provider := self.db.setting("manager_queued_provider:" + execution_id)):
                 route = {**route, "provider": provider}
             # The scope's manager harness, read at each turn start: a change applies from the next turn. A changed
             # prompt or tool changes the schema below, so the turn starts a fresh thread with the recent history.
-            if handoff_result:
-                harness = harnesses.get(self.db, "manager", harnesses.DEFAULTS["manager"])
+            harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
+            if marker:
+                if marker["kind"] != "receive" or harness.id == browser_agent.HARNESS:
+                    harness = harnesses.get(self.db, "manager", harnesses.DEFAULTS["manager"])
                 autonomy = "ask"
-            else:
-                harness, autonomy = harnesses.manager_turn(self.db, conversation["project_id"])
-            if self.db.setting(taint.HANDOFF_KEY + execution_id):  # whatever the chat's choice is by now
+            if browser_project or self.db.setting(taint.HANDOFF_KEY + execution_id):
                 harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
             retained = self.db.setting(EXECUTION_HARNESS + execution_id)
             if retained:
@@ -981,6 +969,12 @@ class Chat:
             if self.restricted:
                 await self.office.measure_files(conversation["id"])
             route = await resolve_route(self.server, route)
+            if marker and taint.haiku(route.get("model")):
+                from .model_settings import newest
+                model = taint.upgrade([], [entry["model"] for entry in newest(self.server, "claude").values()])
+                if not model:
+                    raise ValueError("Project messages need an available non-Haiku model")
+                route = await resolve_route(self.server, {"model": model})
             browsing = harness.id == browser_agent.HARNESS
             if browsing:
                 if self.restricted:
@@ -1000,57 +994,84 @@ class Chat:
                     conn.execute("DELETE FROM settings WHERE key=?", ("manager_queued_provider:" + execution_id,))
             await patiently(keep_route)
             tool = harnesses.manager_tool(harness, self.restricted)
-            if not handoff_result and self.autopilot and self.autopilot.config():
+            if not marker and self.autopilot and self.autopilot.config():
                 from .autopilot import extend_tool
                 tool = extend_tool(tool)
-            if not handoff_result and not self.restricted and host_helper.available():
+            if not marker and not self.restricted and host_helper.available():
                 tool = host_helper.extend_tool(tool)
-            if harness.id == admin_api.HARNESS and admin_api.available(self.restricted):  # Admin harness, Main only
+            if not marker and harness.id == admin_api.HARNESS and admin_api.available(self.restricted):
                 tool = admin_api.extend_tool(tool)
             instructions = harness.instructions(self.restricted)
             # The owner's per-project switch, or Admin: only on Main with the root cloud approver installed.
-            if not handoff_result and not browsing and self._cloud(conversation["project_id"], harness.id == admin_api.HARNESS):
+            if not marker and not browsing and self._cloud(conversation["project_id"], harness.id == admin_api.HARNESS):
                 tool = cloud_access.extend_tool(tool)
             # Autonomy on: separate machine tools (autonomy.py); off: none, and the schema is exactly today's.
             # Never for Admin: a shell or file tool would reach Browser results and everything else on this machine.
             admin = harness.id == admin_api.HARNESS
-            extra = self.autonomy.tools() if self.autonomy and not self.restricted and not admin and not handoff_result else []
-            if handoff_result:
-                tool = copy.deepcopy(tool)
-                tool["description"] = "Read the worker output and evidence for this Bot Boss assignment."
-                props = tool["inputSchema"]["properties"]
-                tool["inputSchema"]["properties"] = {"action": {"type": "string", "enum": ["read_result"]},
-                                                     "offset": props["offset"]}
-            if browsing:  # its own tools only: no manager tool, so no delegate, deploy, admin or host_helper
+            extra = self.autonomy.tools() if self.autonomy and not self.restricted and not admin and not marker else []
+            if marker and not browsing:
+                tool, extra = project_messaging.PROJECT_TOOL, []
+            elif browsing:
                 tool, *extra = browser_agent.tools()
-            wiki_enabled = self.wiki and not browsing and not handoff_result and self.wiki.chat_enabled(
-                conversation["project_id"], execution_id, harness)
+                if browser_project:
+                    allowed = {"open", "read", "back", "screenshot", "extension"}
+                    tool, *extra = [spec for spec in browser_agent.tools()
+                                    if spec["name"].removeprefix(browser_agent.PREFIX) in allowed]
+                    extra = [*extra, project_messaging.PROJECT_TOOL]
+            elif self.messaging and self.db.setting("project_typed:" + execution_id) is True:
+                extra = [*extra, project_messaging.PROJECT_TOOL]
+            wiki_peer = marker and marker["kind"] == "receive"
+            if wiki_peer:
+                extra = [*extra, project_messaging.PROJECT_CODE_TOOL]
+            wiki_enabled = self.wiki and not browsing and (wiki_peer or (not marker and self.wiki.chat_enabled(
+                conversation["project_id"], execution_id, harness)))
             wiki_context = None
             if wiki_enabled:
                 extra = [*extra, NOTE_TOOL]
-                wiki_context = await self.wiki.context(conversation["project_id"], conversation["id"])
+                wiki_context = None if wiki_peer else await self.wiki.context(conversation["project_id"], conversation["id"])
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
                                      + (json.dumps(extra, sort_keys=True) if extra else "")).encode()).hexdigest()
-            prior = None if handoff_result else conversation["thread_id"]
-            if self.db.setting("manager_tool_schema:" + conversation["id"]) != schema:
+            prior = execution["thread_id"] if marker else conversation["thread_id"]
+            if not marker and self.db.setting("manager_tool_schema:" + conversation["id"]) != schema:
                 prior = None
             if prior and isinstance(self.server, ProviderServer):
                 if self.server.thread_provider(prior) != provider_of(route["model"]):
                     prior = None
-            cwd = (self.browser.workspace if browsing
-                   else self.registry.allowed_path(self.registry.get(conversation["project_id"])["path"])
-                   if conversation["project_id"] else self.workspace)
+            project_path = (self.registry.allowed_path(self.registry.get(conversation["project_id"])["path"])
+                            if conversation["project_id"] else None)
+            cwd = self.browser.workspace if browsing else (self.workspace if marker else project_path or self.workspace)
             queue = asyncio.Queue()
             def handler(params):
-                if browsing:  # nothing but browser tools, whatever the model names
-                    return self.browser.call(params.get("tool"), params.get("arguments"), {
-                        "execution_id": execution_id, "conversation_id": conversation["id"],
-                        "project_id": conversation["project_id"],
-                        "internal": not owner_authored(self.db, execution_id)})
-                if wiki_enabled and params.get("tool") == WIKI_TOOL:
+                name = params.get("tool")
+                if self.messaging and name == project_messaging.PROJECT_TOOL["name"] and (marker or not browsing):
+                    return self.messaging.manager_call(conversation, execution_id, params.get("arguments"))
+                if browsing:
+                    if browser_project:
+                        self.messaging.require_turn(marker, execution_id)
+                        if name not in {spec["name"] for spec in [tool, *extra]}:
+                            raise ValueError("This project request can only browse read-only")
+                    async def call_browser():
+                        result = await self.browser.call(name, params.get("arguments"), {
+                            "execution_id": execution_id, "conversation_id": conversation["id"],
+                            "project_id": conversation["project_id"], "project_request": bool(browser_project),
+                            "internal": not owner_authored(self.db, execution_id)})
+                        if browser_project and name == browser_agent.PREFIX + "extension":
+                            self.messaging.receive_action(execution_id, {
+                                "action": "failure", "text": "The owner's Chrome extension is disconnected."})
+                        return result
+                    return call_browser()
+                if wiki_peer and name == project_messaging.PROJECT_CODE_TOOL["name"]:
+                    self.messaging.require_turn(marker, execution_id)
+                    return asyncio.to_thread(project_messaging.project_code, project_path, params.get("arguments"))
+                if wiki_enabled and name == WIKI_TOOL:
+                    if wiki_peer:
+                        self.messaging.require_turn(marker, execution_id)
+                        return asyncio.to_thread(self.wiki.peer_read, conversation, params.get("arguments"))
                     return self.wiki.turn_call(execution_id, params.get("turnId"), harness,
                                               params.get("arguments"), conversation)
-                if self.autonomy and not admin and not handoff_result and params.get("tool") in AUTONOMY_TOOLS:
+                if marker:
+                    raise ValueError("This project message cannot use manager or machine actions")
+                if self.autonomy and not admin and not marker and params.get("tool") in AUTONOMY_TOOLS:
                     return self.autonomy.call(params["tool"], params.get("arguments"), {
                         "execution_id": execution_id, "conversation_id": conversation["id"],
                         "project_id": conversation["project_id"]})
@@ -1075,22 +1096,26 @@ class Chat:
             pid = thread_process(self.server, thread_id).pid
             def keep_thread():
                 with self.db.transaction() as conn:
-                    conn.execute("UPDATE conversations SET thread_id=? WHERE id=?", (thread_id, conversation["id"]))
+                    if not marker:
+                        conn.execute("UPDATE conversations SET thread_id=? WHERE id=?", (thread_id, conversation["id"]))
                     conn.execute(
                         "UPDATE executions SET thread_id=?,pid=?,process_start=?,status='queued' WHERE id=?",
                         (thread_id, pid, process_start(pid), execution_id),
                     )
                     conn.execute("UPDATE messages SET status='streaming' WHERE id=?", (response_id,))
-                    conn.execute(
-                        "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        ("manager_tool_schema:" + conversation["id"], json.dumps(schema)),
-                    )
+                    if not marker:
+                        project_messaging.save(conn, "manager_tool_schema:" + conversation["id"], schema)
             await patiently(keep_thread)
-            if browsing:
+            if marker:
+                context = {}
+                prompt = self.messaging.prompt(marker, execution_id, conversation["id"])
+                if browser_project:
+                    prompt["browser"] = browser_agent.context(self.db)
+            elif browsing:
                 prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
             else:
                 repair_enabled = 'emergency_repair' in tool['inputSchema']['properties']['action']['enum']
-                if not handoff_result and isinstance(self.server, ProviderServer):
+                if not marker and isinstance(self.server, ProviderServer):
                     source = self.db.one('SELECT project_id FROM executions WHERE delivery_execution=?', (execution_id,))
                     project_id = source['project_id'] if source else conversation['project_id']
                     providers = [worker_provider(saved(self.db, project_id)) or self.server.active()]
@@ -1161,8 +1186,9 @@ class Chat:
 
                         def keep_output():
                             with self.db.transaction() as conn:
-                                conn.execute("UPDATE messages SET content=? WHERE id=?", (output, response_id))
-                                conn.execute("UPDATE executions SET output=? WHERE id=?", (output, execution_id))
+                                shown = project_messaging.clean_output(output, 4000) if marker else output
+                                conn.execute("UPDATE messages SET content=? WHERE id=?", (shown, response_id))
+                                conn.execute("UPDATE executions SET output=? WHERE id=?", (shown, execution_id))
                         await patiently(keep_output)
                 if method == "transport/lost":
                     raise CodexError(
@@ -1186,6 +1212,14 @@ class Chat:
                     if "reconciled_output" in params:
                         output = params["reconciled_output"]
 
+                if (marker and method not in {"thread/tokenUsage/updated", "model/rerouted"}) or project_messaging.tool_event(params):
+                    # Scope-specific turns keep their raw provider/tool transcript out of the application log.
+                    params = {k: params[k] for k in ("threadId", "turnId", "turn") if k in params}
+                    if "turn" in params:
+                        params["turn"] = {k: v for k, v in params["turn"].items() if k in {"id", "status"}}
+                    if text is not None:
+                        text = project_messaging.clean_output(text, 4000)
+
                 def keep_event():  # one transaction of what is already worked out, so a retry saves it once
                     with self.db.transaction() as conn:
                         if text is not None:
@@ -1202,7 +1236,7 @@ class Chat:
                         )
                 await patiently(keep_event)
                 if method == "turn/completed":
-                    if ended["status"] == "completed":
+                    if ended["status"] == "completed" and not marker:
                         await patiently(lambda: self.db.set_setting(
                             "manager_context:" + conversation["id"], {"thread_id": thread_id, "context": context}
                         ))
@@ -1227,7 +1261,7 @@ class Chat:
                 count = self.db.one("SELECT retry_count FROM executions WHERE id=?", (execution_id,))["retry_count"]
                 if count < PROCESS_RETRIES:
                     failure = Failure("process")
-                elif output.strip():
+                elif output.strip() and not marker:
                     await self._record(execution_id, lambda: self._finish(
                         execution_id, response_id, "completed", "", output + PROCESS_LOST_NOTE))
                     return
@@ -1302,6 +1336,12 @@ class Chat:
         await self._record(execution_id, write)
 
     def _finish(self, execution_id, response_id, status, error, output, unrecorded=None):
+        marker = self.db.setting(project_messaging.TURN + execution_id) if self.messaging else None
+        if marker:
+            output = project_messaging.clean_output(output, 1000)
+            error = "Project message turn failed" if error else ""
+        elif self.messaging and status == "completed" and not output.strip() and self.db.setting(confirm.TYPED + execution_id) is True:
+            output = "I received your message. The model returned an empty reply."
         with self.db.transaction() as conn:
             execution = conn.execute("SELECT finished_at FROM executions WHERE id=?", (execution_id,)).fetchone()
             if not execution or execution["finished_at"] is not None:
@@ -1319,6 +1359,10 @@ class Chat:
             if unrecorded:  # the write of its start may be what was locked
                 conn.execute("UPDATE executions SET turn_id=? WHERE id=?", (unrecorded["turnId"], execution_id))
                 self.db.event(conn, "usage/incomplete", unrecorded, execution_id=execution_id)
+            if marker and marker["kind"] == "wake" and not output and status == "completed":
+                project_messaging.save(conn, "chat_deleted_message:" + response_id, True)
+            if self.messaging:
+                self.messaging.finish(conn, execution_id, status)
             self.db.event(conn, "chat.finished", {"status": status, "error": error}, execution_id=execution_id)
 
     def repeated_failures(self, result):
@@ -1394,7 +1438,8 @@ class Chat:
             FROM executions e JOIN tasks t ON t.id=e.task_id
             LEFT JOIN executions reply ON reply.id=e.delivery_execution
             WHERE e.delivery='pending' AND e.finished_at IS NOT NULL AND t.lease_owner IS NULL
-            AND (t.request_key IS NULL OR substr(t.request_key,1,10)!='autopilot:')
+            AND (t.request_key IS NULL OR (t.request_key NOT GLOB 'autopilot:*'
+                AND t.request_key NOT GLOB 'project-request:*' AND t.request_key NOT GLOB 'sysadmin-handoff:*'))
             AND (reply.id IS NULL OR reply.finished_at<=?) ORDER BY e.finished_at""",
             (time.time() - 30,),
         ):

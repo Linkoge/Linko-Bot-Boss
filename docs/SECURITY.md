@@ -64,7 +64,7 @@ Main only. Code: `admin_api.py` (GitHub), `cloud_access.py` (Tailscale and Cloud
   settings, protecting a branch) run at once on the owner's own message. The root service enforces its part itself.
 - **One question first.** The first call of an asking change only stores the exact request for that chat. It can run once, in a later turn of the
   same chat that the owner's own typed message started after the question, and only when request, target, permission and live state are the same.
-  Code checks all of that. Worker results, notices, auto mode, Autopilot, a job handed over by Admin, pages the Browser harness
+  Code checks all of that. Worker results, notices, auto mode, Autopilot, project requests, pages the Browser harness
   opened, the deploy check's session and messages that look pasted never count.
 - **What that is worth.** Whether the owner's words agree is judged by the manager, a language model. This is weaker than a button press bound to
   the digest of one exact plan, which it replaced for simplicity: a manager that misunderstands the reply, or is misled by something it read, could
@@ -79,7 +79,7 @@ Main only. Code: `admin_api.py` (GitHub), `cloud_access.py` (Tailscale and Cloud
   existing A, AAAA, CNAME or MX record, or turning a record's Cloudflare proxy off) carries its drawback and, where there is one, a narrower way.
 - **Undo**, on request, follows the same rule: it asks when it opens access. A deploy key added or protection created from nothing cannot be undone without a delete, so the
   entry says where to remove it by hand. The root service says for each change whether and how it can be undone.
-- **Handoff**: Admin may send a job to Browser, one way; it never reads Browser output or memory.
+- **Browser requests**: Admin can route the owner’s typed goal to Browser. Admin model turns and memory omit Browser output.
 
 Minimum permissions of the only credential in the app's env file:
 
@@ -95,8 +95,9 @@ Use an expiry on the GitHub and Cloudflare tokens.
 
 Main only. Code: `browser_agent.py`, `browser_driver.py`, `sensitive.py`, `risk.py`, `taint.py`.
 
-- **Tools**: only `browser_*`; no manager tool (no delegate, deploy, admin or host helper), no machine tools, no built-in
-  Claude tools, an empty working directory and an environment without API tokens.
+- **Tools**: Browser actions in an empty working directory and an environment without API tokens. A project request
+  adds a scoped result tool and limits browser actions to read-only navigation. Both modes exclude machine and
+  built-in Claude tools and manager actions such as delegation or deployment.
 - **Whitelist** (owner setting; empty means nothing): exact hosts, optional path or port. Every request is checked
   (pages, each redirect hop, frames, scripts, XHR, WebSockets) and Chromium's traffic goes through a local proxy that
   refuses other hosts. Only the owner's API changes it; the agent has no tool for it.
@@ -113,7 +114,7 @@ Main only. Code: `browser_agent.py`, `browser_driver.py`, `sensitive.py`, `risk.
   out. Controls for keys, public sharing and widened access always ask and name the drawback.
 - **Untrusted results**: every tool result and the reply are labelled untrusted, hidden from automatic turns and never
   summarised into chat memory.
-- **One-way Admin to Browser**: Browser never sends anything to Admin.
+- **Project requests**: Browser can do read-only work on Main. It returns a bounded untrusted result to the task or owner chat that asked.
 - **Lessons** are appended to `lessons.md` in the box folder at once and read back as untrusted data.
 - Browser and Admin require the Claude Opus bridge to disable built-in tools and user settings and scrub the
   launch environment. An instance with only Codex cannot run these harnesses.
@@ -145,7 +146,8 @@ Summary of RULES.md 12-18, enforced in code:
   ([details](USAGE_SUMMARY.md#when-the-script-cannot-read-a-page)).
 - **Wiki** accepts literal commands and natural note requests through the authenticated, CSRF-protected owner
   chat endpoint. Live, trusted turns started by the owner's own message in a project chat expose the Wiki tool,
-  including under the Admin harness. The Browser harness, requests from the Browser's origin, handoffs, worker results,
+  including under the Admin harness. A project request can search and read its recipient’s Wiki. Browser turns,
+  requests from the Browser's origin, project requests, worker results,
   turns marked untrusted and automated turns have no grant, and the grant is checked again before the file changes.
   The model decides what the owner wants. No code checks the wording of the message before an edit. Because an article could try to
   steer an edit, edits stay inside the Wiki, are versioned and can be restored. Index descriptions, search matches and

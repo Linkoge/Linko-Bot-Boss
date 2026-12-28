@@ -1,4 +1,4 @@
-"""What weakens security (ai_manager/risk.py), the one-way Admin → Browser handoff and where Admin memory and Browser lessons go."""
+"""What weakens security (ai_manager/risk.py), project messaging isolation for Admin and Browser and where Admin memory and Browser lessons go."""
 import asyncio
 import json
 import subprocess
@@ -11,7 +11,7 @@ from test_browser_harness import facts, with_opus
 from test_followups import World
 from test_harness import Threads
 
-from ai_manager import browser_agent, browser_driver, harness, instance_sync, risk, taint
+from ai_manager import browser_agent, browser_driver, harness, instance_sync, project_messaging, risk, taint
 from ai_manager.claude_host import Host, scrubbed_env
 from ai_manager.db import Database
 
@@ -114,66 +114,57 @@ async def test_a_risky_browser_click_is_asked_about_with_its_drawback(tmp_path, 
     assert asked['status'] == 'ask_the_owner' and sent == ['inspect'] and 'key or token' in json.dumps(asked)
 
 
-# ---- Admin → Browser, one way ----------------------------------------------------------------------------------------
-async def test_admin_hands_a_job_to_browser_and_never_receives_anything_of_it(tmp_path, apis):
+# ---- Browser replies are owner-visible and excluded from Admin model turns -------------------------------------------
+async def test_admin_can_request_browser_help_without_reading_browser_output(tmp_path, apis):
     world = World(tmp_path)
     world.chat.server = server = with_opus(Threads(world.settings))
     world.chat.action_handler = world.scheduler.manager_action
-    harness.save(world.db, world.project, {'manager': 'admin'})
+    messaging = world.chat.messaging = project_messaging.Messaging(
+        world.db, world.chat, world.scheduler.tasks, lambda: True, tmp_path / "Bot Boss")
+    harness.save(world.db, world.project, {"manager": "admin"})
 
     async def settle():
         while world.chat.jobs:
             await asyncio.wait_for(asyncio.gather(*list(world.chat.jobs.values())), 5)
 
-    admin_chat = world.chat.conversation(world.project)['id']
-    handover = {'op': 'browser', 'job': 'Read the device list on login.tailscale.com'}
-    params = {'tool': 'manager_action', 'arguments': {'action': 'admin', 'admin': handover},
-              'conversation_id': admin_chat, 'harness': 'admin', 'autonomy': 'ask'}
-    with pytest.raises(ValueError, match='No Browser chat'):
-        await world.scheduler.manager_action(world.project, params)
-    with pytest.raises(ValueError, match="owner's own message"):
-        await world.scheduler.manager_action(world.project, {**params, 'internal': True})
-    harness.save(world.db, None, {'manager': 'browser'})
-    sent = await world.scheduler.manager_action(world.project, params)
-    # The owner switches that chat away before the turn runs: the job still runs only as Browser.
-    harness.save(world.db, None, {'manager': 'zero'})
-    assert sent['sent'] and set(sent) == {'sent', 'chat', 'note'}
+    admin_chat = world.chat.conversation(world.project)["id"]
+    goal = "Read the device list on a.test"
+    receipt = await world.chat.submit(world.project, goal, typed=True, composed=True)
+    result = messaging.start(world.project, receipt["execution_id"],
+                             {"target": "browser", "goal": goal, "reason": "Look up the devices"})
+    assert result["status"] == "waiting"
     await settle()
-    instructions, tools, _ = server.threads[-1]
-    assert tools == browser_agent.tools()
+    await messaging.tick()
+    await settle()
+    tools = server.threads[-1][1]
+    assert {tool["name"] for tool in tools} == {
+        "browser_open", "browser_back", "browser_read", "browser_screenshot", "browser_extension", "project_message",
+    }
     row = world.db.one("SELECT * FROM executions WHERE agent_id='manager' ORDER BY rowid DESC LIMIT 1")
-    assert row['status'] == 'completed' and row['conversation_id'] != admin_chat and taint.turn_untrusted(
-        world.db, row['id'])
-    secret = 'BROWSER-SAW-this-device'
-    world.db.run("UPDATE messages SET content=? WHERE execution_id=? AND role='assistant'", (secret, row['id']))
-    shown = world.chat.history(None)['messages']
-    assert shown[-1]['content'] == secret and shown[-1]['untrusted'] and 'handed over by Admin' in shown[0]['content']
-    assert world.chat.compactor.transcript(row['conversation_id']) == []
+    assert row["status"] == "completed" and row["conversation_id"] != admin_chat
+    assert taint.turn_untrusted(world.db, row["id"])
+    secret = "BROWSER-SAW-this-device"
+    world.db.run("UPDATE executions SET output=? WHERE id=?", (secret, row["id"]))
+    await messaging.tick()
+    shown = world.chat.history(world.project)["messages"]
+    reply = next(entry for entry in shown if secret in entry["content"])
+    assert "Untrusted Browser result" in reply["content"]
+    assert secret not in json.dumps(world.chat.compactor.transcript(admin_chat))
 
-    # Another manager in that chat sees the job as not the owner's words and the reply as untrusted.
-    await world.chat.submit(None, 'What was that?')
+    await world.chat.submit(world.project, "Anything new?", typed=True)
     await settle()
-    history = json.loads(server.prompts[-1])['conversation_history']
-    assert history[0]['content'] == taint.HANDOFF_OMITTED and history[0]['trust'] == 'UNTRUSTED'
-
-    # Admin: not in its prompt, its history search or its history reads, even from the Browser chat itself.
-    for scope in (world.project, None):
-        harness.save(world.db, scope, {'manager': 'admin'})
-        await world.chat.submit(scope, 'Anything new?')
-        await settle()
-        assert secret not in server.prompts[-1] and 'handed over' not in server.prompts[-1]
-    base = {'tool': 'manager_action', 'conversation_id': admin_chat, 'harness': 'admin', 'autonomy': 'ask'}
-    reply = world.db.one("SELECT id FROM messages WHERE content=?", (secret,))['id']
+    assert secret not in server.prompts[-1]
+    base = {"tool": "manager_action", "conversation_id": admin_chat, "harness": "admin", "autonomy": "ask"}
 
     async def read(action, **args):
-        return await world.scheduler.manager_action(None, {**base, 'arguments': {'action': action, **args}})
+        return await world.scheduler.manager_action(None, {**base, "arguments": {"action": action, **args}})
 
-    listed = await read('list_history', query=secret)
-    assert listed['conversations'] == []
-    page = await read('read_history', conversation_id=row['conversation_id'])
-    assert secret not in json.dumps(page) and 'handed over' not in json.dumps(page)
-    with pytest.raises(ValueError, match='Unknown message'):
-        await read('read_history', conversation_id=row['conversation_id'], message_id=reply)
+    listed = await read("list_history", query=secret)
+    assert listed["conversations"] == []
+    page = await read("read_history", project_id=world.project, conversation_id=admin_chat)
+    assert secret not in json.dumps(page)
+    with pytest.raises(ValueError, match="Unknown message"):
+        await read("read_history", project_id=world.project, conversation_id=admin_chat, message_id=reply["id"])
     harness.save(world.db, world.project, {'manager': 'browser'})
     for action in ('read_memory', 'list_memory'):  # nor the memory of a chat that is a Browser chat
         with pytest.raises(ValueError, match='Admin never reads it'):

@@ -467,7 +467,7 @@ class Browser:
             raise Refused(f"The Browser harness has no tool {name}")
         if not on_main():
             raise Refused("The Browser harness works only on Main (AI_MANAGER_MACHINE_ROLE=main)")
-        if ctx.get("internal"):
+        if ctx.get("internal") and not ctx.get("project_request"):
             raise Refused("Browsing needs the owner's own message; report the result and wait")
         if isinstance(args, str):
             args = json.loads(args or "{}")
@@ -477,10 +477,12 @@ class Browser:
                 or any(not isinstance(v, str) or len(v) > 20000 for v in args.values())):
             raise Refused(f"{name} takes: {', '.join(schema['properties']) or 'nothing'}")
         action = name.removeprefix(PREFIX)
+        if ctx.get("project_request") and action not in {"open", "read", "back", "screenshot", "extension"}:
+            raise Refused("A project request can only browse read-only")
         try:
             result = await self._run(action, args, ctx)
         except Refused as error:
-            self._log(ctx, {"tool": name, "error": str(error)[:500]})
+            self._log(ctx, {"tool": name, "error": "Browser action refused" if ctx.get("project_request") else str(error)[:500]})
             raise
         self._log(ctx, {"tool": name, "ok": True})
         if action == "screenshot":
@@ -578,6 +580,8 @@ class Browser:
 
     def _ask(self, action, args, why, what, ctx, found=None):
         """The question for the owner, or None when they were asked exactly this and answered (confirm.py)."""
+        if ctx.get("project_request"):
+            raise Refused("The requesting owner must handle this action in their own Browser chat")
         request = {"browser": action, "args": args}
         if self.signing:
             raise Refused("A sign-in window is open; finish it first")

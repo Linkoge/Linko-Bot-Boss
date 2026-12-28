@@ -53,7 +53,7 @@ from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, report_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
-from . import deploy_health, deploy_install, real_capture, self_update, sysadmin_handoff
+from . import deploy_health, deploy_install, real_capture, self_update, project_messaging
 from . import machine_projects
 from . import machines as machine_list
 from .machine_discovery import Discovery
@@ -172,7 +172,7 @@ class MessageBody(BaseModel):
     fast: bool = False  # fast lane (Main only): the words become a task directly, without a manager turn (fast_lane.py)
     parallel: bool = False  # parallel send (Main only): the delegated task may run beside the project's running one
     opus: bool = False  # the O button (office mode only): this message and its tasks run on Opus at low effort
-    handoff_typed: bool = Field(default=False, strict=True)
+    composed: bool = Field(default=False, strict=True)
 
 
 class ChatResetBody(BaseModel):
@@ -396,6 +396,19 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     machine_access = machine_projects.Access(discovery, listed_machines, settings.port)
     peer_projects = machine_projects.PeerProjects(db)
+    messaging = None if restricted else project_messaging.Messaging(db, chat, core.tasks, updater.main, updater.root)
+    if messaging:
+        def outbound_peers():
+            identity = discovery.identity()
+            if not identity:
+                return []
+            return [dict(row, id=machine_list.shared_id(row["url"])) for row in
+                    machine_list.mark_self(listed_machines(), identity, "", settings.port)
+                    if not row.get("self") and row["name"].casefold() != "main"
+                    and machine_list.tailnet_host(machine_list.host_of(row["url"]))]
+
+        messaging.bridge = project_messaging.Bridge(messaging, outbound_peers, machine_projects.exchange)
+        core.messaging = chat.messaging = messaging
     if not restricted:
         from . import remote as remote_access
         chat.remote_note = lambda: remote_access.manager_note(settings.data_dir) if updater.main() else {}
@@ -440,6 +453,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             registry.discover()
             reviews.recover()
             wiki_updates.recover()
+            if messaging:
+                await asyncio.to_thread(messaging.maintain)
             scheduler.start()
             if not restricted:
                 from .model_settings import save_worker_provider
@@ -474,6 +489,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 await asyncio.gather(incident_watcher, return_exceptions=True)
             await reviews.close()
             await scheduler.close()
+            if messaging:
+                await messaging.bridge.close()
             await core.close()
             await chat.close()
             lock_file.close()
@@ -519,7 +536,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             # /api/join/report authenticates with its own single-use token (see join_report) instead of a session.
             # The deploy health routes authenticate with their own secret and loopback-only rule (deploy_health.py).
             if request.url.path not in {"/api/login", "/api/setup", "/api/join/report",
-                                        deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH}:
+                                        deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH, machine_projects.PATH}:
                 session = auth.session(request.cookies.get("ai_manager_session"))
                 if not session:
                     return JSONResponse({"detail": "Login required"}, status_code=401)
@@ -758,7 +775,42 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         """No session: only for another Bot Boss machine on this instance's own list, by its real Tailscale address."""
         if not await asyncio.to_thread(machine_access.allowed, request, trusted_proxies):
             raise HTTPException(403, 'Only for the Bot Boss machines on this list')
-        return {'projects': await asyncio.to_thread(machine_projects.own_projects, db, settings.fixed_project)}
+        projects = await asyncio.to_thread(machine_projects.own_projects, db, settings.fixed_project)
+        response = {"projects": projects}
+        if (request.headers.get("x-linko-project-messaging") == "1" and messaging and not updater.main()
+                and await asyncio.to_thread(machine_access.allowed, request, trusted_proxies, main_only=True)):
+            response["project_messaging"] = 1
+        return response
+
+    @app.post(machine_projects.PATH)
+    async def project_message_exchange(request: Request):
+        if not messaging or updater.main() or request.headers.get("origin") or not await asyncio.to_thread(
+                machine_access.allowed, request, trusted_proxies, main_only=True):
+            raise HTTPException(403, "Project messaging accepts only Main's outbound bridge")
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > machine_projects.MESSAGE_BYTES:
+                raise HTTPException(413, "Project messaging batch is too large")
+        try:
+            packet = json.loads(body)
+            if not isinstance(packet, dict):
+                raise ValueError
+            return await asyncio.to_thread(messaging.exchange, packet)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise HTTPException(400, "Invalid project messaging batch") from None
+
+    @app.get("/api/connections", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def connections_view(request: Request, project_id: str | None = None):
+        owner_cloud(request)
+        return await asyncio.to_thread(messaging.view, project_id)
+
+    @app.put("/api/connections", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def connections_set(request: Request, body: dict):
+        owner_cloud(request)
+        if set(body) != {"left", "right", "connected"} or type(body["connected"]) is not bool:
+            raise ValueError("Send two project endpoints and a connected flag")
+        return await asyncio.to_thread(messaging.connect, body["left"], body["right"], body["connected"])
 
     @app.get('/api/machines/projects', dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def all_machine_projects(request: Request, follow: bool = False):
@@ -1899,14 +1951,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post("/api/chat", dependencies=[Depends(require_owner)])
     async def submit(body: MessageBody, request: Request):
-        if sysadmin_handoff.COMMAND.match(body.content):
-            if restricted or not admin_api.on_main():
-                raise HTTPException(403, "The SYSadmin handoff works only on Main")
-            if not owners_page(request):
-                raise HTTPException(403, "The SYSadmin handoff requires the owner's own chat")
-            if not body.handoff_typed:
-                raise ValueError("Type /bot-boss and the request directly in the chat composer")
-            return sysadmin_handoff.order(chat, core.tasks, updater.root, body)
         if body.fast:
             unrestricted()
             owner_cloud(request)
@@ -1932,7 +1976,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await chat.submit(
             body.project_id, body.content, body.conversation_id, request_id=body.request_id,
             attachment_ids=body.attachment_ids, todos=body.todos, parallel=body.parallel, opus=body.opus,
-            typed=owners_page(request),
+            typed=owners_page(request), composed=body.composed and not (body.attachment_ids or body.todos),
             wiki_owner=(browser_driver.BROWSER_ORIGIN_HEADER not in request.headers
                         and wiki.accept_chat_grant(body.project_id))
         )

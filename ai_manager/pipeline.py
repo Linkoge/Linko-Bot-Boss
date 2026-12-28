@@ -646,7 +646,7 @@ class Pipeline:
             except (ValueError, OSError) as error:  # the revert stands; the caller says why it is not live
                 return head, changed, {'status': 'failed', 'reason': str(error)[:300]}
 
-    def merge(self, project_path, commit, deploy=None, fast_forward=False, own_commit=False):
+    def merge(self, project_path, commit, deploy=None, fast_forward=False, own_commit=False, *, peer_request=False):
         """The only path into main: exclusive checkout fence, re-checked pending deploy, then the merge.
 
         Tasks of different projects run in parallel and share this one fence, so a merge waits briefly for another's.
@@ -674,13 +674,13 @@ class Pipeline:
             self.report_merge_copies(commit, copies, deploy)
             project = self.db.one('SELECT id FROM projects WHERE path=?', (str(project_path),))
             note = None
-            if project:
+            if project and not peer_request:
                 note = self.adopt(project['id'], project_path)
                 self.backups.request(project['id'])
             seeded = bool(note) and note['state'] == 'seeded'
             if deploy and self.stopping(deploy[2]):  # stopped while Git wrote the merge: it is complete, but never deployed
                 deploy = None
-            deployment = self._request(*deploy) if deploy and (changed or seeded) else None
+            deployment = self._request(*deploy) if deploy and not peer_request and (changed or seeded) else None
             details = dict(deployment or {})
             if note:
                 details['setup_file'] = note

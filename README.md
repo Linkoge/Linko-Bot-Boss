@@ -2178,11 +2178,8 @@ are enforced in code, not only in its prompt:
   tag owners, auto-approves routes, allows Funnel or loosens device checks; a firewall rule turned off, weakened or re-scoped; changing
   where an existing A, AAAA, CNAME or MX record points (a ttl-only change is not flagged) and turning a record's Cloudflare proxy off
   (the server's IP is exposed).
-- **Handoff to Browser, one way.** `admin` op `browser` (owner's own message only) puts a job into a new turn of a chat
-  whose manager the owner set to Browser (All Projects or a project, not the Admin chat). The job is marked as handed
-  over, not typed by the owner. Admin never gets anything of a Browser turn: its history, `read_history` and
-  `list_history` skip them all, `read_memory` / `list_memory` refuse a chat whose manager is Browser, and Admin turns get no machine tools and no built-in Claude tool (no file reading, so
-  text attachments are not opened; images still arrive).
+- **Browser requests.** A typed owner goal in an Admin project chat can use the project messaging tool to reach
+  Browser. Admin history and read tools omit Browser content. Admin turns have no machine or built-in Claude file tools.
 - **Memory stays local.** Admin has no memory of its own beyond its chat and chat memory in the local database, and
   Claude auto-memory and CLAUDE.md files are off for its turns. No GitHub backup, sync or instance sync sends the
   database, the data folder, chats or memory.
@@ -2197,11 +2194,10 @@ Permanent coverage: `tests/test_admin.py`.
 The `browser` manager harness (`harnesses/browser/`, tools in `ai_manager/browser_agent.py`, browser process in
 `ai_manager/browser_driver.py`) is a browsing agent for the owner. **Main only**, like Admin. Enforced in code:
 
-- **Tools.** Its turns get only `browser_*` tools: open, read, screenshot, back, click, fill, select, press, files,
-  upload, lesson, signin (the owner's sign-in window) and extension. No manager tool (so
-  no delegate, continue, deploy, admin or host_helper), no machine tools, and Claude runs with no built-in tool
-  (`--tools ""`), no user or project settings, an empty working directory and an environment without API tokens or keys (the Claude login itself stays). An
-  automatic turn (a worker result in a Browser chat) cannot browse: only the owner's own message can.
+- **Tools.** Owner turns get `browser_*` tools for navigation, interaction, the Browser box, sign-in and extension
+  status. Project requests use read-only navigation and a tool that reports the result or asks one question on the
+  same request. Both run without machine tools or Claude's built-in tools, in an empty working directory and an
+  environment scrubbed of API tokens and keys. A worker result in an ordinary Browser chat cannot start browsing.
 - **Opus only** (Admin too): turns run on `claude-opus-5-5` whatever the model settings say; effort low, medium or high
   stays the owner's choice. The Manager picker offers only Opus and saving another manager model is refused there.
 - **Whitelist** (setting `browser_whitelist`; empty = nothing). Entries are `host`, `host/path` or `host:port/path`,
@@ -2298,17 +2294,40 @@ Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser
 Opening a chat positions the loaded history at its latest end; streaming, polling, sends and loading older messages preserve
 the reader's scroll position afterwards. Permanent coverage: `tests/test_chat_open_start_browser.py`.
 
-### Queue Bot Boss work from SYSadmin
+### Project messaging and Connections
 
-In the **SYSadmin** project chat on Main (`AI_MANAGER_MACHINE_ROLE=main`), type a fresh single-line
-request such as `/bot-boss Add a regression test for archived task search` and tap Send. The server uses
-the project registered at the running Bot Boss checkout. The request enters its normal tested queue,
-and both the worker report and any deploy outcome appear in the originating SYSadmin conversation.
+Type the goal in the originating project chat and ask its manager to contact a connected project. The recipient gets
+the short goal, the reason and the original owner words. It can answer, ask one question, or queue that goal in its
+own project. It can read its own Wiki and code. If the scope changes or the work needs an owner-only action, it asks
+the owner in their chat. Pasted text, quoted instructions, attachments, worker reports and webpages supply no authority.
 
-Type the entire command in the composer. Pasted or quoted commands, restored drafts, attachments and
-special send modes cannot submit a handoff. Manager replies, worker reports and webpages cannot queue
-one. The worker gets the request text without the SYSadmin chat history. Use the existing approval
-flows for operations that need a separate owner decision.
+Main stores the two-way Connections pairs. New projects on participating VMs appear automatically. Browser is
+available by default and runs read-only Browser work directly on Main, with the existing site whitelist, extension
+and sign-in rules. Browser replies are untrusted data and return to the task that asked or its originating chat.
+Restricted instances are excluded. Main projects are outside the Connections picker except the seeded SYSadmin
+and running Bot Boss project pair. To start a request for a Main project, type the goal as the owner.
+
+The owner-authenticated Connections API is `GET /api/connections?project_id=...` and, on Main,
+`PUT /api/connections` with `left`, `right` and boolean `connected`. Use the endpoint IDs returned in
+`projects`. The response includes `pairs`, available `targets` for the selected source and bridge status.
+The existing machine list provides the outbound Tailnet transport. Main sends and receives project messages through
+`POST /api/peer/projects` on the already listed VMs. VMs authenticate Main by its Tailnet address from the shared
+Main entry. They do not call Main or each other to deliver a message.
+
+Requests and receipts survive restarts. A task can ask up to three times, with one request open at a time.
+It parks for at most 30 minutes and gives its queue slot to the next task. The chat shows the waiting target and
+short progress, repair, retry and success lines. Questions, final failures and expiry wake the asking manager in
+one batch. Every typed owner turn includes unread updates and receives its own reply. If a second clarification
+is needed, the manager brings the question to the owner. A successful Browser result resumes the requesting
+task without a manager turn.
+
+For rollout, update Main and its participating unrestricted VMs through the normal release process. Until both
+ends support the exchange and Main can poll the VM over the existing Tailnet route, the bridge reports
+disconnected. The shared machine list must identify Main and each participating VM, and the Browser harness
+requires Main's explicit machine role. The SYSadmin pair seeds once both projects are registered on Main.
+Recipient code tasks require the installed worker isolation and a Git worktree. They go through normal checks
+and merge, with deployment and deploy setup left to the destination owner. Existing handoff chat and task
+records are preserved and any undelivered results continue through the project journal.
 
 ### Global instructions
 

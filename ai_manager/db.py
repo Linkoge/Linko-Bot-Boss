@@ -112,6 +112,25 @@ CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id,cre
 CREATE TABLE IF NOT EXISTS chat_requests(
  owner_id INTEGER NOT NULL, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
  receipt TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(owner_id,request_id));
+
+CREATE TABLE IF NOT EXISTS project_connections(
+ left_endpoint TEXT NOT NULL, right_endpoint TEXT NOT NULL,
+ PRIMARY KEY(left_endpoint,right_endpoint), CHECK(left_endpoint<right_endpoint));
+CREATE TABLE IF NOT EXISTS project_requests(
+ id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL, goal TEXT NOT NULL,
+ reason TEXT NOT NULL, owner_words TEXT NOT NULL, provenance TEXT NOT NULL,
+ origin_chat TEXT, origin_task TEXT, incoming INTEGER NOT NULL DEFAULT 0,
+ state TEXT NOT NULL DEFAULT 'open', deadline REAL NOT NULL, turn_id TEXT, target_task TEXT,
+ question_used INTEGER NOT NULL DEFAULT 0, decision TEXT,
+ cursor INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS project_requests_origin_task ON project_requests(origin_task,state);
+CREATE INDEX IF NOT EXISTS project_requests_target_task ON project_requests(target_task);
+CREATE TABLE IF NOT EXISTS project_messages(
+ seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL REFERENCES project_requests(id),
+ kind TEXT NOT NULL, text TEXT NOT NULL, peer TEXT, acked INTEGER NOT NULL DEFAULT 0,
+ seen INTEGER NOT NULL DEFAULT 0, wake_id TEXT, created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS project_messages_delivery ON project_messages(peer,acked,seq);
+CREATE INDEX IF NOT EXISTS project_messages_request ON project_messages(request_id,seq);
 CREATE TABLE IF NOT EXISTS wiki_versions(
  project_id TEXT NOT NULL REFERENCES projects(id), root TEXT NOT NULL, path TEXT NOT NULL,
  generation INTEGER NOT NULL, version TEXT NOT NULL, content TEXT NOT NULL,

@@ -15,7 +15,6 @@ cloud approver instead, which alone holds their keys (cloud_access.py). The rule
   own next message (confirm.py). There is no delete operation for repositories or keys. Each applied change records an
   undo entry; undoing follows the same rule.
 - What the question says about a change that weakens security comes from risk.py, in code.
-- One-way handoff to the Browser harness (op browser): Admin can send a job, never read what Browser does with it.
 - A change must come from the owner's own message (a worker result or pasted agent output is not the owner).
 - Every read, change, result and undo is an ``events`` row (kind admin.*).
 
@@ -520,12 +519,11 @@ def extend_tool(tool):
     properties = tool['inputSchema']['properties']
     properties['action']['enum'] = [*properties['action']['enum'], ACTION]
     properties['admin'] = {'type': 'object', 'description': (
-        'admin: {op: read|propose|undo|list|browser, name, args, undo_id, job}. read runs a GitHub read now: ' + ', '.join(READS)
+        'admin: {op: read|propose|undo|list, name, args, undo_id}. read runs a GitHub read now: ' + ', '.join(READS)
         + '. propose makes a GitHub change the owner asked for: ' + ', '.join(AT_ONCE) + ' at once; every other one asks first: '
         + ', '.join(n for n in CHANGES if n not in AT_ONCE) + '. undo takes a recorded change back (undo_id), by the same rule. An answer with '
         'status ask_the_owner did nothing yet: follow its next. list shows the undo '
-        'entries. browser sends job (plain text) to the Browser chat as a new turn; one way: its result '
-        'goes only to the owner and you never see it. There are no delete operations. args per name in context admin.')}
+        'entries. There are no delete operations. args per name in context admin.')}
     tool['description'] += (' The Admin harness is on: admin reads GitHub access settings and makes fixed changes; those '
                             'that let someone in need the owner\'s answer in the chat first.')
     return tool
@@ -537,7 +535,7 @@ def context(db):
                     'untrusted. Credentials are never shown to you. Make one change at a time and report the result in the chat.'}
 
 
-async def manager_action(db, args, conversation_id, internal, execution_id=None, handoff=None):
+async def manager_action(db, args, conversation_id, internal, execution_id=None):
     """The Admin harness's admin action: reads run now; changes and undo only from the owner's own message."""
     import asyncio
     request = args.get('admin') or {}
@@ -548,15 +546,11 @@ async def manager_action(db, args, conversation_id, internal, execution_id=None,
         return {'undo': status(db)['undo']}
     if op == 'read':
         return await asyncio.to_thread(admin.read, request.get('name', ''), request.get('args'), 'manager')
-    if op in ('propose', 'undo', 'browser'):
+    if op in ('propose', 'undo'):
         if internal or confirm.not_owner_page(db, execution_id):
             raise Refused(f'admin {op} needs the owner\'s own message; report and wait')
         ctx = {'conversation_id': conversation_id, 'execution_id': execution_id}
-        if op == 'browser':
-            if not handoff:
-                raise Refused('The Browser handoff is not available here')
-            return await handoff(conversation_id, _text(request.get('job'), 'job', 4000))
         if op == 'undo':
             return await asyncio.to_thread(admin.change, '', None, ctx, _text(request.get('undo_id'), 'undo_id', 100))
         return await asyncio.to_thread(admin.change, request.get('name', ''), request.get('args'), ctx)
-    raise Refused('admin.op is read, propose, undo, list or browser')
+    raise Refused('admin.op is read, propose, undo or list')

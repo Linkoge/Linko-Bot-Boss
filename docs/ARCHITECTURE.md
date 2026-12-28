@@ -65,12 +65,12 @@ Other components worth knowing:
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder) | `browser_agent.py`, `browser_driver.py` |
 | Admin harness: GitHub access | `admin_api.py` |
-| Main's SYSadmin chat command to queue Bot Boss work and route results back | `sysadmin_handoff.py`, `chat.py`, `pipeline.py` |
+| Project Connections, owner provenance, request journal, Main outbound exchange, task waits | `project_messaging.py`, `machine_projects.py`, `chat.py`, `core.py` |
 | Tailscale and Cloudflare in the chat (project switch) through the root service | `cloud_access.py`, `scripts/cloud_approver.py`, `scripts/cloud_atlas.py` (the Atlas job), `scripts/root_update.py` (a deploy updates the installed service) |
 | The one question in the chat before the four always-ask things: what waits, and who can answer | `confirm.py` |
 | Every machine's projects behind the machine button | `machine_projects.py`, `machines.py`, `static/machine-menu.js` |
 | Setup notices above the chat | `static/host-helper.js` |
-| Drawbacks of security-weakening Admin and Browser actions, pasted messages | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
+| Drawbacks of security-weakening Admin and Browser actions, pasted messages | `risk.py`, `browser_agent.py` |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
 | Usage by minute and day, prices, weekly allowance and Main archive | `usage_base.py` (start date, stamps), `usage_summary.py` (from records), `usage_ledger.py`, `usage_protocol.py`, `usage_sync.py`, `usage_session.py` and `usage_correction.py` (resumed sessions), `usage_logs.py` and `usage_recovery.py` (details from session logs), `usage_detail.py` (Main's minutes), `usage_view.py`, `usage_weekly.py`, `usage_prices.py` (reads the pages), `usage_price_reader.py` (AI help and notices), `usage_archive.py`, [Usage accounting](USAGE_SUMMARY.md) |
 | Health, doctor, emergency repair | `doctor.py`, `recovery.py`, `scripts/emergency_repair.py` |
