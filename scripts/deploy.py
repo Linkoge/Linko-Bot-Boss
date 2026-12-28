@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_manager import code_view, deploy_health, fence, flaky, session_env  # noqa: E402
 from ai_manager.deploy_setup import validate_setup  # noqa: E402
+from ai_manager.machines import IDENTITY as BOT_IDENTITY  # noqa: E402
 from scripts import root_update  # noqa: E402
 
 IDLE = {
@@ -42,6 +43,7 @@ IDLE_SECONDS = 1800  # the wait for idle is bounded; the app withdraws a request
 ROLLBACK_HEALTH_SECONDS = 60  # the restored release gets at least this long to come back, however short the new release's window was
 HEALTH_RETRY_SECONDS = 0.25  # poll a restarting service briefly; the health window bounds the total wait
 SUITE = 'scripts/full_suite.py'  # the full backend suite's one definition, including its parallel mode
+MACHINE_LIST = 'ai_manager/machines.json'
 
 
 def suite_command(python):
@@ -681,6 +683,60 @@ class Deploy:
     def deps_changed(self, old, new):
         return bool(old and self.git('diff', '--name-only', old, new, '--', 'pyproject.toml', 'uv.lock', check=False))
 
+    def legacy_machine_rewrite(self, target, head):
+        """The old app may strip the new Main marker and move its own row to the front while still serving."""
+        if self.git('log', '-1', '--format=%P%n%ae%n%s', head).splitlines() != [
+                target, 'bot-boss@linko.invalid', 'Update the shared machine list']:
+            return False
+        if self.git('diff', '--name-only', target, head) != MACHINE_LIST or self.git('diff', '--summary', target, head):
+            return False
+        try:
+            document = json.loads(self.git('show', f'{target}:{MACHINE_LIST}'))
+            wanted = document['machines']
+            written = self.git('show', f'{head}:{MACHINE_LIST}')
+            if document != {'machines': wanted}:
+                return False
+            if sum(row.get('main') is True for row in wanted) != 1:
+                return False
+            legacy = [{k: v for k, v in row.items() if k != 'main'} for row in wanted]
+        except (KeyError, ValueError, TypeError, AttributeError, RuntimeError):
+            return False
+        return any(written == json.dumps({'machines': [row, *legacy[:i], *legacy[i + 1:]]}, indent=2)
+                   for i, row in enumerate(legacy))
+
+    def checked_head(self, target):
+        head = self.git('rev-parse', 'HEAD')
+        if self.git('status', '--porcelain', '--untracked-files=no') or (
+                head != target and (self.setup or not self.legacy_machine_rewrite(target, head))):
+            raise RuntimeError('live checkout changed after the deploy target was selected')
+        return head
+
+    def restore_tested_tree(self, target):
+        head = self.checked_head(target)
+        if head == target:
+            return target
+        tree = self.git('rev-parse', target + '^{tree}')
+        restored = self.git(*BOT_IDENTITY, 'commit-tree', tree, '-p', head,
+                            '-m', 'Restore tested machine list after legacy service stopped')
+        self.git('merge', '--ff-only', '--no-overwrite-ignore', restored)
+        self.log(f'restored tested tree after legacy machine-list commit {head[:10]}')
+        return restored
+
+    def full_suite(self, tests, target):
+        # The old service keeps running during tests and can still write its checkout. Use the selected Git tree.
+        with tempfile.TemporaryDirectory(prefix='linko-deploy-suite-') as tmp:
+            source, data = Path(tmp) / 'code', Path(tmp) / 'data'
+            data.mkdir()
+            self.git('worktree', 'add', '--detach', '--quiet', str(source), target)
+            try:
+                env = {**{k: v for k, v in os.environ.items() if k not in session_env.SESSION_VARS},
+                       flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target,
+                       'AI_MANAGER_DATA': str(data), 'PYTHONPATH': str(source)}
+                return run(tests, cwd=source, timeout=self.config.get('test_seconds', 3600), check=False, env=env,
+                           withdrawn=lambda: not self.request())
+            finally:
+                self.git('worktree', 'remove', '--force', str(source))
+
     def rollback(self, previous, target, synced):
         if self.setup and not previous:
             return  # First release: rollback_command restores the live release from the mandatory backup.
@@ -691,7 +747,8 @@ class Deploy:
         ancestor = run(['git', '-C', str(self.repo), 'merge-base', '--is-ancestor', previous, target], check=False)
         base = self.git('merge-base', previous, target, check=False)
         # Self-update drops local machine-list commits; restoring one stays on the branch, so later updates still run.
-        if ancestor.returncode == 0 or (base and self.git('diff', '--name-only', base, previous) == 'ai_manager/machines.json'):
+        if (self.git('rev-parse', 'HEAD') == target and not self.git('status', '--porcelain', '--untracked-files=no')
+                and (ancestor.returncode == 0 or (base and self.git('diff', '--name-only', base, previous) == MACHINE_LIST))):
             wiki_roots = ('Wiki', 'WikiLinko')  # Protect both copies during and after migration.
             local = self.git('ls-files', '--others', '-z', '--', *wiki_roots).split('\0')
             target_paths = self.git('ls-tree', '-rz', '--name-only', previous, '--', *wiki_roots).split('\0')
@@ -744,12 +801,17 @@ class Deploy:
                     if self.git('symbolic-ref', '-q', '--short', 'HEAD', check=False) != self.branch:
                         self.git('checkout', '--quiet', '--no-overwrite-ignore', self.branch)
                     target = self.git('rev-parse', 'HEAD')
+                    if not self.setup and target != previous:
+                        parent = self.git('rev-parse', '--verify', '-q', target + '^', check=False)
+                        if parent and self.legacy_machine_rewrite(parent, target):
+                            target = parent
                     self.previous, self.target = previous, target
             except fence.Busy as error:
                 raise Stop('failed', 'live checkout is busy: ' + str(error)) from error
             if not self.setup and not previous:
                 raise Stop('failed', 'previous release unknown; cannot guarantee code and database rollback')
-            if previous == target and not request.get('emergency') and self.instances_current(target):
+            if (previous == target and not request.get('emergency') and self.checked_head(target) == target
+                    and self.instances_current(target)):
                 self.wait_health(target)
                 raise Stop('success', f'{target[:10]} is already live; nothing to deploy')
             if self.setup:
@@ -768,18 +830,7 @@ class Deploy:
                     synced = True
                 self.import_check(tests[0])
             elif tests and not request.get('skip_tests'):
-                # The deploy unit's own environment names the LIVE data directory (AI_MANAGER_DATA): the suite must
-                # never inherit it, or any test building default Settings() would open the live database (with the
-                # suite's synchronous=OFF). It gets a disposable one instead.
-                scratch = tempfile.mkdtemp(prefix='linko-suite-data-')
-                env = {**{k: v for k, v in os.environ.items() if k not in session_env.SESSION_VARS},
-                       flaky.JOURNAL_ENV: str(self.data / flaky.JOURNAL_NAME), flaky.COMMIT_ENV: target,
-                       'AI_MANAGER_DATA': scratch}
-                try:
-                    result = run(tests, cwd=self.repo, timeout=self.config.get('test_seconds', 3600), check=False, env=env,
-                                 withdrawn=lambda: not self.request())
-                finally:
-                    shutil.rmtree(scratch, ignore_errors=True)
+                result = self.full_suite(tests, target)
                 report = suite_report(result.stdout + result.stderr)
                 if result.returncode:
                     raise Stop('failed', 'full backend suite failed: ' + report, repairable=True)
@@ -822,6 +873,7 @@ class Deploy:
                     raise Stop('failed', 'not idle after waiting: ' + json.dumps(busy))
                 self.sleep(self.config.get('poll_seconds', 5))
             self.check_request(request)
+            self.checked_head(target)
             self.state('backing_up')
             if not request.get('emergency'):
                 self.backup(backups / 'before.sqlite3')
@@ -837,6 +889,7 @@ class Deploy:
             self.state('updating')
             changed = True
             self.git('checkout', '--quiet', '--no-overwrite-ignore', self.branch)
+            target = self.target = self.restore_tested_tree(target)
             if previous and self.deps_changed(previous, target):
                 self.sync()
                 synced = True

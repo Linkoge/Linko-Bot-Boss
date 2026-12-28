@@ -226,6 +226,29 @@ def test_api_merges_marks_self_and_discovery_is_main_only(client, shared, monkey
     assert json.loads(shared.read_text())['machines'][-1]['name'] == 'printer'
 
 
+def test_shared_machine_updates_wait_for_the_deploy(client, shared, monkeypatch):  # noqa: F811
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    write(shared, [{'name': 'Peer', 'url': 'http://100.64.0.2:8787'}])
+    original = shared.read_text()
+    discovery = app.state.machine_discovery
+    discovery.status = lambda: STATUS
+    discovery.probe = lambda url, timeout: (True, 'Bot Boss found')
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
+    pending = settings.data_dir / 'deploy' / 'request.json'
+    pending.parent.mkdir(exist_ok=True)
+    pending.write_text('{}')
+    try:
+        assert browser.get('/api/machines').status_code == 200
+        assert browser.put('/api/machines', json={'machines': []}).status_code == 409
+        assert browser.post('/api/machines/discover').status_code == 409
+        assert shared.read_text() == original
+    finally:
+        pending.unlink()
+    rows = browser.get('/api/machines').json()['machines']
+    assert rows[0]['self'] and rows[0]['main']
+
+
 def test_per_peer_report_and_one_line_summary_when_nothing_is_found(shared):
     result = discovery(shared).find()
     assert result['added'] == [] and result['peers_seen'] == len(STATUS['Peer'])

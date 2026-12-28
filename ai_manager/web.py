@@ -7,7 +7,7 @@ import logging
 import os
 import shutil
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -53,7 +53,7 @@ from .provision import DEVICE_RE, ProvisionError
 from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, report_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
-from . import deploy_health, deploy_install, real_capture, self_update, project_messaging
+from . import deploy_health, deploy_install, fence, real_capture, self_update, project_messaging
 from . import machine_projects
 from . import machines as machine_list
 from .machine_discovery import Discovery
@@ -388,7 +388,19 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     pipeline.self_update = updater
     incidents = None if restricted else host_incidents.HostIncidents(chat, updater.main)
     chat.host_incidents = incidents
-    discovery = Discovery(updater.main, settings.port)
+
+    @contextmanager
+    def machine_list_write():
+        with fence.hold(settings.data_dir):
+            if pipeline.pending():
+                raise fence.Busy('A deploy is pending. Try again after it finishes.')
+            yield
+
+    def update_machine_list(change, *args):
+        with machine_list_write():
+            return change(*args)
+
+    discovery = Discovery(updater.main, settings.port, write_guard=machine_list_write)
     pipeline.discovery = discovery
 
     def listed_machines():
@@ -1463,7 +1475,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         from .machines import mark_self, read, sync_main
         identity = await asyncio.to_thread(discovery.identity)
         if updater.main():
-            await asyncio.to_thread(sync_main, db, identity, settings.port)
+            try:
+                await asyncio.to_thread(update_machine_list, sync_main, db, identity, settings.port)
+            except fence.Busy:
+                pass  # Keep serving the saved list until the deploy or merge is finished.
         home = await asyncio.to_thread(messaging.home)
         return {'main': updater.main(), **({'connections_project': home} if home else {}),
                 'machines': mark_self(read(db, main=updater.main()), identity, request.headers.get('host', ''), settings.port)}
@@ -1474,7 +1489,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         from .machines import mark_self, read
         try:
             found = await asyncio.to_thread(discovery.find)
-        except ValueError as error:
+        except (ValueError, fence.Busy) as error:
             raise HTTPException(409, str(error)) from None
         identity = await asyncio.to_thread(discovery.identity)
         return {**found, 'machines': mark_self(read(db, main=True), identity, request.headers.get('host', ''), settings.port)}
@@ -1528,8 +1543,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(403, 'Add machines on Main')
         try:
             identity = await asyncio.to_thread(discovery.identity)
-            saved = await asyncio.to_thread(save_main, db, body.get('machines'), None, identity, settings.port)
+            saved = await asyncio.to_thread(update_machine_list, save_main, db, body.get('machines'), None, identity, settings.port)
             return {'machines': mark_self(saved, identity, request.headers.get('host', ''), settings.port)}
+        except fence.Busy as error:
+            raise HTTPException(409, str(error)) from None
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
 

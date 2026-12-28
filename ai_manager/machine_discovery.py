@@ -16,8 +16,9 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
-from . import machines
+from . import fence, machines
 
 log = logging.getLogger('ai_manager.machine_discovery')
 PORTS_ENV = 'AI_MANAGER_DISCOVERY_PORTS'
@@ -154,9 +155,10 @@ def tally(peers_seen, online, rows, added):
 
 
 class Discovery:
-    def __init__(self, main, port, *, status=run_status, probe=probe_url, path=None, problem=None, clock=time.time):
+    def __init__(self, main, port, *, status=run_status, probe=probe_url, path=None, problem=None, clock=time.time,
+                 write_guard=nullcontext):
         self.main, self.port, self.status, self.probe, self.path, self.clock = main, port, status, probe, path, clock
-        self.problem = problem
+        self.problem, self.write_guard = problem, write_guard
         self.due = clock() + FIRST_SECONDS
         self.job = None
         self._identity = (0, set())
@@ -205,30 +207,12 @@ class Discovery:
             return results
         with ThreadPoolExecutor(max_workers=8) as pool:
             outcomes = list(pool.map(run_group, groups))
-        known = machines.read_shared(self.path)
-        added = []
         rows = []
         for peer in online:
             mine = [(g, o) for g, o in zip(groups, outcomes) if g[0] is peer]
             rows.append({'peer': peer['name'], 'ip': peer['ip'], 'results': [x for _, o in mine for x in o]})
-            for (_, urls), results in mine:
-                hit = next((r for r in results if r['found']), None)
-                if not hit or any(a['peer'] == peer['name'] for a in added) and hit['url'].startswith('https'):
-                    continue
-                url = hit['url']
-                port = url.rsplit(':', 1)[1] if url.count(':') == 2 else '443'
-                entry = {'name': peer['name'] if port == str(machines.DEFAULT_PORT) or port == '443' else f"{peer['name']}:{port}",
-                         'url': url, **({'hostname': peer['hostname']} if peer['hostname'] else {})}
-                if any(machines.same(entry, k) for k in known) or len(known) >= machines.MAX_MACHINES:
-                    continue
-                if any(k['name'].lower() == entry['name'].lower() for k in known):
-                    entry['name'] = f"{entry['name']} ({peer['ip']})"
-                known.append(entry)
-                added.append({**entry, 'peer': peer['name']})
-        claimed = machines.claim_main(known, own, self.port)
-        if added or claimed:
-            if machines.write_shared(known, self.path):
-                machines.commit_shared(self.path or None)
+        with self.write_guard():
+            added = self._record(own, groups, outcomes)
         if added:
             log.info('machine discovery added %d machine(s): %s', len(added), ', '.join(a['name'] for a in added))
         details = [f"{row['peer']} ({row['ip']}): " + '; '.join(f"{x['url']} → {x['result']}" for x in row['results'])
@@ -237,6 +221,29 @@ class Discovery:
         self.last = {'at': self.clock(), 'probed': sum(len(r['results']) for r in rows), 'added': [a['name'] for a in added]}
         return {**self.last, 'added': [{k: v for k, v in a.items() if k != 'peer'} for a in added],
                 'peers_seen': peers_seen, 'online': len(online), 'summary': summary, 'details': details, 'report': rows}
+
+    def _record(self, own, groups, outcomes):
+        known = machines.read_shared(self.path)
+        added = []
+        for (peer, _), results in zip(groups, outcomes):
+            hit = next((r for r in results if r['found']), None)
+            if not hit or any(a['peer'] == peer['name'] for a in added) and hit['url'].startswith('https'):
+                continue
+            url = hit['url']
+            port = url.rsplit(':', 1)[1] if url.count(':') == 2 else '443'
+            entry = {'name': peer['name'] if port == str(machines.DEFAULT_PORT) or port == '443' else f"{peer['name']}:{port}",
+                     'url': url, **({'hostname': peer['hostname']} if peer['hostname'] else {})}
+            if any(machines.same(entry, k) for k in known) or len(known) >= machines.MAX_MACHINES:
+                continue
+            if any(k['name'].lower() == entry['name'].lower() for k in known):
+                entry['name'] = f"{entry['name']} ({peer['ip']})"
+            known.append(entry)
+            added.append({**entry, 'peer': peer['name']})
+        claimed = machines.claim_main(known, own, self.port)
+        if added or claimed:
+            if machines.write_shared(known, self.path):
+                machines.commit_shared(self.path or None)
+        return added
 
     def tick(self):
         """From the runner loop: Main only, about hourly, in a worker thread. Failures are logged, never raised."""
@@ -248,7 +255,7 @@ class Discovery:
     def _periodic(self):
         try:
             self.find()
-        except ValueError as error:
+        except (ValueError, fence.Busy) as error:
             log.info('machine discovery skipped: %s', error)
         except Exception:
             log.exception('machine discovery failed')

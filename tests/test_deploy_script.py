@@ -164,6 +164,59 @@ def test_success_backs_up_restarts_on_new_main_and_persists_result(runtime):
     assert 'already live' in runtime.run()['reason'] and (runtime.state / 'pid').read_text() == pid
 
 
+@pytest.mark.parametrize('before_target_selection', [True, False])
+def test_deploy_keeps_tested_tree_when_legacy_service_rewrites_machine_list(runtime, monkeypatch, before_target_selection):
+    runtime.start()
+    path = deploy_script.MACHINE_LIST
+    original = (runtime.repo / path).read_text()
+    rows = json.loads(original)['machines']
+    legacy = [{k: v for k, v in row.items() if k != 'main'} for row in rows]
+    legacy.insert(0, legacy.pop(1))
+    target = commit(runtime.repo, 'new code', **{'README.md': ('# Linko Bot Boss', '# Linko Bot Boss (deployed)')})
+
+    def legacy_write():
+        (runtime.repo / path).write_text(json.dumps({'machines': legacy}, indent=2) + '\n')
+        git(runtime.repo, *deploy_script.BOT_IDENTITY, 'commit', '-qm', 'Update the shared machine list', '--', path)
+        return git(runtime.repo, 'rev-parse', 'HEAD')
+
+    runtime.config['test_cmd'] = [
+        sys.executable, '-c',
+        f'from pathlib import Path; assert Path({path!r}).read_text() == {original!r}',
+    ]
+    tested = deploy_script.Deploy.full_suite
+    late = []
+    if before_target_selection:
+        late.append(legacy_write())
+    else:
+        def during_tests(deploy, commands, selected):
+            assert selected == target
+            late.append(legacy_write())
+            return tested(deploy, commands, selected)
+
+        monkeypatch.setattr(deploy_script.Deploy, 'full_suite', during_tests)
+
+    runtime.request()
+    result = runtime.run()
+    assert result['status'] == 'success', result
+    assert git(runtime.repo, 'rev-parse', 'HEAD^') == late[0]
+    assert git(runtime.repo, 'rev-parse', 'HEAD^^') == target
+    assert git(runtime.repo, 'diff', '--name-only', target, 'HEAD') == ''
+    assert runtime.running() == result['commit'] == git(runtime.repo, 'rev-parse', 'HEAD')
+
+
+def test_deploy_preserves_new_machine_entries(runtime):
+    path = deploy_script.MACHINE_LIST
+    rows = json.loads((runtime.repo / path).read_text())['machines']
+    rows.append({'name': 'Another machine', 'url': 'http://100.64.0.8:8787'})
+    (runtime.repo / path).write_text(json.dumps({'machines': rows}) + '\n')
+    git(runtime.repo, *deploy_script.BOT_IDENTITY, 'commit', '-qm', 'Update the shared machine list', '--', path)
+    head = git(runtime.repo, 'rev-parse', 'HEAD')
+    with pytest.raises(RuntimeError, match='live checkout changed'):
+        runtime.deploy.restore_tested_tree(runtime.base)
+    assert git(runtime.repo, 'rev-parse', 'HEAD') == head
+    assert json.loads((runtime.repo / path).read_text())['machines'] == rows
+
+
 def test_unhealthy_release_rolls_back_code_and_database(runtime):
     runtime.start()
     good = commit(runtime.repo, 'good', **{'README.md': ('# Linko Bot Boss', '# Linko Bot Boss v2')})

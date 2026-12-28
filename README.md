@@ -1163,7 +1163,7 @@ Tests: `tests/test_project_delete.py`, `tests/test_project_delete_browser.py`.
 fence, back up, deploy `main`, check health, and automatically roll back on failure after changes begin. The installed manager runtime adapter also runs its full backend suite once, backs up SQLite,
 restarts its service and checks scheduler/authentication health; failures restore code and database. When the commit changes a file of the
 installed cloud approval service, that root copy is updated in the same deploy and goes back with the app ([Root cloud approver](#root-cloud-approver)). The suite is
-`scripts/full_suite.py` from the commit being deployed (`test_cmd`; see [Run and develop](#run-and-develop)).
+`scripts/full_suite.py` from a disposable worktree at the commit being deployed (`test_cmd`; see [Run and develop](#run-and-develop)).
 **The deploy gate does not run browser tests** (they flake under load and only a UI change can
 break them; the worker checks cover them, see [How work runs](#how-work-runs)). Rollback, database, deploy and safety unit tests stay in the gate.
 `test_seconds` in `DATA/deploy/installed.json` (default 3600) bounds the whole run.
@@ -1372,6 +1372,11 @@ is marked "This machine". **Find machines** (Main only, `AI_MANAGER_MACHINE_ROLE
 writes and commits the file (a machine with another role never does); the normal backup after a deploy carries it to GitHub and
 VMs get it with their auto-update. A saved list never holds two entries with the same name or address (the first wins). Each
 instance keeps its own login.
+
+While a deploy is pending, the saved list remains readable and machine-list writes wait for the deploy to finish. When
+upgrading an older release that rewrites the list during a deploy, the deploy preserves that commit in history and
+restores the tested tree before starting the service. This applies only when the older release removed the Main marker
+or moved a row to the front while removing that marker. Other checkout changes stop the deploy.
 
 **Machine button** (left of ▾ in the top row; not on a restricted instance). A tap (or Enter or Space) opens the menu
 below. A hold of half a second (or a right-click, the ContextMenu key or Shift+F10) goes back to the machine you came from,
