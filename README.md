@@ -198,7 +198,10 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    (ENOSPC/EDQUOT). A tool call without an enabled capability is returned to the model as a tool error.
    Exception for the manager chat: when its Codex process dies mid-turn the reply is retried up to 3 times (resuming
    the thread); if it keeps dying, any reply text already produced is kept and shown as the reply (with a short note)
-   instead of "failed". The App Server reader drops an oversized or non-JSON output line instead of ending. Codex and Claude
+   instead of "failed". <a id="busy-database"></a>A manager turn's write that finds the database locked is tried again
+   for up to a minute. A failed attempt saves nothing, so nothing is saved twice. If it stays locked, the provider's turn
+   is stopped and the reply ends as failed with a plain message, as soon as the database takes writes again; a turn the
+   provider had already finished keeps its reply. The App Server reader drops an oversized or non-JSON output line instead of ending. Codex and Claude
    share one queue map, so a provider's ending process signals "transport lost" only to its own threads, and a failing
    unused provider is retried at most once a minute.
    A recovery that resumes quickly is not shown: while the current recovery is under 30 seconds old and its next attempt

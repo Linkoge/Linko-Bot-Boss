@@ -25,7 +25,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = '2026.12.27.3'
+VERSION = '2026.12.28.1'
 FINAL = {'succeeded', 'failed'}
 DEFAULT_TURN_SECONDS = 7200
 HOST_HOME = Path('/var/lib/linko-host-repair')
@@ -2379,6 +2379,42 @@ class Repair:
             return []
         return [request for request in found if request[0] >= begin]
 
+    def claude_run(self, row):
+        """(time, model, counts, cache lifetimes) of the current attempt's requests in the session log that Claude keeps,
+        or none when it cannot be read. Only tells when tokens were used; the counts of the attempt come from its output."""
+        attempt, session = (row.get('execution_attempts') or [{}])[-1], row.get('session')
+        begin = attempt.get('launched_at') or attempt.get('started_at')
+        if not begin or attempt.get('attempt') != row['attempts'] or not isinstance(session, str) or (
+                not SESSION_IDS['claude'].fullmatch(session)):
+            return []
+        home = host_login('claude')[0] if self.invoker else Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+        found, deadline = {}, time.monotonic() + CODEX_LOG_SECONDS
+        try:
+            with self.as_root():
+                for path in (*home.glob(f'projects/*/{session}.jsonl'), *home.glob(f'projects/*/{session}/subagents/*.jsonl')):
+                    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                            continue
+                        while line := stream.readline(CODEX_LINE_BYTES):
+                            if time.monotonic() > deadline:
+                                return []
+                            if b'"assistant"' not in line or b'"usage"' not in line:
+                                continue
+                            try:
+                                event = json.loads(line)
+                                message, key = event['message'], event['message']['id']
+                                at = datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00')).timestamp()
+                                counts, lifetimes = claude_usage(message['usage']), cache_lifetimes(message['usage'])
+                                old = found.get(key, (at, '', {}, (0, 0)))
+                                found[key] = (min(at, old[0]), str(message.get('model') or old[1]),
+                                              {name: max(counts.get(name, 0), old[2].get(name, 0)) for name in {*counts, *old[2]}},
+                                              tuple(map(max, lifetimes, old[3])))
+                            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                                continue
+        except OSError:
+            return []
+        return [request for request in found.values() if request[0] >= begin]
+
     def note_usage(self, row, log):
         """Keep what this attempt used, however it ended. A repeated call finds the same.
 
@@ -2415,11 +2451,12 @@ class Repair:
                     counts = counts or claude_usage(event.get('usage'))
                     if counts:
                         usage, usage_source = counts, 'run_total'
-        requests = [(*messages[key], lifetimes[key]) for key in messages]
+        requests, timed = [(*messages[key], lifetimes[key]) for key in messages], []
         if row.get('provider') == 'codex' and (logged := self.codex_run(row)):
             requests = [(model or row.get('model') or '', {'uncached_input_tokens': fresh, 'cached_input_tokens': cached,
                                                            'output_tokens': output}, (0, 0))
                         for _, model, fresh, cached, output, _ in logged]
+            timed = [(request[0], *found) for request, found in zip(logged, requests)]
             usage, usage_source, model_usage = {}, 'session_log', {}
             for name, counts, _ in requests:
                 counts = {**counts, 'input_tokens': counts['uncached_input_tokens'] + counts['cached_input_tokens']}
@@ -2429,8 +2466,14 @@ class Repair:
             for name, part in messages.values():
                 model_usage[name] = sum_usage((model_usage.get(name, {}), part))
         if usage:
+            if row.get('provider') == 'claude':
+                timed = self.claude_run(row)
+            minutes = {}  # the same requests by the minute they were made in, so usage lands in its own period
+            for at, *request in timed:
+                minutes.setdefault(str(int(at // 60 * 60)), []).append(request)
             self.execution_status(row, usage=usage, usage_source=usage_source, model_usage=model_usage,
-                                  requests=request_details(requests), session=row.get('session'))
+                                  requests=request_details(requests), session=row.get('session'),
+                                  request_minutes={at: request_details(found) for at, found in minutes.items()})
 
     def outcome(self, row, log, output, returncode, *, timed_out=False):
         text, error, completed = '', {}, False

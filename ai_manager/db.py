@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import tempfile
 import time
 import uuid
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,6 +22,34 @@ from .history import install as install_history
 # the variable (systemd's user environment, a shell or a deploy started from a test run) keeps FULL, because OFF lets a
 # crash or power loss corrupt the file. Any other value, or any other location, keeps FULL.
 SYNCHRONOUS_ENV = "AI_MANAGER_SQLITE_SYNCHRONOUS"
+
+
+BUSY_SECONDS = 10  # how long one statement waits for another writer
+# patiently(): how long a write is tried in all, one attempt's wait, and the pause in which the application runs on.
+LOCK_SECONDS, ATTEMPT_SECONDS, PAUSE_SECONDS = 60, 1, .5
+_busy = ContextVar("linko_busy_seconds", default=BUSY_SECONDS)
+
+
+def locked(error):
+    """Another writer holds the database. Nothing of the failed transaction was saved."""
+    return isinstance(error, sqlite3.OperationalError) and bool(re.search(r"\b(locked|busy)\b", str(error)))
+
+
+async def patiently(work, seconds=None):
+    """work(), again while another writer holds the database, for at most `seconds` (LOCK_SECONDS).
+
+    `work` must change nothing but the database, in one transaction, so that a failed attempt leaves nothing to repeat."""
+    deadline = time.monotonic() + (LOCK_SECONDS if seconds is None else seconds)
+    while True:
+        token = _busy.set(ATTEMPT_SECONDS)
+        try:
+            return work()
+        except sqlite3.OperationalError as error:
+            if not locked(error) or time.monotonic() >= deadline:
+                raise
+        finally:
+            _busy.reset(token)
+        await asyncio.sleep(PAUSE_SECONDS)
 
 
 def disposable(path) -> bool:
@@ -322,10 +352,11 @@ class Database:
             raise
 
     def connect(self):
-        conn = sqlite3.connect(self.path, timeout=10)
+        wait = _busy.get()
+        conn = sqlite3.connect(self.path, timeout=wait)
         install_history(conn)
         conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
         conn.execute(f"PRAGMA synchronous={synchronous(self.path)}")
         return conn
 

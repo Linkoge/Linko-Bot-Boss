@@ -32,7 +32,7 @@ def log_roots():
 def lacking_sessions(data_dir, now, everything):
     """(sessions with a turn that lacks details, helper sessions that may explain a helper row that does)."""
     snapshot, floor = ledger.Snapshot(data_dir), epoch(detail_floor(now))
-    logged = Logged(snapshot.requests)
+    logged = Logged(snapshot.requests, snapshot.dates, snapshot.meta)
     with closing(opened(data_dir, 90)) as conn:
         conn.execute("BEGIN")
         recent(conn, data_dir, {} if everything else snapshot.meta, logged)

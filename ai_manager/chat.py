@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
 import json
+import logging
+import sqlite3
 import time
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 
 from .attachments import native_image
@@ -12,7 +14,7 @@ from .chat_memory import Compactor, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
 from . import dependencies, lessons, office_work, resume, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
-from .db import Database, new_id
+from .db import Database, locked, new_id, patiently
 from .history import CHAT_WINDOW
 from .model_settings import (
     manager_route, opus_route, pinned_assignment, repair_context, saved, worker_context, worker_provider)
@@ -39,6 +41,12 @@ from .wiki import NOTE_TOOL, OWNER_TURN, reference_request
 
 CHAT_PAGE_SIZE = 30
 AUTOPILOT_WORD = re.compile(r"auto-?pilot", re.I)  # the owner asks about Autopilot: add its setup note
+# A turn that could not be recorded because the database stayed locked (db.patiently).
+BUSY_UNSENT = "The app's database stayed busy, so nothing was sent to the AI. Please send your message again."
+BUSY_STOPPED = ("The app's database stayed busy, so this reply was stopped and may be incomplete. Actions it already "
+                "took are kept. Please send your message again.")
+BUSY_INTERRUPT_SECONDS = 15
+log = logging.getLogger(__name__)
 
 
 # Application-created transport rows only; never classify by text or JSON shape.
@@ -99,6 +107,7 @@ class Chat:
         self.wiki_updates = None  # wiki_update.WikiUpdates, set by create_app: the Wiki update from a saved chat copy
         self.db, self.registry, self.server = db, registry, server
         self.jobs = {}
+        self.unsaved = {}  # execution id -> the write of its outcome that a locked database still holds up
         self.resumed = False
         self.action_handler = None
         self.restricted = False
@@ -911,6 +920,7 @@ class Chat:
         output = execution["output"]
         new_output = False
         usage = TurnUsage()
+        turn_id, started, ended = None, 0, None  # `ended`: the native turn once the provider finished it
         try:
             if not route.get("model") and (provider := self.db.setting("manager_queued_provider:" + execution_id)):
                 route = {**route, "provider": provider}
@@ -940,16 +950,18 @@ class Chat:
                     raise ValueError("The Browser harness works only on Main")
                 taint.mark_turn(self.db, execution_id, "browsed outside sites (Browser harness)",
                                 conversation["project_id"])
-            with self.db.transaction() as conn:
-                conn.execute(
-                    "INSERT OR IGNORE INTO settings VALUES(?,?)",
-                    (EXECUTION_HARNESS + execution_id, json.dumps(harness.id)),
-                )
-                conn.execute(
-                    "UPDATE executions SET model=?,effort=?,status='queued',retry_at=NULL WHERE id=?",
-                    (route["model"], route["effort"], execution_id),
-                )
-                conn.execute("DELETE FROM settings WHERE key=?", ("manager_queued_provider:" + execution_id,))
+            def keep_route():
+                with self.db.transaction() as conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO settings VALUES(?,?)",
+                        (EXECUTION_HARNESS + execution_id, json.dumps(harness.id)),
+                    )
+                    conn.execute(
+                        "UPDATE executions SET model=?,effort=?,status='queued',retry_at=NULL WHERE id=?",
+                        (route["model"], route["effort"], execution_id),
+                    )
+                    conn.execute("DELETE FROM settings WHERE key=?", ("manager_queued_provider:" + execution_id,))
+            await patiently(keep_route)
             tool = harnesses.manager_tool(harness, self.restricted)
             if self.autopilot and self.autopilot.config():  # only where this machine's own env sets the config lock
                 from .autopilot import extend_tool
@@ -1018,17 +1030,19 @@ class Chat:
                 prior = None  # A provider may also replace a native thread it can no longer resume.
             self._register(thread_id, queue, handler)
             pid = thread_process(self.server, thread_id).pid
-            with self.db.transaction() as conn:
-                conn.execute("UPDATE conversations SET thread_id=? WHERE id=?", (thread_id, conversation["id"]))
-                conn.execute(
-                    "UPDATE executions SET thread_id=?,pid=?,process_start=?,status='queued' WHERE id=?",
-                    (thread_id, pid, process_start(pid), execution_id),
-                )
-                conn.execute("UPDATE messages SET status='streaming' WHERE id=?", (response_id,))
-                conn.execute(
-                    "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    ("manager_tool_schema:" + conversation["id"], json.dumps(schema)),
-                )
+            def keep_thread():
+                with self.db.transaction() as conn:
+                    conn.execute("UPDATE conversations SET thread_id=? WHERE id=?", (thread_id, conversation["id"]))
+                    conn.execute(
+                        "UPDATE executions SET thread_id=?,pid=?,process_start=?,status='queued' WHERE id=?",
+                        (thread_id, pid, process_start(pid), execution_id),
+                    )
+                    conn.execute("UPDATE messages SET status='streaming' WHERE id=?", (response_id,))
+                    conn.execute(
+                        "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        ("manager_tool_schema:" + conversation["id"], json.dumps(schema)),
+                    )
+            await patiently(keep_thread)
             if browsing:
                 prompt, context = self.browser_prompt(conversation, content, execution_id, thread_id, prior)
             else:
@@ -1053,8 +1067,8 @@ class Chat:
                     wiki_question = ("reference_data" in wiki_context or (
                         prior and "reference_data" in last_context.get("context", {}).get("wiki", {})))
                     if wiki_question:
-                        self.db.run("INSERT OR IGNORE INTO settings VALUES(?, 'true')",
-                                    (taint.WIKI_REFERENCE + execution_id,))
+                        await patiently(lambda: self.db.run("INSERT OR IGNORE INTO settings VALUES(?, 'true')",
+                                                            (taint.WIKI_REFERENCE + execution_id,)))
                 prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior,
                                               admin=admin, repair_enabled=repair_enabled, wiki_context=wiki_context)
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
@@ -1062,15 +1076,19 @@ class Chat:
                 prompt["recovery"] = (
                     "Continue this interrupted response from retained history. Reconcile previously delegated assignments; do not repeat completed actions."
                 )
-            with self.db.transaction() as conn:
-                self.db.event(
-                    conn, "model.context", {"prompt": prompt}, conversation["project_id"], execution_id=execution_id
-                )
-            launch_key = launching(self.db, execution_id, json.dumps(prompt, ensure_ascii=False, separators=(",", ":")))
+            def keep_context():
+                with self.db.transaction() as conn:
+                    self.db.event(
+                        conn, "model.context", {"prompt": prompt}, conversation["project_id"], execution_id=execution_id
+                    )
+            await patiently(keep_context)
+            launch_key = await patiently(lambda: launching(
+                self.db, execution_id, json.dumps(prompt, ensure_ascii=False, separators=(",", ":"))))
             native_input = [{"type": "text", "text": json.dumps(prompt, ensure_ascii=False, separators=(",", ":"))}]
             native_input.extend({'type': 'localImage', 'path': item['path']} for item in
                                 self.db.setting('execution_attachments:' + execution_id, [])
                                 if native_image(item) and not browsing)
+            started = time.time()
             turn = await self.server.request(
                 "turn/start",
                 {
@@ -1082,10 +1100,14 @@ class Chat:
                 },
             )
             turn_id = turn["turn"]["id"]
-            with self.db.transaction() as conn:
-                conn.execute("UPDATE executions SET turn_id=?,status='running' WHERE id=?", (turn_id, execution_id))
-                self.db.event(conn, "chat.started", {"status": "running", "thread_id": thread_id, "turn_id": turn_id},
-                              execution_id=execution_id)
+
+            def keep_start():
+                with self.db.transaction() as conn:
+                    conn.execute("UPDATE executions SET turn_id=?,status='running' WHERE id=?", (turn_id, execution_id))
+                    self.db.event(conn, "chat.started",
+                                  {"status": "running", "thread_id": thread_id, "turn_id": turn_id},
+                                  execution_id=execution_id)
+            await patiently(keep_start)
             while True:
                 event = await queue.get()
                 method, params = event["method"], event.get("params", {})
@@ -1093,9 +1115,12 @@ class Chat:
                     item = params.get("item") or {}
                     if item.get("type") == "agentMessage" and item.get("text"):
                         output = item["text"][-1000000:]
-                        with self.db.transaction() as conn:
-                            conn.execute("UPDATE messages SET content=? WHERE id=?", (output, response_id))
-                            conn.execute("UPDATE executions SET output=? WHERE id=?", (output, execution_id))
+
+                        def keep_output():
+                            with self.db.transaction() as conn:
+                                conn.execute("UPDATE messages SET content=? WHERE id=?", (output, response_id))
+                                conn.execute("UPDATE executions SET output=? WHERE id=?", (output, execution_id))
+                        await patiently(keep_output)
                 if method == "transport/lost":
                     raise CodexError(
                         "The manager's Codex process stopped unexpectedly",
@@ -1104,54 +1129,41 @@ class Chat:
                 event_turn = params.get("turnId") or (params.get("turn") or {}).get("id")
                 if event_turn and event_turn != turn_id:
                     continue
-                with self.db.transaction() as conn:
-                    if method == "item/agentMessage/delta":
-                        if not new_output:
-                            if output:
-                                params = {**params, "reset": True}
-                            output, new_output = "", True
-                        output = (output + params.get("delta", ""))[-1000000:]
-                        conn.execute("UPDATE messages SET content=? WHERE id=?", (output, response_id))
-                        conn.execute("UPDATE executions SET output=? WHERE id=?", (output, execution_id))
-                    if method == "thread/tokenUsage/updated":
-                        conn.execute(
-                            "UPDATE executions SET usage=? WHERE id=?",
-                            (json.dumps(usage.record(params.get("tokenUsage", {}))), execution_id),
-                        )
-                    self.db.event(
-                        conn,
-                        "chat.delta" if method == "item/agentMessage/delta" else method,
-                        params,
-                        conversation["project_id"],
-                        execution_id=execution_id,
-                    )
+                text = reported = None
+                if method == "item/agentMessage/delta":
+                    if not new_output:
+                        if output:
+                            params = {**params, "reset": True}
+                        output, new_output = "", True
+                    text = output = (output + params.get("delta", ""))[-1000000:]
+                if method == "thread/tokenUsage/updated":
+                    reported = json.dumps(usage.record(params.get("tokenUsage", {})))
                 if method == "turn/completed":
-                    if params["turn"]["status"] == "completed":
-                        self.db.set_setting(
-                            "manager_context:" + conversation["id"], {"thread_id": thread_id, "context": context}
-                        )
-                    turn = params["turn"]
+                    ended = params["turn"]
                     if "reconciled_output" in params:
                         output = params["reconciled_output"]
-                    error = turn_error(self.db, execution_id, turn) if turn["status"] != "completed" else {}
-                    failure = limit_failure(error) if turn["status"] == "failed" else None
-                    if (
-                        turn["status"] == "interrupted"
-                        and not self.db.one("SELECT stop_requested FROM executions WHERE id=?", (execution_id,))[
-                            "stop_requested"
-                        ]
-                    ):
-                        failure = Failure("interrupted")
-                    if failure:
-                        defer(
-                            self.db,
-                            execution_id,
-                            failure,
-                            error.get("message", ""),
-                            output,
+
+                def keep_event():  # one transaction of what is already worked out, so a retry saves it once
+                    with self.db.transaction() as conn:
+                        if text is not None:
+                            conn.execute("UPDATE messages SET content=? WHERE id=?", (text, response_id))
+                            conn.execute("UPDATE executions SET output=? WHERE id=?", (text, execution_id))
+                        if reported is not None:
+                            conn.execute("UPDATE executions SET usage=? WHERE id=?", (reported, execution_id))
+                        self.db.event(
+                            conn,
+                            "chat.delta" if method == "item/agentMessage/delta" else method,
+                            params,
+                            conversation["project_id"],
+                            execution_id=execution_id,
                         )
-                    else:
-                        self._finish(execution_id, response_id, turn["status"], error.get("message", ""), output)
+                await patiently(keep_event)
+                if method == "turn/completed":
+                    if ended["status"] == "completed":
+                        await patiently(lambda: self.db.set_setting(
+                            "manager_context:" + conversation["id"], {"thread_id": thread_id, "context": context}
+                        ))
+                    await self._record(execution_id, self._outcome(execution_id, response_id, ended, output))
                     return
         except asyncio.CancelledError:
             execution = self.db.one("SELECT stop_requested FROM executions WHERE id=?", (execution_id,))
@@ -1161,6 +1173,9 @@ class Chat:
                 defer(self.db, execution_id, Failure("interrupted"), "Service stopped", output)
             raise
         except Exception as error:
+            if locked(error):
+                await self._stop_busy(execution_id, response_id, thread_id, turn_id, started, ended, output)
+                return
             failure = limit_failure(error)
             lost = isinstance(error, CodexError) and error.details.get("codexErrorInfo") == "transportLost"
             if lost and not failure:
@@ -1170,23 +1185,80 @@ class Chat:
                 if count < PROCESS_RETRIES:
                     failure = Failure("process")
                 elif output.strip():
-                    self._finish(execution_id, response_id, "completed", "", output + PROCESS_LOST_NOTE)
+                    await self._record(execution_id, lambda: self._finish(
+                        execution_id, response_id, "completed", "", output + PROCESS_LOST_NOTE))
                     return
             if failure:
-                if isinstance(error, CodexError) and error.details.get("code") in {-32600, -32601, -32602, -32000}:
-                    with self.db.transaction() as conn:
-                        conn.execute(
-                            "UPDATE executions SET turn_id=NULL,launch_key='not-started',launch_input=NULL WHERE id=?",
-                            (execution_id,),
-                        )
-                defer(self.db, execution_id, failure, str(error), output)
+                unstarted = isinstance(error, CodexError) and error.details.get("code") in {
+                    -32600, -32601, -32602, -32000}
+                message = str(error)
+
+                def wait():
+                    if unstarted:
+                        with self.db.transaction() as conn:
+                            conn.execute(
+                                "UPDATE executions SET turn_id=NULL,launch_key='not-started',launch_input=NULL WHERE id=?",
+                                (execution_id,),
+                            )
+                    defer(self.db, execution_id, failure, message, output)
+                await self._record(execution_id, wait)
             else:
-                self._finish(execution_id, response_id, "failed", str(error)[:2000], output)
+                message = str(error)[:2000]
+                await self._record(execution_id, lambda: self._finish(
+                    execution_id, response_id, "failed", message, output))
         finally:
             if thread_id:
                 self._unregister(thread_id, queue, handler)
 
-    def _finish(self, execution_id, response_id, status, error, output):
+    def _outcome(self, execution_id, response_id, turn, output):
+        """The write that records how a turn the provider ended came out."""
+        def write():
+            error = turn_error(self.db, execution_id, turn) if turn["status"] != "completed" else {}
+            failure = limit_failure(error) if turn["status"] == "failed" else None
+            if (
+                turn["status"] == "interrupted"
+                and not self.db.one("SELECT stop_requested FROM executions WHERE id=?", (execution_id,))[
+                    "stop_requested"
+                ]
+            ):
+                failure = Failure("interrupted")
+            if failure:
+                defer(self.db, execution_id, failure, error.get("message", ""), output)
+            else:
+                self._finish(execution_id, response_id, turn["status"], error.get("message", ""), output)
+        return write
+
+    async def _record(self, execution_id, write):
+        """Save how a turn ended. While the database stays locked the write is kept, and recover() makes it before
+        anything else happens to this turn."""
+        try:
+            await patiently(write)
+        except sqlite3.OperationalError as error:
+            if not locked(error):
+                raise
+            log.warning("The database stayed locked; the outcome of manager turn %s is saved later", execution_id)
+            self.unsaved[execution_id] = write
+
+    async def _stop_busy(self, execution_id, response_id, thread_id, turn_id, started, ended, output):
+        """A write stayed locked: end the turn plainly, and never leave the provider working on an unrecorded turn.
+
+        What it used after the last saved report is read from its session log (usage_summary.stopped_turns)."""
+        log.warning("The database stayed locked during manager turn %s", execution_id)
+        if ended:
+            write = self._outcome(execution_id, response_id, ended, output)
+        else:
+            unrecorded = None
+            if turn_id:
+                with suppress(Exception):
+                    await asyncio.wait_for(self.server.interrupt(thread_id, turn_id), BUSY_INTERRUPT_SECONDS)
+                unrecorded = {"threadId": thread_id, "turnId": turn_id, "started": started}
+            message = BUSY_STOPPED if turn_id else BUSY_UNSENT
+
+            def write():
+                self._finish(execution_id, response_id, "failed", message, output, unrecorded)
+        await self._record(execution_id, write)
+
+    def _finish(self, execution_id, response_id, status, error, output, unrecorded=None):
         with self.db.transaction() as conn:
             execution = conn.execute("SELECT finished_at FROM executions WHERE id=?", (execution_id,)).fetchone()
             if not execution or execution["finished_at"] is not None:
@@ -1201,6 +1273,9 @@ class Chat:
                 "UPDATE executions SET delivery=? WHERE delivery_execution=?",
                 ("delivered" if status == "completed" else "blocked", execution_id),
             )
+            if unrecorded:  # the write of its start may be what was locked
+                conn.execute("UPDATE executions SET turn_id=? WHERE id=?", (unrecorded["turnId"], execution_id))
+                self.db.event(conn, "usage/incomplete", unrecorded, execution_id=execution_id)
             self.db.event(conn, "chat.finished", {"status": status, "error": error}, execution_id=execution_id)
 
     def repeated_failures(self, result):
@@ -1338,6 +1413,14 @@ class Chat:
             self._finish(execution_id, message["id"] if message else "", "interrupted", "Stopped by user", row["output"])
 
     async def recover(self):
+        for execution_id, write in list(self.unsaved.items()):
+            try:
+                await patiently(write, 0)
+            except sqlite3.OperationalError as error:
+                if not locked(error):
+                    raise
+                continue
+            self.unsaved.pop(execution_id, None)
         self.release_held()
         if not self.resumed:
             # A service interruption can resume immediately. Provider and connection waits survive restarts.
@@ -1347,7 +1430,8 @@ class Chat:
         for row in self.db.all(
             "SELECT * FROM executions WHERE agent_id='manager' AND finished_at IS NULL ORDER BY rowid"
         ):
-            if not self.is_head(row["id"]) or row["id"] in self.jobs or (row["retry_at"] and row["retry_at"] > time.time()):
+            if (not self.is_head(row["id"]) or row["id"] in self.jobs or row["id"] in self.unsaved
+                    or (row["retry_at"] and row["retry_at"] > time.time())):
                 continue
             message = self.db.one("SELECT * FROM messages WHERE execution_id=? AND role='assistant'", (row["id"],))
             response_id = message["id"] if message else ""
@@ -1418,6 +1502,8 @@ class Chat:
                     route = manager_route(self.db, row["project_id"])
                 self.launch(row["id"], response_id, conversation, row["input"], route)
             except Exception as error:
+                if locked(error):
+                    continue  # nothing was saved: the next pass looks again
                 failure = limit_failure(error)
                 if failure:
                     defer(self.db, row["id"], failure, str(error))

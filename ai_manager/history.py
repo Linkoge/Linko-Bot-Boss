@@ -9,6 +9,7 @@ import logging
 import sqlite3
 import time
 import zlib
+from contextlib import closing
 
 CHAT_WINDOW, EVENT_WINDOW, AGE_SECONDS, SUMMARY_CHARS = 50, 20, 7 * 86400, 1200
 REFERENCE = b'\x00linko-history-v1:'
@@ -63,58 +64,64 @@ def pack(conn, value, now, summary=False):
 
 
 def maintain(db, now=None, batch=250):
-    """One bounded, retryable transaction; never remove records or archive payloads.
+    """One bounded, retryable batch; never remove records or archive payloads.
 
     Unfinished turns are exempt. Even pending result deliveries remain hot. Each
     category gets a batch so a large chat cannot starve worker/event retention.
+    Searching a large history takes long, so it reads without the write lock; the
+    one short transaction after it replaces only values that are still the same.
     """
     now = time.time() if now is None else now
-    cutoff = now - AGE_SECONDS
-    changed = 0
-    with db.transaction() as conn:
-        messages = conn.execute('''SELECT m.id,m.content FROM messages m
-            LEFT JOIN executions e ON e.id=m.execution_id
-            WHERE typeof(m.content)='text' AND (m.execution_id IS NULL OR e.id IS NULL
-                OR (e.finished_at IS NOT NULL AND COALESCE(e.delivery,'')!='pending'))
-            AND m.status NOT IN ('queued','streaming','waiting')
-            AND (m.created_at<? OR m.rowid < (SELECT rowid FROM messages
-                WHERE conversation_id=m.conversation_id ORDER BY rowid DESC LIMIT 1 OFFSET ?))
-            ORDER BY m.rowid LIMIT ?''', (cutoff, CHAT_WINDOW - 1, batch)).fetchall()
-        for row in messages:
-            conn.execute('UPDATE messages SET content=? WHERE id=?', (pack(conn, row['content'], now), row['id']))
-        changed += len(messages)
-        events = conn.execute('''SELECT v.seq,v.payload FROM events v
-            LEFT JOIN executions e ON e.id=v.execution_id
-            WHERE typeof(v.payload)='text' AND (e.id IS NULL OR
-                (e.finished_at IS NOT NULL AND COALESCE(e.delivery,'')!='pending'))
-            AND (v.created_at<? OR (
-                (v.execution_id IS NULL OR v.seq < (SELECT seq FROM events
-                    WHERE execution_id=v.execution_id ORDER BY seq DESC LIMIT 1 OFFSET ?))
-                AND (v.task_id IS NULL OR v.seq < (SELECT seq FROM events
-                    WHERE task_id=v.task_id ORDER BY seq DESC LIMIT 1 OFFSET ?))
-                AND (v.execution_id IS NOT NULL OR v.task_id IS NOT NULL OR v.seq <
-                    (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?))))
-            ORDER BY v.seq LIMIT ?''', (cutoff, EVENT_WINDOW - 1, EVENT_WINDOW - 1, EVENT_WINDOW - 1, batch)).fetchall()
-        for row in events:
-            conn.execute('UPDATE events SET payload=? WHERE seq=?', (pack(conn, row['payload'], now), row['seq']))
-        changed += len(events)
-        executions = conn.execute('''SELECT e.id,e.input,e.launch_input,e.output,e.error FROM executions e
-            WHERE e.finished_at IS NOT NULL AND COALESCE(e.delivery,'')!='pending'
-            AND ((typeof(e.output)='text' AND e.output!='') OR (typeof(e.input)='text' AND e.input!='')
-                OR (typeof(e.launch_input)='text' AND e.launch_input!='') OR (typeof(e.error)='text' AND e.error!=''))
-            AND (e.finished_at<? OR (e.rowid < (SELECT rowid FROM executions WHERE agent_id=e.agent_id
-                ORDER BY rowid DESC LIMIT 1 OFFSET ?) AND (e.task_id IS NULL OR e.rowid <
-                (SELECT rowid FROM executions WHERE task_id=e.task_id ORDER BY rowid DESC LIMIT 1 OFFSET ?))))
-            AND (length(e.output)>0 OR length(e.input)>0 OR length(e.launch_input)>0 OR length(e.error)>0)
-            ORDER BY e.rowid LIMIT ?''', (cutoff, EVENT_WINDOW - 1, EVENT_WINDOW - 1, batch)).fetchall()
-        for row in executions:
-            # A partially archived row can be revisited after a legitimate update.
-            for column in ('input', 'launch_input', 'output', 'error'):
-                value = row[column]
-                if value:
-                    conn.execute(f'UPDATE executions SET {column}=? WHERE id=?', (pack(conn, value, now, summary=column in ('output', 'error')), row['id']))
-        changed += len(executions)
-    return changed
+    with closing(db.connect()) as conn:
+        cells = old_values(conn, now - AGE_SECONDS, batch)
+    changed = set()
+    if cells:
+        with db.transaction() as conn:
+            for table, key, column, row_id, value, summary in cells:
+                if conn.execute(f'SELECT 1 FROM {table} WHERE {key}=? AND {column}=?', (row_id, value)).fetchone():
+                    conn.execute(f'UPDATE {table} SET {column}=? WHERE {key}=?',
+                                 (pack(conn, value, now, summary), row_id))
+                    changed.add((table, row_id))
+    return len(changed)
+
+
+def old_values(conn, cutoff, batch):
+    """[(table, key column, column, row, value, keeps a preview)] of one batch that left the recent history."""
+    messages = conn.execute('''SELECT m.id,m.content FROM messages m
+        LEFT JOIN executions e ON e.id=m.execution_id
+        WHERE typeof(m.content)='text' AND (m.execution_id IS NULL OR e.id IS NULL
+            OR (e.finished_at IS NOT NULL AND COALESCE(e.delivery,'')!='pending'))
+        AND m.status NOT IN ('queued','streaming','waiting')
+        AND (m.created_at<? OR m.rowid < (SELECT rowid FROM messages
+            WHERE conversation_id=m.conversation_id ORDER BY rowid DESC LIMIT 1 OFFSET ?))
+        ORDER BY m.rowid LIMIT ?''', (cutoff, CHAT_WINDOW - 1, batch)).fetchall()
+    cells = [('messages', 'id', 'content', row['id'], row['content'], False) for row in messages]
+    events = conn.execute('''SELECT v.seq,v.payload FROM events v
+        LEFT JOIN executions e ON e.id=v.execution_id
+        WHERE typeof(v.payload)='text' AND (e.id IS NULL OR
+            (e.finished_at IS NOT NULL AND COALESCE(e.delivery,'')!='pending'))
+        AND (v.created_at<? OR (
+            (v.execution_id IS NULL OR v.seq < (SELECT seq FROM events
+                WHERE execution_id=v.execution_id ORDER BY seq DESC LIMIT 1 OFFSET ?))
+            AND (v.task_id IS NULL OR v.seq < (SELECT seq FROM events
+                WHERE task_id=v.task_id ORDER BY seq DESC LIMIT 1 OFFSET ?))
+            AND (v.execution_id IS NOT NULL OR v.task_id IS NOT NULL OR v.seq <
+                (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?))))
+        ORDER BY v.seq LIMIT ?''', (cutoff, EVENT_WINDOW - 1, EVENT_WINDOW - 1, EVENT_WINDOW - 1, batch)).fetchall()
+    cells += [('events', 'seq', 'payload', row['seq'], row['payload'], False) for row in events]
+    executions = conn.execute('''SELECT e.id,e.input,e.launch_input,e.output,e.error FROM executions e
+        WHERE e.finished_at IS NOT NULL AND COALESCE(e.delivery,'')!='pending'
+        AND ((typeof(e.output)='text' AND e.output!='') OR (typeof(e.input)='text' AND e.input!='')
+            OR (typeof(e.launch_input)='text' AND e.launch_input!='') OR (typeof(e.error)='text' AND e.error!=''))
+        AND (e.finished_at<? OR (e.rowid < (SELECT rowid FROM executions WHERE agent_id=e.agent_id
+            ORDER BY rowid DESC LIMIT 1 OFFSET ?) AND (e.task_id IS NULL OR e.rowid <
+            (SELECT rowid FROM executions WHERE task_id=e.task_id ORDER BY rowid DESC LIMIT 1 OFFSET ?))))
+        AND (length(e.output)>0 OR length(e.input)>0 OR length(e.launch_input)>0 OR length(e.error)>0)
+        ORDER BY e.rowid LIMIT ?''', (cutoff, EVENT_WINDOW - 1, EVENT_WINDOW - 1, batch)).fetchall()
+    # A partially archived row can be revisited after a legitimate update.
+    cells += [('executions', 'id', column, row['id'], row[column], column in ('output', 'error'))
+              for row in executions for column in ('input', 'launch_input', 'output', 'error') if row[column]]
+    return cells
 
 
 class Maintenance:

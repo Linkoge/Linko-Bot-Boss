@@ -52,7 +52,7 @@ LOG_SLACK = 2
 HELPER_SECONDS = 3600  # no helper runs longer, so what it recorded before is no longer replaced by a later report
 OVERLAP = 7 * 86400  # longest accepted run, and the reach of a resumed turn
 USAGE_KINDS = """('thread/tokenUsage/updated','turn/started','worker.started','chat.started','turn/completed',
- 'usage/attemptFinished')"""
+ 'usage/attemptFinished','usage/incomplete')"""
 
 
 def legacy_provider(model):
@@ -232,6 +232,52 @@ class Turn:
             if not amount:
                 return
 
+    def date(self, timed):
+        """Divide each part over the minutes of this run's own requests, in their proportions.
+
+        `timed` is {time: {model: {band: PARTS}}}. No token count changes, nothing moves before the minute the usage was
+        booked to, and what no request explains stays there."""
+        if not timed or not self.spread:
+            return
+        first = min((at for minutes in self.spread.values() for at in minutes), default=0)
+        if day_of(first) < base.START_DAY:
+            return  # moving it past the start of the statistics would change the totals
+        found = [(at, aligned(models, self.models)) for at, models in sorted(timed.items())]
+        if len(self.models) == 1 and not any(models.keys() & self.models.keys() for _, models in found):
+            # One model under two names: all requests are its requests.
+            found = [(at, {next(iter(self.models)): bands}) for at, models in sorted(timed.items()) for bands in models.values()]
+        weights = {}  # (*model, band) -> {minute: PARTS}
+        for at, models in found:
+            when = max(first, minute(at))
+            for model, bands in models.items():
+                for band, part in bands.items():
+                    row = weights.setdefault((*model, band), {})
+                    row[when] = plus(row.get(when, PARTS), part)
+        for part, held in self.spread.items():
+            own = [weights[part]] if part in weights else []
+            same = [minutes for other, minutes in weights.items() if other[:2] == part[:2]]
+            placed = {}
+            for index, amount in enumerate(map(sum, zip(*held.values()))):
+                if not amount:
+                    continue
+                measure = [other for other in range(len(PARTS)) if MEASURE[other] == MEASURE[index]]
+                for rows, indexes in ((own, [index]), (same, [index]), (own, measure), (same, measure)):
+                    shares = Counter()
+                    for minutes in rows:
+                        for at, values in minutes.items():
+                            shares[at] += sum(values[other] for other in indexes)
+                    if any(shares.values()):
+                        break
+                else:
+                    shares = {at: values[index] for at, values in held.items()}
+                whole, seen, done = sum(shares.values()), 0, 0
+                for at in sorted(shares):
+                    seen += shares[at]
+                    share, done = amount * seen // whole - done, amount * seen // whole
+                    if share:
+                        placed.setdefault(at, [0] * len(PARTS))[index] += share
+            self.spread[part] = placed
+
     def add(self, totals, project, category):
         for model in self.models:
             first = None
@@ -269,6 +315,22 @@ def request_bands(requests, provider):
         band = context_band(fresh + read + write)
         bands[band] = plus(bands.get(band, PARTS), (fresh, read, write - short - long, short, long, output))
     return found
+
+
+def timed_requests(requests, provider):
+    """{time: {model: {band: PARTS}}} of logged requests [(time, model, fresh, read, write, short, long, output)]."""
+    found = {}
+    for at, *request in requests:
+        for model, bands in request_bands([request], provider).items():
+            row = found.setdefault(at, {}).setdefault(model, {})
+            for band, part in bands.items():
+                row[band] = plus(row.get(band, PARTS), part)
+    return found
+
+
+def recorded_minutes(provider, raw):
+    """The same from a repair receipt's own `request_minutes`: {time: request details of that minute}."""
+    return {int(at): request_details(provider, obj(models)) for at, models in obj(raw).items() if str(at).isdigit()}
 
 
 def aligned(known, models):
@@ -513,23 +575,52 @@ class Window:
 
 
 class Logged:
-    """The requests recovered from session logs (usage_recovery.py), and the sessions that could still use some."""
+    """The requests recovered from session logs (usage_recovery.py), and the sessions that could still use some.
 
-    def __init__(self, requests=None):
+    It also keeps which request times divide a run's usage, so that a folded day is never divided in another way."""
+
+    def __init__(self, requests=None, dates=None, meta=None):
         self.requests = requests or {}  # session -> [(time, model, fresh, read, write, short, long, output)]
+        meta = meta or {}
+        self.settled = meta.get("settled", 0)
+        self.dated_from = meta.get("dated_from", self.settled)  # days folded by an earlier version keep their minutes
+        self.dates, self.placed = dates or {}, {}
         self.lacking = set()
+
+    def open(self, when):
+        """Whether the day of this minute can still be divided anew."""
+        return day_of(when) >= max(self.dated_from, self.settled)
+
+    def dated(self, run, when, find):
+        """The times that divide the usage of a run booked to the minute `when`, empty to leave it there.
+
+        `find` gives them while that day is open; a folded day keeps those it was folded with."""
+        if not self.open(when):
+            stored = self.dates.get(run, []) if day_of(when) >= self.dated_from else []
+            found = {}
+            for at, provider, name, band, *part in stored:
+                found.setdefault(at, {}).setdefault((provider, name), {})[band] = tuple(part)
+            return found
+        if found := find():
+            self.placed[run] = day_of(when), [[at, *model, band, *part] for at, models in found.items()
+                                              for model, bands in models.items() for band, part in bands.items()]
+        return found
 
     def of_run(self, session, begin, following):
         """The requests from one run's launch until the next one's, so that none belongs to two runs."""
-        return [request for at, *request in self.requests.get(session, ()) if int(begin) <= at < int(following or 10**12)]
+        return [list(request) for request in self.requests.get(session, ())
+                if int(begin) <= request[0] < (int(following) if following and following != float("inf") else 10**12)]
 
     def want(self, session):
         if isinstance(session, str):
             self.lacking.add(session)
 
-    def between(self, session, begin=0, end=float("inf")):
+    def during(self, session, begin=0, end=float("inf")):
         # A request is logged and reported at about the same moment.
-        return [request for at, *request in self.requests.get(session, ()) if begin - LOG_SLACK <= at <= end + LOG_SLACK]
+        return [request for request in self.requests.get(session, ()) if begin - LOG_SLACK <= request[0] <= end + LOG_SLACK]
+
+    def between(self, session, begin=0, end=float("inf")):
+        return [request for _, *request in self.during(session, begin, end)]
 
     def complete(self, meter, session, begin=0, end=float("inf")):
         if isinstance(session, str) and meter.lacking():
@@ -575,7 +666,7 @@ def usage_history(window, totals, logged, reported=False):
     categories = {eid: 1 if row["agent_id"] == "manager" else task_categories.get(row["task_id"], 0)
                   for eid, row in executions.items()}
     meters, reporters = {}, {}
-    expected, expected_attempts = {}, {}
+    expected, expected_attempts, stopped, reports = {}, {}, {}, {}
     timing, spans = Timing(), Spans()
     for _, eid, kind, payload, at, project in events:
         execution = executions.get(eid)
@@ -587,6 +678,11 @@ def usage_history(window, totals, logged, reported=False):
         category = categories.get(eid, 0)
         if execution:
             project = execution["project_id"]
+        if kind == "usage/incomplete":
+            if execution:
+                begin = event.get("started")
+                stopped[scope] = eid, begin if type(begin) in (int, float) else at
+            continue
         if kind != "thread/tokenUsage/updated":
             attempt = count(event.get("usageAttempt"))
             if kind in ("turn/started", "usage/attemptFinished", "turn/completed"):
@@ -606,6 +702,7 @@ def usage_history(window, totals, logged, reported=False):
         slot = (*scope, count(usage.get("usageAttempt")))
         meter, project, category = meters.setdefault(slot, (Turn(), project, category))
         meter.observe(usage, key, minute(at))
+        reports[scope] = at
         spans.observe(scope, slot[2], kind, at, execution)
         reporters.setdefault(slot, set()).add(eid)
     observed, seen, measured_attempts = set(), set(), set()
@@ -626,12 +723,15 @@ def usage_history(window, totals, logged, reported=False):
         key = model_key(usage.get("accountingProvider") or legacy_provider(row["model"]),
                         usage.get("accountingModel") or row["model"])
         category = categories[eid]
-        if stored_usage(totals, row["project_id"], key, usage, minute(row["started_at"]), category, lambda meter: logged.complete(
-                meter, row["thread_id"], row["started_at"], row["finished_at"] or float("inf"))):
+        if stored_usage(totals, row["project_id"], key, usage, minute(row["started_at"]), category,
+                        stored_details(logged, eid, row, key[0])):
             seen.add(scope)
             measured_attempts.add((*scope, count(usage.get("usageAttempt"))))
         elif row["turn_id"]:
             expected.setdefault(scope, (minute(row["started_at"]), row["project_id"], category))
+    for scope in stopped_turns(totals, logged, stopped, executions, categories, meters, bounds, reports):
+        seen.add(scope)
+        measured_attempts.update(slot for slot in expected_attempts if slot[:2] == scope)
     for slot, (when, project, category) in expected_attempts.items():
         if slot not in measured_attempts:
             totals.add(when, project, missing=1, category=category)
@@ -640,6 +740,73 @@ def usage_history(window, totals, logged, reported=False):
         if scope not in seen:
             totals.add(when, project, missing=1, category=category)
     timing.add(totals, executions, categories)
+
+
+def stored_details(logged, eid, row, provider):
+    """Complete usage that only its execution holds, and divide it over the times of its requests."""
+    def complete(meter):
+        thread, begin, end = row["thread_id"], row["started_at"], row["finished_at"] or float("inf")
+        logged.complete(meter, thread, begin, end)
+        when = minute(begin)
+        timed = logged.dated(f"execution:{eid}", when, lambda: timed_requests(logged.during(thread, begin, end), provider))
+        if not timed and logged.open(when) and (end == float("inf") or minute(end) != when):
+            logged.want(thread)
+        meter.date(timed)
+    return complete
+
+
+def stopped_turns(totals, logged, stopped, executions, categories, meters, bounds, reports):
+    """Turns ended because their usage could not be saved (chat.py) take what their session log holds beyond the reports.
+
+    Both count the same requests, so the larger of the two is the turn's usage, however often this is read. Returns the
+    turns whose log was found."""
+    begins = {}  # session -> [(begin, turn)]
+    for slot, (begin, _) in bounds.items():
+        begins.setdefault(slot[0], []).append((begin, slot[:2]))
+    for scope, (_, since) in stopped.items():
+        begins.setdefault(scope[0], []).append((since, scope))
+    found = []
+    for scope, (eid, since) in stopped.items():
+        row, thread = executions[eid], scope[0]
+        begin = min(at for at, other in begins[thread] if other == scope)
+        following = min((at for at, other in begins[thread] if other != scope and at > begin), default=float("inf"))
+        logged.want(thread)
+        requests = logged.of_run(thread, begin, following)
+        recorded = {}
+        for slot, (meter, _, _) in meters.items():
+            if slot[:2] == scope:
+                for model, value in meter.models.items():
+                    recorded[model] = plus(recorded.get(model, ZERO), value)
+        project, category = row["project_id"], categories[eid]
+        if not requests:
+            if recorded:  # what was saved is counted, and the rest is a gap until a log tells it
+                totals.add(minute(since), project, missing=1, category=category)
+            continue
+        found.append(scope)
+        provider = legacy_provider(row["model"])
+        in_log = session.request_totals(request_bands([request[1:] for request in requests], provider))
+        # Never more than the log holds beyond the reports over all models, also when one is named in two ways.
+        room = [max(0, a - b) for a, b in zip(session.size(in_log), session.size(recorded))]
+        rest = {}
+        for model, value in sorted(in_log.items()):
+            same = [other for other in recorded if other[0] == model[0] and undated(other[1]) == undated(model[1])]
+            name = model if model in recorded or len(same) != 1 else same[0]
+            part = [min(left, max(0, a - b)) for left, a, b in zip(room, value, recorded.get(name, ZERO))]
+            room = [left - used for left, used in zip(room, part)]
+            if any(part):
+                rest[name] = plus(rest.get(name, ZERO), part)
+        if not rest:
+            continue
+        # The missing requests are mostly the ones after the last saved report.
+        late = [request for request in requests if request[0] > reports.get(scope, 0)] or requests
+        meter = Turn()
+        meter.models = rest
+        meter.known = request_bands([request[1:] for request in late], provider)
+        when = minute(begin)
+        meter.place(meter.parts(meter.known), when)
+        meter.date(logged.dated(f"stopped:{eid}", when, lambda: timed_requests(late, provider)))
+        meter.add(totals, project, category)
+    return found
 
 
 def task_category(choice):
@@ -727,8 +894,8 @@ def repair_attempts(receipt, logged=None, *, reported=False):
         provider, _ = model_key(attempt.get("provider") or receipt.get("provider"), "")
         if (provider, name) != last:
             last, totals, stopped, spent = (provider, name), [], {}, (0, 0, 0, 0)
-        requests = logged.of_run(name, *limits[index]) if logged and not reported else []
-        logs = session.request_totals(request_bands(requests, provider))
+        requests = logged.of_run(name, *limits[index]) if logged else []
+        logs = session.request_totals(request_bands([] if reported else [request[1:] for request in requests], provider))
         total = {model: list(value) for model, raw in (obj(attempt.get("model_usage")) or {"": attempt.get("usage")}).items()
                  if (value := counts(raw, REPAIR_COUNTS, "uncached_input_tokens"))}
         if not total:
@@ -770,10 +937,20 @@ def emergency(data_dir, totals, conversations, logged, reported=False):
                 model = model_key(provider, name) if name else key
                 meter.models[model] = plus(meter.models.get(model, ZERO), value)
             meter.place(meter.parts(meter.known), when)
-            if meter.lacking(key[0]) and requests:
-                meter.recover(requests, key[0])
+            if meter.lacking(key[0]) and requests and not reported:
+                meter.recover([request[1:] for request in requests], key[0])
+            name = attempt.get("session") or receipt.get("session")
             if usage is None or meter.lacking(key[0]):
-                logged.want(attempt.get("session") or receipt.get("session"))
+                logged.want(name)
+            if usage:
+                end = attempt.get("finished_at")
+                end = end if type(end) in (int, float) else None
+                timed = logged.dated(f"repair:{receipt['id']}:{index}", when, lambda: recorded_minutes(
+                    key[0], attempt.get("request_minutes")) or timed_requests(
+                    [request for request in requests if end is None or request[0] <= end + LOG_SLACK], key[0]))
+                if not timed and logged.open(when) and (end is None or minute(end) != when):
+                    logged.want(name)  # its log can tell when in the run the tokens were used
+                meter.date(timed)
             meter.add(totals, project, 8)
             if usage is None:
                 totals.add(when, project, key, missing=1, category=8)
@@ -842,7 +1019,7 @@ class Capture:
                 "event_watermark": watermark, "event_tail": history_tail(conn, origin, watermark),
                 "checkpoint": checkpoint, "checkpoint_tail": history_tail(conn, origin, checkpoint),
                 "counter_revision": meta.get("revision", 0)}
-            totals.merge(recent(conn, data_dir, meta, Logged(self.ledger.requests))[0])
+            totals.merge(recent(conn, data_dir, meta, Logged(self.ledger.requests, self.ledger.dates, meta))[0])
         self.settled = meta.get("settled", 0)
         self.detail = {**self.ledger.detail, **totals.detail()}  # days asked for, and all since the settled day
 
@@ -889,9 +1066,11 @@ def maintain(data_dir, now=None):
     with ledger.settling(data_dir):
         with ledger.writing(data_dir) as (conn, meta):  # also imports and removes an earlier version's counter file
             ledger.prune(conn, meta, now)
+            meta.setdefault("dated_from", meta.get("settled", base.START_DAY))
         with closing(opened(data_dir, 90)) as conn:
             conn.execute("BEGIN")
-            logged = Logged(ledger.Snapshot(data_dir).requests)
+            snapshot = ledger.Snapshot(data_dir)
+            logged = Logged(snapshot.requests, snapshot.dates, snapshot.meta)
             goal = shift_day(day(now), -SETTLE_DAYS)
             for (started,) in conn.execute("SELECT started_at FROM executions WHERE finished_at IS NULL AND started_at>=?",
                                            (now - OVERLAP - 86400,)):
@@ -910,7 +1089,7 @@ def maintain(data_dir, now=None):
         if correct:
             with ledger.writing(data_dir) as (conn, meta):
                 ledger.correct(conn, meta, wrong, right, revision)
-        settle_days(data_dir, meta.get("settled"), settled, goal, totals, seq)
+        settle_days(data_dir, meta.get("settled"), settled, goal, totals, seq, logged.placed)
         with ledger.writing(data_dir) as (conn, meta):
             ledger.refine(conn, meta, full)  # requests recovered, or turns corrected, after their day was folded
             ledger.refine_repairs(conn, meta, full)
@@ -921,7 +1100,7 @@ def maintain(data_dir, now=None):
         ledger.note_digests(data_dir)
 
 
-def settle_days(data_dir, expected, settled, goal, totals, seq):
+def settle_days(data_dir, expected, settled, goal, totals, seq, placed):
     """Move finished days into the ledger, each in its own short transaction, so helpers never wait long."""
     days = {}
     for key, values in totals.rows.items():
@@ -935,6 +1114,8 @@ def settle_days(data_dir, expected, settled, goal, totals, seq):
             if meta.get("settled") != expected:
                 return  # another run was faster
             ledger.add(conn, meta, part)
+            if settled < goal:
+                ledger.keep_dates(conn, {run: found for run, (when, found) in placed.items() if when == settled})
             meta["settled"] = expected = following
             if following == goal:
                 meta["settled_seq"] = seq

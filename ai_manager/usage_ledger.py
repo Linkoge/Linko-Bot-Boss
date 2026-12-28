@@ -4,6 +4,8 @@
 holds what has no minute: helper usage recorded before minutes existed, and days whose detail was pruned. A daily total
 is always `sums` plus `daily`, so nothing is counted twice.
 
+`dates` holds, for a run whose start day is folded, the request times its usage was divided by.
+
 `requests` holds the counts of single provider requests recovered from session logs (usage_recovery.py). They tell the
 prompt size and cache lifetime of tokens that are already counted, and the usage of repair attempts that recorded none."""
 
@@ -47,6 +49,7 @@ CREATE TABLE IF NOT EXISTS daily{ROW};
 CREATE TABLE IF NOT EXISTS digests(day INTEGER PRIMARY KEY, digest TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ids(id INTEGER PRIMARY KEY, witness TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS models(id INTEGER PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dates(run TEXT PRIMARY KEY, requests TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS logs(file TEXT PRIMARY KEY, mark TEXT NOT NULL, read_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS requests(session TEXT NOT NULL, message TEXT NOT NULL, model TEXT NOT NULL, at INTEGER NOT NULL,
  fresh INTEGER NOT NULL, read INTEGER NOT NULL, written INTEGER NOT NULL, short INTEGER NOT NULL, long INTEGER NOT NULL,
@@ -117,7 +120,7 @@ class Snapshot:
 
     def __init__(self, data_dir, days=()):
         self.meta, self.totals = {}, Totals()
-        self.sums, self.detail, self.digests, self.requests = {}, {}, {}, {}
+        self.sums, self.detail, self.digests, self.requests, self.dates = {}, {}, {}, {}, {}
         try:
             raw = legacy_bytes(data_dir)  # before the ledger: an import in between is then recognized by its mark
             path = path_of(data_dir)
@@ -134,7 +137,9 @@ class Snapshot:
         self.totals.ids.update(conn.execute("SELECT id,witness FROM ids"))
         self.totals.models.update((key, (provider, name)) for key, provider, name in
                                   conn.execute("SELECT id,provider,name FROM models"))
-        if has_requests(conn):
+        if has_table(conn, "dates"):
+            self.dates.update((run, json.loads(found)) for run, found in conn.execute("SELECT run,requests FROM dates"))
+        if has_table(conn, "requests"):
             for session, *request in conn.execute(f"SELECT session,at,model,{','.join(COUNTS)} FROM requests WHERE helper=? "
                                                   "ORDER BY session,at,message", (TURN,)):
                 self.requests.setdefault(session, []).append(request)
@@ -149,8 +154,13 @@ class Snapshot:
             self.digests[when] = held.get(when) or detail_digest(self.detail[when])
 
 
-def has_requests(conn):
-    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='requests'").fetchone())
+def has_table(conn, name):
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone())
+
+
+def keep_dates(conn, placed):
+    """Fix the request times of folded runs: {run: JSON value}. A folded run is never divided in another way."""
+    conn.executemany("INSERT OR IGNORE INTO dates VALUES(?,?)", ((run, json.dumps(found)) for run, found in placed.items()))
 
 
 def grouped(conn, low, high, size, slot=None):
@@ -183,7 +193,7 @@ def writing(data_dir):
         with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as conn:
             conn.execute(f"PRAGMA synchronous={synchronous(path)}")
             conn.execute("BEGIN IMMEDIATE")
-            if not has_requests(conn):
+            if not has_table(conn, "dates"):
                 for statement in filter(str.strip, SCHEMA.split(";")):
                     conn.execute(statement)
                 path.chmod(0o600)

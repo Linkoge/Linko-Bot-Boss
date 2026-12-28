@@ -67,6 +67,11 @@ the sum of its minutes plus usage whose time of day is unknown, each counted onc
   chosen time is split at its reports, but a provider that reports late puts the tokens in that late minute. When a final
   total is smaller than the running one, the newest minutes give way first. When only the split between models or tiers
   changes, the minutes stay.
+- **Usage reported only as a whole**, by an emergency repair or by a run of which just the stored total remains, is
+  divided over the minutes of its requests, in their proportions. The repair launcher notes them in its receipt
+  (`request_minutes`); otherwise they come from the [session log](#missing-details-and-lost-repairs). Without either, it
+  belongs to the minute the run started. Tokens no request explains stay there too. Totals are the same either way. A day
+  folded into the ledger is never divided anew, also when its log becomes readable later.
 - **Elapsed time** is divided over the minutes the run covers. A short range therefore shows only the time spent in it. A
   run of unknown duration counts as one gap in its first minute.
 - **Completed jobs and repairs** belong to the minute of their event.
@@ -105,7 +110,7 @@ Update Main first and the others in any order later. Keys, forced commands, SSH 
 Main asks for the current protocol. An installation that does not know it refuses, and is then asked for daily totals in
 its own protocol. It is shown as `daily only, needs update` and ranges take its days whole. After its update, the next
 collections fill in its minutes from 27 December 2026 without counting anything twice. Emergency repairs keep prompt
-sizes, cache lifetimes and the usage of failed and stopped runs once the
+sizes, cache lifetimes, request minutes and the usage of failed and stopped runs once the
 [installed launcher](../README.md#emergency-host-repair) is refreshed; until then `extract` can complete them.
 
 Starting the updated application [corrects resumed sessions](#resumed-sessions) once. Its next collection run corrects
@@ -180,9 +185,13 @@ repeated without effect.
 
 - Only sessions this installation started are used, and only turns that lack a detail. A request is matched by session,
   model and the time its turn ran. Lines that repeat a message count once, with the largest counts.
-- Recorded token totals and their minutes never change. What no log explains stays unknown.
-- One case adds tokens: an emergency repair attempt without any usage takes the requests its own session logged between its
-  launch and the next one's. An attempt that has usage never does. Folded days take them once.
+- Recorded token totals never change, except in the two cases below. What no log explains stays unknown.
+- An emergency repair attempt without any usage takes the requests its own session logged between its launch and the next
+  one's. An attempt that has usage never does. Folded days take them once.
+- A manager turn that was stopped because its usage [could not be saved](../README.md#busy-database) takes what its session
+  logged, from its start until the next turn of that session, beyond the saved reports. Both count the same requests, so
+  the turn holds the larger of the two however often it is read. Until a log is read, the turn counts as missing usage.
+  A day folded before its log was readable stays as recorded.
 - Days already folded into the ledger are completed as long as they have minute detail. Main collects the changed days as
   usual. The recovered counts stay in the installation's own ledger, are never exported, and are dropped when their day is
   settled.
