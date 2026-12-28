@@ -2,7 +2,8 @@
   "machines": [
     {
       "name": "kitmint",
-      "url": "https://kitmint.tail5ebb9d.ts.net:8787"
+      "url": "https://kitmint.tail5ebb9d.ts.net:8787",
+      "main": true
     },
     {
       "name": "coding",

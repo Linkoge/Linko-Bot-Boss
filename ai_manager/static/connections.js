@@ -84,13 +84,15 @@ function connectionList(){
   list.append(...connectionOrder(data.pairs).map(pair=>connectionRow(pair,true)));
   return list.children.length?[list]:[element('p','No connections','connections-note muted')];
 }
+// Why a machine has nothing to tick: only what its last poll proved (Bridge.state in ai_manager/project_messaging.py).
+const connectionNotes={offline:'offline',update:'needs an update',refused:'refused Main',unavailable:'unavailable'};
 function connectionChecklist(){
   if(!connectionsData.machines.length)return [element('p','No other machines','connections-note muted')];
   return connectionsData.machines.map(machine=>{
     const projects=connectionsData.projects.filter(p=>p.selectable&&p.machine===machine.id);
     const section=element('section',undefined,'machine-menu-section'),heading=element('h3'),choices=element('div',undefined,'connections-choices');
     heading.append(element('span',machine.name,'machine-menu-name'));
-    const note=machine.online?'':machine.known?'offline':'unavailable';
+    const note=machine.online?(projects.length?'':'no projects'):connectionNotes[machine.state]||'not checked';
     if(note)heading.append(element('span','· '+note,'machine-menu-note'));
     for(const project of projects.sort((a,b)=>a.name.localeCompare(b.name))){
       const label=element('label'),box=element('input');box.type='checkbox';box.checked=connectionsTicked.has(project.id);
@@ -99,7 +101,7 @@ function connectionChecklist(){
       label.append(box,element('span',project.name));choices.append(label);
     }
     section.append(heading);
-    if(projects.length)section.append(choices);else if(machine.online)section.append(element('p','No projects','muted'));
+    if(projects.length)section.append(choices);
     return section;
   });
 }

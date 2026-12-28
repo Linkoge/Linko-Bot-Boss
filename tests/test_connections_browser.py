@@ -11,9 +11,10 @@ from test_model_picker_browser import serving
 from ai_manager.db import Database
 from ai_manager.machines import shared_id
 
-URLS = {name: f"http://{name}box:8787" for name in ("coding", "office", "sleepy", "locked")}
+URLS = {name: f"http://{name}box:8787" for name in ("coding", "office", "sleepy", "locked", "older", "empty", "odd")}
 IDS = {name: shared_id(url) for name, url in URLS.items()}
 LONG = "An unusually long project name that wraps on a phone"
+STATES = {URLS["locked"]: "refused", URLS["older"]: "update", URLS["odd"]: "unavailable"}
 PASSWORD = secrets.token_urlsafe(16)
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1200, "height": 900}}
 PROGRAM = '''
@@ -36,7 +37,7 @@ app = web.create_app(s, FakeServer(s))
 for name in ('Zebra', 'Bot Boss', 'SYSadmin'):
     app.state.registry.add(root / name)
 app.state.peer_projects.fetch = lambda url: ('offline', None)
-app.state.chat.messaging.bridge.transport = lambda url, packet: None
+app.state.chat.messaging.bridge.transport = lambda url, packet: (STATES.get(url, 'offline'), None)
 app.state.db.set_setting('project_bridge_peers', PEERS)
 uvicorn.run(app, host='127.0.0.1', port=PORT, log_level='error')
 '''
@@ -50,15 +51,15 @@ def site(tmp_path_factory):
     fake.write_text("#!/bin/sh\necho '{\"Self\": {\"HostName\": \"mainbox\"}, \"Peer\": {}}'\n")
     fake.chmod(0o755)
     shared = root / "machines.json"
-    shared.write_text(json.dumps({"machines": [{"name": "Main", "url": "http://mainbox:8787"},
+    shared.write_text(json.dumps({"machines": [{"name": "kitmint", "url": "http://mainbox:8787", "main": True},
                                                *({"name": n.title(), "url": u} for n, u in URLS.items())]}))
     far = 4e9  # stays online without a poll
     peers = {IDS[name]: {"at": at, "projects": {f"{IDS[name]}:{key}": label for key, label in projects.items()}}
              for name, at, projects in (("coding", far, {"a": "Archive", "b": LONG, "x": "<img src=x>"}),
-                                        ("office", far, {"c": "Calendar"}), ("sleepy", 1, {"d": "Dormant"}))}
+                                        ("office", far, {"c": "Calendar"}), ("sleepy", 1, {"d": "Dormant"}), ("empty", far, {}))}
     env = {"AI_MANAGER_MACHINE_ROLE": "main", "AI_MANAGER_MACHINES_FILE": str(shared), "AI_MANAGER_RESTRICTED": "0",
            "AI_MANAGER_PROJECT": "", "PATH": f"{fake.parent}:{os.environ['PATH']}"}
-    program = PROGRAM.replace("ENVIRONMENT", repr(env)).replace("PEERS", repr(peers))
+    program = PROGRAM.replace("ENVIRONMENT", repr(env)).replace("PEERS", repr(peers)).replace("STATES", repr(STATES))
     with serving(root, program) as (url, _), sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         yield browser, url, root
@@ -82,6 +83,7 @@ def page(request, site):
         page.locator("#setup-token").fill((root / "data/setup-token").read_text())
     page.locator("#login-button").click()
     page.wait_for_function("()=>state.ready&&state.connectionsProject")
+    page.wait_for_function("()=>api('/api/connections').then(d=>d.machines.every(m=>m.state))")  # every machine was asked
     db.run("DELETE FROM project_connections")
     db.run("INSERT INTO project_connections VALUES(?,?)", builtin(db))
     yield page
@@ -156,7 +158,8 @@ def test_connect_three_then_delete_one(page):
     page.locator("#connections-add").click()
     save = page.locator("#connections-save")
     content = page.locator("#connections-content")
-    assert content.locator("h3").all_inner_texts() == ["CODING", "OFFICE", "SLEEPY\n· offline", "LOCKED\n· unavailable"]
+    assert content.locator("h3").all_inner_texts() == ["CODING", "OFFICE", "SLEEPY\n· offline", "LOCKED\n· refused Main",
+                                                   "OLDER\n· needs an update", "EMPTY\n· no projects", "ODD\n· unavailable"]
     assert content.locator("label").all_inner_texts() == ["<img src=x>", LONG, "Archive", "Calendar", "Dormant"]
     expect(save).to_be_disabled()
     for name in ("Archive", LONG):

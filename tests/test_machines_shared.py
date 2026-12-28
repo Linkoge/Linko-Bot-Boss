@@ -39,7 +39,7 @@ def shared(tmp_path, monkeypatch):
 def test_the_committed_shared_file_is_valid_and_only_has_allowed_keys():
     data = json.loads(machines.SHARED_FILE.read_text())
     assert set(data) == {'machines'}
-    assert all(set(m) <= {'name', 'url', 'hostname'} for m in data['machines'])
+    assert all(set(m) <= {'name', 'url', 'hostname', 'main'} for m in data['machines'])
     assert len(machines.read_shared(machines.SHARED_FILE)) == len(data['machines'])  # every committed entry is tailnet
     assert machines.dedupe(data['machines']) == data['machines']  # no duplicate name or address
 
@@ -330,7 +330,7 @@ def test_sync_main_moves_local_entries_adds_main_and_is_idempotent(shared, tmp_p
     identity = {'100.64.0.1', 'fd7a::1', 'mainpc.tail1234.ts.net', 'mainpc'}
     assert machines.sync_main(db, identity, 8787) is True
     assert json.loads(shared.read_text())['machines'] == [
-        {'name': 'Main', 'url': 'http://100.64.0.1:8787', 'hostname': 'mainpc.tail1234.ts.net'},
+        {'name': 'Main', 'url': 'http://100.64.0.1:8787', 'hostname': 'mainpc.tail1234.ts.net', 'main': True},
         {'name': 'mint-10', 'url': 'http://100.64.0.5:8787'}]
     assert [m['name'] for m in db.setting(machines.KEY)] == ['lan']  # non-tailnet stays local
     assert machines.sync_main(db, identity, 8787) is False
@@ -353,13 +353,41 @@ def test_sync_main_puts_its_own_entry_first_unchanged(shared, tmp_path, url):
     db = Database(tmp_path / 'db.sqlite')
     identity = {'100.64.0.1', 'mainpc.tail1234.ts.net', 'mainpc'}
     assert machines.sync_main(db, identity, 8787) is True
-    assert json.loads(shared.read_text())['machines'] == [own, *others]
+    assert json.loads(shared.read_text())['machines'] == [{**own, 'main': True}, *others]
     assert machines.sync_main(db, identity, 8787) is False
 
 
 def test_the_committed_list_has_main_first():
     names = [m['name'] for m in machines.read_shared(machines.SHARED_FILE)]
     assert names[:2] == ['kitmint', 'coding']
+    assert [m['name'] for m in machines.read_shared(machines.SHARED_FILE) if m.get('main')] == ['kitmint']
+
+
+def test_the_mark_of_main_survives_every_write_and_only_main_sets_it(shared, tmp_path):
+    db = Database(tmp_path / 'db.sqlite')
+    identity = {'100.64.0.1', 'mainpc.tail1234.ts.net', 'mainpc'}
+    marked = lambda: [m['name'] for m in json.loads(shared.read_text())['machines'] if m.get('main')]
+    box, vm = {'name': 'box', 'url': 'http://mainpc:8787'}, {'name': 'vm-one', 'url': 'http://100.64.0.2:8787'}
+    # A wrong mark is moved to Main's own entry, by the sync and by discovery.
+    write(shared, [{**vm, 'main': True}, box])
+    assert machines.sync_main(db, identity, 8787) and marked() == ['box']
+    write(shared, [box, {**vm, 'main': True}])
+    discovery(shared).find()
+    assert marked() == ['box']
+    # Discovery, rename, reorder and a new address keep it; what the page sends never sets it.
+    discovery(shared, answers={'http://100.64.0.4:8787': VERSION}).find()
+    assert marked() == ['box'] and len(machines.read_shared()) == 3
+    machines.save_main(db, [{**vm, 'name': 'Main', 'main': True}, {**box, 'name': 'home'}])
+    assert marked() == ['home']  # also while tailscale does not say who this machine is
+    machines.save_main(db, [{'name': 'home', 'url': 'http://100.64.0.1:8787'}, vm], identity=identity)
+    assert marked() == ['home']
+    assert not machines.sync_main(db, set(), 8787) and marked() == ['home']
+    # A local override on another machine neither gains nor hides it.
+    db.set_setting(machines.KEY, [{'id': 'aaaaaaaaaaaa', 'name': 'mine', 'url': 'http://100.64.0.1:8787'}])
+    assert [m['name'] for m in machines.read(db) if m.get('main')] == ['mine']
+    # Only a plain true counts as a mark.
+    write(shared, [{**box, 'main': 'yes'}, {**vm, 'main': 1}])
+    assert not any(m.get('main') for m in machines.read_shared())
 
 
 def test_sync_main_commits_only_after_the_startup_grace(tmp_path, monkeypatch):
