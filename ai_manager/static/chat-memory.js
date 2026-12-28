@@ -1,8 +1,40 @@
 'use strict';
-// Chat menu Compact: starts the compaction in the background at once (no dialog); the server applies it itself, the
+// Chat menu: the 10 and 20 ticks beside Archive and Compact, and Compact itself. Compact starts the compaction in the background at once (no dialog); the server applies it itself, the
 // notice under the chat says it is running, then "Chat compacted" or why it failed. Also the Chat memory settings
 // panel (model shown = saved = used).
 const compaction={timers:{}};
+// Each tick is one saved setting. Tapping it only switches it; the newest choice wins and Compact waits for `saving`.
+const keepTicks={wanted:new Map(),saving:null};
+function keepTicked(menu,keep){return keepTicks.wanted.get(`${menu}:${keep}`)??!!state.history?.keep_ticks?.[menu]?.includes(keep);}
+// With both ticked, 20 applies.
+function keepCount(menu){return [20,10].find(keep=>keepTicked(menu,keep))||0;}
+function renderKeepTicks(){
+  const empty=!state.history?.messages.length;
+  for(const tick of document.querySelectorAll('#chat-menu [data-keep]')){
+    tick.disabled=empty;tick.setAttribute('aria-checked',String(keepTicked(tick.dataset.tick,Number(tick.dataset.keep))));
+  }
+}
+async function saveKeepTicks(){
+  try{
+    while(keepTicks.wanted.size){
+      const [key,enabled]=keepTicks.wanted.entries().next().value,[menu,keep]=key.split(':');
+      const saved=await api('/api/chat/keep',{method:'PUT',body:JSON.stringify({action:menu,keep:Number(keep),enabled})});
+      if(state.history)state.history.keep_ticks=saved.keep_ticks;
+      if(keepTicks.wanted.get(key)===enabled)keepTicks.wanted.delete(key);
+    }
+  }catch(error){keepTicks.wanted.clear();notice(`The tick was not saved: ${error.message}`);}
+  finally{keepTicks.saving=null;renderKeepTicks();}
+}
+for(const tick of document.querySelectorAll('#chat-menu [data-keep]')){
+  // Keep focus in the menu: some browsers blur it on press, and losing focus closes the menu.
+  tick.onmousedown=event=>event.preventDefault();
+  tick.onclick=()=>{
+    tick.focus({preventScroll:true});
+    const menu=tick.dataset.tick,keep=Number(tick.dataset.keep);
+    keepTicks.wanted.set(`${menu}:${keep}`,!keepTicked(menu,keep));renderKeepTicks();
+    keepTicks.saving??=saveKeepTicks();
+  };
+}
 function compactionQuery(project){const query=new URLSearchParams();if(project)query.set('project_id',project);return query;}
 function showCompactionNotice(project,notice){
   if(project!==state.project)return;
@@ -40,7 +72,7 @@ async function startCompaction(){
   if(!state.history?.messages.length)return;
   const project=state.project,selection=state.selection;
   try{
-    await wikiUpdates.saving;  // a tick changed just before this click counts
+    await wikiUpdates.saving;await keepTicks.saving;  // a tick changed just before this click counts
     const started=await api('/api/chat/compact',{method:'POST',body:JSON.stringify({project_id:project})});
     showCompactionNotice(project,{text:started.message,state:'running'});
     if(started.wiki&&started.wiki.status!=='running')wikiNotice(started.wiki.message);

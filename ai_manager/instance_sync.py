@@ -7,10 +7,11 @@ import json
 import logging
 import sqlite3
 
-from . import model_settings, wiki_update
+from . import chat_memory, model_settings, wiki_update
 from .instance_models import ExistingDatabase, instances
 
-KEYS = ('manager_favorites', model_settings.VISIBILITY, 'chat_compaction', wiki_update.TICK)
+KEYS = ('manager_favorites', model_settings.VISIBILITY, 'chat_compaction', wiki_update.TICK,
+        chat_memory.KEEP + 'compact')
 log = logging.getLogger(__name__)
 
 

@@ -529,8 +529,8 @@ The Browser harness, worker results, handed-over jobs and turns marked untrusted
 
 - **Add to Wiki** updates the project's Wiki from the current chat and leaves the chat as it is.
 - The **Wiki** tick beside **Compact** does it together with a compaction, also an automatic one. The tick is one
-  saved setting, on by default. Tapping it only changes the setting. Office instances follow Main's tick, and a memory
-  update on leaving an office chat never starts a Wiki update.
+  saved setting, on by default. Tapping it only changes the setting. Office instances follow Main's Wiki and
+  Compact ticks, and a memory update on leaving an office chat never starts a Wiki update.
 
 The job works from the messages captured at the click, so a compaction beside it changes nothing for it, and neither
 waits for or fails because of the other. Browser harness turns, earlier compaction summaries and replies that quoted the
@@ -2261,11 +2261,13 @@ extraction allows at most 4 MiB of document XML/output and two seconds of proces
 and does not extract embedded images. Failed extraction is reported in the notice without blocking the original
 upload. Backups include successful text sidecars. Permanent coverage: `tests/test_attachments.py`.
 
-**Archive all** saves the entire conversation and opens a fresh chat.
-**Archive part 10** saves all earlier messages while keeping the latest 10 visible messages
-in the active chat; it is unavailable with 10 or fewer messages and
-resets the AI thread and summary so subsequent responses use the retained history. Both ask for the name of the searchable
-archive and need no response running. **Clear** moves the chat to the trash and **Restore Trash** swaps it back, both at once; only
+**Archive** (chat menu) saves the entire conversation and opens a fresh chat. With its **10** or **20** tick on, it saves
+only the earlier messages and keeps the latest 10 or 20 visible messages in the active chat, resetting the AI thread and
+summary so later responses use the retained history; a chat with no more messages than that is left alone, with a short
+message. **Compact** has its own **10** and **20** ticks. Both ticked means 20. All four start unticked; tapping one only
+switches it, and each is a saved setting like the Wiki tick (`PUT /api/chat/keep`). Archive and Compact count messages by
+one rule (`first_kept` in `ai_manager/chat_memory.py`). Archiving asks for the name of the searchable
+archive and needs no response running. **Clear** moves the chat to the trash and **Restore Trash** swaps it back, both at once; only
 clearing over an earlier trash and **Empty Trash** ask, because they lose a chat.
 Message IDs, attachments, execution evidence, other projects and trash are preserved.
 Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser.py`.
@@ -2324,15 +2326,17 @@ never enter chat history or compaction input.
 
 **Compact** (chat menu) means "compact now": the click starts a background job and returns at once, and the chat stays usable,
 including sending messages. The job captures
-the chat up to its last message, makes one model call with the existing chat memory first, then that chat (newest
+the chat up to its last message, or with a **10** or **20** tick only what comes
+before the latest 10 or 20 messages, makes one model call with the existing chat memory first, then that chat (newest
 200 000 characters), bounded by a 300 s timeout, and applies the result itself once the chat is between turns (a
-turn running then is waited for, up to 30 min). Applying is one transaction: the chat up to the captured message
+turn running then is waited for, up to 30 min). Applying is one transaction: the captured part of the chat
 moves to a named, searchable chat archive "<project> · <date time UTC> · before compaction" (Search in chat,
 `list_history`/`read_history`; nothing is deleted), the current chat keeps its ID (pending worker results still
 arrive), its AI thread resets, memory is updated and one message `Chat compacted: N items kept (...)` with the
-summary is posted. Messages sent while the compaction ran stay in the chat after that summary (the archived rows
-are re-appended so the summary takes their position; the newer rows keep their IDs and positions). The next turn
-starts a fresh thread from the summary and those messages. On failure (invalid output, timeout, the chat cleared or archived
+summary is posted. The kept messages and those sent while the compaction ran stay unchanged in the chat after that
+summary, counted apart in it (the archived rows are re-appended so the summary takes their position; the remaining rows
+keep their IDs and positions). The next turn starts a fresh thread from the summary and those messages. A chat with no
+more messages than the tick keeps is not compacted, and the click says so. On failure (invalid output, timeout, the chat cleared or archived
 meanwhile) the chat is unchanged and the notice says why. One compaction per chat at a time. A "running" notice left by a
 restart reads as interrupted. With the **Wiki** tick beside it on, a manual or
 automatic compaction also starts a separate [Wiki update](#wiki-knowledge-editing) from the same captured messages.
@@ -2341,7 +2345,9 @@ automatic compaction also starts a separate [Wiki update](#wiki-knowledge-editin
 characters of the owner messages and replies in the current chat (what the manager's thread carries) reach
 `threshold_tokens` (default 150 000 tokens, estimated as characters / 4; range 10 000–1 000 000), it starts the job. Never while a turn is queued, running, held or recovering;
 one attempt per threshold crossing (recorded before the call, so the next attempt waits for another
-`threshold_tokens` of growth). The notice is `compaction_notice` (`text`, `state` running/done/failed) in
+`threshold_tokens` of growth). It follows the Compact ticks, but
+keeps fewer messages when the latest 10 or 20 alone exceed half the threshold, and the summary says so.
+The notice is `compaction_notice` (`text`, `state` running/done/failed) in
 `/api/history`.
 
 **Validation.** The model output is JSON (`summary`, `items` with `new`/`update`/`keep`/`drop`), validated before anything is applied

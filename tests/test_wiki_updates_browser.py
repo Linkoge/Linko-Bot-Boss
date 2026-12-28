@@ -87,14 +87,19 @@ def test_the_tick_only_toggles_persists_and_works_by_keyboard(page, browser_cont
     project, _, db = open_project(page, root, *(f'We hire in pairs {n}' for n in range(12)))
     page.locator('#chat-menu-button').click()
     labels = page.evaluate("()=>chatMenuButtons().map(b=>b.textContent.trim()||b.getAttribute('aria-label'))")
-    assert labels[:8] == ['Clear', 'Archive all', 'Archive part 10', 'Compact', 'Wiki', 'Add to Wiki', 'Copy 5', 'Copy all']
+    assert labels[:11] == ['Clear', 'Archive', '10', '20', 'Compact', 'Wiki', '10', '20', 'Add to Wiki', 'Copy 5', 'Copy all']
     tick = page.get_by_role('menuitemcheckbox', name='Wiki')
     assert checked(page) == 'true' and tick.get_attribute('aria-checked') == 'true'
-    boxes = page.evaluate("""()=>['archive-chat','compact-chat','compact-wiki','add-to-wiki'].map(id=>{
+    boxes = page.evaluate("""()=>['archive-chat','compact-chat','compact-wiki','add-to-wiki','archive-keep-10','archive-keep-20','compact-keep-10','compact-keep-20'].map(id=>{
         const r=document.getElementById(id).getBoundingClientRect();return [r.left,r.top,r.right,r.bottom,r.height,r.width]})""")
-    archive, compact, wiki, add = boxes
-    assert archive[4] == compact[4] == wiki[4] == add[4] >= 44 and wiki[5] >= 44  # the same row height and touch size
-    assert compact[1] == wiki[1] and compact[2] <= wiki[0] and abs(wiki[2] - add[2]) <= 1 and add[1] >= compact[3]
+    archive, compact, wiki, add, *ticks = boxes
+    assert all(box[4] == add[4] >= 44 for box in boxes)  # the same row height
+    assert all(box[5] >= 44 for box in (wiki, *ticks))  # and touch size
+    archive10, archive20, compact10, compact20 = ticks
+    assert compact[1] == wiki[1] and compact[2] <= wiki[0] and wiki[2] <= compact10[0] and compact10[2] <= compact20[0]
+    assert archive[2] <= archive10[0] and archive[1] == archive10[1] == archive20[1] and add[1] >= compact[3]
+    assert abs(compact20[2] - add[2]) <= 1 and abs(archive20[2] - add[2]) <= 1  # the 10 and 20 columns line up
+    assert abs(archive10[0] - compact10[0]) <= 1 and abs(archive20[0] - compact20[0]) <= 1
     menu = page.locator('#chat-menu').bounding_box()
     assert menu['x'] >= 0 and menu['x'] + menu['width'] <= width and menu['y'] + menu['height'] <= height
     tick.click()
@@ -107,15 +112,16 @@ def test_the_tick_only_toggles_persists_and_works_by_keyboard(page, browser_cont
     reopen(page, project)
     page.locator('#chat-menu-button').focus()
     page.keyboard.press('ArrowDown')
-    for _ in range(4):
+    for _ in range(5):
         page.keyboard.press('ArrowDown')
     assert page.evaluate('document.activeElement.id') == 'compact-wiki' and checked(page) == 'false'
     page.keyboard.press('Space')
     assert checked(page) == 'true' and page.evaluate('document.activeElement.id') == 'compact-wiki'
-    page.keyboard.press('ArrowDown')
+    for _ in range(3):
+        page.keyboard.press('ArrowDown')
     assert page.evaluate('document.activeElement.id') == 'add-to-wiki'
-    page.keyboard.press('ArrowUp')
-    page.keyboard.press('ArrowUp')
+    for _ in range(4):
+        page.keyboard.press('ArrowUp')
     assert page.evaluate('document.activeElement.id') == 'compact-chat'
     page.wait_for_function('()=>!wikiUpdates.saving')
     assert db.setting('compact_updates_wiki') is True and page.evaluate('state.history.messages.length') == 12

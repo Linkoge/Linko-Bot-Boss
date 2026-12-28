@@ -1,8 +1,8 @@
 """Chat compaction with two-tier chat memory, on the existing stores only.
 
-- The full previous chat is moved into a normal named chat archive (`conversations` + `chat_archives`), so it stays
-  retrievable through Search in chat, list_history and read_history. Nothing is deleted. Messages sent while a
-  compaction runs stay in the chat after the summary message.
+- The summarised messages move into a normal named chat archive (`conversations` + `chat_archives`), so they stay
+  retrievable through Search in chat, list_history and read_history. Nothing is deleted. The latest 10 or 20 messages
+  (the ticks beside Compact) and messages sent while a compaction runs stay in the chat after the summary message.
 - Memory items live in the existing `memory` table, two rows per chat scope (a project, or All Projects with
   project_id NULL): `chat_memory` holds the active items fed to the manager every turn, `chat_memory_archive` holds
   expired or dropped items, searchable on demand with read_memory (path + query).
@@ -105,6 +105,38 @@ MEMORY IS FULL: {tiers}. In that tier, make room before adding new items: "drop"
 merge similar or overlapping items into one "update" that carries the combined fact plus "drop" for the items it
 replaces. Add a "new" item only when nothing existing can be merged with it. Items over the cap leave active memory.
 """
+
+
+# The 10 and 20 ticks beside Archive and Compact: one saved list per action; with both ticked, 20 applies.
+KEEP_CHOICES = (10, 20)
+KEEP_ACTIONS = ("archive", "compact")
+KEEP = "chat_keep:"  # + action
+
+
+def keep_ticks(db):
+    return {action: [n for n in KEEP_CHOICES if n in (db.setting(KEEP + action) or [])] for action in KEEP_ACTIONS}
+
+
+def set_keep_tick(db, action, keep, enabled):
+    ticked = set(keep_ticks(db)[action])
+    db.set_setting(KEEP + action, sorted(ticked | {keep} if enabled else ticked - {keep}))
+
+
+def keep_count(db, action):
+    return max(keep_ticks(db)[action], default=0)
+
+
+def first_kept(query, conversation_id, keep):
+    """The one "keep the latest N messages" rule of Archive and Compact: the oldest of the latest `keep` visible
+    messages (`position`, `id`), or None when the chat has no more than that. `query` is db.all or conn.execute."""
+    from .chat import hidden_message
+    rows = list(query("SELECT rowid AS position,id FROM messages WHERE conversation_id=? AND NOT " + hidden_message()
+                      + " ORDER BY rowid DESC LIMIT ?", (conversation_id, keep + 1)))
+    return rows[keep - 1] if len(rows) > keep else None
+
+
+def plural(count):
+    return f"{count} message" + ("" if count == 1 else "s")
 
 
 def instructions(items):
@@ -551,26 +583,62 @@ class Compactor:
                 own.execute(sql, (NOTICE + context_name(project_id), value))
 
     def start(self, project_id, *, wiki=True):
-        """Compact click: start the background job and return at once. The result is applied automatically."""
+        """Compact click: start the background job and return at once. The result is applied automatically. Raises
+        with the owner's message when there is nothing to compact."""
         conversation = self.chat.conversation(project_id)
         if self.key(project_id) in self.jobs:
             return {"status": "running", "already_running": True,
                     "message": "A compaction is already running for this chat"}
         started = self.launch(project_id, conversation["id"], automatic=False, wiki=wiki)
-        if not started:
-            raise ValueError("This chat has nothing to compact yet")
         return {"status": "running", "already_running": False, "message": RUNNING_TEXT, **started}
 
-    def launch(self, project_id, conversation_id, automatic, *, wiki=True):
-        """Capture the chat now (the summary covers it up to its last message) and compact it in the background. With
-        the saved tick on, a separate Wiki update starts from the same captured messages. Returns {"wiki": its receipt
-        or None}, or None when there is nothing to compact."""
+    def fitting(self, conversation_id, keep):
+        """How many of the latest `keep` messages an automatic compaction can leave: together they stay under half the
+        threshold, so it always frees space and does not start again at once."""
+        from .chat import hidden_message
+        room = load_settings(self.db)["threshold_tokens"] * CHARS_PER_TOKEN // 2
+        rows = self.db.all("SELECT CASE WHEN role IN ('user','assistant') THEN length(history_text(content)) ELSE 0 END "
+                           "AS chars FROM messages WHERE conversation_id=? AND NOT " + hidden_message()
+                           + " ORDER BY rowid DESC LIMIT ?", (conversation_id, keep))
+        for count, row in enumerate(rows):
+            room -= row["chars"]
+            if room < 0:
+                return count
+        return keep
+
+    def capture(self, conversation_id, automatic):
+        """What one compaction covers now: (the messages to summarise, what stays). Raises with the owner's message
+        when there is nothing to compact."""
+        wanted = keep = keep_count(self.db, "compact")
+        if automatic and keep:
+            keep = self.fitting(conversation_id, keep)
         messages = self.transcript(conversation_id)
+        first = None
+        if keep and messages:
+            first = first_kept(self.db.all, conversation_id, keep)
+            if not first:
+                raise ValueError(f"This chat has {plural(keep)} or fewer, so nothing was compacted.")
+            messages = [m for m in messages if m["position"] < first["position"]]
         if not messages:
-            return None
+            raise ValueError(f"There is nothing to compact before the latest {plural(keep)}." if first
+                             else "This chat has nothing to compact yet")
+        end = self.db.one("SELECT max(rowid) AS position FROM messages WHERE conversation_id=?", (conversation_id,))
+        return messages, {"wanted": wanted, "keep": keep, "from": first and first["id"], "end": end["position"]}
+
+    def launch(self, project_id, conversation_id, automatic, *, wiki=True):
+        """Capture the chat now (the summary covers it up to its last message, or up to the latest messages the ticks
+        keep) and compact it in the background. With the saved Wiki tick on, a separate Wiki update starts from the
+        same captured messages. Returns {"wiki": its receipt or None}. With nothing to compact, a click raises and an
+        automatic start returns None."""
+        try:
+            messages, stays = self.capture(conversation_id, automatic)
+        except ValueError:
+            if automatic:
+                return None
+            raise
         key = self.key(project_id)
         self.notice(project_id, RUNNING_TEXT, "running")
-        task = asyncio.create_task(self.run(project_id, conversation_id, messages, automatic))
+        task = asyncio.create_task(self.run(project_id, conversation_id, messages, automatic, stays))
         self.jobs[key] = task
         task.add_done_callback(lambda _: self.jobs.pop(key, None))
         updates = self.chat.wiki_updates if wiki else None
@@ -587,7 +655,7 @@ class Compactor:
     def status(self, project_id):
         return {"running": self.key(project_id) in self.jobs, "notice": self.current_notice(project_id)}
 
-    async def run(self, project_id, conversation_id, messages, automatic):
+    async def run(self, project_id, conversation_id, messages, automatic, stays=None):
         """One model call, then apply once the chat is between turns. Any failure leaves the chat unchanged."""
         try:
             result = await self.generate(project_id, messages)
@@ -596,7 +664,7 @@ class Compactor:
                 if time.monotonic() > deadline:
                     raise ValueError(f"the chat stayed busy for {int(self.wait)} seconds after the summary was ready")
                 await asyncio.sleep(self.poll)
-            self.apply(project_id, conversation_id, messages[-1]["id"], result, automatic=automatic)
+            self.apply(project_id, conversation_id, messages[-1]["id"], result, automatic=automatic, stays=stays)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -609,9 +677,11 @@ class Compactor:
 
     # Applying
 
-    def apply(self, project_id, conversation_id, last_message_id, result, title="", automatic=False):
-        """One transaction: archive the chat up to and including `last_message_id` (what the summary covers), update
-        memory, post the summary; newer messages stay in the chat after the summary. Refuses mid-turn."""
+    def apply(self, project_id, conversation_id, last_message_id, result, title="", automatic=False, stays=None):
+        """One transaction: archive what the summary covers (the chat up to and including `last_message_id`, or all
+        before the first message the ticks keep, `stays` from capture), update memory, post the summary; the kept and
+        newer messages stay in the chat after the summary. Refuses mid-turn."""
+        from .chat import hidden_message
         title = " ".join(title.split())[:120]
         now = time.time()
         if self.busy(conversation_id):
@@ -624,14 +694,17 @@ class Compactor:
                 raise ValueError("the chat was cleared or archived meanwhile")
             cut = conn.execute("SELECT rowid AS position FROM messages WHERE id=? AND conversation_id=?",
                                (last_message_id, conversation_id)).fetchone()
-            if not cut:
+            first = stays and stays["from"] and conn.execute(
+                "SELECT rowid AS position FROM messages WHERE id=? AND conversation_id=?",
+                (stays["from"], conversation_id)).fetchone()
+            if not cut or (stays and stays["from"] and not first):
                 raise ValueError("the chat was cleared or archived meanwhile")
             if not title:
                 project = self.chat.registry.get(project_id) if project_id else None
                 label = (project["display_name"] or project["name"]) if project else "All Projects"
                 title = f"{label} · {datetime.fromtimestamp(now, timezone.utc):%Y-%m-%d %H:%M UTC} · before compaction"
             archive_id, count = self.chat.archive_messages(conn, conversation, project_id, title, now,
-                                                           cut["position"] + 1)
+                                                           first["position"] if first else cut["position"] + 1)
             kept = conn.execute("SELECT count(*) AS n FROM messages WHERE conversation_id=?",
                                 (conversation_id,)).fetchone()["n"]
             if kept:
@@ -646,20 +719,33 @@ class Compactor:
             write_row(conn, project_id, ACTIVE, {"items": items, "compactions": active.get("compactions", 0) + 1})
             write_row(conn, project_id, ARCHIVE, {"items": archived})
             long_count = sum(1 for i in items if i["tier"] == "long")
+            archived_what = f"{'Earlier messages' if first else 'The full previous chat'} ({plural(count)})"
             notice = (f"Chat compacted: {len(items)} items kept ({long_count} long-term, {len(items) - long_count} "
-                      f"short-term). The full previous chat ({count} messages) is archived as “{title}”.")
-            newer = conn.execute("SELECT count(*) AS n FROM messages WHERE conversation_id=? AND role!='wiki'",
-                                 (conversation_id,)).fetchone()["n"]
+                      f"short-term). {archived_what} {'are' if first else 'is'} archived as “{title}”.")
+            # Messages kept on purpose are told apart from those sent while the summary was being written.
+            sent_after = stays["end"] if first else 0
+            if first:
+                stayed = conn.execute(
+                    "SELECT count(*) AS n FROM messages WHERE conversation_id=? AND rowid<=? AND NOT "
+                    + hidden_message(), (conversation_id, sent_after)).fetchone()["n"]
+                notice += f" The latest {plural(stayed)} {'stays' if stayed == 1 else 'stay'} in the chat."
+            if stays and stays["keep"] < stays["wanted"]:
+                notice += (f" {'Only ' + str(stays['keep']) if stays['keep'] else 'None'} of the latest "
+                           f"{plural(stays['wanted'])} {'was' if stays['keep'] < 2 else 'were'} kept: more would stay "
+                           "near the automatic compaction threshold.")
+            newer = conn.execute("SELECT count(*) AS n FROM messages WHERE conversation_id=? AND rowid>? AND "
+                                 "role!='wiki' AND NOT " + hidden_message(), (conversation_id, sent_after)
+                                 ).fetchone()["n"]
             if newer:
                 notice += f" {newer} newer messages sent during compaction stay in the chat."
             summary = notice + "\n\n**Summary:** " + result["summary"]
             message_id = new_id()
-            # Readers order by rowid or by (created_at, rowid): the summary sorts before the newer messages in both.
-            first = conn.execute("SELECT min(created_at) AS at FROM messages WHERE conversation_id=?",
-                                 (conversation_id,)).fetchone()["at"]
+            # Readers order by rowid or by (created_at, rowid): the summary sorts before the remaining messages in both.
+            oldest = conn.execute("SELECT min(created_at) AS at FROM messages WHERE conversation_id=?",
+                                  (conversation_id,)).fetchone()["at"]
             conn.execute("INSERT INTO messages(rowid,id,conversation_id,role,content,status,execution_id,created_at) "
                          "VALUES(?,?,?,?,?,?,?,?)", (cut["position"] if kept else None, message_id, conversation_id,
-                                                     "assistant", summary, "completed", None, min(now, first or now)))
+                                                     "assistant", summary, "completed", None, min(now, oldest or now)))
             conn.execute("DELETE FROM settings WHERE key=?", (AUTO_STATE + conversation_id,))
             self.notice(project_id, notice, "done", conn)
             self.db.event(conn, "chat.compacted", {"conversation_id": conversation_id, "automatic": automatic,

@@ -785,9 +785,9 @@ function attachStream(execution,messageId,cursor=0){
 function updateChatActions(){
   const disabled=!state.history?.messages.length||state.pending.has(state.project)||!!state.execution||state.history.messages.some(m=>['queued','streaming','waiting'].includes(m.status));
   for(const id of ['archive-chat','clear-chat'])$(id).disabled=disabled;
-  $('archive-part-chat').disabled=disabled||(!state.history?.has_more&&state.history.messages.length<=10);
   $('compact-chat').disabled=!state.history?.messages.length;if(typeof renderCompactionNotice==='function')renderCompactionNotice();
   if(typeof renderWikiControls==='function')renderWikiControls();
+  if(typeof renderKeepTicks==='function')renderKeepTicks();
   if(typeof renderOpusButton==='function')renderOpusButton();
   updateChatTrashAvailability();
   for(const id of ['copy-all','copy-five'])$(id).disabled=!state.history?.messages.length||!!state.copyingChat;
@@ -815,8 +815,7 @@ async function copyChat(all){
       messages=messages.map(m=>{const live=streaming.get(m.id);return live&&live.content.length>m.content.length?live:m;});
     }
     await copyText(messages.map(m=>`${messageAuthor(m)}:\n${m.content}`).join('\n\n'));
-    $('chat-notice').textContent=all?'Copied the whole chat.':`Copied the latest ${messages.length} message${messages.length===1?'':'s'}.`;
-    $('chat-notice').hidden=false;clearTimeout(state.chatNoticeTimer);state.chatNoticeTimer=setTimeout(()=>$('chat-notice').hidden=true,NOTICE_MS);
+    showChatNotice(all?'Copied the whole chat.':`Copied the latest ${messages.length} message${messages.length===1?'':'s'}.`);
   }finally{state.copyingChat=false;updateChatActions();}
 }
 async function copyText(text){
@@ -827,22 +826,28 @@ async function copyText(text){
   finally{input.remove();focused?.focus({preventScroll:true});selection.removeAllRanges();for(const range of ranges)selection.addRange(range);}
 }
 for(const [id,all] of [['copy-all',true],['copy-five',false]])$(id).onclick=()=>{closeChatMenu(true);return copyChat(all).catch(error=>notice('Rejected or failed: '+error.message));};
-function confirmChatReset(archive,keepLast=0){
+function showChatNotice(text){
+  $('chat-notice').textContent=text;$('chat-notice').hidden=false;
+  clearTimeout(state.chatNoticeTimer);state.chatNoticeTimer=setTimeout(()=>$('chat-notice').hidden=true,NOTICE_MS);
+}
+function confirmChatReset(archive){
   closeChatMenu(true);
   if(!state.history?.messages.length)return;
   const project=state.project,selection=state.selection,history=state.history;
+  const keepLast=archive&&typeof keepCount==='function'?keepCount('archive'):0;
+  if(keepLast&&!history.has_more&&history.messages.length<=keepLast)return showChatNotice(`This chat has ${keepLast} messages or fewer, so nothing was archived.`);
   const run=async()=>{
     const result=await api(archive?'/api/chat/archive':'/api/chat/clear',{method:'POST',body:JSON.stringify({project_id:project,conversation_id:history.conversation.id,last_message_id:history.messages.at(-1).id,confirmed:true,title:archive?$('chat-archive-name').value:'',...(archive?{keep_last:keepLast}:{})})});
     if($('chat-confirm').open)$('chat-confirm').close();
-    $('chat-notice').textContent=result.message;$('chat-notice').hidden=false;clearTimeout(state.chatNoticeTimer);state.chatNoticeTimer=setTimeout(()=>$('chat-notice').hidden=true,NOTICE_MS);
+    showChatNotice(result.message);
     if(selection===state.selection){state.source?.close();state.source=null;state.execution=null;$('stop-chat').hidden=true;$('send').disabled=false;await loadHistory(selection);}
   };
   if(!archive&&!history.trash)return action(run)();  // Restore brings it back; only replacing an earlier trash loses something
-  $('chat-confirm-title').textContent=keepLast?'Archive part 10?':archive?'Archive all?':'Clear this chat?';
-  $('chat-confirm-description').textContent=keepLast?`Save earlier messages in a searchable archive and keep the latest 10 messages in the active ${projectName(project)} chat (about 5 owner and 5 AI messages).`:archive?`Save the entire ${projectName(project)} conversation in a searchable archive and start a fresh chat.`:`Move the current ${projectName(project)} chat to the single trash slot? It replaces the previous trash. Restore swaps with a nonempty current chat. Archives, tasks and recovery evidence are preserved.`;
+  $('chat-confirm-title').textContent=keepLast?'Archive earlier messages?':archive?'Archive all?':'Clear this chat?';
+  $('chat-confirm-description').textContent=keepLast?`Save every message before the latest ${keepLast} of the ${projectName(project)} chat in a searchable archive. The latest ${keepLast} messages stay in this chat.`:archive?`Save the entire ${projectName(project)} conversation in a searchable archive and start a fresh chat.`:`Move the current ${projectName(project)} chat to the single trash slot? It replaces the previous trash. Restore swaps with a nonempty current chat. Archives, tasks and recovery evidence are preserved.`;
   $('chat-archive-label').hidden=!archive;
   $('chat-archive-name').value=`${projectName(project)} · ${new Date().toLocaleString()}`.slice(0,120);
-  $('chat-confirm-submit').textContent=keepLast?'Archive part 10':archive?'Archive all':'Clear chat';
+  $('chat-confirm-submit').textContent=keepLast?'Archive earlier':archive?'Archive all':'Clear chat';
   $('chat-confirm-submit').className=archive?'primary':'danger';$('chat-confirm-error').textContent='';
   $('chat-confirm-form').onsubmit=async event=>{
     event.preventDefault();const button=$('chat-confirm-submit');if(button.disabled)return;button.disabled=true;
@@ -852,7 +857,6 @@ function confirmChatReset(archive,keepLast=0){
   };
   $('chat-confirm').showModal();
 }
-$('archive-part-chat').onclick=()=>confirmChatReset(true,10);
 $('archive-chat').onclick=()=>confirmChatReset(true);$('clear-chat').onclick=()=>confirmChatReset(false);
 $('chat-confirm-cancel').onclick=()=>$('chat-confirm').close();
 function changeTrash(restore){

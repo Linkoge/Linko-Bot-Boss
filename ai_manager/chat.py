@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
-from .chat_memory import Compactor, manager_view
+from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
 from . import dependencies, lessons, office_work, resume, taint, usage_cost
 from .codex import AppServer, CodexError, TurnUsage, process_start
@@ -212,6 +212,7 @@ class Chat:
                     "WHERE key='chat_deleted_message:' || messages.id)", (conversation['id'],))],
                 'trash': self.db.setting('chat_trash:' + (project_id or 'global')),
                 'compaction_notice': self.compactor.current_notice(project_id),
+                'keep_ticks': keep_ticks(self.db),
                 'wiki_controls': self.wiki_updates.controls(project_id) if self.wiki_updates else None}
 
     def mark_opus(self, row):
@@ -258,8 +259,8 @@ class Chat:
         return {"result": "accepted", "message_id": message_id}
 
     def reset(self, project_id, conversation_id, last_message_id, confirmed, archive=False, title="", keep_last=0):
-        if keep_last not in (0, 10) or (keep_last and not archive):
-            raise ValueError("Partial archiving must keep the latest 10 messages")
+        if keep_last not in (0, *KEEP_CHOICES) or (keep_last and not archive):
+            raise ValueError("Partial archiving keeps the latest 10 or 20 messages")
         if not confirmed:
             raise ValueError("Confirm before clearing or archiving a chat")
         if project_id:
@@ -294,13 +295,10 @@ class Chat:
             ).fetchone()[0]
             cutoff = None
             if keep_last:
-                tail = conn.execute(
-                    "SELECT rowid AS position FROM messages WHERE conversation_id=? AND NOT "
-                    + hidden_message() + " ORDER BY rowid DESC LIMIT 11", (conversation_id,),
-                ).fetchall()
-                if len(tail) <= keep_last:
-                    raise ValueError("This chat has no earlier messages to archive; keep the latest 10")
-                cutoff = tail[keep_last - 1]["position"]
+                first = first_kept(conn.execute, conversation_id, keep_last)
+                if not first:
+                    raise ValueError(f"This chat has no earlier messages to archive: it has {keep_last} or fewer.")
+                cutoff = first["position"]
             if archive:
                 if not title:
                     project = self.registry.get(project_id) if project_id else None
@@ -341,9 +339,10 @@ class Chat:
                 },
                 project_id,
             )
+        self.compactor.sizes.pop(conversation_id, None)  # the last message can be the same with less before it
         return {
             "result": "accepted",
-            "message": f"Earlier messages archived as “{title}”. The latest 10 messages remain in this chat."
+            "message": f"Earlier messages archived as “{title}”. The latest {keep_last} messages remain in this chat."
             if keep_last else f"Chat archived as “{title}”. A fresh chat is ready."
             if archive
             else "Chat moved to trash. Only the latest cleared chat can be restored.",

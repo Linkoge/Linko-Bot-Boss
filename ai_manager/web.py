@@ -180,7 +180,13 @@ class ChatResetBody(BaseModel):
 
 
 class ChatArchiveBody(ChatResetBody):
-    keep_last: int = Field(default=0, strict=True, ge=0, le=10)
+    keep_last: int = Field(default=0, strict=True, ge=0, le=20)
+
+
+class ChatKeepTick(BaseModel):
+    action: Literal["archive", "compact"]
+    keep: Literal[10, 20]
+    enabled: bool = Field(strict=True)
 
 
 class ChatMessageDeleteBody(BaseModel):
@@ -1075,6 +1081,13 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         wiki_updates.set_tick(body.enabled)
         publish()
         return {"enabled": wiki_updates.ticked()}
+
+    @app.put("/api/chat/keep", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def save_keep_tick(body: ChatKeepTick):
+        """The 10 and 20 ticks beside Archive and Compact; office instances follow Main's Compact ticks."""
+        chat_memory.set_keep_tick(db, body.action, body.keep, body.enabled)
+        publish()
+        return {"keep_ticks": chat_memory.keep_ticks(db)}
 
     @app.post("/api/wiki/updates", dependencies=[Depends(require_owner), Depends(owner_wiki_request)])
     async def start_wiki_update(body: ChatCompactStart):

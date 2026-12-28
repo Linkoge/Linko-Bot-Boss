@@ -64,14 +64,15 @@ def test_compact_from_the_chat_menu_by_keyboard_compacts_in_the_background(page,
     current = page.evaluate('state.history.conversation.id')
     page.locator('#chat-menu-button').focus()
     page.keyboard.press('ArrowDown')
-    labels = page.evaluate("()=>chatMenuButtons().map(b=>b.textContent||b.getAttribute('aria-label'))")
-    assert labels[:4] == ['Clear', 'Archive all', 'Archive part 10', 'Compact']
+    labels = page.evaluate("()=>chatMenuButtons().map(b=>b.getAttribute('aria-label')||b.textContent)")
+    assert labels[:7] == ['Clear', 'Archive', 'Keep last 10 messages', 'Keep last 20 messages', 'Compact',
+                          'Keep last 10 messages', 'Keep last 20 messages']
     assert page.evaluate('document.activeElement.id') == 'clear-chat'
-    for _ in range(3):
+    for _ in range(4):
         page.keyboard.press('ArrowDown')
     assert page.evaluate('document.activeElement.id') == 'compact-chat'
     page.keyboard.press('ArrowUp')
-    assert page.evaluate('document.activeElement.id') == 'archive-part-chat'
+    assert page.evaluate('document.activeElement.id') == 'archive-keep-20'
     page.keyboard.press('End')
     last = page.evaluate('document.activeElement.id')
     page.keyboard.press('ArrowDown')
@@ -82,7 +83,7 @@ def test_compact_from_the_chat_menu_by_keyboard_compacts_in_the_background(page,
     assert page.locator('#chat-menu').is_hidden()
     assert page.evaluate('document.activeElement.id') == 'chat-menu-button'
     page.keyboard.press('ArrowDown')
-    for _ in range(3):
+    for _ in range(4):
         page.keyboard.press('ArrowDown')
     page.keyboard.press('Enter')
     # No dialog: the click returns at once and a status line says it runs in the background.
