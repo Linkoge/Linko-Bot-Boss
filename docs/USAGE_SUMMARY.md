@@ -14,49 +14,47 @@ minutes after it.
 
 ## Usage dashboard
 
-Open **Account usage → Usage dashboard ↗** on any installation. The dashboard opens in a separate tab.
-Unrestricted Main uses its combined cache, including automatic, configured, pending and retained archive sources.
-Other installations read their own data. Account usage continues to show provider subscription limits.
+Open **Account usage → Usage dashboard** on any installation. It opens over the app in the same window (`usage-page.js` shows
+`/usage` in a frame that only the app itself may use), so an installed phone app shows no browser bar. The X in the corner, the
+phone's Back and Escape return to Bot Boss exactly as it was left. Opened by its address, the X leads to the app. Account usage
+continues to show provider subscription limits.
 
-The dashboard opens on all-time recorded activity with Models sorted by token share. The **Group by**
-selector also offers Projects, Machines and Agents. Agents use the recorded worker type, with Manager
-as its own row. Machines opens a list of installations on the selected host. Select an installation
-to carry its filter into other groupings. Project labels use the aliases from daily accounting. Main shows
-the owner's [display names](#display-names) for machines and installations, or `Machine N` and
-`Installation N` where a name is absent. Select a row to filter the chart and breakdown, and use **Reset filters** to
-clear the selection. Column headings sort the breakdown in either direction.
+From top to bottom:
 
-The chart supports percentage of recorded tokens, token counts, and API estimates in USD. Day,
-Week, Month and Year select the most recent 1, 7, 30 or 365 Tbilisi calendar days including today.
-Drag either range handle, or adjust it with the arrow keys. Focus the chart and use the arrow keys
-to read individual time buckets.
+1. **Main** and **Instances**, each with its price for the chosen period, never added together. The [groups](#automatic-collection)
+   decide what counts where. Main is selected at first, and choosing one switches everything below. An installation that is not
+   Main reads only its own data and shows one price without groups or installations.
+2. **Price** for each part of the period. Prices are whole dollars, summed exactly and rounded only for display.
+3. **Day, Week, Month, Year, All time** choose the last 1, 7, 30 or 365 Tbilisi calendar days including today, or everything.
+   Day is drawn by the hour. **Cumulative** is a separate switch: both charts add up over the period and end at its total.
+   Usage without a known time then counts at the end of its day.
+4. **More**, closed at first: [since weekly reset](#weekly-allowance), a custom range, the applied dates, notes and the slider.
+   While it is closed it still names a range that was chosen inside.
+5. **Tokens**: the total and the same chart.
+6. **Installations** of the group, Main first, each with price and tokens. Selecting one filters the page, and **Show all** goes
+   back. One without data says "no data yet" or its [state](#installations), never $0. New ones appear by themselves.
+7. **Breakdown** by Models, Projects or Agents. Agents use the recorded worker type, with Manager as its own row. Projects have
+   their current names, with the installation when two are named alike, and the deleted projects of an installation are one line.
+   Select a row to filter the page, and a column heading to sort. Usage without any price says "unknown".
+8. **Technical details**, closed at first: sources, historical gaps, unknown, assumed and approximate prices with their
+   [range](#one-figure), the archive, price checks and history, and the version. If part of a price is unknown, the known amount
+   is shown above and explained here.
+
+Focus a chart and use the arrow keys, Home and End, or touch it, to read one part of it.
 
 **Custom range.** Type `From` and `To` as `DD/MM/YYYY HH:MM` in Tbilisi time and select **Apply**. `From` is included and
 `To` is not. Both boxes start with the current Tbilisi time, whatever the browser's zone, and also take digits without
-separators. The range filters the whole page and combines with the grouping and row filters. The applied range is written
-beside the presets; a preset or the slider leaves it. A short line below the boxes says when whole days had to be
-counted, how many tokens are left out because their time of day is unknown, and when the range begins before the
-statistics. The chart uses buckets of 1, 5, 15 or 60 minutes, or a day, and names tokens it cannot place in a minute. The
-last applied range is kept in this browser and offered as **Last range** after a reload or another choice.
+separators. The range filters the whole page and combines with the other filters. A period button or the slider leaves it. A
+short note says when whole days had to be counted, how many tokens are left out because their time of day is unknown, and
+when the range begins before the statistics. The charts use buckets of 1, 5, 15 or 60 minutes, or a day. The last applied range
+is kept in this browser and offered as **Last range** after a reload or another choice.
 
-**Since weekly reset** opens OpenAI and Claude side by side, each from its own [weekly reset](#weekly-allowance): used
-percentage with the age of the reading, window start and next reset, recorded tokens and API value, and the estimated full
-week. Reasons are shown when an estimate is rough or unavailable. The chart and breakdown keep their range. Choosing any
-range, or the button again, closes it.
+**Since weekly reset** opens OpenAI and Claude side by side, each from its own weekly reset: used percentage with the age of the
+reading, window start and next reset, recorded tokens and API value, and the estimated full week. Reasons are shown when an
+estimate is rough or unavailable. The rest of the page keeps its range. Choosing any range, or the button again, closes it.
 
-An open page reads new figures every five minutes while it is visible. The chosen range, the filters and text being typed
-stay as they are.
-
-The breakdown includes fresh input, cached tokens, output, completed jobs, repair attempts and
-elapsed run time. Summed run times can overlap and include time spent in tools. Elapsed time is
-attributed to the agent, project and installation. Unknown durations are identified in the breakdown.
-Open the coverage disclosure for historical gaps, stale or pending sources, and archive status. Its **Prices** part covers
-all recorded usage: models without a price and why, assumed prices, the last successful check of each provider, and each
-model's price history with corrections marked beside the original entries.
-API estimates use historical standard prices and display the known subtotal when coverage is partial. An estimate is one
-figure: `$X` when every detail that decides its price is known, and `≈ $X` when a part is [assumed](#one-figure). The range
-of possible prices then stands below it in small text. The chart, breakdown and sorting use the same figure.
-Unknown prices remain visible and subscription charges are separate.
+An open page reads new figures every five minutes while it is visible. Every choice, and text being typed, stays as it is. A
+failed load or refresh says so at the top and offers **Try again**.
 
 ## Minutes and days
 
@@ -412,6 +410,7 @@ their installation gives two totals that add up to the full total. It does not d
 | Field | Meaning |
 | --- | --- |
 | `key` | A unique string for this entry, stable while the installation keeps its slot. |
+| `own` | True for the installation that answers. |
 | `slot`, `instance_id` | The numbers in `sources` and `rows`. `slot` is null for one that was never enrolled, `instance_id` is null without data. |
 | `name` | Readable name: the owner's display name, else the registered instance name or the machine's name, else the SSH alias, else `Installation N`. |
 | `kind` | `machine` (a machine's own Bot Boss) or `instance` (registered). Null in the local response. |

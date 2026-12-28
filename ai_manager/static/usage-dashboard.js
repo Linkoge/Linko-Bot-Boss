@@ -1,7 +1,7 @@
 'use strict';
 
 const byId = id => document.getElementById(id);
-const scope = document.body.dataset.scope;
+const combined = document.body.dataset.scope === 'combined'; // Main; every other installation shows only its own usage.
 const dayMs = 86400000;
 const dayMinutes = 1440;
 const refreshMs = 300000;
@@ -15,19 +15,20 @@ const tbilisi = new Intl.DateTimeFormat('en', {
 });
 const count = new Intl.NumberFormat('en');
 const compact = new Intl.NumberFormat('en', {notation: 'compact', maximumFractionDigits: 1});
-const usd = new Intl.NumberFormat('en', {style: 'currency', currency: 'USD'});
+const dollars = new Intl.NumberFormat('en', {style: 'currency', currency: 'USD', maximumFractionDigits: 0});
+const cents = new Intl.NumberFormat('en', {style: 'currency', currency: 'USD'});
 const rate = new Intl.NumberFormat('en', {style: 'currency', currency: 'USD', maximumFractionDigits: 6});
 const percent = new Intl.NumberFormat('en', {style: 'percent', maximumFractionDigits: 1});
 const providerNames = {openai: 'OpenAI', anthropic: 'Claude'};
-const labels = {model: 'Model', project: 'Project', machine: 'Machine', agent: 'Agent'};
-const filters = new Map();
+const dimensionNames = {model: 'Model', project: 'Project', agent: 'Agent'};
+const filters = new Map(); // installation, model, project or agent -> the chosen key
 const tokenFields = ['fresh_input', 'cache_read', 'cache_write', 'output'];
-const sumFields = [...tokenFields, 'tokens', 'elapsed_ms', 'missing_elapsed', 'missing_usage',
-  'unattributed_models', 'completed_jobs', 'repair_attempts', 'low', 'high', 'best', 'priced', 'unpriced'];
+const sumFields = ['tokens', 'best', 'low', 'high', 'unpriced', 'missing_usage', 'unattributed_models'];
 const state = {
-  metric: 'share', group: 'model', preset: 'all', sort: 'total', direction: -1,
-  rows: [], sources: [], chart: [], activeBucket: -1,
-  base: null, custom: null, applying: false, // All days, and the applied custom range or null. `data` and `rows` belong to the one shown.
+  group: combined ? 'main' : null, dimension: 'model', preset: 'all', cumulative: false, sort: 'best', direction: -1,
+  rows: [], installations: [],
+  // All days, the applied custom range or null, and today by the hour or null. `rows` belong to the one shown.
+  base: null, custom: null, hours: null, applying: false,
 };
 
 function element(tag, text, className) {
@@ -99,21 +100,28 @@ function unpack(data) {
   if (data.version !== 2 || !Array.isArray(data.rows) || !Array.isArray(data.columns)) {
     throw new Error('Usage data format is unavailable');
   }
-  const sources = new Map(data.sources.filter(source => source.instance_id !== null)
-    .map(source => [source.instance_id, source]));
+  const installations = new Map(data.installations.filter(item => item.instance_id !== null)
+    .map(item => [item.instance_id, item]));
   const days = new Map();
   return data.rows.map(values => {
     const row = Object.fromEntries(data.columns.map((name, index) => [name, values[index]]));
-    const source = sources.get(row.instance_id);
+    const installation = installations.get(row.instance_id);
     const price = row.api_equivalent;
     const tokens = tokenFields.reduce((total, key) => total + row[key], 0);
-    if (row.day && !days.has(row.day)) days.set(row.day, fromKey(row.day));
-    return {...row, date: days.get(row.day), tokens, machine: source.machine_id, installation: source.slot,
-      model: row.model_id, project: row.project_id, agent: row.worker_type,
+    if (!days.has(row.day)) days.set(row.day, fromKey(row.day));
+    return {...row, date: days.get(row.day), tokens, group: installation.group, installation: installation.key,
+      model: row.model_id, project: projectKey(installation, row.project_id), agent: row.worker_type,
       low: price?.usd_low ?? 0, high: price?.usd_high ?? 0, best: price?.usd_best ?? 0,
-      priced: Number(price?.usd_low != null), unpriced: Number(tokens > 0 && price?.usd_low == null),
+      unpriced: Number(tokens > 0 && price?.usd_low == null),
     };
   });
+}
+
+// Projects belong to one installation. Usage without a project is one line, and so are an installation's deleted projects.
+function projectKey(installation, id) {
+  if (!id) return '';
+  const name = installation.projects?.[id];
+  return JSON.stringify([installation.key, name ?? `Project ${id}`, name === 'Deleted project' ? 0 : id]);
 }
 
 function totals() {
@@ -125,66 +133,42 @@ function add(total, row) {
 }
 
 function tokenAmount(value) {
-  if (value < 1e6) return count.format(value);
-  const millions = value / 1e6;
-  return count.format(millions < 100 ? Math.round(millions * 10) / 10 : Math.round(millions)) + 'M';
+  return compact.format(value);
 }
 
-function money(value) {
-  return value > 0 && value < 0.01 ? '<$0.01' : usd.format(value);
+function priceText(total) {
+  return total.unpriced && !total.best ? 'unknown' : dollars.format(total.best);
 }
 
-function priceLabel(total) {
-  if (!total.priced && (total.unpriced || total.missing_usage)) return 'Unknown';
-  return bestPrice(total);
+function installationName(key) {
+  return state.installations.find(item => item.key === key)?.name ?? 'Unknown installation';
 }
 
-function bestPrice(price) {
-  return (priceRange(price) ? '≈ ' : '') + money(price.best);
-}
-
-// The bounds of an estimate with missing details, or nothing when it is exact to the cent.
-function priceRange({low, high}) {
-  return money(low) === money(high) ? '' : `range ${money(low)}-${money(high)}, some details missing`;
-}
-
-function pricePartial(total) {
-  return Boolean(total.unpriced || total.missing_usage);
-}
-
-function duration(total) {
-  if (!total.elapsed_ms) return total.missing_elapsed ? 'Unknown' : '—';
-  const minutes = Math.floor(total.elapsed_ms / 60000);
-  if (minutes === 0) return '<1m';
-  return minutes >= 60 ? `${count.format(Math.floor(minutes / 60))}h ${minutes % 60}m` : `${minutes}m`;
-}
-
-function currentDimension() {
-  return state.group === 'machine' && filters.has('machine') ? 'installation' : state.group;
-}
-
-function groupName(group, key) {
-  switch (group) {
-    case 'model': return (state.data.models[key] ?? state.base.models[key])?.model ?? (key ? `Model ${key}` : 'Unattributed model');
-    case 'project': return key ? `Project ${key}` : 'Unscoped';
-    case 'machine': return state.data.names?.machines[key] ?? `Machine ${key}`;
-    case 'installation': return state.data.names?.installations[key] ?? `Installation ${key}`;
-    case 'agent': return state.data.worker_types[key] ?? 'Unknown';
+function itemName(dimension, key) {
+  switch (dimension) {
+    case 'installation': return installationName(key);
+    case 'model': return state.base.models[key]?.model ?? (key ? `Model ${key}` : 'Unknown model');
+    case 'project': return key ? JSON.parse(key)[1] : 'No project';
+    default: return state.base.worker_types[key] ?? 'Unknown';
   }
 }
 
-function sourceStatus(source) {
-  if (source.status === 'ok' && !source.stale) return 'Current';
-  if (source.status === 'pending') return 'Awaiting first collection';
-  if (source.status === 'archived') return 'Archived source';
-  return `${source.instance_id === null ? 'No snapshot' : 'Stale snapshot'} · ${source.status === 'ok' ? 'last collection is old' : source.status}`;
+const stateNames = {ok: 'not up to date', pending: 'no data yet', no_data: 'no data yet', cached: 'not up to date',
+  offline: 'offline', refused: 'access refused', invalid: 'unreadable', needs_update: 'needs update',
+  unreadable: 'unreadable', ambiguous: 'duplicate copy', regressed: 'history changed', retained_gap: 'history incomplete',
+  archive_conflict: 'archive conflict', limit: 'not collected', storage_full: 'not collected', archived: 'archived'};
+
+// What deserves a word beside an installation's name, or nothing.
+function stateText(item) {
+  if (item.has_data && item.state === 'ok') return item.needs_update ? 'needs update' : item.stale ? 'not up to date' : '';
+  return item.state === 'ok' ? 'no data yet' : stateNames[item.state] ?? 'not up to date';
 }
 
 function bucketSize(span) {
-  if (span <= 92) return {days: 1, label: 'Daily'};
-  if (span <= 560) return {days: 7, label: 'Weekly'};
-  if (span <= 3653) return {months: 1, label: 'Monthly'};
-  return {months: 12, label: 'Yearly'};
+  if (span <= 92) return {days: 1, label: 'day'};
+  if (span <= 560) return {days: 7, label: 'week'};
+  if (span <= 3653) return {months: 1, label: 'month'};
+  return {months: 12, label: 'year'};
 }
 
 function nextBucket(start, size) {
@@ -194,27 +178,32 @@ function nextBucket(start, size) {
   return date.setUTCMonth(date.getUTCMonth() + size.months) / dayMs;
 }
 
-const minuteLabels = {1: 'Per-minute', 5: '5-minute', 15: '15-minute', 60: 'Hourly'};
+const minuteLabels = {1: 'minute', 5: '5 minutes', 15: '15 minutes', 60: 'hour'};
 
-function customEnd(custom, now) {
+// The answer the server limited to a range: the custom range, or today by the hour. Otherwise all days are filtered here.
+function answered() {
+  return state.custom ?? (state.preset === '1' ? state.hours : null);
+}
+
+function answerEnd(answer, now) {
   // A range that reaches into the future ends its chart at the present.
-  return Math.max(custom.start + 1, Math.min(custom.to, Math.max(now, custom.start) + 1));
+  return Math.max(answer.start + 1, Math.min(answer.to, Math.max(now, answer.start) + 1));
 }
 
 function emptyChart() {
-  const chart = [], {custom} = state;
-  const step = custom?.data.range.bucket_minutes;
-  const stop = custom && customEnd(custom, wallMinute(custom.data.as_of));
-  if (custom && step < dayMinutes && (!custom.rows.length || custom.rows.some(row => row.bucket_minute !== null))) {
-    for (let start = custom.start; start < stop;) {
+  const chart = [], answer = answered();
+  const step = answer?.data.range.bucket_minutes;
+  const stop = answer && answerEnd(answer, wallMinute(answer.data.as_of));
+  if (answer && step < dayMinutes && (!answer.rows.length || answer.rows.some(row => row.bucket_minute !== null))) {
+    for (let start = answer.start; start < stop;) {
       const next = Math.min((Math.floor(start / step) + 1) * step, stop);
       chart.push({start, end: next, total: totals()});
       start = next;
     }
     return {chart, size: {minutes: step, label: minuteLabels[step]}};
   }
-  const first = custom ? Math.floor(custom.start / dayMinutes) : state.start;
-  const last = custom ? Math.floor((stop - 1) / dayMinutes) : state.end;
+  const first = answer ? Math.floor(answer.start / dayMinutes) : state.start;
+  const last = answer ? Math.floor((stop - 1) / dayMinutes) : state.end;
   const size = bucketSize(last - first + 1);
   for (let start = first; start <= last;) {
     const next = Math.min(nextBucket(start, size), last + 1);
@@ -224,259 +213,164 @@ function emptyChart() {
   return {chart, size};
 }
 
-function summarize() {
-  const all = totals(), groups = new Map(), {chart, size} = emptyChart();
-  const selected = [...filters];
-  const dimension = currentDimension();
-  const sources = state.sources.filter(source =>
-    (!filters.has('machine') || filters.get('machine') === source.machine_id) &&
-    (!filters.has('installation') || filters.get('installation') === source.slot));
-  // Configured sources can be pending and have no rows or instance identity yet.
-  if (dimension === 'machine' || dimension === 'installation') {
-    for (const source of sources) {
-      const key = dimension === 'machine' ? source.machine_id : source.slot;
-      if (!groups.has(key)) groups.set(key, {key, total: totals(), sources: []});
-      groups.get(key).sources.push(source);
-    }
+// The bucket a row belongs to, or undefined for usage of a day whose time is unknown in a chart of minutes.
+function bucketOf(row, chart, size) {
+  if (size.minutes) {
+    // Adding up needs all of it, so there it counts at the end of its day.
+    if (row.bucket_minute === null && !state.cumulative) return undefined;
+    const at = row.date * dayMinutes + (row.bucket_minute ?? dayMinutes - 1);
+    const index = Math.floor(at / size.minutes) - Math.floor(chart[0].start / size.minutes);
+    return chart[Math.min(chart.length - 1, Math.max(0, index))];
   }
-  let undated = false, stalePrices = false, untimed = 0;
+  // A binary search keeps long histories bounded by the number of rows and buckets.
+  let low = 0, high = chart.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (row.date <= chart[middle].end) high = middle;
+    else low = middle + 1;
+  }
+  return chart[low];
+}
+
+function summarize() {
+  const all = totals(), {chart, size} = emptyChart(), answer = answered();
+  const groups = {main: totals(), instances: totals()}, items = new Map();
+  const installations = new Map(state.installations.filter(item => item.group === state.group)
+    .map(item => [item.key, {item, total: totals()}]));
+  const rowFilters = [...filters].filter(([key]) => key !== 'installation'), chosen = filters.get('installation');
+  let stalePrices = false, untimed = 0;
   for (const row of state.rows) {
-    // The server already limited a custom range, and may have had to answer with whole days.
-    if (!state.custom && row.date !== undefined && (row.date < state.start || row.date > state.end)) continue;
-    if (selected.some(([key, value]) => row[key] !== value)) continue;
+    if (!answer && (row.date < state.start || row.date > state.end)) continue;
+    if (row.group) add(groups[row.group], row);
+    if (row.group !== state.group || rowFilters.some(([key, value]) => row[key] !== value)) continue;
+    if (installations.has(row.installation)) add(installations.get(row.installation).total, row);
+    if (chosen !== undefined && row.installation !== chosen) continue;
     add(all, row);
     stalePrices ||= Boolean(row.api_equivalent?.stale);
-    if (!groups.has(row[dimension])) groups.set(row[dimension], {key: row[dimension], total: totals()});
-    add(groups.get(row[dimension]).total, row);
-    if (row.date === undefined) {
-      undated = true;
-    } else if (size.minutes) {
-      if (row.bucket_minute === null) {
-        untimed += row.tokens;
-        continue;
-      }
-      const at = row.date * dayMinutes + row.bucket_minute;
-      const index = Math.floor(at / size.minutes) - Math.floor(chart[0].start / size.minutes);
-      add(chart[Math.min(chart.length - 1, Math.max(0, index))].total, row);
+    if (size.minutes && row.bucket_minute === null) untimed += row.tokens;
+    const bucket = bucketOf(row, chart, size);
+    if (bucket) add(bucket.total, row);
+    if (!row.tokens) continue; // Only time or events, which this page does not show.
+    if (!items.has(row[state.dimension])) items.set(row[state.dimension], {key: row[state.dimension], total: totals()});
+    add(items.get(row[state.dimension]).total, row);
+  }
+  if (state.cumulative) {
+    for (let index = 1; index < chart.length; index++) add(chart[index].total, chart[index - 1].total);
+  }
+  return {all, groups, installations: [...installations.values()], items: [...items.values()], chart, size, untimed, stalePrices};
+}
+
+// Rows are replaced as a whole. The one with the keyboard focus keeps it.
+function replaceRows(container, nodes) {
+  const focused = container.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  container.replaceChildren(...nodes);
+  if (focused === undefined) return;
+  const again = [...container.querySelectorAll('button')].find(button => button.dataset.key === focused);
+  (again ?? (byId('filter-bar').hidden ? document.querySelector('[data-dimension][aria-pressed="true"]') : byId('reset')))
+    .focus({preventScroll: true});
+}
+
+function renderGroups({groups, all}) {
+  byId('groups').hidden = !combined;
+  byId('own-price').hidden = combined;
+  if (!combined) byId('own-price').querySelector('strong').textContent = state.base.rows.length ? priceText(all) : 'no data yet';
+  for (const button of document.querySelectorAll('[data-group]')) {
+    const {group} = button.dataset, price = button.querySelector('strong');
+    const known = state.installations.some(item => item.group === group && item.has_data);
+    button.setAttribute('aria-pressed', group === state.group);
+    price.textContent = known ? priceText(groups[group]) : 'no data yet';
+    price.classList.toggle('no-data', !known);
+  }
+}
+
+function renderFilters({all}) {
+  byId('filter-bar').hidden = !filters.size;
+  setText('filters', [...filters].map(([key, value]) => itemName(key, value)).join(' · '));
+  byId('reset').textContent = !combined ? 'Show all' : state.group === 'main' ? 'Show all of Main' : 'Show all instances';
+  const chosen = state.installations.find(item => item.key === filters.get('installation'));
+  const empty = chosen && !chosen.has_data;
+  byId('price-total').hidden = !filters.size;
+  byId('price-total').textContent = empty ? stateText(chosen) : priceText(all);
+  byId('tokens-total').textContent = empty ? stateText(chosen) : tokenAmount(all.tokens);
+}
+
+function renderInstallations({installations}) {
+  byId('installations').hidden = !combined;
+  installations.sort((a, b) => b.item.own - a.item.own || b.item.has_data - a.item.has_data ||
+    b.total.best - a.total.best || b.total.tokens - a.total.tokens ||
+    a.item.name.localeCompare(b.item.name, 'en', {numeric: true}));
+  const names = installations.map(({item}) => item.name);
+  replaceRows(byId('installation-list'), installations.map(({item, total}) => {
+    const line = element('li'), button = element('button'), name = element('span', item.name, 'name');
+    button.type = 'button';
+    button.dataset.key = item.key;
+    button.setAttribute('aria-pressed', filters.get('installation') === item.key);
+    const notes = [names.indexOf(item.name) !== names.lastIndexOf(item.name) && item.machine, item.has_data && stateText(item)];
+    const note = notes.filter(Boolean).join(' · ');
+    if (note) name.append(' ', element('small', note));
+    button.append(name, ' ');
+    if (item.has_data) {
+      const tokens = element('span', tokenAmount(total.tokens), 'number tokens');
+      tokens.append(element('span', ' tokens', 'sr-only'));
+      button.append(element('span', priceText(total), 'number'), ' ', tokens);
     } else {
-      // A binary search keeps long histories bounded by the number of rows and buckets.
-      let low = 0, high = chart.length - 1;
-      while (low < high) {
-        const middle = Math.floor((low + high) / 2);
-        if (row.date <= chart[middle].end) high = middle;
-        else low = middle + 1;
-      }
-      add(chart[low].total, row);
+      button.append(element('span', stateText(item), 'number no-data'));
     }
-  }
-  return {all, groups: [...groups.values()], chart, size, undated, untimed, stalePrices, sources, dimension};
+    button.addEventListener('click', () => toggleFilter('installation', item.key));
+    line.append(button);
+    return line;
+  }));
+  if (!installations.length) byId('installation-list').append(element('li', 'None yet.', 'note'));
 }
 
-function renderCoverage(view) {
-  const {all, undated, sources, stalePrices} = view;
-  const data = state.data;
-  const issues = [];
-  const missingSources = sources.filter(source => source.stale && source.status !== 'archived').length;
-  if (missingSources) issues.push(`${missingSources} stale or pending ${missingSources === 1 ? 'source' : 'sources'}`);
-  if (all.missing_usage || all.unattributed_models || sources.some(source => source.retained_gap)) {
-    issues.push('Historical gaps');
-  }
-  if (undated) issues.push('Undated activity');
-  if (all.unpriced) issues.push('Unknown prices');
-  if (stalePrices) issues.push('Stale prices');
-  if (data.archive_status === 'conflict') issues.push('Archive conflict');
-  else if (data.archive_status === 'unavailable') issues.push('Archive unavailable');
-  if (data.archive_configured && data.pending_documents) {
-    issues.push(data.archive_publish_enabled ? 'Archive pending' : 'Archive publication off');
-  }
-  byId('coverage-summary').textContent = issues.join(' · ') || 'Data coverage';
-  byId('coverage').classList.toggle('has-issues', Boolean(issues.length));
-  byId('coverage').hidden = false;
-
-  const details = byId('coverage-details');
-  details.replaceChildren(element('p', 'Earlier activity depends on retained reports. Totals reflect recorded usage.'));
-  if (undated) details.append(element('p', 'Undated activity is included in totals for every date range. The chart shows dated activity.'));
-  if (all.missing_usage) details.append(element('p', `${count.format(all.missing_usage)} missing usage reports in this view.`));
-  if (all.unattributed_models) details.append(element('p', `${count.format(all.unattributed_models)} contributions have incomplete model attribution.`));
-  if (all.unpriced) details.append(element('p', `${count.format(all.unpriced)} usage rows lack an applicable historical rate. Partial estimates show the known amount.`));
-  if (stalePrices) details.append(element('p', 'Some estimates use the last verified rates.'));
-  if (all.missing_elapsed) details.append(element('p', `${count.format(all.missing_elapsed)} run durations are unknown in this view.`));
-  if (scope === 'combined') {
-    const list = element('ul');
-    for (const source of sources) {
-      const last = source.last_ok ? ` · last snapshot ${fullDate.format(calendarDay(source.last_ok) * dayMs)}` : '';
-      const gap = source.retained_gap ? ' · history incomplete' : '';
-      list.append(element('li', `${groupName('installation', source.slot)} · ${groupName('machine', source.machine_id)} · ${sourceStatus(source)}${last}${gap}`));
-    }
-    details.append(list);
-    if (data.archive_configured) {
-      const published = data.archive_publish_day ? fullDate.format(fromKey(data.archive_publish_day) * dayMs) : 'never';
-      details.append(element('p', `Last archive publication ${published}. ${count.format(data.pending_documents)} staged documents.`));
-    } else {
-      details.append(element('p', 'Archive is unconfigured.'));
-    }
-    if (data.archive_status === 'conflict') details.append(element('p', 'The published archive view is shown for conflicting data.'));
-  }
-}
-
-function groupNote(dimension, item) {
-  if (dimension === 'model') {
-    if (item.key === 0) return 'Unattributed tokens and activity without a model';
-    const provider = state.data.models[item.key]?.provider;
-    return {openai: 'OpenAI', anthropic: 'Anthropic'}[provider] ?? 'Name unresolved';
-  }
-  if (dimension === 'installation') return sourceStatus(item.sources[0]);
-  if (dimension === 'machine') {
-    const n = item.sources.length;
-    return `${n} ${n === 1 ? 'installation' : 'installations'} ›`;
-  }
-  return undefined;
-}
-
-function shareCell(share, className) {
-  const cell = element('div', undefined, className);
-  const bar = element('span', undefined, 'bar');
-  bar.setAttribute('aria-hidden', 'true');
-  const fill = element('span');
-  fill.style.width = share * 100 + '%';
-  bar.append(fill);
-  const value = element('span', percent.format(share), 'share-value');
-  if (className === 'share-mobile') value.setAttribute('aria-label', `Token share ${value.textContent}`);
-  cell.append(bar, value);
-  return cell;
-}
-
-function selectedRow(dimension, key) {
-  if (filters.get(dimension) === key) {
-    filters.delete(dimension);
-  } else {
-    filters.set(dimension, key);
-  }
+function toggleFilter(dimension, key) {
+  if (filters.get(dimension) === key) filters.delete(dimension);
+  else filters.set(dimension, key);
   render();
-  if (document.activeElement === document.body) {
-    (byId('rows').querySelector('button') ?? byId('group')).focus();
-  }
 }
 
-function renderRanking({groups, all, dimension, sources}) {
-  const rows = byId('rows');
-  const focusedKey = document.activeElement?.dataset.groupKey;
-  const sortValue = item => state.metric === 'price' && state.sort === 'total' ? item.total.best : item.total.tokens;
-  const byName = (a, b) => groupName(dimension, a.key).localeCompare(groupName(dimension, b.key), 'en', {numeric: true});
-  groups.sort((a, b) => {
-    if (state.sort === 'name') return state.direction * byName(a, b);
-    if (state.metric === 'price' && state.sort === 'total' && Boolean(a.total.priced) !== Boolean(b.total.priced)) {
-      return a.total.priced ? -1 : 1;
-    }
-    return state.direction * (sortValue(a) - sortValue(b)) || byName(a, b);
-  });
-
-  byId('ranking').classList.toggle('with-time', dimension !== 'model');
-  byId('sort-name').textContent = labels[dimension] ?? 'Installation';
-  byId('sort-total').textContent = state.metric === 'price' ? 'API estimate' : 'Total tokens';
-  for (const sort of ['name', 'share', 'total']) {
-    const heading = byId(sort + '-heading');
-    if (state.sort === sort) heading.setAttribute('aria-sort', state.direction < 0 ? 'descending' : 'ascending');
-    else heading.removeAttribute('aria-sort');
+function renderBreakdown({items}) {
+  const {dimension, direction, sort} = state;
+  const byName = (a, b) => itemName(dimension, a.key).localeCompare(itemName(dimension, b.key), 'en', {numeric: true});
+  const unknown = item => Number(priceText(item.total) === 'unknown');
+  items.sort((a, b) => sort === 'name' ? direction * byName(a, b)
+    : (sort === 'best' && unknown(a) - unknown(b)) || direction * (a.total[sort] - b.total[sort]) || byName(a, b));
+  for (const button of document.querySelectorAll('[data-dimension]')) {
+    button.setAttribute('aria-pressed', button.dataset.dimension === dimension);
   }
-
-  const fragment = document.createDocumentFragment();
-  let restoreFocus;
-  for (const {key, total, sources: groupSources} of groups) {
-    const row = element('tr');
+  for (const button of document.querySelectorAll('[data-sort]')) {
+    if (button.dataset.sort === 'name') button.textContent = dimensionNames[dimension];
+    if (button.dataset.sort === sort) button.parentElement.setAttribute('aria-sort', direction < 0 ? 'descending' : 'ascending');
+    else button.parentElement.removeAttribute('aria-sort');
+  }
+  const names = items.map(item => itemName(dimension, item.key));
+  replaceRows(byId('rows'), items.map(({key, total}, index) => {
+    const row = element('tr'), heading = element('th'), button = element('button', names[index], 'name');
     const active = filters.get(dimension) === key;
     row.classList.toggle('selected', active);
-    const name = element('th');
-    name.scope = 'row';
-    const button = element('button', groupName(dimension, key), 'row-filter');
+    heading.scope = 'row';
     button.type = 'button';
-    if (dimension !== 'machine') button.setAttribute('aria-pressed', active);
-    else button.setAttribute('aria-label', `${button.textContent}, view installations`);
-    button.dataset.groupKey = `${dimension}:${key}`;
-    row.addEventListener('click', () => {
-      button.focus({preventScroll: true});
-      selectedRow(dimension, key);
-    });
-    if (button.dataset.groupKey === focusedKey) restoreFocus = button;
-    name.append(button);
-    const note = groupNote(dimension, {key, sources: groupSources});
-    if (note) name.append(element('small', note, 'group-note'));
-    const share = all.tokens ? total.tokens / all.tokens : 0;
-    name.append(shareCell(share, 'share-mobile'));
-    const shareColumn = element('td', undefined, 'share-column');
-    shareColumn.append(shareCell(share, 'share-detail'));
-    const noSnapshot = groupSources?.every(source => source.instance_id === null);
-    const rowValue = noSnapshot ? '—' : state.metric === 'price' ? priceLabel(total) : count.format(total.tokens);
-    const totalCell = element('td', rowValue, 'numeric');
-    const incomplete = pricePartial(total) || groupSources?.some(source => source.stale && source.status !== 'archived');
-    if (state.metric === 'price' && total.priced && incomplete) totalCell.append(element('small', 'Partial', 'group-note'));
-    const time = duration(total);
-    if (dimension !== 'model') {
-      const suffix = total.missing_elapsed && total.elapsed_ms ? ' · partial' : '';
-      totalCell.append(element('small', `Run time ${time}${suffix}`, 'time-mobile'));
+    button.dataset.key = `${dimension}:${key}`;
+    button.setAttribute('aria-pressed', active);
+    if (dimension === 'project' && key && names.indexOf(names[index]) !== names.lastIndexOf(names[index])) {
+      button.append(' ', element('small', installationName(JSON.parse(key)[0])));
     }
-    const timeCell = element('td', time, 'numeric time-column');
-    if (total.missing_elapsed && total.elapsed_ms) timeCell.append(element('small', 'Partial', 'group-note'));
-    row.append(name, shareColumn, totalCell, timeCell);
-    fragment.append(row);
-  }
-  rows.replaceChildren(fragment);
-  restoreFocus?.focus({preventScroll: true});
-
-  const empty = !groups.length;
-  byId('ranking').hidden = empty;
-  byId('empty').hidden = !empty;
-  byId('empty').textContent = 'No recorded activity in this date range.';
-  byId('filter-bar').hidden = filters.size === 0;
-  byId('filters').textContent = [...filters].map(([key, value]) => groupName(key, value)).join(' / ');
-
-  const detail = byId('details');
-  detail.replaceChildren();
-  const cached = all.cache_read + all.cache_write;
-  const fields = [
-    ['Fresh input', count.format(all.fresh_input)], ['Cached', count.format(cached), `${count.format(all.cache_read)} read · ${count.format(all.cache_write)} written`],
-    ['Output', count.format(all.output)], ['Completed jobs', count.format(all.completed_jobs)],
-    ['Repair attempts', count.format(all.repair_attempts)], ['Run time', duration(all),
-      all.missing_elapsed ? `${count.format(all.missing_elapsed)} unknown` : undefined],
-  ];
-  for (const [label, value, note] of fields) {
-    const item = element('div'), amount = element('dd', value);
-    if (note) amount.append(element('small', note));
-    item.append(element('dt', label), amount);
-    detail.append(item);
-  }
-  const priced = state.metric === 'price';
-  const partial = pricePartial(all) || sources.some(source => source.stale && source.status !== 'archived') ||
-    state.data.archive_status === 'conflict';
-  byId('headline-value').textContent = priced
-    ? (partial && !all.priced ? 'Unknown' : priceLabel(all)) : count.format(all.tokens);
-  byId('headline-label').textContent = priced
-    ? (partial && all.priced ? 'Partial API estimate · USD' : 'Estimated direct API price · USD')
-    : 'Recorded tokens';
-  byId('headline-range').textContent = priced && all.priced ? priceRange(all) : '';
+    row.addEventListener('click', () => toggleFilter(dimension, key));
+    heading.append(button);
+    row.append(heading, element('td', priceText(total), 'number'), element('td', tokenAmount(total.tokens), 'number tokens'));
+    return row;
+  }));
+  byId('ranking').hidden = !items.length;
+  byId('empty').hidden = Boolean(items.length);
 }
 
-const plot = byId('plot');
-const ctx = plot.getContext('2d');
-const plotArea = {left: 57, right: 12, top: 12, bottom: 29};
-
-function chartAmount(total) {
-  if (state.metric === 'price') return total.priced ? total.best : 0;
-  if (state.metric === 'share') return state.totalTokens ? total.tokens / state.totalTokens : 0;
-  return total.tokens;
-}
-
-function axisValue(value) {
-  if (state.metric === 'price') return value >= 1000 ? '$' + compact.format(value) : money(value);
-  return state.metric === 'share' ? percent.format(value) : compact.format(value);
-}
+// Charts
 
 function niceCeiling(max) {
-  if (max <= 0) return state.metric === 'share' ? 1 : state.metric === 'price' ? 0.04 : 4;
-  const interval = max / 4;
+  // Whole steps only, because neither chart shows a fraction of a dollar or of a token.
+  const interval = Math.max(1, max / 4);
   const power = 10 ** Math.floor(Math.log10(interval));
-  const step = [1, 2, 2.5, 5, 10].find(n => n * power >= interval) * power;
-  return state.metric === 'share' ? Math.min(1, step * 4) : step * 4;
+  return 4 * power * (power > 1 ? [1, 2, 2.5, 5, 10] : [1, 2, 5, 10]).find(step => step * power >= interval);
 }
 
 function bucketLabel(bucket) {
@@ -493,93 +387,118 @@ function tickLabel(bucket) {
   return (oneDay ? '' : dateFormat.format(bucket.start * 60000) + ' ') + clockText(bucket.start);
 }
 
-function chartReadout(bucket) {
-  if (state.metric === 'price') {
-    return priceLabel(bucket.total) + (bucket.total.priced && pricePartial(bucket.total) ? ' · partial' : '');
-  }
-  const value = count.format(bucket.total.tokens) + ' tokens';
-  return state.metric === 'share' ? percent.format(chartAmount(bucket.total)) + ' · ' + value : value;
-}
+// Both charts are the same thing over the same buckets; only the amount differs.
+function makeChart(name, field, readout, axis) {
+  const plot = byId(name + '-plot'), reading = byId(name + '-reading'), ctx = plot.getContext('2d');
+  const area = {left: 44, right: 8, top: 10, bottom: 26};
+  let active = -1;
 
-function drawChart() {
-  if (!state.chart.length || !plot.clientWidth) return;
-  const {left, right, top, bottom} = plotArea;
-  const width = plot.clientWidth, height = plot.clientHeight;
-  const plotWidth = width - left - right, plotHeight = height - top - bottom;
-  const pixelRatio = window.devicePixelRatio || 1;
-  const pixelWidth = Math.round(width * pixelRatio), pixelHeight = Math.round(height * pixelRatio);
-  if (plot.width !== pixelWidth) plot.width = pixelWidth;
-  if (plot.height !== pixelHeight) plot.height = pixelHeight;
-  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
+  function draw() {
+    if (!state.chart || !plot.clientWidth) return;
+    const {chart} = state, width = plot.clientWidth, height = plot.clientHeight, ratio = window.devicePixelRatio || 1;
+    const pixelWidth = Math.round(width * ratio), pixelHeight = Math.round(height * ratio);
+    if (plot.width !== pixelWidth) plot.width = pixelWidth;
+    if (plot.height !== pixelHeight) plot.height = pixelHeight;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const style = getComputedStyle(document.body), colour = key => style.getPropertyValue('--' + key);
+    ctx.font = '11px ' + style.fontFamily;
+    ctx.textBaseline = 'middle';
 
-  const max = niceCeiling(Math.max(...state.chart.map(bucket => chartAmount(bucket.total))));
-  ctx.font = '11px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'middle';
-  for (let i = 0; i <= 4; i++) {
-    const y = top + plotHeight * (1 - i / 4);
-    ctx.fillStyle = '#dce6e1';
-    ctx.fillRect(left, Math.round(y), plotWidth, 1);
-    ctx.fillStyle = '#546863';
-    ctx.fillText(axisValue(max * i / 4), left - 9, y, left - 10);
-  }
-
-  const cellWidth = plotWidth / state.chart.length;
-  const barWidth = Math.min(cellWidth * 0.68, 54);
-  for (const [index, bucket] of state.chart.entries()) {
-    const x = left + index * cellWidth;
-    const active = index === state.activeBucket;
-    if (active) {
-      ctx.fillStyle = '#e7f2ed';
-      ctx.fillRect(x, top, cellWidth, plotHeight);
+    const max = niceCeiling(Math.max(...chart.map(bucket => bucket.total[field])));
+    const values = [0, 1, 2, 3, 4].map(step => axis(max * step / 4));
+    area.left = Math.max(40, ...values.map(text => Math.ceil(ctx.measureText(text).width) + 10));
+    const {left, top} = area, plotWidth = width - left - area.right, plotHeight = height - top - area.bottom;
+    ctx.textAlign = 'right';
+    for (const [step, text] of values.entries()) {
+      const y = Math.round(top + plotHeight * (1 - step / 4));
+      ctx.fillStyle = colour('border');
+      ctx.fillRect(left, y, plotWidth, 1);
+      ctx.fillStyle = colour('muted');
+      ctx.fillText(text, left - 8, y);
     }
-    const value = chartAmount(bucket.total);
-    const unknown = state.metric === 'price' && pricePartial(bucket.total) && !bucket.total.priced;
-    if (!value && !unknown) continue;
-    const barHeight = unknown ? 4 : Math.max(2, plotHeight * value / max);
-    const barX = x + (cellWidth - barWidth) / 2;
-    const barY = top + plotHeight - barHeight;
-    ctx.fillStyle = unknown ? '#a06731' : active ? '#115342' : '#28816b';
-    const radius = Math.min(3, barWidth / 2, barHeight / 2);
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, barWidth, barHeight, [radius, radius, 0, 0]);
-    ctx.fill();
-  }
 
-  const ticks = Math.min(state.chart.length, Math.max(2, Math.floor(plotWidth / 108)));
-  for (let i = 0; i < ticks; i++) {
-    const index = ticks === 1 ? 0 : Math.round(i * (state.chart.length - 1) / (ticks - 1));
-    const label = tickLabel(state.chart[index]);
-    const center = left + (index + 0.5) * cellWidth;
+    const cell = plotWidth / chart.length, barWidth = Math.min(cell * 0.7, 48);
+    for (const [index, bucket] of chart.entries()) {
+      const x = left + index * cell, value = bucket.total[field];
+      if (index === active) {
+        ctx.fillStyle = colour('accent-bg');
+        ctx.fillRect(x, top, cell, plotHeight);
+      }
+      if (!value) continue;
+      const barHeight = Math.max(2, plotHeight * value / max), radius = Math.min(3, barWidth / 2, barHeight / 2);
+      ctx.fillStyle = colour(index === active ? 'accent' : 'accent-solid');
+      ctx.beginPath();
+      ctx.roundRect(x + (cell - barWidth) / 2, top + plotHeight - barHeight, barWidth, barHeight, [radius, radius, 0, 0]);
+      ctx.fill();
+    }
+
+    const every = Math.ceil(chart.length / Math.max(2, Math.floor(plotWidth / 80)));
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#546863';
-    const half = ctx.measureText(label).width / 2 + 2;
-    ctx.fillText(label, Math.min(width - half, Math.max(left + half, center)), height - 12);
+    ctx.fillStyle = colour('muted');
+    for (let index = 0; index < chart.length; index += every) {
+      const label = tickLabel(chart[index]), half = ctx.measureText(label).width / 2 + 2;
+      ctx.fillText(label, Math.min(width - half, Math.max(left + half, left + (index + 0.5) * cell)), height - 10);
+    }
+
+    const bucket = chart[active];
+    reading.classList.toggle('reading', Boolean(bucket));
+    const idle = chart.some(item => item.total.tokens)
+      ? `${state.cumulative ? 'Adding up per' : 'Per'} ${state.chartSize.label}` : 'No activity in this period';
+    const text = bucket ? `${bucketLabel(bucket)} · ${readout(bucket.total)}` : idle;
+    if (reading.textContent !== text) reading.textContent = text;
   }
 
-  const bucket = state.chart[state.activeBucket];
-  byId('chart-value').textContent = bucket ? `${bucketLabel(bucket)} · ${chartReadout(bucket)}` : '';
+  function read(index) {
+    const next = Math.min(state.chart.length - 1, Math.max(-1, index));
+    if (next === active) return;
+    active = next;
+    draw();
+  }
+
+  function point(event) {
+    const x = event.clientX - plot.getBoundingClientRect().left - area.left;
+    const width = plot.clientWidth - area.left - area.right;
+    read(x < 0 || x >= width ? -1 : Math.floor(x / width * state.chart.length));
+  }
+
+  plot.addEventListener('pointerdown', point);
+  plot.addEventListener('pointermove', point);
+  // A lifted finger leaves too, just before the tap gives the focus. What it touched stays readable.
+  plot.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'mouse' && document.activeElement !== plot) read(-1);
+  });
+  plot.addEventListener('pointercancel', () => read(-1));
+  plot.addEventListener('focus', () => { if (active < 0) read(0); });
+  plot.addEventListener('blur', () => read(-1));
+  plot.addEventListener('keydown', event => {
+    const index = {ArrowLeft: Math.max(0, active - 1), ArrowRight: active + 1, Home: 0, End: state.chart.length - 1}[event.key];
+    if (index === undefined) return;
+    event.preventDefault();
+    read(index);
+  });
+  new ResizeObserver(draw).observe(plot);
+  return {draw, update(before) { // The period being read stays, if the new chart still has it.
+    const start = before?.[active]?.start;
+    active = document.activeElement === plot ? Math.max(0, state.chart.findIndex(bucket => bucket.start === start)) : -1;
+    draw();
+  }};
 }
 
-function renderChart({chart, size, all, untimed}) {
-  const reading = state.chart[state.activeBucket]?.start;
-  state.chart = chart;
-  state.chartSize = size;
-  state.totalTokens = all.tokens;
-  state.activeBucket = document.activeElement === plot ? Math.max(0, chart.findIndex(bucket => bucket.start === reading)) : -1;
-  const hasActivity = chart.some(bucket => bucket.total.tokens || bucket.total.missing_usage);
-  const unknownPrice = state.metric === 'price' &&
-    chart.some(bucket => pricePartial(bucket.total) && !bucket.total.priced);
-  byId('chart-period').textContent = hasActivity
-    ? `${size.label} ${state.metric === 'share' ? 'share of recorded tokens' : state.metric === 'price' ? 'API estimates (USD)' : 'recorded tokens'}${unknownPrice ? ' · unknown price markers' : ''}${untimed ? ` · ${tokenAmount(untimed)} tokens without a time are not charted` : ''}`
-    : 'No dated token activity in this range';
-  drawChart();
+const charts = [
+  makeChart('price', 'best', priceText, value => dollars.format(value)),
+  makeChart('tokens', 'tokens', total => count.format(total.tokens) + ' tokens', tokenAmount),
+];
+
+function renderCharts({chart, size}) {
+  const before = state.chart;
+  Object.assign(state, {chart, chartSize: size});
+  for (const each of charts) each.update(before);
 }
 
 function renderRange() {
   const {start, end, minimum, last, custom} = state;
-  setText('dates', (custom ? 'Custom range · ' + rangeText(custom) : dates(start, end)) + ' · Tbilisi');
+  setText('dates', 'Shown: ' + (custom ? rangeText(custom) : dates(start, end)) + ' · Tbilisi');
   byId('dates').setAttribute('aria-live', custom ? 'polite' : 'off');
   for (const [id, value] of [['range-start', start], ['range-end', end]]) {
     const input = byId(id);
@@ -596,6 +515,8 @@ function renderRange() {
   for (const button of document.querySelectorAll('[data-preset]')) {
     button.setAttribute('aria-pressed', button.dataset.preset === state.preset);
   }
+  // A period from More is not one of the five buttons, so the closed disclosure names it.
+  setText('more-range', custom ? 'Custom range: ' + rangeText(custom) : state.preset ? '' : dates(start, end));
   const saved = lastRange(), offer = byId('custom-last');
   offer.hidden = !saved || (custom?.from === saved.from && custom.to === saved.to);
   if (saved) offer.textContent = 'Last range: ' + rangeText(saved);
@@ -616,6 +537,12 @@ function lastRange() {
   }
 }
 
+// The installations whose usage is on the page now.
+function shownInstallations() {
+  const chosen = filters.get('installation');
+  return state.installations.filter(item => item.group === state.group && (chosen === undefined || item.key === chosen));
+}
+
 function wholeDaysNote(range, slots) {
   const reasons = new Map();
   for (const item of range.whole_days) {
@@ -626,7 +553,7 @@ function wholeDaysNote(range, slots) {
     found.slots.add(item.slot);
   }
   const parts = [...reasons].map(([reason, found]) => {
-    const names = [...found.slots].map(slot => groupName('installation', slot)).join(', ');
+    const names = [...found.slots].map(slot => slots.get(slot)).join(', ');
     const why = {
       older_than_minute_detail: 'older than 30 days',
       daily_only_source: `${names} ${found.slots.size === 1 ? 'needs' : 'need'} an update`,
@@ -636,13 +563,13 @@ function wholeDaysNote(range, slots) {
   return parts.length ? 'Whole days counted: ' + parts.join(', ') : '';
 }
 
-function renderRangeNote({sources}) {
+function renderRangeNote({untimed}) {
   const notes = [], {custom} = state;
   if (state.applying) {
     notes.push('Loading the custom range…');
   } else if (custom) {
     const {range, unknown_time: unknown} = custom.data;
-    const slots = new Set(sources.map(source => source.slot));
+    const slots = new Map(shownInstallations().map(item => [item.slot, item.name]));
     if (custom.from < custom.start) notes.push(`Statistics begin ${stampText(fromIso(range.statistics_start))}`);
     notes.push(wholeDaysNote(range, slots));
     const missing = unknown.days.filter(item => !item.included && slots.has(item.slot))
@@ -651,22 +578,25 @@ function renderRangeNote({sources}) {
     const everything = ['model', 'project', 'agent'].some(key => filters.has(key)) ? ' (all models, projects and agents)' : '';
     if (missing) notes.push(`Not included: ${tokenAmount(missing)} tokens with no recorded time${everything}`);
   }
+  if (untimed && !state.applying) {
+    notes.push(`${tokenAmount(untimed)} tokens without a time are ${state.cumulative ? 'added at the end of their day' : 'not in the charts'}`);
+  }
   setText('range-note', notes.filter(Boolean).join(' · '));
 }
 
 function render() {
   const view = summarize();
+  renderGroups(view);
+  renderFilters(view);
   renderRange();
   renderRangeNote(view);
-  renderCoverage(view);
-  renderRanking(view);
-  renderChart(view);
+  renderInstallations(view);
+  renderBreakdown(view);
+  renderSources(view);
+  renderCharts(view);
 }
 
 function showRange() {
-  Object.assign(state, state.custom ? {data: state.custom.data, rows: state.custom.rows}
-    : {data: state.base, rows: state.baseRows});
-  state.sources = state.data.sources;
   if (state.custom) {
     // The slider has whole days only. It shows the days the custom range touches.
     const day = minute => Math.min(state.last, Math.max(state.first, Math.floor(minute / dayMinutes)));
@@ -675,6 +605,7 @@ function showRange() {
     state.end = state.preset === 'all' ? state.last : state.today;
     state.start = state.preset === 'all' ? state.first : state.today - Number(state.preset) + 1;
   }
+  state.rows = (answered() ?? state.base).rows;
   state.minimum = Math.min(state.first, state.start);
 }
 
@@ -691,7 +622,23 @@ function setPreset(preset) {
   state.preset = preset;
   showRange();
   render();
+  if (preset === '1' && !state.hours) loadHours();
 }
+
+function todayRange() {
+  return {from: state.today * dayMinutes, to: (state.today + 1) * dayMinutes};
+}
+
+// Today is one bar until its hours arrive, and stays one if they cannot be read.
+async function loadHours() {
+  const range = todayRange(), chosen = selection;
+  const data = await fetchUsage(rangeQuery(range, 60)).catch(() => null);
+  if (!data || chosen !== selection || range.from !== todayRange().from) return;
+  state.hours = answerFor(range, data);
+  showRange();
+  render();
+}
+
 
 let selection = 0; // Changes with every chosen range, so a slow answer to an earlier choice is dropped.
 
@@ -703,16 +650,16 @@ function customError(message, ...invalid) {
   }
 }
 
-function customQuery({from, to}) {
+function rangeQuery({from, to}, bucket) {
   const query = new URLSearchParams({from: isoMinute(from), to: isoMinute(to)});
   const tomorrow = (calendarDay(Date.now() / 1000) + 1) * dayMinutes;
   const span = Math.min(to, Math.max(tomorrow, from)) - from;
-  const bucket = [1, 5, 15, 60].find(size => span / size <= 100);
+  bucket ??= [1, 5, 15, 60].find(size => span / size <= 100);
   if (bucket) query.set('bucket', bucket);
   return '?' + query;
 }
 
-function customRange({from, to}, data) {
+function answerFor({from, to}, data) {
   return {from, to, start: Math.max(from, fromIso(data.range.from)), data, rows: unpack(data)};
 }
 
@@ -723,7 +670,7 @@ async function applyCustom(range) {
   render();
   let message;
   try {
-    const custom = customRange(range, await fetchUsage(customQuery(range)));
+    const custom = answerFor(range, await fetchUsage(rangeQuery(range)));
     if (chosen !== selection) return;
     state.custom = custom;
     closeWeekly();
@@ -783,54 +730,37 @@ for (const [id, side] of [['range-start', 'start'], ['range-end', 'end']]) {
 for (const button of document.querySelectorAll('[data-preset]')) {
   button.addEventListener('click', () => setPreset(button.dataset.preset));
 }
-for (const button of document.querySelectorAll('[data-metric]')) {
+for (const button of document.querySelectorAll('[data-group]')) {
   button.addEventListener('click', () => {
-    state.metric = button.dataset.metric;
-    for (const option of button.parentElement.children) option.setAttribute('aria-pressed', option === button);
+    state.group = button.dataset.group;
+    filters.clear();
+    render();
+  });
+}
+for (const button of document.querySelectorAll('[data-dimension]')) {
+  button.addEventListener('click', () => {
+    state.dimension = button.dataset.dimension;
     render();
   });
 }
 for (const button of document.querySelectorAll('[data-sort]')) {
   button.addEventListener('click', () => {
-    const sort = button.dataset.sort;
+    const {sort} = button.dataset;
     state.direction = state.sort === sort ? -state.direction : sort === 'name' ? 1 : -1;
     state.sort = sort;
     render();
   });
 }
-byId('group').addEventListener('change', event => {
-  state.group = event.target.value;
+byId('cumulative').addEventListener('click', event => {
+  state.cumulative = !state.cumulative;
+  event.currentTarget.setAttribute('aria-pressed', state.cumulative);
   render();
 });
 byId('reset').addEventListener('click', () => {
   filters.clear();
   render();
-  byId('group').focus();
+  document.querySelector(combined ? '[data-group][aria-pressed="true"]' : '[data-dimension][aria-pressed="true"]').focus({preventScroll: true});
 });
-
-function focusBucket(index) {
-  const next = Math.min(state.chart.length - 1, Math.max(-1, index));
-  if (next === state.activeBucket) return;
-  state.activeBucket = next;
-  drawChart();
-}
-
-plot.addEventListener('pointermove', event => {
-  const x = event.clientX - plot.getBoundingClientRect().left - plotArea.left;
-  const width = plot.clientWidth - plotArea.left - plotArea.right;
-  focusBucket(x < 0 || x >= width ? -1 : Math.floor(x / width * state.chart.length));
-});
-plot.addEventListener('pointerleave', () => { if (document.activeElement !== plot) focusBucket(-1); });
-plot.addEventListener('focus', () => { if (state.activeBucket < 0) focusBucket(0); });
-plot.addEventListener('blur', () => focusBucket(-1));
-plot.addEventListener('keydown', event => {
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-  event.preventDefault();
-  const index = {ArrowLeft: Math.max(0, state.activeBucket - 1), ArrowRight: state.activeBucket + 1,
-    Home: 0, End: state.chart.length - 1}[event.key];
-  focusBucket(index);
-});
-new ResizeObserver(drawChart).observe(plot);
 
 // Weekly allowance
 
@@ -847,15 +777,15 @@ function ageText(seconds) {
   return `${Math.floor(minutes / dayMinutes)} days ago`;
 }
 
-function weeklyPrice({usd_low: low, usd_high: high, usd_best: best}) {
-  return low === null ? {text: 'Unknown', range: ''} : {text: bestPrice({low, high, best}), range: priceRange({low, high})};
+function weeklyPrice({usd_best: best}) {
+  return best === null ? 'Unknown' : dollars.format(best);
 }
 
 function weeklyCard(key, item) {
   const {estimate, recorded} = item;
   const card = element('article', undefined, 'weekly-card');
   card.setAttribute('aria-label', providerNames[key]);
-  card.append(element('h4', providerNames[key]));
+  card.append(element('h3', providerNames[key]));
   const used = element('p', undefined, 'weekly-used');
   if (item.used_percent === null) {
     used.append(element('strong', 'Unknown'));
@@ -866,7 +796,7 @@ function weeklyCard(key, item) {
   }
   card.append(used);
   if (item.used_percent !== null) {
-    const bar = element('span', undefined, 'bar'), fill = element('span');
+    const bar = element('span', undefined, 'weekly-bar'), fill = element('span');
     bar.setAttribute('aria-hidden', 'true');
     fill.style.width = Math.min(100, item.used_percent) + '%';
     bar.append(fill);
@@ -882,20 +812,16 @@ function weeklyCard(key, item) {
   field('Next reset', item.resets_at === null ? 'Unknown' : timeText(item.resets_at));
   field('Tokens since then', recorded ? tokenAmount(recorded.tokens) : 'Unknown',
     recorded ? `${recorded.from === item.window_start ? '' : `from ${timeText(recorded.from)} `}up to ${timeText(recorded.to)}` : undefined);
-  const value = recorded?.tokens ? weeklyPrice(recorded) : {text: recorded ? '—' : 'Unknown', range: ''};
-  field('API value since then', value.text,
-    [value.range, recorded?.assumed && 'Includes assumed prices'].filter(Boolean).join(' · '));
+  field('API value since then', !recorded ? 'Unknown' : recorded.tokens ? weeklyPrice(recorded) : '—');
   const available = estimate.status !== 'unavailable';
   // Main can only pair the percentage with usage it has already collected, so this may be a slightly earlier reading.
   const paired = available && estimate.reading_at !== item.observed_at
     ? `From the ${percent.format(estimate.reading_percent / 100)} reading at ${timeText(estimate.reading_at)}` : undefined;
-  field('Full week, tokens', available ? 'About ' + tokenAmount(estimate.tokens) : 'Unavailable', paired);
-  const week = weeklyPrice(estimate);
-  field('Full week, API value', !available ? 'Unavailable'
-    : estimate.usd_low === null ? 'Unknown' : week.range ? week.text : 'About ' + week.text, week.range);
+  field('Estimated full week, tokens', available ? tokenAmount(estimate.tokens) : 'Unavailable', paired);
+  field('Estimated full week, API value', available ? weeklyPrice(estimate) : 'Unavailable');
   card.append(list);
   if (estimate.reasons.length) {
-    const reasons = element('div', undefined, 'weekly-reasons'), points = element('ul');
+    const reasons = element('div', undefined, 'weekly-reasons warning'), points = element('ul');
     reasons.append(element('p', {rough: 'Rough estimate', unavailable: 'No estimate'}[estimate.status] ?? 'Note'), points);
     points.append(...estimate.reasons.map(reason => element('li', reason.text)));
     card.append(reasons);
@@ -931,7 +857,52 @@ byId('weekly-retry').addEventListener('click', () => {
   loadWeekly();
 });
 
-// Prices
+// Technical details
+
+function section(title, lines, empty = 'None.') {
+  const list = element('ul');
+  list.append(...lines.map(line => element('li', line)));
+  return [element('h3', title), lines.length ? list : element('p', empty)];
+}
+
+function numbered(amount, singular, plural) {
+  return `${count.format(amount)} ${amount === 1 ? singular : plural}`;
+}
+
+function renderSources({all, stalePrices}) {
+  const data = state.base, gaps = [];
+  if (all.missing_usage) gaps.push(`${numbered(all.missing_usage, 'usage report is', 'usage reports are')} missing.`);
+  if (all.unattributed_models) gaps.push(`${numbered(all.unattributed_models, 'contribution has', 'contributions have')} incomplete model attribution.`);
+  const prices = [all.unpriced
+    ? `Part of the price is unknown: ${numbered(all.unpriced, 'usage row has', 'usage rows have')} no applicable price. The known amount is shown.`
+    : 'Every part has a price.'];
+  if (all.high - all.low >= 0.005) {
+    prices.push(`Between ${cents.format(all.low)} and ${cents.format(all.high)}, because some details that decide the price are missing. The most likely amount is shown.`);
+  }
+  if (stalePrices) prices.push('Some prices could not be checked recently. The last verified ones are used.');
+  prices.push('Prices are what direct API use would cost, not what subscriptions cost.');
+  const nodes = [...section('Gaps in the current selection', gaps), ...section('Price of the current selection', prices)];
+  if (combined) {
+    const incomplete = new Set(data.sources.filter(source => source.retained_gap).map(source => source.slot));
+    nodes.unshift(...section('Sources', state.installations.map(item => {
+      const last = item.last_ok ? `last read ${timeText(item.last_ok)}` : '';
+      return [item.name, item.machine !== item.name && item.machine, stateText(item) || 'up to date', last,
+        incomplete.has(item.slot) && item.state !== 'retained_gap' && 'history incomplete'].filter(Boolean).join(' · ') +
+        (item.reason ? `. ${item.reason}` : '');
+    })));
+    const archive = [];
+    if (!data.archive_configured) archive.push('Not configured.');
+    else {
+      if (data.archive_status === 'conflict') archive.push('Conflict: the published data is shown.');
+      else if (data.archive_status) archive.push('Unavailable.');
+      if (!data.archive_publish_enabled) archive.push('Publication is off.');
+      const published = data.archive_publish_day ? fullDate.format(fromKey(data.archive_publish_day) * dayMs) : 'never';
+      archive.push(`Last publication: ${published}. ${numbered(data.pending_documents, 'document is', 'documents are')} waiting.`);
+    }
+    nodes.push(...section('Archive', archive));
+  }
+  byId('technical-sources').replaceChildren(...nodes);
+}
 
 function modelLabel(info) {
   return info.model ?? `Model ${info.model_id}`;
@@ -966,37 +937,33 @@ function assumedNote(info) {
 }
 
 function renderPrices() {
-  const data = state.base, box = byId('price-details');
+  const data = state.base, box = byId('technical-prices');
   const open = new Set([...box.querySelectorAll('details[open]')].map(node => node.dataset.model));
   const focused = box.contains(document.activeElement) ? document.activeElement.parentElement.dataset.model : undefined;
   const models = Object.values(data.models).sort((a, b) => modelLabel(a).localeCompare(modelLabel(b), 'en', {numeric: true}));
   const missing = new Map(data.unpriced_models.map(info => [info.model_id, `${modelLabel(info)}: ${info.reason}`]));
   const assumed = new Set();
-  for (const row of state.baseRows) {
+  for (const row of data.rows) {
     if (row.api_equivalent?.assumed) assumed.add(row.model_id);
     if (row.model_id && row.unpriced && !missing.has(row.model_id)) {
-      missing.set(row.model_id, `${groupName('model', row.model_id)}: no price for one of its token types`);
+      missing.set(row.model_id, `${itemName('model', row.model_id)}: no price for one of its token types`);
     }
   }
-  const section = (title, lines, empty) => {
-    const list = element('ul');
-    list.append(...lines.map(line => element('li', line)));
-    return [element('h3', title), lines.length ? list : element('p', empty)];
-  };
   const checks = Object.entries(data.pricing).map(([key, check]) => {
+    const held = check.held_prices?.length ? ` · ${numbered(check.held_prices.length, 'price is', 'prices are')} held for review` : '';
     const last = check.last_success_at ? timeText(check.last_success_at) : 'never';
     const failed = check.error ? ` · check at ${timeText(check.last_attempt_at)} failed: ${check.error}` : '';
-    return `${providerNames[key] ?? key}: ${last}${failed}`;
+    return `${providerNames[key] ?? key}: ${last}${failed}${held}`;
   });
-  box.replaceChildren(element('h2', 'Prices'),
-    element('p', 'All recorded usage, USD per million tokens, Tbilisi time.'),
-    ...section('Missing prices', [...missing.values()], 'None.'),
+  box.replaceChildren(
+    ...section('Missing prices', [...missing.values()]),
     ...section('Assumed prices', models.filter(info => assumed.has(info.model_id))
-      .map(info => `${modelLabel(info)}: ${assumedNote(info)}`), 'None.'),
-    ...section('Last successful price check', checks, 'None.'),
-    element('h3', 'Price history'));
+      .map(info => `${modelLabel(info)}: ${assumedNote(info)}`)),
+    ...section('Price sources, last successful check', checks),
+    element('h3', 'Price history'),
+    element('p', 'USD per million tokens, Tbilisi time.'));
   const priced = models.filter(info => info.price_history.length);
-  if (!priced.length) box.append(element('p', 'None.'));
+  if (!priced.length) box.append(element('p'));
   for (const info of priced) {
     const history = element('details'), corrections = info.price_history.filter(entry => entry.kind === 'correction').length;
     history.dataset.model = info.model_id;
@@ -1030,72 +997,77 @@ async function fetchJson(url) {
 }
 
 function fetchUsage(query = '') {
-  return fetchJson('/api/usage/' + scope + query);
+  return fetchJson(`/api/usage/${combined ? 'combined' : 'local'}${query}`);
 }
 
 function setBase(data) {
-  const rows = unpack(data);
-  const today = calendarDay(data.as_of);
+  const rows = unpack(data), today = calendarDay(data.as_of);
   let first = today, last = today;
   for (const row of rows) {
-    if (row.date === undefined) continue;
     first = Math.min(first, row.date);
     last = Math.max(last, row.date);
   }
-  Object.assign(state, {base: data, baseRows: rows, today, first, last});
+  if (today !== state.today) state.hours = null;
+  Object.assign(state, {base: {...data, rows}, installations: data.installations, today, first, last});
 }
 
-function sessionExpired() {
+function loadFailed(error, message) {
   const status = byId('load-status');
   status.hidden = false;
-  status.replaceChildren('Session expired. ', element('a', 'Sign in'));
-  status.lastElementChild.href = '/';
+  status.textContent = message;
+  byId('retry').hidden = error.status === 401;
+  if (error.status !== 401) return;
+  const link = element('a', 'Sign in');
+  link.href = '/';
+  link.target = '_top';
+  status.replaceChildren('Session expired. ', link);
+}
+
+function loadWorked() {
+  byId('load-status').hidden = true;
+  byId('retry').hidden = true;
 }
 
 let loadedAt = 0, refreshing = false;
 
 async function load() {
-  const status = byId('load-status');
   byId('retry').hidden = true;
-  status.hidden = false;
-  status.textContent = 'Loading usage…';
+  byId('load-status').hidden = false;
+  byId('load-status').textContent = 'Loading usage…';
   try {
     setBase(await fetchUsage());
     loadedAt = Date.now();
     byId('dashboard').hidden = false;
     setPreset('all');
     renderPrices();
-    status.hidden = true;
+    loadWorked();
   } catch (error) {
-    if (error.status === 401) return sessionExpired();
+    state.base = null;
     byId('dashboard').hidden = true;
-    byId('coverage').hidden = true;
-    status.textContent = 'Usage data is temporarily unavailable.';
-    byId('retry').hidden = false;
+    loadFailed(error, 'Usage data is temporarily unavailable.');
   }
 }
 
-// Newer figures for whatever is shown. The chosen range, the filters and the From and To boxes stay as they are.
+// Newer figures for whatever is shown. Every choice, and the text in the From and To boxes, stays as it is.
 async function refresh() {
-  if (!state.base || byId('dashboard').hidden || refreshing || document.hidden) return;
+  if (!state.base || refreshing || document.hidden) return;
   refreshing = true;
   loadedAt = Date.now();
-  const {custom} = state;
+  const {custom, hours} = state;
+  const hourly = !custom && state.preset === '1' && hours;
   try {
-    const [data, answer] = await Promise.all([fetchUsage(), custom && fetchUsage(customQuery(custom))]);
+    const [data, answer] = await Promise.all([fetchUsage(), custom ? fetchUsage(rangeQuery(custom))
+      : hourly && fetchUsage(rangeQuery(hours, 60))]);
+    if (custom && state.custom === custom) state.custom = answerFor(custom, answer);
+    state.hours = hourly ? answerFor(hours, answer) : null;
     setBase(data);
-    if (custom && state.custom === custom) state.custom = customRange(custom, answer);
     showRange();
     render();
     renderPrices();
-    byId('load-status').hidden = true;
+    loadWorked();
+    if (state.preset === '1' && !state.hours) loadHours();
   } catch (error) {
-    if (error.status === 401) {
-      sessionExpired();
-    } else {
-      byId('load-status').hidden = false;
-      byId('load-status').textContent = 'Could not refresh. Showing earlier figures.';
-    }
+    loadFailed(error, 'Could not refresh. Showing earlier figures.');
   } finally {
     refreshing = false;
   }
@@ -1105,10 +1077,17 @@ async function refresh() {
 setInterval(refresh, refreshMs);
 document.addEventListener('visibilitychange', () => { if (Date.now() - loadedAt >= refreshMs) refresh(); });
 
+// Over the app (usage-page.js) the X uncovers it as it was. Opened by its address, the page goes to the app.
+function leave() {
+  if (window.parent !== window) window.parent.closeUsagePage();
+  else window.location.assign('/');
+}
+byId('close').addEventListener('click', leave);
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && window.parent !== window) leave(); });
+
 const opened = wallMinute(Date.now() / 1000);
 fillCustom({from: opened, to: opened});
-byId('scope').textContent = scope === 'combined' ? 'Combined usage · Main' : 'This installation';
-byId('retry').addEventListener('click', load);
+byId('retry').addEventListener('click', () => state.base ? refresh() : load());
 load();
 fetch('/api/version').then(response => response.ok ? response.json() : null).then(data => {
   if (data?.version) byId('version').textContent = 'Bot Boss ' + data.version + (data.commit ? ` (${data.commit.slice(0, 7)})` : '');

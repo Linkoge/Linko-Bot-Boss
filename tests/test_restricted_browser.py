@@ -62,16 +62,16 @@ def test_restricted_ui_selects_the_one_project_and_hides_rejected_controls(tmp_p
             for hidden in ('.project-row', '.tabs', '#harness-button', '#harness-menu'):
                 assert not page.locator(hidden).is_visible(), hidden
             page.locator('#usage-button').click()
-            with page.expect_popup() as popup:
-                page.get_by_role('link', name='Usage dashboard').click()
-            dashboard = popup.value
-            expect(dashboard.locator('#scope')).to_have_text('This installation')
-            expect(dashboard.locator('#empty')).to_have_text('No recorded activity in this date range.')
-            expect(dashboard.locator('#chart-period')).to_have_text('No dated token activity in this range')
-            dashboard.locator('#group').select_option('machine')
-            expect(dashboard.locator('#rows')).to_contain_text('1 installation')
-            assert dashboard.evaluate('document.documentElement.scrollWidth === innerWidth')
-            dashboard.close()
+            page.get_by_role('link', name='Usage dashboard').click()
+            dashboard = page.frame_locator('#usage-page iframe')
+            expect(dashboard.locator('#own-price')).to_contain_text('no data yet')
+            expect(dashboard.locator('#empty')).to_have_text('No recorded activity in this period.')
+            expect(dashboard.locator('#tokens-reading')).to_have_text('No activity in this period')
+            for hidden in ('#groups', '#installations'):  # one price without groups
+                expect(dashboard.locator(hidden)).to_be_hidden()
+            assert dashboard.locator('html').evaluate('n=>n.scrollWidth<=innerWidth')
+            dashboard.get_by_role('button', name='Close usage dashboard').click()
+            expect(page.locator('#usage-page')).to_be_hidden()
             page.keyboard.press('Escape')
             for visible in ('#message-input', '#microphone', '#attach', '#humanizer-button', '#opus-button'):
                 assert page.locator(visible).is_visible(), visible

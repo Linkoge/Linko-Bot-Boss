@@ -3,125 +3,119 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f2f5f3">
+  <meta name="theme-color" content="#10141e">
   <title>Usage dashboard · Bot Boss</title>
+  <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/usage-dashboard.css">
   <script src="/static/usage-dashboard.js" defer></script>
 </head>
 <body data-scope="local">
-  <header class="top">
-    <div class="wrap top-inner">
-      <a href="/" class="back"><span aria-hidden="true">←</span> Bot Boss</a>
-      <span id="scope" class="scope"></span>
-    </div>
-  </header>
-  <main class="wrap">
-    <header class="intro">
-      <h1>Usage dashboard</h1>
-      <p>Recorded Bot Boss activity and estimated direct API prices. Subscription limits are in Account usage.</p>
+  <header class="top"><button id="close" type="button" aria-label="Close usage dashboard">×</button></header>
+  <main>
+    <h1 class="sr-only">Usage dashboard</h1>
+    <div class="load">
       <p id="load-status" role="status">Loading usage…</p>
       <button id="retry" type="button" hidden>Try again</button>
-      <details id="coverage" hidden>
-        <summary id="coverage-summary">Data coverage</summary>
-        <div id="coverage-details"></div>
-        <div id="price-details"></div>
-      </details>
-    </header>
+    </div>
 
     <div id="dashboard" hidden>
-      <section class="card trend" aria-labelledby="trend-heading">
-        <div class="trend-head">
-          <h2 id="trend-heading">Usage over time</h2>
-          <div class="segments metrics" role="group" aria-label="Usage measure">
-            <button type="button" data-metric="share" aria-pressed="true">Percentage</button>
-            <button type="button" data-metric="tokens" aria-pressed="false">Tokens</button>
-            <button type="button" data-metric="price" aria-pressed="false">API estimate</button>
-          </div>
-          <div class="headline">
-            <strong id="headline-value"></strong>
-            <span id="headline-label"></span>
-            <small id="headline-range"></small>
-          </div>
-        </div>
+      <div id="groups" role="group" aria-label="Installations shown">
+        <button type="button" data-group="main"><span>Main</span> <strong></strong></button>
+        <button type="button" data-group="instances"><span>Instances</span> <strong></strong></button>
+      </div>
+      <p id="own-price" hidden><span class="sr-only">Price</span> <strong></strong></p>
+      <div id="filter-bar" hidden>
+        <span id="filters" role="status"></span>
+        <button id="reset" type="button"></button>
+      </div>
 
-        <figure class="chart" aria-labelledby="trend-heading chart-caption">
-          <figcaption id="chart-caption">
-            <span id="chart-period"></span>
-            <output id="chart-value"></output>
-          </figcaption>
-          <canvas id="plot" tabindex="0" aria-label="Usage chart. Use the left and right arrow keys to read each period." aria-describedby="chart-value"></canvas>
+      <section class="usage-card" aria-labelledby="price-heading">
+        <h2 id="price-heading">Price <strong id="price-total" hidden></strong></h2>
+        <figure>
+          <figcaption id="price-reading" aria-live="polite"></figcaption>
+          <canvas id="price-plot" tabindex="0" aria-label="Price chart. Use the left and right arrow keys to read each period." aria-describedby="price-reading"></canvas>
         </figure>
-
-        <div class="range">
-          <div class="range-head">
-            <div class="segments presets" role="group" aria-label="Date range presets">
-              <button type="button" data-preset="1" aria-pressed="false">Day</button>
-              <button type="button" data-preset="7" aria-pressed="false">Week</button>
-              <button type="button" data-preset="30" aria-pressed="false">Month</button>
-              <button type="button" data-preset="365" aria-pressed="false">Year</button>
-              <button type="button" data-preset="all" aria-pressed="true">All time</button>
-            </div>
-            <button id="weekly-open" type="button" aria-expanded="false" aria-controls="weekly">Since weekly reset</button>
-            <span id="dates"></span>
-          </div>
-          <form id="custom" aria-label="Custom range, Tbilisi time" autocomplete="off" novalidate>
-            <label for="custom-from">From</label>
-            <input id="custom-from" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
-            <label for="custom-to">To</label>
-            <input id="custom-to" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
-            <button id="custom-apply" type="submit">Apply</button>
-            <button id="custom-last" type="button" hidden></button>
-          </form>
-          <p id="custom-error" class="range-note" role="alert"></p>
-          <p id="range-note" class="range-note" role="status"></p>
-          <div class="range-track" id="range-track" role="group" aria-label="Adjust date range">
-            <span aria-hidden="true"></span>
-            <input id="range-start" type="range" aria-label="Start date">
-            <input id="range-end" type="range" aria-label="End date">
-          </div>
-          <section id="weekly" aria-labelledby="weekly-heading" hidden>
-            <h3 id="weekly-heading">Since weekly reset</h3>
-            <p id="weekly-status" role="status"></p>
-            <button id="weekly-retry" type="button" hidden>Try again</button>
-            <div id="weekly-providers"></div>
-            <p class="detail-note">Use outside Bot Boss, or a different account on another machine, makes this inaccurate.</p>
-          </section>
-        </div>
       </section>
 
-      <section class="card breakdown" aria-labelledby="breakdown-heading">
-        <div class="breakdown-head">
-          <h2 id="breakdown-heading">Usage breakdown</h2>
-          <label for="group">Group by
-            <select id="group">
-              <option value="model">Models</option>
-              <option value="project">Projects</option>
-              <option value="machine">Machines</option>
-              <option value="agent">Agents</option>
-            </select>
-          </label>
+      <div id="controls">
+        <div class="choices" role="group" aria-label="Period">
+          <button type="button" data-preset="1">Day</button>
+          <button type="button" data-preset="7">Week</button>
+          <button type="button" data-preset="30">Month</button>
+          <button type="button" data-preset="365">Year</button>
+          <button type="button" data-preset="all">All time</button>
         </div>
-        <div id="filter-bar" hidden>
-          <span id="filters" role="status"></span>
-          <button id="reset" type="button">Reset filters</button>
+        <button id="cumulative" type="button" aria-pressed="false">Cumulative</button>
+      </div>
+
+      <details id="more">
+        <summary>More <span id="more-range"></span></summary>
+        <button id="weekly-open" type="button" aria-expanded="false" aria-controls="weekly">Since weekly reset</button>
+        <section id="weekly" aria-label="Since weekly reset" hidden>
+          <p id="weekly-status" role="status"></p>
+          <button id="weekly-retry" type="button" hidden>Try again</button>
+          <div id="weekly-providers"></div>
+          <p class="note">Use outside Bot Boss, or a different account on another machine, makes this inaccurate.</p>
+        </section>
+        <form id="custom" aria-label="Custom range, Tbilisi time" autocomplete="off" novalidate>
+          <label for="custom-from">From</label>
+          <input id="custom-from" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
+          <label for="custom-to">To</label>
+          <input id="custom-to" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
+          <button id="custom-apply" type="submit">Apply</button>
+          <button id="custom-last" type="button" hidden></button>
+        </form>
+        <p id="custom-error" class="note warning" role="alert"></p>
+        <p id="dates" class="note"></p>
+        <p id="range-note" class="note warning" role="status"></p>
+        <div class="range-track" id="range-track" role="group" aria-label="Adjust date range">
+          <span aria-hidden="true"></span>
+          <input id="range-start" type="range" aria-label="Start date">
+          <input id="range-end" type="range" aria-label="End date">
         </div>
-        <table id="ranking">
+      </details>
+
+      <section class="usage-card" aria-labelledby="tokens-heading">
+        <h2 id="tokens-heading">Tokens <strong id="tokens-total"></strong></h2>
+        <figure>
+          <figcaption id="tokens-reading" aria-live="polite"></figcaption>
+          <canvas id="tokens-plot" tabindex="0" aria-label="Token chart. Use the left and right arrow keys to read each period." aria-describedby="tokens-reading"></canvas>
+        </figure>
+      </section>
+
+      <section id="installations" class="usage-card" aria-labelledby="installations-heading">
+        <h2 id="installations-heading">Installations</h2>
+        <ul id="installation-list"></ul>
+      </section>
+
+      <section class="usage-card" aria-labelledby="breakdown-heading">
+        <h2 id="breakdown-heading">Breakdown</h2>
+        <div class="choices" role="group" aria-label="Break down by">
+          <button type="button" data-dimension="model">Models</button>
+          <button type="button" data-dimension="project">Projects</button>
+          <button type="button" data-dimension="agent">Agents</button>
+        </div>
+        <table id="ranking" aria-labelledby="breakdown-heading">
           <thead>
             <tr>
-              <th id="name-heading" scope="col"><button type="button" data-sort="name" id="sort-name">Model</button></th>
-              <th class="share-column" id="share-heading" scope="col"><button type="button" data-sort="share" id="sort-share">Token share</button></th>
-              <th class="numeric" id="total-heading" scope="col"><button type="button" data-sort="total" id="sort-total">Total tokens</button></th>
-              <th class="numeric time-column" scope="col">Run time</th>
+              <th scope="col"><button type="button" data-sort="name"></button></th>
+              <th scope="col" class="number"><button type="button" data-sort="best">Price</button></th>
+              <th scope="col" class="number"><button type="button" data-sort="tokens">Tokens</button></th>
             </tr>
           </thead>
           <tbody id="rows"></tbody>
         </table>
-        <p id="empty" hidden></p>
-        <dl id="details"></dl>
-        <p class="detail-note">Summed run times can overlap and include time spent in tools.</p>
+        <p id="empty" class="note" hidden>No recorded activity in this period.</p>
       </section>
+
+      <details id="technical">
+        <summary>Technical details</summary>
+        <div id="technical-sources"></div>
+        <div id="technical-prices"></div>
+        <h3>Version</h3>
+        <p id="version">Unknown</p>
+      </details>
     </div>
   </main>
-  <footer class="wrap footer"><span id="version"></span></footer>
 </body>
 </html>

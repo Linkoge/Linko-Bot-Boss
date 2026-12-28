@@ -319,13 +319,13 @@ def shown(kind, name, label, machine, number, state, reason, **more):
             "slot": None, "instance_id": None, "name": label, "kind": kind, "group": group_of(kind, name),
             "machine_id": number, "machine": machine, "state": state, "reason": REASONS.get(reason or state),
             "has_data": False, "last_ok": None, "stale": True, "needs_update": state == "needs_update",
-            "projects": None, **more}
+            "projects": None, "own": False, **more}
 
 
 def own_row(source, used, projects):
     """The one entry of an installation's local API. Only Main knows its registered name, machine and group."""
     row = shown("machine", "", "This installation", None, source["machine_id"], "ok", "", slot=source["slot"],
-                instance_id=source["instance_id"], has_data=True, last_ok=source["last_ok"], stale=False,
+                instance_id=source["instance_id"], has_data=True, last_ok=source["last_ok"], stale=False, own=True,
                 projects=None if projects is None else with_deleted(projects, used))
     return row | {"kind": None, "group": None}
 
@@ -390,7 +390,7 @@ class Described:
         return shown(kind, name, label, self.machine_name(number, machine), number, state, reason, slot=slot,
                      instance_id=source["instance_id"], projects=projects, last_ok=source["last_ok"] or None,
                      stale=source["stale"], needs_update=source["needs_update"] or state == "needs_update",
-                     has_data=source["instance_id"] is not None)
+                     has_data=source["instance_id"] is not None, own=slot == self.own)
 
     def rows(self, used, own_projects):
         """`used` is {slot: numeric project IDs in its collected usage}."""

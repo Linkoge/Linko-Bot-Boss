@@ -7,6 +7,7 @@
   "ai_manager/static/usage-dashboard.js": ["tests/test_usage_dashboard_browser.py", "tests/test_usage_range_browser.py"],
   "ai_manager/static/usage-dashboard.css": ["tests/test_usage_dashboard_browser.py", "tests/test_usage_range_browser.py"],
   "ai_manager/static/usage-dashboard.html": ["tests/test_usage_dashboard_browser.py", "tests/test_usage_range_browser.py"],
+  "ai_manager/static/usage-page.js": ["tests/test_usage_dashboard_browser.py", "tests/test_restricted_browser.py"],
   "ai_manager/static/model-settings.js": ["tests/test_model_picker_browser.py", "tests/test_provider_switch_browser.py"],
   "ai_manager/static/chat-memory.js": ["tests/test_chat_compaction_browser.py", "tests/test_memory_page_browser.py", "tests/test_wiki_updates_browser.py"],
   "ai_manager/static/wiki-updates.js": ["tests/test_wiki_updates_browser.py"],

@@ -1286,8 +1286,8 @@ one-time setup token, revocable sessions); there is no Google sign-in.
   lifetimes under two hours). This applies to the main and per-user/restricted instances; idle sessions past expiry
   are rejected. Logout immediately deletes the session and expires the cookie with the same attributes.
 - **Setup**: `POST /api/setup` answers 409 as soon as an owner exists, without using a throttle slot.
-- **Headers** on every response: CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options`,
-  `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy: same-origin`,
+- **Headers** on every response: CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY` (only `/usage` may
+  be framed, by the app itself), `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy: same-origin`,
   `Permissions-Policy` (microphone for this origin only), `Cache-Control: no-store`, and
   `Strict-Transport-Security` over https.
 
@@ -2764,10 +2764,11 @@ Provider caches/listeners stay isolated (one concurrent, throttled read per prov
 falls back to the other's readings. The response includes the effective manager pair; changing selection
 while a read is in flight discards that compact reading.
 
-Select **Usage dashboard ↗** in Account usage to open recorded Bot Boss activity in a separate tab.
+Select **Usage dashboard** in Account usage to open recorded Bot Boss activity and its API price over the app, in the same
+window. Its X or the phone's Back returns to where you were.
 Main shows combined usage of every machine on its list and every instance registered on them, collected
 [automatically](docs/USAGE_SUMMARY.md#automatic-collection). Other installations show their own usage.
-See [Usage accounting](docs/USAGE_SUMMARY.md#usage-dashboard) for dashboard controls and data coverage, and its
+See [Usage accounting](docs/USAGE_SUMMARY.md#usage-dashboard) for the page and its data, and its
 [weekly allowance](docs/USAGE_SUMMARY.md#weekly-allowance) comparison of both providers.
 
 The upper bar is the five-hour allowance; the lower bar is weekly. Opening the widget always shows **OpenAI / Codex** and

@@ -22,10 +22,10 @@ When: a test fails only in the deploy suite: it runs as the service user, where 
 Symptom: `test_all_good` or `test_cli_does_not_prepare_data` fails on the launcher match, or a fake task ends `failed` with a `setfacl` or lock file error.
 Do: pass a disposable `isolation_config` to `Doctor`; reproduce task runs with its detect function patched to return an `Isolation` for another existing user (`tests/test_worker_isolation.py`).
 
-### Fresh SQLite tables are pinned by name (last helped 2026-12-19)
-When: you add or remove a table in `ai_manager/db.py`.
-Symptom: smoke fails at `test_fresh_schema_contains_only_current_storage` with extra or missing tables.
-Do: update the exact expected table set in `tests/test_minimal_flow.py`.
+### Tables and static files are pinned by name (last helped 2026-12-29)
+When: you add or remove a table in `ai_manager/db.py`, or add, remove or share a `.js` or `.css` file in `ai_manager/static/`.
+Symptom: `test_fresh_schema_contains_only_current_storage` fails in smoke, or `test_manifest_assets_and_cache_boundaries` only in the full suite.
+Do: update the exact table set in `tests/test_minimal_flow.py`; load each file once and name a deliberately shared one in `tests/test_pwa.py`.
 
 ### Manager tool text is pinned by digest (last helped 2026-12-27)
 When: you edit `MANAGER_TOOL` in `ai_manager/orchestration.py` (description or schema).

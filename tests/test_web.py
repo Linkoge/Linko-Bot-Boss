@@ -57,6 +57,8 @@ def test_auth_setup_csrf_logout_and_secure_headers(client):
     assert browser.get("/api/portfolio").status_code == 401
     assert browser.get("/").status_code == 200
     assert "frame-ancestors 'none'" in browser.get("/").headers["content-security-policy"]
+    dashboard = browser.get("/usage", follow_redirects=False).headers  # shown over the app, by the app only
+    assert "frame-ancestors 'self'" in dashboard["content-security-policy"] and dashboard["x-frame-options"] == "SAMEORIGIN"
     assert (
         browser.post(
             "/api/setup",
