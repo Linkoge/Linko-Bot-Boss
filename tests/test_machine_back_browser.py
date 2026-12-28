@@ -98,6 +98,24 @@ def visit(page, url, fragment=''):
     arrive(page, url)
 
 
+def test_machine_button_is_as_quiet_as_the_project_buttons(tmp_path):
+    with server(tmp_path, '127.0.0.1') as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={'width': 1200, 'height': 900})
+        login(page, url, tmp_path)
+        look = 'n=>{const s=getComputedStyle(n);return [s.fontSize,s.fontWeight,s.borderColor,s.backgroundColor]}'
+        for width in (1200, 390):
+            page.set_viewport_size({'width': width, 'height': 800})
+            button = page.locator(BACK)
+            size, weight, *frame = button.evaluate(look)
+            assert [size, weight] == page.locator('#all-projects').evaluate(look)[:2] == ['12px', '400']
+            assert frame == page.locator('#project-menu-button').evaluate(look)[2:]
+            assert button.evaluate('n=>getComputedStyle(n).color') == 'rgb(142, 155, 178)'  # --muted
+            box = button.bounding_box()
+            assert (box['width'], box['height']) == (44, 44)
+        browser.close()
+
+
 def test_back_button_between_two_machines(tmp_path):
     roots = tmp_path / 'a', tmp_path / 'b'
     # Different host names, so the two session cookies do not overwrite each other.

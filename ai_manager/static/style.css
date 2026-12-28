@@ -9,6 +9,7 @@ main{padding:0 16px 12px;max-width:1600px;margin:auto}
 #projects{display:flex;gap:4px;flex:none}
 .project-button{width:auto;flex:none;margin:0;padding:6px 10px;min-height:40px;font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #machine-back-button,#project-menu-button{flex:none;width:44px;min-height:40px;padding:4px;font-size:20px}
+#machine-back-button{font-size:12px;font-weight:400;color:var(--muted)}
 #project-menu{z-index:2;position:absolute;right:8px;top:calc(44px + env(safe-area-inset-top));width:min(360px,calc(100vw - 16px));max-height:min(75dvh,560px);overflow-y:auto;overscroll-behavior:contain;scroll-padding-top:60px;border:1px solid var(--border);border-radius:12px;background:var(--panel);box-shadow:0 10px 30px #0008}
 #project-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;overflow-wrap:anywhere;min-height:40px;padding:7px 10px;line-height:1.4}
 #project-menu button.selected{background:var(--accent-bg);color:var(--accent)}
