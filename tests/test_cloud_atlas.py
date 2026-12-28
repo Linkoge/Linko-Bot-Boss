@@ -240,11 +240,12 @@ def test_it_resumes_after_a_failure_at_each_step(db, box, rows, step, writes, ag
     assert box.vm.state == 'Running' and box.cloud.policy.count('"tag:atlas"') == 2
 
 
+@pytest.mark.parametrize('owners', [['autogroup:admin'], ['autogroup:admin', 'tag:sysadmin'], ['tag:sysadmin', 'autogroup:admin']])
 @pytest.mark.parametrize('present', ['tagOwners', 'grants', 'both'])
-def test_a_policy_that_has_some_of_the_atlas_pieces_already(db, box, rows, present):  # noqa: F811
+def test_a_policy_that_has_some_of_the_atlas_pieces_already(db, box, rows, present, owners):  # noqa: F811
     live = approver.operations.hujson(ACL)
     if present != 'grants':
-        live['tagOwners'] |= OWN_TAG
+        live['tagOwners']['tag:atlas'] = owners
     if present != 'tagOwners':
         live['grants'] = [OWN_GRANT]
     box.cloud.policy = json.dumps(live, indent=2)
@@ -252,7 +253,7 @@ def test_a_policy_that_has_some_of_the_atlas_pieces_already(db, box, rows, prese
     assert result['status'] == 'done' and steps(result) == ['done', 'already done' if present == 'both' else 'done', 'done', 'done']
     assert sent(box) == ([] if present == 'both' else [POLICY]) + [KEYS]
     now = approver.operations.hujson(box.cloud.policy)
-    assert now['tagOwners']['tag:atlas'] == OWN_TAG['tag:atlas'] and now['grants'] == [OWN_GRANT]
+    assert now['tagOwners']['tag:atlas'] == (OWN_TAG['tag:atlas'] if present == 'grants' else owners) and now['grants'] == [OWN_GRANT]
 
 
 def test_a_joined_vm_without_the_policy_gets_only_the_policy(db, box, rows):  # noqa: F811
@@ -424,6 +425,9 @@ def test_who_or_what_it_is_for_changed_after_the_question(db, box, rows, what): 
 
 
 @pytest.mark.parametrize('change,said', [
+    ({'tagOwners': {'tag:atlas': ['tag:sysadmin']}}, ['tag:sysadmin']),
+    ({'tagOwners': {'tag:atlas': ['autogroup:admin', 'tag:sysadmin', 'tag:sysadmin']}}, ['tag:sysadmin']),
+    ({'tagOwners': {'tag:atlas': 'autogroup:admin'}}, ['autogroup:admin']),
     ({'tagOwners': {'tag:atlas': ['alice@example.com']}}, ['"tag:atlas" in "tagOwners"', 'alice@example.com', 'autogroup:admin']),
     ({'tagOwners': {'tag:atlas': ['autogroup:admin', 'autogroup:member']}}, ['"tag:atlas" in "tagOwners"', 'autogroup:member']),
     ({'tagOwners': {**OWN_TAG, 'tag:other': ['tag:atlas']}}, ['"tag:other" in "tagOwners"']),

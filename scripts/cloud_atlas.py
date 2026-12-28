@@ -162,14 +162,17 @@ class Rules:
     def recipe(self, login):
         """Which of the two own pieces, tag owner and grant, are live already. Any other mention of the tag is refused by name."""
         grant, found = grant_for(login), set()
-        only = f'may be mentioned only by {shown(OWNERS, self.ops)} in "tagOwners" and {shown(grant, self.ops)} in "grants", once each'
+        only = f'may be mentioned only by {shown(OWNERS, self.ops)} or admin plus tag:sysadmin in "tagOwners" and {shown(grant, self.ops)} in "grants", once each'
         for section, value in self.policy.items():
             entries = ([(f'{self.ops.quote(k)} in "{section}"', {k: v}) for k, v in value.items()] if isinstance(value, dict) else
                        [(f'rule {n} in "{section}"', v) for n, v in enumerate(value, 1)] if isinstance(value, list) else [(f'section "{section}"', value)])
             for where, entry in entries:
                 if TAG not in json.dumps(entry).lower():
                     continue
-                if section in found or not same(entry, {'tagOwners': OWNERS, 'grants': grant}.get(section)):
+                if section in found or not (same(entry, {'tagOwners': OWNERS, 'grants': grant}.get(section)) or
+                                            (section == 'tagOwners' and entry in (
+                                                {TAG: ['autogroup:admin', 'tag:sysadmin']},
+                                                {TAG: ['tag:sysadmin', 'autogroup:admin']}))):
                     self.refuse(where, f'already mentions tag:atlas: found {shown(entry, self.ops, self.clean)}, but it {only}')
                 found.add(section)
         return found
