@@ -8,6 +8,7 @@ import os
 import shutil
 import time
 from contextlib import asynccontextmanager, contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -24,7 +25,7 @@ from .account_usage import AccountUsage
 from .attachments import Attachments
 from .audio import Audio
 from .auth import Auth
-from . import task_board, usage_cli, usage_cost, usage_sync
+from . import task_board, usage_cli, usage_cost, usage_peer, usage_sync
 from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
@@ -390,14 +391,16 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     chat.host_incidents = incidents
 
     @contextmanager
-    def machine_list_write():
+    def machine_list_write(identity):
         with fence.hold(settings.data_dir):
             if pipeline.pending():
                 raise fence.Busy('A deploy is pending. Try again after it finishes.')
+            if not machine_list.is_shared_writer(identity, settings.port):
+                raise machine_list.ReadOnly('The shared machine list is managed by its marked Main.')
             yield
 
-    def update_machine_list(change, *args):
-        with machine_list_write():
+    def update_machine_list(identity, change, *args):
+        with machine_list_write(identity):
             return change(*args)
 
     discovery = Discovery(updater.main, settings.port, write_guard=machine_list_write)
@@ -741,8 +744,24 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                              bucket: int | None = None):
         if not admin_api.on_main():
             raise HTTPException(403, "Combined usage is available on Main")
-        data = await usage_report(usage_sync.combined_view, start, end, begin, to, bucket)
-        return data | {"names": await asyncio.to_thread(usage_sync.read_names, os.getenv(usage_sync.CONFIG_ENV))}
+        names = await asyncio.to_thread(usage_sync.read_names, os.getenv(usage_sync.CONFIG_ENV))
+        return await usage_report(partial(usage_sync.combined_view, names=names), start, end, begin, to, bucket)
+
+    peer_usage_limit = asyncio.Semaphore(4)
+
+    @app.get(usage_peer.PATH)
+    async def usage_for_main(request: Request, instance: str = "", checkpoint: int | None = None, days: str = ""):
+        """No session: only for Main, by its real Tailscale address and its mark in the shared machine list."""
+        if updater.main() or not await asyncio.to_thread(machine_access.allowed, request, trusted_proxies, main_only=True):
+            raise HTTPException(403, "Only for this list's Main")
+        async with peer_usage_limit:
+            try:
+                raw = await asyncio.to_thread(usage_peer.reply, settings.data_dir, instance, checkpoint, days)
+            except ValueError:
+                raise HTTPException(400, "Unknown usage request") from None
+            except usage_sync.ERRORS:
+                raise HTTPException(503, "Usage is unavailable") from None
+        return Response(raw, media_type="application/json", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/usage/weekly", dependencies=[Depends(require_owner)])
     async def weekly_usage():
@@ -1476,9 +1495,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         identity = await asyncio.to_thread(discovery.identity)
         if updater.main():
             try:
-                await asyncio.to_thread(update_machine_list, sync_main, db, identity, settings.port)
-            except fence.Busy:
-                pass  # Keep serving the saved list until the deploy or merge is finished.
+                await asyncio.to_thread(update_machine_list, identity, sync_main, db, identity, settings.port)
+            except (fence.Busy, machine_list.ReadOnly):
+                pass  # The saved list is readable even when this request cannot update it.
         home = await asyncio.to_thread(messaging.home)
         return {'main': updater.main(), **({'connections_project': home} if home else {}),
                 'machines': mark_self(read(db, main=updater.main()), identity, request.headers.get('host', ''), settings.port)}
@@ -1489,6 +1508,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         from .machines import mark_self, read
         try:
             found = await asyncio.to_thread(discovery.find)
+        except machine_list.ReadOnly as error:
+            raise HTTPException(403, str(error)) from None
         except (ValueError, fence.Busy) as error:
             raise HTTPException(409, str(error)) from None
         identity = await asyncio.to_thread(discovery.identity)
@@ -1543,8 +1564,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(403, 'Add machines on Main')
         try:
             identity = await asyncio.to_thread(discovery.identity)
-            saved = await asyncio.to_thread(update_machine_list, save_main, db, body.get('machines'), None, identity, settings.port)
+            saved = await asyncio.to_thread(
+                update_machine_list, identity, save_main, db, body.get('machines'), None, identity, settings.port)
             return {'machines': mark_self(saved, identity, request.headers.get('host', ''), settings.port)}
+        except machine_list.ReadOnly as error:
+            raise HTTPException(403, str(error)) from None
         except fence.Busy as error:
             raise HTTPException(409, str(error)) from None
         except ValueError as error:

@@ -249,6 +249,30 @@ def test_shared_machine_updates_wait_for_the_deploy(client, shared, monkeypatch)
     assert rows[0]['self'] and rows[0]['main']
 
 
+@pytest.mark.parametrize('role', ['', 'main'])
+def test_another_main_cannot_reassign_the_shared_list(client, shared, monkeypatch, role):  # noqa: F811
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    checkout = settings.project_roots[0] / 'one'
+    app.state.registry.add(checkout)
+    app.state.core.pipeline.self_update.root = checkout
+    first = {'name': 'Home', 'url': 'https://home.tail1234.ts.net:8787', 'main': True}
+    coding = {'name': 'Coding', 'url': f'http://100.64.0.1:{settings.port}'}
+    write(shared, [first, coding])
+    original = shared.read_bytes()
+    discovery = app.state.machine_discovery
+    discovery.status = lambda: STATUS
+    discovery.probe = lambda url, timeout: (True, 'Bot Boss found')
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', role)
+
+    response = browser.get('/api/machines')
+    assert response.status_code == 200 and response.json()['main'] is True
+    assert [(m['name'], m.get('main', False)) for m in response.json()['machines']] == [('Home', True), ('Coding', False)]
+    assert browser.put('/api/machines', json={'machines': [coding]}).status_code == 403
+    assert browser.post('/api/machines/discover').status_code == 403
+    assert shared.read_bytes() == original
+
+
 def test_per_peer_report_and_one_line_summary_when_nothing_is_found(shared):
     result = discovery(shared).find()
     assert result['added'] == [] and result['peers_seen'] == len(STATUS['Peer'])
@@ -384,6 +408,16 @@ def test_the_committed_list_has_main_first():
     names = [m['name'] for m in machines.read_shared(machines.SHARED_FILE)]
     assert names[:2] == ['kitmint', 'coding']
     assert [m['name'] for m in machines.read_shared(machines.SHARED_FILE) if m.get('main')] == ['kitmint']
+
+
+def test_shared_sync_prefers_the_marked_entry_over_another_local_port(shared, tmp_path):
+    main = {'name': 'Home', 'url': 'https://mainpc.tail1234.ts.net', 'main': True}
+    second = {'name': 'Other instance', 'url': 'http://100.64.0.1:8787'}
+    write(shared, [second, main])
+    identity = {'100.64.0.1', 'mainpc.tail1234.ts.net'}
+    assert machines.is_shared_writer(identity)
+    assert machines.sync_main(Database(tmp_path / 'db.sqlite'), identity)
+    assert machines.read_shared(shared) == [main, second]
 
 
 def test_the_mark_of_main_survives_every_write_and_only_main_sets_it(shared, tmp_path):

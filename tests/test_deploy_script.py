@@ -180,14 +180,18 @@ def test_success_backs_up_restarts_on_new_main_and_persists_result(runtime):
     assert 'already live' in runtime.run()['reason'] and (runtime.state / 'pid').read_text() == pid
 
 
-@pytest.mark.parametrize('before_target_selection', [True, False])
-def test_deploy_keeps_tested_tree_when_legacy_service_rewrites_machine_list(runtime, monkeypatch, before_target_selection):
+@pytest.mark.parametrize(('before_target_selection', 'moves_marker'), [(True, False), (False, False), (False, True)])
+def test_deploy_keeps_tested_tree_when_legacy_service_rewrites_machine_list(
+        runtime, monkeypatch, before_target_selection, moves_marker):
     runtime.start()
     path = deploy_script.MACHINE_LIST
     original = (runtime.repo / path).read_text()
     rows = json.loads(original)['machines']
     legacy = [{k: v for k, v in row.items() if k != 'main'} for row in rows]
-    legacy.insert(0, legacy.pop(1))
+    if moves_marker:
+        legacy[1]['main'] = True
+    else:
+        legacy.insert(0, legacy.pop(1))
     target = commit(runtime.repo, 'new code', **{'README.md': ('# Linko Bot Boss', '# Linko Bot Boss (deployed)')})
 
     def legacy_write():

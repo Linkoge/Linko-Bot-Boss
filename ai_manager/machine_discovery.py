@@ -211,7 +211,7 @@ class Discovery:
         for peer in online:
             mine = [(g, o) for g, o in zip(groups, outcomes) if g[0] is peer]
             rows.append({'peer': peer['name'], 'ip': peer['ip'], 'results': [x for _, o in mine for x in o]})
-        with self.write_guard():
+        with self.write_guard(own):
             added = self._record(own, groups, outcomes)
         if added:
             log.info('machine discovery added %d machine(s): %s', len(added), ', '.join(a['name'] for a in added))

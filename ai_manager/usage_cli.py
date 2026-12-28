@@ -16,6 +16,7 @@ from .admin_api import on_main
 from .config import CODE_ROOT
 from .usage_archive import from_clone
 from .usage_base import epoch
+from .usage_fleet import listings
 from .usage_logs import DOCUMENT_BYTES, extract
 from .usage_prices import URLS, Price, described
 from .usage_protocol import WIRE_BYTES, calendar, daily_only_export, encode, export, number, require
@@ -34,7 +35,7 @@ from .usage_sync import (
 )
 from .usage_view import RangeError, moment, stamp
 
-VERSION = "2026.12.28.2"
+VERSION = "2026.12.28.3"
 REFRESH_DELAY = 60  # an installation that collects from nobody has nothing urgent to do at startup
 CYCLE_SECONDS = 300  # sources are read side by side, each for about a minute at most
 EXPORT_FAILED = 3  # not 1, which Main reads as "this installation does not know the current protocol"
@@ -141,7 +142,7 @@ def main(version=VERSION):
         if args.mode == "pull":
             if not on_main() or os.getenv("AI_MANAGER_RESTRICTED") == "1":
                 parser.exit(1, "Usage pull requires an unrestricted Main installation\n")
-            state = cycle(data_dir, config)
+            state = cycle(data_dir, config, listings=listings)
             print(encode({"sources": state["statuses"], "archive_status": state["archive_error"],
                           "pending_documents": len(state["pending"])}).decode())
             return

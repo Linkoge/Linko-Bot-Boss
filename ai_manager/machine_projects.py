@@ -185,6 +185,21 @@ def fetch(url, headers=None, timeout=FETCH_SECONDS):
     return ('unavailable', None) if projects is None else ('online', projects)
 
 
+def read_reply(request, limit, deadline) -> bytes:
+    """The bounded body of one request to a peer, without redirects or proxies. `failure` names what an exception means."""
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+    chunks, size = [], 0
+    with opener.open(request, timeout=max(0.05, deadline - time.monotonic())) as response:
+        while chunk := response.read1(65536):
+            size += len(chunk)
+            if size > limit:
+                raise ValueError("Peer reply exceeded its limits")
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def exchange(url, packet, timeout=FETCH_SECONDS):
     """(state, reply) over the same Main-to-peer address and no-redirect transport as the project catalog: 'online' with
     the peer's reply, else a state of `failure` and None."""
@@ -193,21 +208,11 @@ def exchange(url, packet, timeout=FETCH_SECONDS):
     body = json.dumps(packet, ensure_ascii=False, allow_nan=False).encode()
     if len(body) > MESSAGE_BYTES:
         return 'unavailable', None
-    opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
     address = url.rstrip('/') + PATH
     deadline = time.monotonic() + timeout
 
     def read(request, limit):
-        chunks, size = [], 0
-        with opener.open(request, timeout=max(0.05, deadline - time.monotonic())) as response:
-            while chunk := response.read1(16384):
-                size += len(chunk)
-                if size > limit:
-                    raise ValueError("Peer exchange exceeded its limits")
-                if time.monotonic() > deadline:
-                    raise TimeoutError
-                chunks.append(chunk)
-        return json.loads(b"".join(chunks))
+        return json.loads(read_reply(request, limit, deadline))
 
     try:
         hello = read(urllib.request.Request(address, headers={"X-Linko-Project-Messaging": "1"}), MAX_BYTES)

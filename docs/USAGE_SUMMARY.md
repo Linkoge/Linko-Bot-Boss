@@ -1,9 +1,10 @@
 # Usage accounting
 
-Each Bot Boss installation has its own usage source. An unrestricted Main collects its own source and any configured
-SSH sources on startup and every 15 minutes. Every other installation maintains its own data and price list on the same
-schedule. This runs in a bounded background process independent of the project queues. All dates and times are
-Asia/Tbilisi. The owner-only local API is available on every installation.
+Each Bot Boss installation has its own usage source. On startup and every 15 minutes an unrestricted Main collects its own
+source, every machine on its machine list, every instance registered on any of them ([automatic
+collection](#automatic-collection)) and any configured SSH sources. Every other installation maintains its own data and price
+list on the same schedule. This runs in a bounded background process independent of the project queues. All dates and times
+are Asia/Tbilisi. The owner-only local API is available on every installation.
 
 **Statistics begin on 27 December 2026 at 00:00.** The one constant is `START_DAY` in `ai_manager/usage_base.py`. Earlier
 and undated usage is never counted, exported, cached or published. Main also discards it when an installation that is not
@@ -14,7 +15,7 @@ minutes after it.
 ## Usage dashboard
 
 Open **Account usage → Usage dashboard ↗** on any installation. The dashboard opens in a separate tab.
-Unrestricted Main uses its combined cache, including configured, pending and retained archive sources.
+Unrestricted Main uses its combined cache, including automatic, configured, pending and retained archive sources.
 Other installations read their own data. Account usage continues to show provider subscription limits.
 
 The dashboard opens on all-time recorded activity with Models sorted by token share. The **Group by**
@@ -85,6 +86,77 @@ reduced from application records. A day is folded in after two further full days
 runs. Later reads then only reduce recent records. Late facts, such as a replay or another repair round, are still judged
 against the full history of their turn or task. The first run imports the counter file of an earlier version
 (`usage/daily-v1.json`), drops its pre-start and undated rows and removes it. The installation keeps its identity.
+
+## Automatic collection
+
+Main asks each machine on its [machine list](../README.md#machines-switcher) over Tailscale. That machine's Bot Boss answers for
+itself and for every instance in its registry (`DATA/deploy/installed.json`). Main reads the instances registered on itself
+in the same way. Nothing is configured per installation. For a new one to appear:
+
+1. **A machine** runs a current Bot Boss, is on Main's machine list, and its shared list marks this Main (`"main": true`).
+2. **An instance** is registered on its machine (`python3 scripts/install_deploy.py --instance NAME`, or Add User) and has been
+   started once, which gives it its identity. It then appears at the next collection.
+3. **An instance of another Linux user** also needs [read access](#read-access-to-an-instance) for its machine's Bot Boss user.
+
+**The request.** `GET /api/peer/usage` returns the list: kind, registered name, state, numeric identity, the end of the event
+history and current project names. With `instance`, `checkpoint` and `days` it returns that installation's
+[numeric export](#api-and-format), made by a separate process of at most 15 seconds. It has no login and answers only Main:
+the caller's real Tailscale address must belong to the one entry marked `main` in the shared list. It refuses everyone else,
+anything through Cloudflare and forged headers, and Main itself never answers it. Main always initiates, follows no
+redirects, and checks every reply as untrusted input. Chats, files, paths, prompts and credentials are never sent. Failures
+are sent as fixed codes. An older machine has no such page and is shown as `needs_update`; an older Main never asks.
+
+**One installation, one slot.** An installation is recognised by the durable identity in its database, never by its name or
+address. One that already has a slot, from SSH or from the archive, keeps the slot and its history. The others get a slot
+and each new machine a number, from 1001 up. They are saved on Main and never reused.
+
+- When an installation can be reached in several ways, only the copy whose history goes furthest is read. That follows one
+  that moved to another machine, also when an old copy is left behind. SSH is preferred while it is up to date, and the
+  machine takes over when SSH fails.
+- Copies whose histories went separate ways are `ambiguous`: neither is counted further and the accepted figures stay. A newly
+  found copy never blocks Main itself or an established installation that has a different identity.
+- An SSH source added later for an installation that already has an automatic slot is collected under that slot.
+- Up to 32 installations are collected, configured ones first, then those already enrolled. Any further one is listed as
+  `limit` with a plain reason. An automatic source also stops, as `storage_full`, before Main's cache reaches its bound.
+- One that is no longer registered, or whose machine left the list, becomes `archived` and keeps its figures, name and group.
+
+**Failures.** All machines are asked side by side, three requests per machine at a time, and no request starts later than 170
+seconds into a collection. A machine or installation that is offline, too old, refusing, unreadable or malformed keeps its
+last figures and gets a [state](#installations). While figures may be missing the response is `partial`; missing data is
+never shown as zero.
+
+**Groups.** Every installation is in exactly one group, and the two together are the full total:
+
+| Group | Holds |
+| --- | --- |
+| `main` | Main, every machine's own Bot Boss, and the registered instances in `MAIN_INSTANCES` (`ai_manager/usage_fleet.py`), now `ili`. |
+| `instances` | Every other registered instance. |
+
+An exception is one more name in `MAIN_INSTANCES`. It matches the registered instance name exactly, ignoring case, and never a
+machine or project. An SSH source that no machine has identified yet is matched by its display name or SSH alias, or the last
+word of it (`usage-vm-kaxa` is `kaxa`), to a registered instance or listed machine. Without a match it counts as an instance.
+
+**Names.** Main keeps the last known project and installation names, for machines that are offline, only in its private
+`DATA/usage/installations-v1.json`. A rename shows after the next collection, on Main's own projects at once. The names never
+enter the usage cache, the numeric export or the archive. If the file is lost, slots are found again by identity.
+
+### Read access to an instance
+
+An instance that runs as another Linux user is listed as `unreadable` until its machine's Bot Boss user can read its data.
+Nothing in the application changes permissions. For Bot Boss user `BOSS` and instance data `DATA`, after the instance ran for
+a minute, these read-only grants are enough:
+
+```sh
+sudo setfacl -m u:BOSS:rx,d:u:BOSS:r DATA DATA/usage
+sudo setfacl -m u:BOSS:r DATA/manager.sqlite3 DATA/manager.sqlite3-wal DATA/manager.sqlite3-shm DATA/usage/ledger-v3.sqlite3
+```
+
+Every parent directory of `DATA` also needs traversal (`u:BOSS:x`), and `DATA/repair/requests`, if it exists, `u:BOSS:rx`
+with its files `u:BOSS:r`. The [host adapter](INSTALL.md#6-optional-extra-instances) already grants its owner the database
+and `DATA`, so only `DATA/usage` and its ledger remain. If the adapter's owner is `BOSS`, do not repeat the grants on `DATA`
+and the database, because they would replace its wider ones. The default entry (`d:`) is needed because SQLite creates the
+WAL files anew at every start; it also covers files created directly in these two folders later. With read access alone, an
+instance that is stopped cannot be read (`closed`); its last figures stay.
 
 ## Install and configure
 
@@ -202,9 +274,9 @@ repeated without effect.
 The repair launcher itself reads the counts of a finished, failed or stopped Codex run from that run's own session log, for
 at most 20 seconds, and marks them `session_log`. Without a readable log it keeps the total that Codex reported.
 
-Point `AI_MANAGER_USAGE_CONFIG` at an owner-managed JSON file on Main or pass `--config` before the script mode.
-The default configuration collects only Main's local installation. An example with two independent installations
-on one VM follows.
+The optional `AI_MANAGER_USAGE_CONFIG` names an owner-managed JSON file on Main (or pass `--config` before the script mode).
+It is needed only for the archive, model catalog, fixed numbers, and sources that Main can reach over SSH alone. An
+example with two independent installations on one VM follows.
 
 ```json
 {
@@ -251,10 +323,11 @@ alias and the `slot`.
 {"machines": {"10": "Main", "20": "Coding"}, "installations": {"1": "Main", "2": "Personal", "3": "Work"}}
 ```
 
-Main rereads the file on every combined dashboard request, so reload the page to see an edit. Names are plain
-text on one line. Main trims them, removes unprintable characters and keeps the first 60 characters. A missing,
-unreadable or malformed file, or a missing or unusable name, leaves the numbered label. A file is limited to 64 KiB. Names
-appear only in the owner's combined API response. They never enter VM exports, the Main cache or the archive.
+Main rereads the file on every combined dashboard request, so reload the page to see an edit. Names are plain text on one
+line. Main trims them, removes unprintable characters and keeps the first 60 characters. A missing, unreadable or malformed
+file, or a missing or unusable name, leaves the automatic name or the numbered label. A name given here comes before the
+automatic one. A file is limited to 64 KiB. These names appear only in the owner's combined API response. They never enter VM
+exports, the Main cache or the archive.
 
 Keep `manager.sqlite3` and `usage/ledger-v3.sqlite3` with the installation when moving or restoring it as the same
 source. The durable identity lives in the existing database and adopts a pre-upgrade counter file's installation
@@ -286,7 +359,9 @@ or invalid.
 | Daily rows, and minute rows of one day | 75,000 and 60,000 |
 | One source per collection | up to 9 replies; none is started after 60 s |
 | Main's cache of days, metadata and prices | 64 MiB |
-| Configured sources | 32 |
+| One machine's list of installations | 2 MiB, 64 registered instances, 500 project names each, within 15 s |
+| Start of the last request of a collection | 170 s |
+| Configured and automatic installations | 32 |
 
 Measured with a synthetic load of 31 days with three workers running around the clock, 150 manager turns and 300 helper
 reports a day (434,000 minute rows per installation): the ledger takes 19 MB. An export of today takes 3 s and
@@ -325,7 +400,43 @@ distinct. Keep the original Main cache when resolving an archive conflict so the
 `GET /api/usage/local` reads the current installation. `GET /api/usage/combined` reads Main's staged or archived
 view, with per-source availability and freshness, last collection and archive dates, and staged document count.
 The combined response also reports whether an archive is configured and publication is enabled, and includes
-`names` with the `machines` and `installations` display names.
+`names` with the `machines` and `installations` display names by number: the owner's, completed with the automatic names of
+installations that a machine has listed. Both responses have `installations`.
+
+### Installations
+
+`installations` is the complete list for the page: every slot in `sources`, and every known machine or instance without data.
+Join `rows` to it by `instance_id`, and `unknown_time.days` and `range.whole_days` by `slot`. Summing `rows` by the `group` of
+their installation gives two totals that add up to the full total. It does not depend on the chosen range.
+
+| Field | Meaning |
+| --- | --- |
+| `key` | A unique string for this entry, stable while the installation keeps its slot. |
+| `slot`, `instance_id` | The numbers in `sources` and `rows`. `slot` is null for one that was never enrolled, `instance_id` is null without data. |
+| `name` | Readable name: the owner's display name, else the registered instance name or the machine's name, else the SSH alias, else `Installation N`. |
+| `kind` | `machine` (a machine's own Bot Boss) or `instance` (registered). Null in the local response. |
+| `group` | `main` or `instances`. Null in the local response, because only Main knows it. |
+| `machine_id`, `machine` | The machine's number and readable name. `machine` is null in the local response. |
+| `state` | See below. |
+| `reason` | One plain sentence for the owner, or null when nothing is wrong. |
+| `has_data` | False when nothing was ever collected. Show "no data", never zero. |
+| `last_ok`, `stale` | Time of the last complete collection (epoch seconds, or null), and whether its figures may be behind. |
+| `needs_update` | True when its Bot Boss is too old for the peer request, or hands over daily totals only. |
+| `projects` | `{project_id as a string: current display name}` of all its projects, plus `Deleted project` for collected usage whose project no longer exists. Null when no names are known, such as for an SSH source without a machine. An ID that is absent has no known name; show its number. ID 0 is unscoped and never listed. |
+
+| `state` | Meaning |
+| --- | --- |
+| `ok` | Collected. With `stale` true, the last collection is old. |
+| `pending`, `cached` | Not collected yet; or only restored figures are known. |
+| `offline`, `refused`, `invalid` | No answer; the machine did not accept this Main; the answer was malformed. |
+| `needs_update` | The machine's Bot Boss is too old to answer. |
+| `unreadable` | Its machine's Bot Boss cannot read its data. `reason` says why. |
+| `no_data` | Registered, but never started with a version that records usage. |
+| `ambiguous`, `regressed`, `retained_gap`, `archive_conflict` | The protections above and below. Accepted figures are kept. |
+| `limit`, `storage_full` | Not collected because a bound was reached. |
+| `archived` | No longer listed or configured. Its figures still count. |
+
+### Ranges and fields
 
 Choose either whole days with optional inclusive `start` and `end` (`YYYY-MM-DD`), or minutes with optional `from`
 (included) and `to` (not included) as Tbilisi time `YYYY-MM-DDTHH:MM`, for example `from=2026-12-27T10:00`. `bucket` sets

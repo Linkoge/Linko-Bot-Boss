@@ -16,7 +16,9 @@ from pathlib import Path
 from . import usage_archive as archive
 from . import usage_base as base
 from . import usage_detail as detail
+from . import usage_fleet as fleet
 from . import usage_ledger as ledger
+from . import usage_peer as peer
 from . import usage_prices as prices
 from .usage_base import VERSION, day, detail_digest, detail_floor, encode, epoch, from_row
 from .usage_protocol import (
@@ -55,6 +57,7 @@ INTERVAL = 15 * 60
 STALE = INTERVAL * 3
 PULL_SECONDS = 17  # one reply
 SOURCE_SECONDS = 60  # no further reply of the same source is asked for after this
+COLLECT_SECONDS = 170  # nor of any source, so that a collection always ends in time to be saved
 MAX_REPLIES = 8
 REFUSED = 1  # how an installation from before minute detail answers a request it does not know
 RETRY = 30 * 60
@@ -249,31 +252,34 @@ def pull_ssh(alias, checkpoint, days=()):
     return decode(raw, WIRE_BYTES)
 
 
-def source_capture(data_dir, src, pull, checkpoint, held, now):
+def bounded_ask(ask):
+    """One checked reply: (daily totals document, day digests, minutes)."""
+    def asked(checkpoint, days):
+        result = ask(checkpoint, days)
+        require(len(encode(result)) <= WIRE_BYTES)
+        result = accept(result)
+        require(result[0]["checkpoint"] == checkpoint)
+        return result
+    return asked
+
+
+def source_capture(ask, checkpoint, held, now, stop):
     """Collect one source: ((document, digests), new minute days, status).
 
     The first reply names every day's minute digest. Days that differ from what Main holds, such as the first
     collection and late corrections, are then asked for, newest first, within a time limit. The rest follow next time."""
-    def ask(days):
-        if src.ssh:
-            result = pull(src.ssh, checkpoint, days)
-            require(len(encode(result)) <= WIRE_BYTES)
-        else:
-            result = export(data_dir, checkpoint, days, now=now, budget=2**40)
-        result = accept(result)
-        require(result[0]["checkpoint"] == checkpoint)
-        return result
-
     try:
-        deadline = time.monotonic() + SOURCE_SECONDS
-        doc, digests, minutes = ask((day(now),))
+        deadline = min(stop, time.monotonic() + SOURCE_SECONDS)
+        if time.monotonic() > stop:
+            raise TimeoutError
+        doc, digests, minutes = ask(checkpoint, (day(now),))
         for _ in range(MAX_REPLIES):
             wanted = [when for when, digest in sorted((digests or {}).items(), reverse=True)
                       if digest != held.get(when) and when not in minutes]
             if not wanted or time.monotonic() > deadline:
                 break
             try:
-                latest, digests, more = ask(wanted)
+                latest, digests, more = ask(checkpoint, wanted)
             except (OSError, sqlite3.Error):
                 break  # keep the complete first reply
             require(digests is not None and ownership(latest) == ownership(doc))
@@ -288,6 +294,38 @@ def source_capture(data_dir, src, pull, checkpoint, held, now):
         return None, {}, "invalid"
     except (OSError, sqlite3.Error):
         return None, {}, "offline"
+
+
+def furthest_copy(capture, ssh_ask, first, copies, stop):
+    """One capture of an installation that can be reached in several ways, such as over SSH and through its machine.
+
+    The copy whose history goes furthest is read, so an installation that moved is followed. Every other copy must be an
+    earlier state of it. Copies that went separate ways are ambiguous, as two sources with one identity are."""
+    found, _, _ = first
+    lead = max(copies, key=lambda copy: copy.watermark)
+    ends = {(copy.watermark, copy.tail) for copy in copies}
+    if found:
+        ends.add((found[0]["event_watermark"], found[0]["event_tail"]))
+    ask = ssh_ask
+    if not found or found[1] is None or found[0]["event_watermark"] < lead.watermark:
+        ask = bounded_ask(lead.ask)
+        first = capture(ask)
+        if not first[0]:
+            return first
+        if first[0][0]["instance_id"] != lead.instance_id:
+            return None, {}, "invalid"
+    doc = first[0][0]
+    try:
+        for watermark, tail in ends - {(doc["event_watermark"], doc["event_tail"])}:
+            if time.monotonic() > stop:
+                raise TimeoutError
+            if watermark and (watermark > doc["event_watermark"] or ask(watermark, ())[0]["checkpoint_tail"] != tail):
+                return None, {}, "ambiguous"
+    except (ValueError, KeyError, RecursionError):
+        return None, {}, "invalid"
+    except (OSError, sqlite3.Error):
+        return None, {}, "offline"
+    return first
 
 
 def effective(state):
@@ -348,7 +386,8 @@ def ownership(doc):
                                                    ("helper", "counter_lineage")) if doc[field]]
 
 
-def collect(state, config, data_dir, pull, now):
+def collect(state, config, data_dir, pull, now, listings=None):
+    stop = time.monotonic() + COLLECT_SECONDS
     current, conflicts = effective(state)
     owners = defaultdict(set)
     history = {}
@@ -364,24 +403,48 @@ def collect(state, config, data_dir, pull, now):
             past[int(match[1])].add(int(match[2]))
         for entry in doc.get("ids", []):
             known[entry[0]] = tuple(entry[1:])
-    held = stored_digests(data_dir, config)
+    directory = fleet.load(data_dir)
+    found = None
+    if listings:
+        try:
+            found = listings(data_dir, directory, stop)
+        except ERRORS:
+            log.warning("The machine list could not be read for usage collection")
+            found = fleet.unanswered(directory)
+    sources = fleet.substituted(config.sources, directory)
 
-    def capture(src):
-        checkpoint = history.get(src.slot, {}).get("event_watermark", 0)
-        return source_capture(data_dir, src, pull, checkpoint, held.get(src.slot, {}), now)
+    def asker(src):
+        if src.ssh:
+            return bounded_ask(lambda checkpoint, days: pull(src.ssh, checkpoint, days))
+        return lambda checkpoint, days: accept(export(data_dir, checkpoint, days, now=now, budget=2**40))
 
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        captures = list(executor.map(capture, config.sources))
-    for src, (found, _, _) in zip(config.sources, captures):
-        if found:
-            for key in ownership(found[0]):
+    def capture(slot, ask):
+        return source_capture(ask, history.get(slot, {}).get("event_watermark", 0), held.get(slot, {}), now, stop)
+
+    held = stored_digests(data_dir, [src.slot for src in sources])
+    with ThreadPoolExecutor(max_workers=fleet.MAX_SOURCES) as executor:
+        captures = dict(zip(sources, executor.map(lambda src: capture(src.slot, asker(src)), sources)))
+    automatic = set()
+    if found is not None:
+        sources, captures = follow_fleet(data_dir, directory, found, sources, captures, history, now, capture, asker, held, stop)
+        automatic = {src.slot for src in sources} - {src.slot for src in fleet.substituted(config.sources, directory)}
+    newcomers = automatic - history.keys()
+    for src, (taken, _, _) in captures.items():
+        if taken:
+            for key in ownership(taken[0]):
                 owners[key].add(src.slot)
-    ambiguous = {slot for slots in owners.values() if len(slots) > 1 for slot in slots}
+    ambiguous = set()
+    for slots in owners.values():
+        if len(slots) > 1:
+            # An automatic addition never blocks the one installation that is already established.
+            settled = slots - newcomers
+            ambiguous |= slots - settled if len(settled) == 1 else slots
+    room = STATE_BYTES * 3 // 4 - len(encode(state)) if automatic else 0
     statuses, updates, accepted = {}, {}, {}
-    for src, (found, minutes, status) in zip(config.sources, captures):
+    for src, (taken, minutes, status) in captures.items():
         slot = src.slot
         old = history.get(slot)
-        doc, digests = found or (None, None)
+        doc, digests = taken or (None, None)
         if slot in ambiguous:
             status = "ambiguous"
         elif doc and old and (doc["instance_id"] != old["instance_id"] or doc["lineage"] != old["lineage"]
@@ -405,8 +468,15 @@ def collect(state, config, data_dir, pull, now):
                     changed = {path: value for path, value in changed.items()
                                if not archive.DAILY.fullmatch(path) or path not in current}
                     status = "retained_gap"
-                updates.update(changed)
-                accepted[slot] = changed, digests, minutes
+                if slot in automatic:
+                    size = sum(len(encode(value)) for path, value in changed.items() if value != current.get(path))
+                    if size > room:
+                        status = "storage_full"
+                    else:
+                        room -= size
+                if status != "storage_full":
+                    updates.update(changed)
+                    accepted[slot] = changed, digests, minutes
             except (KeyError, ValueError):
                 status = "ambiguous"
         previous = state["statuses"].get(str(slot), {})
@@ -417,10 +487,39 @@ def collect(state, config, data_dir, pull, now):
     stage(state, updates)
 
 
-def stored_digests(data_dir, config):
+def follow_fleet(data_dir, directory, found, sources, captures, history, now, capture, asker, held, stop):
+    """Add what the machines list to the configured captures: (sources, {source: capture}), each installation once."""
+    owned = {doc["instance_id"]: slot for slot, doc in history.items()}
+    known = {int(key): record["slot"] for key, record in directory["known"].items()}
+    configured = {src.slot for src in sources}
+    for src, (taken, _, _) in captures.items():
+        if taken:
+            slot = owned.setdefault(taken[0]["instance_id"], known.get(taken[0]["instance_id"], src.slot))
+            if src.ssh and slot != src.slot and src.slot not in history and slot not in configured and slot in known.values():
+                directory["aliases"][f"{src.slot}:{src.ssh}"] = slot
+    # A source that turned out to be a known installation is collected under that slot from the next time on.
+    captures = {src: taken for src, taken in captures.items() if f"{src.slot}:{src.ssh}" not in directory["aliases"]}
+    sources = tuple(captures)
+    numbers = {**{slot: doc["machine_id"] for slot, doc in history.items()}, **{src.slot: src.machine for src in sources}}
+    plan = fleet.Enrollment(directory, found, sources, owned, numbers, now)
+    fleet.save(data_dir, directory)  # before anything is stored under a new slot
+    added = [Source(slot, number) for slot, (number, _) in sorted(plan.added.items())]
+    held.update(stored_digests(data_dir, [src.slot for src in added]))
+
+    def settle(src):
+        first = captures.get(src) or (None, {}, plan.added[src.slot][1] if src.slot in plan.added else "offline")
+        copies = plan.copies.get(src.slot)
+        return furthest_copy(lambda ask: capture(src.slot, ask), asker(src), first, copies, stop) if copies else first
+
+    everything = (*sources, *added)
+    with ThreadPoolExecutor(max_workers=fleet.MAX_SOURCES) as executor:
+        return everything, dict(zip(everything, executor.map(settle, everything)))
+
+
+def stored_digests(data_dir, slots):
     try:
         with detail.writing(data_dir) as conn:
-            return {src.slot: detail.digests(conn, src.slot) for src in config.sources}
+            return {slot: detail.digests(conn, slot) for slot in slots}
     except (OSError, sqlite3.Error):
         return {}
 
@@ -648,7 +747,8 @@ def refresh(data_dir, *, fetch=prices.fetch, now=None):
         return state
 
 
-def cycle(data_dir, config, *, pull=pull_ssh, fetch=prices.fetch, remote=None, now=None):
+def cycle(data_dir, config, *, pull=pull_ssh, fetch=prices.fetch, remote=None, now=None, listings=None):
+    """One collection on Main. `listings` asks the machines on its list; without it only configured sources are read."""
     now = int(time.time()) if now is None else now
     today = day(now)
     tidy(data_dir, now)
@@ -667,7 +767,7 @@ def cycle(data_dir, config, *, pull=pull_ssh, fetch=prices.fetch, remote=None, n
                 state["archive_day"] = today
             except ERRORS:
                 state["archive_error"] = "unavailable"
-        collect(state, config, data_dir, pull, now)
+        collect(state, config, data_dir, pull, now, listings)
         # Checkpoint the accepted data before any price or publication operation.
         save(data_dir, state)
         seen, known = seen_models(effective(state)[0])
@@ -782,8 +882,8 @@ def evidence_of(models, entries):
 class Combined:
     """One consistent reading of Main's cache, for any number of reports."""
 
-    def __init__(self, data_dir, config, now):
-        self.config, self.now, self.state = config, now, load_view(data_dir)
+    def __init__(self, data_dir, config, now, names=None):
+        self.now, self.state = now, load_view(data_dir)
         self.files, self.conflicts = effective(self.state)
         self.models, self.sources, self.days, known = price_docs(self.files), {}, [], {}
         for path, doc in self.files.items():
@@ -796,8 +896,12 @@ class Combined:
         self.models = {key: doc for key, doc in self.models.items()
                        if known.get(key) == model_witness(doc["provider"], doc["model"])[1]}
         self.days.sort(key=lambda item: item[:2])
-        self.active = {src.slot: src.machine for src in config.sources}
+        directory = fleet.load(data_dir)
+        configured = fleet.substituted(config.sources, directory)
+        self.active = {**fleet.active_slots(directory), **{src.slot: src.machine for src in configured}}
         self.describe_sources()
+        self.fleet = fleet.Described(directory, self.sources, configured, names)
+        self.partial |= self.fleet.missing()
         # An archive conflict shows the published totals, which the minutes were not checked against.
         self.expected = {} if self.conflicts else {
             (int(slot), int(when)): digest for slot, entry in self.state["detail"].items()
@@ -820,6 +924,12 @@ class Combined:
                         needs_update=protocol == DAILY_ONLY,
                         note="daily only, needs update" if protocol == DAILY_ONLY else None)
         self.partial = not self.files or bool(self.conflicts) or any(self.sources[slot]["stale"] for slot in self.active)
+
+    def installations(self, own_projects):
+        used = defaultdict(set)
+        for slot, _, rows in self.days:
+            used[slot].update(row[1] for row in rows)
+        return self.fleet.rows(used, own_projects)
 
     def report(self, span):
         report = Report(span, self.models, self.now, self.evidence)
@@ -882,6 +992,11 @@ class Local:
     def described(self):
         return list(self.sources.values())
 
+    def installation(self, projects):
+        source = self.sources[self.slot]
+        used = {project for daily in self.days.values() for project, *_ in daily}
+        return fleet.own_row(source, used, projects)
+
     def last_complete(self):
         return self.now
 
@@ -889,17 +1004,25 @@ class Local:
         pass
 
 
-def combined_view(data_dir, config, start=None, end=None, now=None, **chosen):
+def own_projects(data_dir):
+    """This installation's current project names by numeric ID, or None when its database cannot be read."""
+    pairs = peer.look(data_dir).get("projects")
+    return None if pairs is None else {str(key): name for key, name in pairs}
+
+
+def combined_view(data_dir, config, start=None, end=None, now=None, names=None, **chosen):
+    """`names` are the owner's display names from read_names()."""
     now = int(time.time()) if now is None else now
     span = Range(start, end, **chosen, now=now)
-    with closing(Combined(data_dir, config, now)) as main:
-        state = main.state
+    with closing(Combined(data_dir, config, now, names)) as main:
+        state, rows = main.state, main.installations(own_projects(data_dir))
         return view(main.report(span), main.described(), main.models, state["pricing"], partial=main.partial,
                     collected_at=state["collected_at"],
                     archive_status="conflict" if main.conflicts else state["archive_error"],
                     archive_read_day=state["archive_day"] or None, archive_publish_day=state["publish_day"] or None,
                     pending_documents=len(state["pending"]),
-                    archive_configured=bool(config.repo), archive_publish_enabled=config.publish)
+                    archive_configured=bool(config.repo), archive_publish_enabled=config.publish) | {
+                        "installations": rows, "names": main.fleet.labels(rows)}
 
 
 def local_view(data_dir, config, start=None, end=None, now=None, **chosen):
@@ -907,7 +1030,7 @@ def local_view(data_dir, config, start=None, end=None, now=None, **chosen):
     span = Range(start, end, **chosen, now=now)
     local = Local(data_dir, config, now)
     return view(local.report(span), local.described(), local.models, local.state["pricing"], partial=False,
-                names=local.names)
+                names=local.names) | {"installations": [local.installation(own_projects(data_dir))]}
 
 
 def weekly(data_dir, config, views, *, combined, now=None):

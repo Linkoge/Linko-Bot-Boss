@@ -567,7 +567,9 @@ provider login, linger and service setup as that user too.
 3. Run `python3 scripts/install_service.py --instance NAME --start`.
 4. Return to a fresh terminal, load the **main** env file, then run
    `python3 scripts/install_deploy.py --instance NAME` (repeat for every instance).
-   It registers each instance for coordinated restart and health verification.
+   It registers each instance for coordinated restart and health verification, and for Main's
+   usage dashboard. For an instance of another Linux user, also grant
+   [read access](USAGE_SUMMARY.md#read-access-to-an-instance).
 
 For a new restricted user with Windows sync and Cloudflare Access, the automated path is
 [ONBOARDING.md](ONBOARDING.md).

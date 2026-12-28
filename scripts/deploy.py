@@ -684,7 +684,7 @@ class Deploy:
         return bool(old and self.git('diff', '--name-only', old, new, '--', 'pyproject.toml', 'uv.lock', check=False))
 
     def legacy_machine_rewrite(self, target, head):
-        """The old app may strip the new Main marker and move its own row to the front while still serving."""
+        """The old app may remove or reassign the Main marker while still serving."""
         if self.git('log', '-1', '--format=%P%n%ae%n%s', head).splitlines() != [
                 target, 'bot-boss@linko.invalid', 'Update the shared machine list']:
             return False
@@ -693,16 +693,23 @@ class Deploy:
         try:
             document = json.loads(self.git('show', f'{target}:{MACHINE_LIST}'))
             wanted = document['machines']
-            written = self.git('show', f'{head}:{MACHINE_LIST}')
-            if document != {'machines': wanted}:
+            written_source = self.git('show', f'{head}:{MACHINE_LIST}')
+            written_document = json.loads(written_source)
+            written = written_document['machines']
+            if (document != {'machines': wanted} or written_document != {'machines': written}
+                    or written_source != json.dumps(written_document, indent=2)):
                 return False
-            if sum(row.get('main') is True for row in wanted) != 1:
+            wanted_mark = [row for row in wanted if row.get('main') is True]
+            written_mark = [row for row in written if 'main' in row]
+            if len(wanted_mark) != 1 or len(written_mark) > 1 or written_mark == wanted_mark:
+                return False
+            if written_mark and written_mark[0]['main'] is not True:
                 return False
             legacy = [{k: v for k, v in row.items() if k != 'main'} for row in wanted]
+            rewritten = [{k: v for k, v in row.items() if k != 'main'} for row in written]
         except (KeyError, ValueError, TypeError, AttributeError, RuntimeError):
             return False
-        return any(written == json.dumps({'machines': [row, *legacy[:i], *legacy[i + 1:]]}, indent=2)
-                   for i, row in enumerate(legacy))
+        return any(rewritten == [row, *legacy[:i], *legacy[i + 1:]] for i, row in enumerate(legacy))
 
     def checked_head(self, target):
         head = self.git('rev-parse', 'HEAD')

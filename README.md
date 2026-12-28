@@ -1335,7 +1335,9 @@ Permanent coverage: `tests/test_github_sync.py`, `tests/test_github_sync_diagnos
 
 One shared copy of the code can serve several instances. Each instance is only settings: its own data directory (database,
 login, workspaces, setup token), port, systemd unit and env file. There is no per-user routing inside the app, so each
-instance has one owner login (`python -m ai_manager.cli setup-owner` with that instance's env). The main instance
+instance has one owner login (`python -m ai_manager.cli setup-owner` with that instance's env). A registered instance appears
+in Main's usage dashboard by itself; one of another Linux user first needs
+[read access](docs/USAGE_SUMMARY.md#read-access-to-an-instance). The main instance
 uses the defaults: `AI_MANAGER_DATA` `~/.local/share/linko-bot-manager`, `AI_MANAGER_PORT` 8787,
 `AI_MANAGER_PROJECT_ROOTS` `~/projects`.
 
@@ -1369,14 +1371,15 @@ is marked "This machine". **Find machines** (Main only, `AI_MANAGER_MACHINE_ROLE
 /api/machines/discover`, also hourly from the runner loop) runs `tailscale status --json`, probes each online peer's
 `/api/version` on port 8787, this server's port and `AI_MANAGER_DISCOVERY_PORTS` (2 s timeout), and adds responders to
 `machines.json` (`ai_manager/machine_discovery.py`; skipped cleanly without tailscale; a VM refuses with 409). Only Main
-writes and commits the file (a machine with another role never does); the normal backup after a deploy carries it to GitHub and
-VMs get it with their auto-update. A saved list never holds two entries with the same name or address (the first wins). Each
+writes and commits the file. Once a Main entry is marked, shared edits, syncing and discovery also require that entry
+to match this machine's Tailscale identity. The normal backup after a deploy carries the list to GitHub and VMs get it
+with their auto-update. A saved list never holds two entries with the same name or address (the first wins). Each
 instance keeps its own login.
 
 While a deploy is pending, the saved list remains readable and machine-list writes wait for the deploy to finish. When
 upgrading an older release that rewrites the list during a deploy, the deploy preserves that commit in history and
-restores the tested tree before starting the service. This applies only when the older release removed the Main marker
-or moved a row to the front while removing that marker. Other checkout changes stop the deploy.
+restores the tested tree before starting the service. This applies only when the older release removed or moved the
+Main marker, possibly moving one row to the front. Other checkout changes stop the deploy.
 
 **Machine button** (left of ▾ in the top row; not on a restricted instance). A tap (or Enter or Space) opens the menu
 below. A hold of half a second (or a right-click, the ContextMenu key or Shift+F10) goes back to the machine you came from,
@@ -1403,6 +1406,9 @@ and Back close the menu. In the Bot Boss project on Main its header also has **C
   Tailscale address (`tailscale status --json`, kept for 30 seconds), and refuses everything else: other tailnet devices,
   forged headers, anything through Cloudflare, or when the address, list or Tailscale status is missing. So each machine
   must list the other. `AI_MANAGER_ALLOWED_CLIENTS` still applies first. A restricted instance sends only its one project.
+- Main also reads each machine's usage from `GET /api/peer/usage`: numbers, and the names of its registered instances and
+  projects. The same check applies, but only the entry marked `main` is answered. See
+  [automatic collection](docs/USAGE_SUMMARY.md#automatic-collection).
 
 Each saved machine shows its version next to its name: green **latest** (same or newer commit count than this machine),
 orange **behind by N** (commits on main), or **offline** (unreachable, or no Bot Boss answer). This server fetches every
@@ -2759,7 +2765,8 @@ falls back to the other's readings. The response includes the effective manager 
 while a read is in flight discards that compact reading.
 
 Select **Usage dashboard ↗** in Account usage to open recorded Bot Boss activity in a separate tab.
-Main shows combined usage across configured installations. Other installations show their own usage.
+Main shows combined usage of every machine on its list and every instance registered on them, collected
+[automatically](docs/USAGE_SUMMARY.md#automatic-collection). Other installations show their own usage.
 See [Usage accounting](docs/USAGE_SUMMARY.md#usage-dashboard) for dashboard controls and data coverage, and its
 [weekly allowance](docs/USAGE_SUMMARY.md#weekly-allowance) comparison of both providers.
 

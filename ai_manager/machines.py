@@ -243,6 +243,17 @@ def mark_self(machines, identity, request_host='', port=DEFAULT_PORT) -> list[di
     return [{**m, 'self': True} if mine(m) else m for m in machines]
 
 
+class ReadOnly(ValueError):
+    """This process is not the machine marked as Main in the shared list."""
+
+
+def is_shared_writer(identity, port=DEFAULT_PORT) -> bool:
+    """A configured Main can bootstrap an unmarked list. An established Main must match local Tailscale identity."""
+    shared = read_shared()
+    marked = [i for i, entry in enumerate(shared) if entry.get('main')]
+    return not marked or marked == [own_index(shared, identity, port)]
+
+
 def save(db, items, shared=None) -> list[dict]:
     """Replace the visible list: entries equal to a shared one stay shared, changed ones become local overrides,
     shared entries missing from `items` become hidden."""
@@ -274,12 +285,16 @@ IDENTITY = ['-c', 'user.name=Linko Bot Boss', '-c', 'user.email=bot-boss@linko.i
 
 def own_index(shared, identity, port=DEFAULT_PORT) -> int | None:
     """Where this machine's own entry is, by its tailscale identity; None when it is not listed or not known."""
+    local = mark_self(shared, identity, port=port)
+    marked = next((i for i, row in enumerate(local) if row.get('main') and row.get('self')), None)
+    if marked is not None:
+        return marked
     mine = self_entry(identity, port)
     if not mine:
         return None
     at = next((i for i, s in enumerate(shared) if same(s, mine)), None)
     if at is None:  # listed under its bare tailnet name or a web port
-        at = next((i for i, s in enumerate(mark_self(shared, identity, port=port)) if s.get('self')), None)
+        at = next((i for i, s in enumerate(local) if s.get('self')), None)
     return at
 
 
