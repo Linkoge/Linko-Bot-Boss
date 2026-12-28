@@ -91,8 +91,9 @@ async def test_health_failure_after_a_merge_rolls_back_code_and_database(runtime
     bad = git(runtime.repo, "rev-parse", "main")
     runtime.sql("INSERT INTO settings VALUES('before-bad-deploy','kept')")
     runtime.config["health_seconds"] = 6
-    result = runtime.run()
+    result = runtime.run(wait_for_release=bad)
     assert result["status"] == "rolled_back" and result["commit"] == bad and result["previous"] == runtime.base
+    assert 'scheduler' in result['reason']
     assert git(runtime.repo, "rev-parse", "HEAD") == runtime.base == git(runtime.repo, "rev-parse", "main")
     assert runtime.running() == runtime.base
     assert runtime.sql("SELECT value FROM settings WHERE key='before-bad-deploy'") == [("kept",)]

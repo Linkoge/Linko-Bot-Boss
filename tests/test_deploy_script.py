@@ -122,8 +122,24 @@ class Runtime:
         deploy_script.atomic(self.data / 'deploy' / 'request.json', value)
         return value
 
-    def run(self):
-        return deploy_script.Deploy(self.config).main()
+    def run(self, *, wait_for_release=None):
+        deploy = deploy_script.Deploy(self.config)
+        if wait_for_release is not None:
+            service = deploy.service
+
+            def service_with_readiness(action):
+                response = service(action)
+                if action == 'start' and git(self.repo, 'rev-parse', 'HEAD') == wait_for_release:
+                    # The fixture's start command only spawns a process. Wait for HTTP before measuring health.
+                    deadline = time.monotonic() + 60
+                    while deploy.running_commit() != wait_for_release:
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError(f'Test release {wait_for_release[:10]} never answered /api/auth-status')
+                        time.sleep(0.1)
+                return response
+
+            deploy.service = service_with_readiness
+        return deploy.main()
 
     def sql(self, query, args=()):
         with sqlite3.connect(self.data / 'manager.sqlite3', timeout=10) as conn:
@@ -234,7 +250,7 @@ def test_unhealthy_release_rolls_back_code_and_database(runtime):
                                    "_c.execute(\"INSERT OR REPLACE INTO settings VALUES('bad-marker','1')\");_c.commit();open(os.environ['AI_MANAGER_DATA']+'/bad-ran','w').close()")})
     runtime.config['health_seconds'] = 6
     runtime.request()
-    result = runtime.run()
+    result = runtime.run(wait_for_release=bad)
     assert result['status'] == 'rolled_back' and result['commit'] == bad and result['previous'] == good
     assert 'scheduler' in result['reason'] and 'restored' in result['reason'] and result['repairable'] is True
     assert git(runtime.repo, 'rev-parse', 'HEAD') == good == git(runtime.repo, 'rev-parse', 'main')
