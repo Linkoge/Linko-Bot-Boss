@@ -53,7 +53,7 @@ Other components worth knowing:
 
 | Part | Files |
 | --- | --- |
-| Web server and API (FastAPI) | `ai_manager/web.py`, `auth.py` |
+| Web server and API (FastAPI) | `ai_manager/web.py`, `auth.py`, `compress.py` |
 | Database and migrations | `ai_manager/db.py`, `history.py` |
 | Settings and paths | `ai_manager/config.py`, `model_settings.py` |
 | Worker isolation (separate Linux user) | `ai_manager/isolation.py`, `acl_repair.py`, `fence.py` |

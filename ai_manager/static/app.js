@@ -28,7 +28,7 @@ async function positionInitialChat(selection){
     bottom();
     await new Promise(resolve=>setTimeout(resolve,150));
     bottom();
-    if(current())initialChatPosition=false;
+    if(current()&&!state.preview)initialChatPosition=false;  // a preview stays at the bottom until its sync arrives
   }finally{clearTimeout(deadline);observer.disconnect();messages.removeEventListener('load',bottom,true);}
 }
 // A gesture wins even while fonts or attachment images are still pending.
@@ -128,17 +128,54 @@ function action(fn){return async event=>{const button=event?.currentTarget;if(bu
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
 function showAuth(){clearChatCache();clearTimeout(state.activityTimer);$('activity').hidden=$('activity-failed').hidden=true;$('activity-lines').replaceChildren();$('activity-failed').replaceChildren();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();resetStops();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();renderFastHint();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
-async function enter(){startUsage();if(typeof refreshAutopilot==='function')refreshAutopilot();state.ready=false;const selection=state.selection;$('auth-screen').hidden=true;$('app').hidden=false;const settings=await api('/api/settings');$('global-instructions').value=settings.global_instructions;const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);await refresh(false);if(selection!==state.selection){state.ready=true;return;}const contexts=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)],saved=savedContext();let initial=contexts.find(p=>(p?.id||'all')===saved);if(initial===undefined)initial=contexts.sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0];await selectProject(initial?.id||null);rememberContext(state.project);await positionInitialChat(state.selection);state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}}
+async function loadSettings(){
+  const settings=await api('/api/settings');if($('app').hidden)return;
+  $('global-instructions').value=settings.global_instructions;
+  const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;
+  if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);
+}
+// Only after the server confirmed the session. The context open last time opens at once: its cached chat shows while its
+// chat and the project list load side by side.
+async function enter(){
+  state.ready=false;$('auth-screen').hidden=true;$('app').hidden=false;startUsage();
+  loadSettings().catch(error=>notice(error.message));
+  const saved=savedContext(),known=!!saved&&!(saved==='all'&&state.restricted),id=saved==='all'?null:saved;
+  if(!known)await openRecent();
+  else{
+    const opening=selectProject(id),selection=state.selection;
+    try{await opening;}catch(error){
+      if($('app').hidden)throw error;
+      // The project list for this context never came because the server no longer has the project.
+      if(id&&selection===state.selection&&state.portfolio.scope_project_id!==id&&[403,404,409].includes(error.status))await openRecent(id);
+      else{state.ready=true;throw error;}  // polling retries
+    }
+  }
+  rememberContext(state.project);await positionInitialChat(state.selection);
+  if($('app').hidden)return;
+  state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}
+}
+function recentContext(){
+  const contexts=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)];
+  return contexts.sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0]?.id||null;
+}
+// Nothing usable is remembered on this device; `gone` is a remembered project the server no longer has.
+async function openRecent(gone){
+  if(gone){chatCache.delete(gone);state.history=null;$('messages').replaceChildren();updatesRecovered('history');}
+  const selection=++state.selection,portfolio=await api('/api/portfolio');
+  if(selection!==state.selection)return;
+  state.portfolio=portfolio;const id=recentContext();
+  await selectProject(id,gone,portfolio.scope_project_id===id?portfolio:null);
+}
 let refreshVersion=0;
-async function refresh(loadChat=true){
+async function refresh(loadChat=true,loaded=null){
   const selection=state.selection,project=state.project,version=++refreshVersion;
-  const portfolio=await api('/api/portfolio'+(project?'?project_id='+encodeURIComponent(project):''));
+  const portfolio=loaded||await api('/api/portfolio'+(project?'?project_id='+encodeURIComponent(project):''));
   if(version!==refreshVersion||selection!==state.selection||project!==state.project||$('app').hidden)return false;
   watchActivity();
   preserveChatPosition(()=>{state.portfolio=portfolio;noteStops(portfolio);renderProjects();renderTasks();renderQuestions();renderHostAgent();});
   // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
   const current=portfolio.projects.find(p=>p.id===state.project);
-  if(state.project&&(!current||current.visible===false)){await selectProject(null,state.project);return false;}
+  if(state.project&&(!current||current.visible===false)){await selectProject(state.ready?null:recentContext(),state.project);return false;}
   if(portfolio.queue_error)notice(portfolio.queue_error);
   if(todoViews[state.view])await loadTodos(selection);
   if(loadChat&&!state.source&&!state.pending.has(project))await loadHistory(selection);
@@ -409,7 +446,8 @@ document.addEventListener('pointerdown',event=>{if(!event.target.closest('#chat-
 // selectProject() alone keeps the current view, for refreshes and other internal reselection.
 function openProject(id){showView('chat');const selected=selectProject(id);rememberContext(state.project);return selected;}
 // `gone` is the project an automatic fallback leaves: it must not replace a later choice made in another window.
-async function selectProject(id,gone){
+// `listing` is a portfolio of this context that was just loaded.
+async function selectProject(id,gone,listing=null){
   if(id&&state.portfolio?.projects.find(p=>p.id===id)?.visible===false)id=null;
   closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
   if(id!==state.project)audioChanged();
@@ -425,12 +463,14 @@ async function selectProject(id,gone){
   state.execution=null;state.history=null;$('messages').replaceChildren();state.olderLoaded=false;state.olderHasMore=false;updateChatActions();
   $('message-input').value=state.drafts.get(id)||submissions.get(id)?.content||'';state.draftContextReady=true;
   $('stop-chat').hidden=true;$('send').disabled=state.pending.has(id);renderAttachments();renderAudio();
-  state.portfolio={...state.portfolio,tasks:[],questions:[],activity:null,stoppable:null};
+  state.preview=false;
+  state.portfolio={projects:[],...state.portfolio,scope_project_id:undefined,tasks:[],questions:[],activity:null,stoppable:null};
   renderProjects();renderTasks();renderQuestions();
-  restoreCachedChat(selection);
-  // Chat sync starts immediately; portfolio and secondary tabs cannot delay it.
-  const sync=loadHistory(selection),listing=refresh(false);
-  await Promise.all([sync,listing]);
+  // Chat sync starts immediately, from the cached chat's cursor; neither drawing that chat nor the portfolio delays it.
+  state.history=chatCache.get(id)?.history||null;
+  const loading=Promise.all([loadHistory(selection),refresh(false,listing)]);
+  state.history=null;restoreCachedChat(selection);
+  await loading;
   if(selection!==state.selection)return;
   if(state.view==='memory')await loadMemory(selection);
   if(state.view==='search')await searchHistory();
@@ -671,11 +711,12 @@ function renderHistory(history,selection,before=null,cached=false){
   }
   if(before){messages.scrollTop=previousTop+messages.scrollHeight-previousHeight;return;}
   if(!fresh)messages.scrollTop=previousTop;
-  if(fresh){initialChatPosition=true;positionInitialChat(selection);}
+  const settle=fresh||(state.preview&&initialChatPosition);state.preview=cached;
+  if(settle){initialChatPosition=true;positionInitialChat(selection);}
   const active=state.history.messages.find(m=>m.role==='assistant'&&m.execution_id&&m.execution_status&&m.finished_at===null);
   state.execution=active?.execution_id||null;
   $('stop-chat').hidden=!active;$('send').disabled=state.pending.has(state.project);
-  $('status-label').textContent=active?(active.status==='waiting'?recoveryLabel(active):active.status==='queued'?'Queued':'Thinking / responding'):'Ready to help';
+  $('status-label').textContent=cached?'Syncing saved chat…':active?(active.status==='waiting'?recoveryLabel(active):active.status==='queued'?'Queued':'Thinking / responding'):'Ready to help';
   if(!cached){state.source?.close();state.source=null;if(active)attachStream(active.execution_id,active.id,active.stream_cursor);}
   updateChatActions();
 }
@@ -1027,7 +1068,7 @@ function appendRepositoryLinks(remote){
   $('editor-fields').append(section);
 }
 function editProject(p){editor('Project settings',[{name:'display_name',label:'Display name (blank uses original name)',value:p.display_name||''},{name:'objective',label:'Objective',value:p.objective,long:true},{name:'success_criteria',label:'Success criteria',value:p.success_criteria,long:true},{name:'instructions',label:'Project instructions',value:p.instructions,long:true},{name:'priority',label:'Priority',type:'number',value:p.priority,min:0,max:100},{name:'status',label:'Registry status (source files are preserved)',value:p.status,options:(state.restricted?['active','paused']:['active','paused','archived','removed']).map(x=>[x,x])}],async values=>{await api(`/api/projects/${p.id}`,{method:'PATCH',body:JSON.stringify({...values,priority:Number(values.priority),revision:p.revision})});if(values.status==='removed'&&state.project===p.id)state.project=null;});}
-$('auth-form').onsubmit=action(async event=>{event.preventDefault();try{if(state.setup)await api('/api/setup',{method:'POST',body:JSON.stringify({username:$('username').value,password:$('password').value,token:$('setup-token').value})});const result=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('username').value,password:$('password').value})});state.csrf=result.csrf;await enter();}catch(error){$('auth-error').textContent=error.message;}});
+$('auth-form').onsubmit=action(async event=>{event.preventDefault();try{if(state.setup)await api('/api/setup',{method:'POST',body:JSON.stringify({username:$('username').value,password:$('password').value,token:$('setup-token').value})});const result=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('username').value,password:$('password').value})});state.csrf=result.csrf;if(typeof refreshAutopilot==='function')refreshAutopilot();await enter();}catch(error){$('auth-error').textContent=error.message;}});
 // Parallel send (Main only): a double-arrow button beside Send, shown whenever a worker task of the current project is
 // running or queued (typed text or not, manager replying or not). The message is saved with the flag; a task it
 // delegates may run beside the others (at most 3), ahead of queued normal tasks.

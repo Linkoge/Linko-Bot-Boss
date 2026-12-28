@@ -35,7 +35,15 @@ class GitHubSync:
         self.jobs, self.prepared, self.due = {}, {}, {}
 
     def status(self, project_id):
-        saved = self.db.setting(PREFIX + project_id, {})
+        return self.statuses([project_id])[project_id]
+
+    def statuses(self, project_ids):
+        """The saved sync status of each project, read over one connection."""
+        saved = self.db.settings(PREFIX + project_id for project_id in project_ids)
+        return {project_id: self.noted(saved.get(PREFIX + project_id, {})) for project_id in project_ids}
+
+    @staticmethod
+    def noted(saved):
         since = saved.get('busy_since')
         if since and saved.get('state') != 'busy' and time.time() - since > BUSY_NOTE_SECONDS:
             return {**saved, 'busy_note': saved.get('busy_reason') or 'Update deferred.'}

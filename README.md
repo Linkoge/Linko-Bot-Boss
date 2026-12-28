@@ -2558,10 +2558,20 @@ explicit historical search/read actions remain available.
 
 Each loaded project's chat, parsed message nodes, older pages and reading position stay in client memory.
 Switching back shows them synchronously, then immediately syncs in parallel with the portfolio request.
-A bounded session-storage preview (latest 30 messages for up to ten contexts) also renders before the
-first chat request after a page reload. It is cleared on logout/authentication recovery; storage failure
+A bounded session-storage preview (latest 30 messages for up to ten contexts, kept per tab and machine) does the
+same after a page load or a switch from another machine. It is cleared on logout/authentication recovery; storage failure
 still permits the in-memory cache. Every preview syncs immediately, and failed syncs show the existing
 retry status and retry through polling. Late responses from another project are ignored.
+
+**Opening the page** (`boot()` and `enter()` in `ai_manager/static/app.js`): the page asks `/api/auth-status` (preloaded by
+`index.html`). Nothing saved is shown until that answer confirms the session; a signed-out browser gets the sign-in page and
+its previews are cleared. The context this device had open then opens at once: its preview is drawn with the status
+"Syncing saved chat…" while its chat, its portfolio and the settings load side by side, each once. The preview stays at
+the bottom until its sync arrives unless the reader scrolls. When that project is hidden or deleted, or nothing is
+remembered, the most recently used context opens instead. Coverage: `tests/test_startup_browser.py`.
+
+Complete HTML, JS, CSS and JSON answers of at least 1 KB are gzipped (`ai_manager/compress.py`). Event streams, audio and
+downloads are never compressed or held back. Coverage: `tests/test_compress.py`.
 
 `GET /api/history?project_id=…` returns a latest page, `before=<message-id>` an older page, and
 `since=<cursor>` only newer rows in ascending insertion order. `cursor` advances through bounded

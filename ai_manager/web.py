@@ -33,6 +33,7 @@ from . import harness as harnesses
 from .chat import Chat
 from .chat_memory import NOTICE as COMPACTION_NOTICE
 from .codex import CodexError
+from .compress import Compress
 from .config import CODE_ROOT, Settings
 from .core import Core, Tasks
 from .db import Database
@@ -478,6 +479,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     app.state.audio = audio
     app.state.attachments = attachments
     app.state.memory, app.state.memory_reviews = memory, reviews
+    app.add_middleware(Compress)  # innermost: security headers and cookies are added to its answer
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
     trusted_proxies = parse_trusted(settings.trusted_proxies)
     allowed_clients = parse_clients(settings.allowed_clients)  # empty = no client restriction (the main instance)
@@ -1699,9 +1701,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         for card in cards:
             card['usage_line'] = usage_cost.task_line(db, card['id'])
             card['cost_line'] = usage_cost.task_cost(db, card['id'])
+        projects = registry.list()
+        synced = pipeline.sync.statuses([p["id"] for p in projects])
         return {
             "scope_project_id": project_id,
-            "projects": [{**p, "github_sync": pipeline.sync.status(p["id"])} for p in registry.list()],
+            "projects": [{**p, "github_sync": synced[p["id"]]} for p in projects],
             "global_last_used_at": db.setting("global_last_used_at", 0),
             "tasks": cards,
             "executions": [],  # a page opened before the Agents tab was removed reads it until it is reloaded

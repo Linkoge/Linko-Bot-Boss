@@ -170,9 +170,10 @@ class Registry:
             "LEFT JOIN settings s ON s.key='project_visible:' || p.id "
             "WHERE p.status != 'removed' ORDER BY p.last_used_at DESC,COALESCE(p.display_name,p.name) COLLATE NOCASE,p.id"
         )
+        saved = self.db.settings(name + ":" + p["id"] for p in projects for name in self.SAVED)
         for project in projects:
             project["visible"] = json.loads(project.pop("visibility"))
-            self.add_github(project)
+            self.add_github(project, saved)
         return projects
 
     def get(self, project_id):
@@ -183,11 +184,13 @@ class Registry:
         project["visible"] = saved.get("project_visible:" + project_id, True)
         return project
 
-    def add_github(self, project):
+    SAVED = ("project_visible", "github_backup", "github_tier", "github_visibility")
+
+    def add_github(self, project, saved=None):
         """Add the saved GitHub facts. repo_visibility: 'offline', cached 'public'/'private', or None when unknown;
         never a live GitHub call. Returns the project's saved settings."""
-        saved = self.db.settings(name + ":" + project["id"] for name in
-                                 ("project_visible", "github_backup", "github_tier", "github_visibility"))
+        if saved is None:
+            saved = self.db.settings(name + ":" + project["id"] for name in self.SAVED)
         project["github_backup"] = saved.get("github_backup:" + project["id"], {})
         project["github_tier"] = saved.get("github_tier:" + project["id"])
         project["repo_visibility"] = (OFFLINE if project["github_tier"] == OFFLINE
