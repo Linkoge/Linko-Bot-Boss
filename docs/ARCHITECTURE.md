@@ -67,6 +67,7 @@ Other components worth knowing:
 | Admin harness: GitHub access | `admin_api.py` |
 | Tailscale and Cloudflare in the chat (project switch) through the root service | `cloud_access.py`, `scripts/cloud_approver.py`, `scripts/cloud_atlas.py` (the Atlas job), `scripts/root_update.py` (a deploy updates the installed service) |
 | The one question in the chat before the four always-ask things: what waits, and who can answer | `confirm.py` |
+| Every machine's projects behind the machine button | `machine_projects.py`, `machines.py`, `static/machine-menu.js` |
 | Setup notices above the chat | `static/host-helper.js` |
 | Drawbacks of security-weakening Admin and Browser actions, pasted messages | `risk.py` (Admin → Browser handoff: `Chat.handoff`) |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
@@ -203,7 +204,7 @@ Secrets are masked before text reaches either model. README: [Data and history](
   `settings` tables live there, along with Wiki note versions, file publication intents and owner-only chat display
   text. History is kept with lossless compression only.
 - **Settings records**: key/value JSON rows in `settings` (for example `chat_compaction`, `model_choice`, `machines`,
-  harness choices, `chat_compaction_notice:<chat>`, `chat_autocompact:<conversation>` and `wiki_update:<id>` state, and in office mode
+  `machine_projects`, harness choices, `chat_compaction_notice:<chat>`, `chat_autocompact:<conversation>` and `wiki_update:<id>` state, and in office mode
   `office_chat:<conversation>` with a chat's title, pin and memory mark).
 - **Chat memory**: the `memory` table, two rows per chat scope: `chat_memory` (active items, sent to the manager) and
   `chat_memory_archive` (archived and dropped items).

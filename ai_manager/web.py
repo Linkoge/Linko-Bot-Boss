@@ -54,6 +54,8 @@ from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, report_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
 from . import deploy_health, deploy_install, real_capture, self_update
+from . import machine_projects
+from . import machines as machine_list
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
 from . import admin_api, browser_agent, browser_driver, cloud_access, confirm, fast_lane, flaky, host_helper, host_incidents
@@ -387,6 +389,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     chat.host_incidents = incidents
     discovery = Discovery(updater.main, settings.port)
     pipeline.discovery = discovery
+
+    def listed_machines():
+        return machine_list.read(db, main=updater.main())
+
+    machine_access = machine_projects.Access(discovery, listed_machines, settings.port)
+    peer_projects = machine_projects.PeerProjects(db)
     if not restricted:
         from . import remote as remote_access
         chat.remote_note = lambda: remote_access.manager_note(settings.data_dir) if updater.main() else {}
@@ -470,7 +478,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             lock_file.close()
 
     app = FastAPI(title="Linko Bot Boss", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.machine_discovery = discovery
+    app.state.machine_discovery, app.state.peer_projects = discovery, peer_projects
     app.state.db, app.state.registry, app.state.chat, app.state.auth = db, registry, chat, auth
     app.state.core, app.state.scheduler = core, scheduler
     app.state.github_projects = github
@@ -743,6 +751,24 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def machine_versions():
         from .machines import read
         return {'version': updater.version, 'machines': await asyncio.to_thread(self_update.peers, updater.version, read(db, main=updater.main()))}
+
+    @app.get(machine_projects.PATH)
+    async def projects_for_a_listed_machine(request: Request):
+        """No session: only for another Bot Boss machine on this instance's own list, by its real Tailscale address."""
+        if not await asyncio.to_thread(machine_access.allowed, request, trusted_proxies):
+            raise HTTPException(403, 'Only for the Bot Boss machines on this list')
+        return {'projects': await asyncio.to_thread(machine_projects.own_projects, db, settings.fixed_project)}
+
+    @app.get('/api/machines/projects', dependencies=[Depends(require_owner), Depends(unrestricted)])
+    async def all_machine_projects(request: Request, follow: bool = False):
+        """What is known now, at once. A first call also asks every machine; the page calls again with follow=1 while
+        a row is `checking`, so a slow machine holds up no other."""
+        def answer():
+            listed = machine_list.mark_self(listed_machines(), discovery.identity(), request.headers.get('host', ''), settings.port)
+            if not follow:
+                peer_projects.start(listed)
+            return {'machines': peer_projects.view(listed)}
+        return await asyncio.to_thread(answer)
 
     # Root host helper (scripts/host_helper.py): checks and the fixed repairs run at once.
     @app.get('/api/host-helper', dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1446,8 +1472,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(403, 'Remote access is available on Main only; a VM never connects to Main')
 
     async def remote_rows(overrides=None):
-        from . import machines as machine_list, remote
-        listed = machine_list.mark_self(machine_list.read(db, main=updater.main()), await asyncio.to_thread(discovery.identity), '', settings.port)
+        from . import remote
+        listed = machine_list.mark_self(listed_machines(), await asyncio.to_thread(discovery.identity), '', settings.port)
         return await asyncio.to_thread(remote.sync, settings.data_dir, listed, overrides)
 
     remote_jobs = {}

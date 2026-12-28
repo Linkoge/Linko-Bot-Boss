@@ -1358,12 +1358,28 @@ writes and commits the file (a machine with another role never does); the normal
 VMs get it with their auto-update. A saved list never holds two entries with the same name or address (the first wins). Each
 instance keeps its own login.
 
-After a switch (from this list or the button below), a button left of ▾ in the top row opens the machine you came from in
-one tap. It shows that machine's first letter (two letters when another listed machine starts with the same one) and is
-named "Go to <machine>". The machine being left travels in the URL fragment (`#from=`); the destination accepts it only
-when it matches an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own
-entry's URL. The button is hidden before the first switch, when that machine is no longer listed, and on a restricted
-instance. Both machines need this version for it to work in both directions.
+**Machine button** (left of ▾ in the top row; not on a restricted instance). A tap opens the machine you came from. It
+shows that machine's first letter (two letters when another listed machine starts with the same one) and is named "Go to
+<machine>". The machine being left travels in the URL fragment (`#from=`); the destination accepts it only when it matches
+an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own entry's URL. While
+there is no machine to go back to, the button shows ▦ and a tap opens the menu below.
+
+**All machines and projects.** Hold the button for half a second (or right-click it, or press the ContextMenu key) for a
+full screen with every listed machine and the projects in its top row. The order is the same on every machine and never
+depends on use: machines as in the list, projects by when they were added. This machine is only highlighted. One tap opens
+a project, here or on its own machine; a machine's title switches to it. ×, Escape and Back close the menu.
+
+- For another machine the project id travels in the same fragment. The destination uses it only to select one of its own
+  shown projects, also when you must sign in there first, and ignores anything else.
+- The menu opens at once with the last known names (settings row `machine_projects`) and fills in each machine as it answers
+  (`ai_manager/machine_projects.py`, `static/machine-menu.js`; owner-only `GET /api/machines/projects`; 3-second limit, no
+  redirects, bounded and checked answers). A machine that does not answer is `offline`, with its last known projects in
+  gray; one without this feature says `needs update`; one that refuses says `project list unavailable`.
+- Machines read each other's names from `GET /api/peer/projects`: only project id, display name and order, never hidden,
+  archived or removed projects. It has no login. It answers only a machine on this instance's own list, matched by its real
+  Tailscale address (`tailscale status --json`, kept for 30 seconds), and refuses everything else: other tailnet devices,
+  forged headers, anything through Cloudflare, or when the address, list or Tailscale status is missing. So each machine
+  must list the other. `AI_MANAGER_ALLOWED_CLIENTS` still applies first. A restricted instance sends only its one project.
 
 Each saved machine shows its version next to its name: green **latest** (same or newer commit count than this machine),
 orange **behind by N** (commits on main), or **offline** (unreachable, or no Bot Boss answer). This server fetches every

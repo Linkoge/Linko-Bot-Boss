@@ -1,0 +1,122 @@
+'use strict';
+// Hold the machine button in the top row: every Bot Boss machine and its projects on one full screen, in the same fixed
+// order on every machine (the list's order; projects by when they were added). ai_manager/machine_projects.py collects
+// the other machines' lists; their names are untrusted and only ever set as text.
+const MACHINE_HOLD_MS=500,MACHINE_HOLD_MOVE=10,MACHINE_FOLLOW_MS=300;
+const machineMenu=$('machine-menu'),machineButton=$('machine-back-button');
+let machineRows=null,machineMenuRun=0,machineHold=null,machineSwallowClick=false;
+const machineNotes={offline:'offline',update:'needs update',unavailable:'project list unavailable'};
+
+function ownMenuProjects(){
+  return (state.portfolio?.projects||[]).filter(p=>p.visible!==false&&!['archived','removed'].includes(p.status))
+    .sort((a,b)=>a.created_at-b.created_at||(a.id<b.id?-1:1)).map(p=>({id:p.id,name:displayName(p)}));
+}
+function machineMenuRows(){
+  const rows=(machineRows||(state.machines||[]).map(m=>({...m,state:'known',projects:[],checking:true})))
+    .map(m=>m.self||sameOrigin(m.url)?{...m,state:'here',checking:false,projects:ownMenuProjects()}:m);
+  if(!rows.some(m=>m.state==='here'))rows.unshift({id:'here',name:'This machine',state:'here',projects:ownMenuProjects()});
+  return rows;
+}
+function machineSection(m){
+  const here=m.state==='here',offline=m.state==='offline',section=element('section',undefined,'machine-menu-section'+(here?' current':'')+(offline?' offline':''));
+  const heading=element('h3'),name=element(here?'span':'button',m.name,'machine-menu-name');
+  if(!here){name.type='button';name.title='Go to '+m.name;name.dataset.key='machine:'+m.id;name.onclick=()=>switchMachine(m);}
+  heading.append(name);
+  const note=here?(m.id==='here'?'':'you are here'):machineNotes[m.state]||(m.checking&&!m.projects.length?'checking…':'');
+  if(note)heading.append(element('span','· '+note,'machine-menu-note'));
+  section.append(heading);
+  const list=element('div',undefined,'machine-menu-projects');
+  for(const p of m.projects){
+    const button=element('button',p.name,here&&state.project===p.id?'selected':'');button.type='button';
+    button.dataset.key=`project:${m.id}:${p.id}`;button.disabled=offline;
+    if(here&&state.project===p.id)button.setAttribute('aria-current','true');
+    button.onclick=here?action(()=>{closeMachineMenu(false);return openProject(p.id);}):()=>switchMachine(m,p.id);
+    list.append(button);
+  }
+  if(m.projects.length)section.append(list);
+  else if(here||m.state==='online')section.append(element('p','No projects','muted'));
+  return section;
+}
+// Only a section that changed is replaced, so an answer from one machine never moves a button of another under a finger.
+function renderMachineMenu(){
+  const content=$('machine-menu-content'),rows=machineMenuRows(),old=new Map([...content.children].map(n=>[n.dataset.machine,n]));
+  const key=machineMenu.contains(document.activeElement)?document.activeElement.dataset.key:null,scroll=content.scrollTop;
+  const sections=rows.map(m=>{
+    const signature=JSON.stringify([m.name,m.url,m.state,m.projects,m.checking&&!m.projects.length,m.state==='here'&&state.project]),same=old.get(m.id);
+    if(same?._signature===signature)return same;
+    const section=machineSection(m);section.dataset.machine=m.id;section._signature=signature;return section;
+  });
+  if(sections.length!==content.children.length||sections.some((n,i)=>n!==content.children[i])){
+    content.replaceChildren(...sections);content.scrollTop=scroll;
+    if(key)([...content.querySelectorAll('[data-key]')].find(n=>n.dataset.key===key&&!n.disabled)||$('machine-menu-close')).focus({preventScroll:true});
+  }
+}
+async function loadMachineMenu(run){
+  const current=()=>run===machineMenuRun&&machineMenu.open;
+  try{
+    let rows=(await api('/api/machines/projects')).machines;
+    for(;;){
+      if(!current())return;
+      machineRows=rows;renderMachineMenu();
+      if(!rows.some(m=>m.checking))return;
+      await new Promise(done=>setTimeout(done,MACHINE_FOLLOW_MS));
+      if(!current())return;
+      rows=(await api('/api/machines/projects?follow=1')).machines;
+    }
+  }catch(error){
+    if(!current())return;
+    machineRows=machineMenuRows().filter(m=>m.url).map(m=>m.checking&&!m.projects.length?{...m,checking:false,state:'unavailable'}:m);
+    renderMachineMenu();
+  }
+}
+function openMachineMenu(){
+  if(machineMenu.open||state.restricted||$('app').hidden)return;
+  closeProjectMenu();closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
+  // One history entry, so the phone's Back button closes the menu instead of leaving the page.
+  if(!history.state?.machineMenu)history.pushState({machineMenu:true},'');
+  renderMachineMenu();machineMenu.showModal();$('machine-menu-content').scrollTop=0;
+  $('machine-menu-close').focus({preventScroll:true});
+  loadMachineMenu(++machineMenuRun);
+}
+function closeMachineMenu(focus=true){
+  if(!machineMenu.open)return;
+  machineMenuRun++;machineMenu.close();
+  if(focus)machineButton.focus({preventScroll:true});else document.activeElement?.blur?.();
+}
+$('machine-menu-close').onclick=()=>closeMachineMenu();
+machineMenu.addEventListener('cancel',event=>{event.preventDefault();closeMachineMenu();});
+machineMenu.addEventListener('close',()=>{if(history.state?.machineMenu)history.back();});  // the one place that drops the entry
+window.addEventListener('popstate',()=>closeMachineMenu());
+window.addEventListener('pageshow',event=>{if(event.persisted)closeMachineMenu(false);});  // back from another machine
+if(history.state?.machineMenu)history.replaceState(null,'');  // reloaded while it was open
+
+// The hold. Opening does not wait for the release, and the click that a release still makes is swallowed.
+function endMachineHold(){if(machineHold){clearTimeout(machineHold.timer);machineHold=null;}}
+function machineHoldLeft(event){
+  const box=machineButton.getBoundingClientRect();
+  return event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom;
+}
+document.addEventListener('pointerdown',()=>{machineSwallowClick=false;endMachineHold();},true);
+machineButton.addEventListener('pointerdown',event=>{
+  if(event.button!==0||!event.isPrimary||state.restricted)return;
+  machineHold={pointer:event.pointerId,x:event.clientX,y:event.clientY,opened:false};
+  machineHold.timer=setTimeout(()=>{if(!machineHold)return;machineHold.opened=machineSwallowClick=true;openMachineMenu();},MACHINE_HOLD_MS);
+});
+document.addEventListener('pointermove',event=>{
+  if(machineHold?.pointer!==event.pointerId||machineHold.opened)return;
+  if(machineHoldLeft(event)){endMachineHold();machineSwallowClick=true;}  // slid off: neither the menu nor a switch
+  else if(Math.hypot(event.clientX-machineHold.x,event.clientY-machineHold.y)>MACHINE_HOLD_MOVE)clearTimeout(machineHold.timer);
+},true);
+for(const kind of ['pointerup','pointercancel'])document.addEventListener(kind,event=>{if(machineHold?.pointer===event.pointerId)endMachineHold();},true);
+window.addEventListener('blur',endMachineHold);
+document.addEventListener('click',event=>{
+  if(machineSwallowClick&&event.detail){event.preventDefault();event.stopImmediatePropagation();}
+  machineSwallowClick=false;
+},true);
+// Right click, the ContextMenu key and Shift+F10 open it too; a phone's own long-press menu never shows.
+document.addEventListener('contextmenu',event=>{
+  const own=event.target.closest?.('#machine-back-button');
+  if(!own&&!machineHold)return;
+  event.preventDefault();if(own&&!machineHold&&!machineSwallowClick)openMachineMenu();
+},true);
+document.addEventListener('selectstart',event=>{if(machineHold)event.preventDefault();},true);

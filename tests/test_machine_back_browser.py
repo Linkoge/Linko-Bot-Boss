@@ -83,7 +83,13 @@ def goes_to(page, name, letters):
     expect(button).to_be_visible()
     expect(button).to_have_text(letters)
     expect(button).to_have_accessible_name('Go to ' + name)
-    expect(button).to_have_attribute('title', 'Go to ' + name)
+    expect(button).to_have_attribute('title', f'Go to {name}. Hold for all machines and projects')
+
+
+def nothing_to_go_back_to(page):
+    button = page.locator(BACK)
+    expect(button).to_be_visible()
+    expect(button).to_have_accessible_name('All machines and projects')
 
 
 def visit(page, url, fragment=''):
@@ -103,7 +109,7 @@ def test_back_button_between_two_machines(tmp_path):
         for url, root in ((coding, roots[1]), (main, roots[0])):
             login(page, url, root)
             save(page, machines)
-            expect(page.locator(BACK)).to_be_hidden()  # nothing to go back to before a switch
+            nothing_to_go_back_to(page)  # before a switch
 
         # Main -> Coding through the menu.
         page.locator('#project-menu-button').click()
@@ -135,7 +141,7 @@ def test_back_button_between_two_machines(tmp_path):
         fresh = browser.new_context().new_page()
         fresh.goto(coding + '/#from=https%3A%2F%2Fevil.example')
         fresh.wait_for_url(coding + '/')  # removed before signing in
-        expect(fresh.locator(BACK)).to_be_hidden()
+        expect(fresh.locator(BACK)).to_be_hidden()  # signed out
         fresh.close()
 
         # Shared first letters need two.
@@ -157,8 +163,8 @@ def test_back_button_between_two_machines(tmp_path):
 
         # A machine that left the list is no longer offered.
         save(page, [('Coding', coding)])
-        expect(page.locator(BACK)).to_be_hidden()
+        nothing_to_go_back_to(page)
         page.reload()
         ready(page)
-        expect(page.locator(BACK)).to_be_hidden()
+        nothing_to_go_back_to(page)
         browser.close()

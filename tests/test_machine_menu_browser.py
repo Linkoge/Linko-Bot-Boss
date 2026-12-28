@@ -1,0 +1,314 @@
+"""Real Chromium: hold the machine button for every machine and its projects; two disposable instances and fakes."""
+import contextlib
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+BUTTON, MENU, CLOSE = '#machine-back-button', '#machine-menu', '#machine-menu-close'
+SIZES = {'phone': {'width': 390, 'height': 844}, 'desktop': {'width': 1200, 'height': 900}}
+# The other instance is really asked. Its name leads to this computer, and the request carries the address that Tailscale
+# Serve would add, so the real access check runs. Only the unreachable machines are answered here.
+PROGRAM = '''
+import os, re, sys
+sys.path.insert(0, 'tests')
+import uvicorn
+from fake_codex import FakeServer
+from ai_manager import machine_projects, self_update
+from ai_manager.config import Settings
+from ai_manager.web import create_app
+self_update.peers = lambda mine, machines, fetch=None: []
+def fetch(url):
+    if 'adminx' in url:
+        return 'offline', None
+    if 'oldbox' in url:
+        return 'update', None
+    port = re.search(r':(\\d+)$', url).group(1)
+    return machine_projects.fetch('http://127.0.0.1:' + port, {'X-Forwarded-For': os.environ['TEST_ADDRESS']})
+s = Settings()
+app = create_app(s, FakeServer(s))
+app.state.peer_projects.fetch = fetch
+uvicorn.run(app, host='127.0.0.1', port=s.port, log_level='error')
+'''
+ADDRESS = {'mainbox': '100.64.0.1', 'codebox': '100.64.0.2'}
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+@contextlib.contextmanager
+def server(root, name, port, shared, projects):
+    for project in projects:
+        (root / 'projects' / project).mkdir(parents=True)
+    (root / 'bin').mkdir()
+    nodes = {n: {'HostName': n, 'DNSName': n + '.tail1.ts.net.', 'TailscaleIPs': [ip], 'Online': False} for n, ip in ADDRESS.items()}
+    status = {'Self': nodes.pop(name), 'MagicDNSSuffix': 'tail1.ts.net', 'Peer': nodes}
+    fake = root / 'bin' / 'tailscale'
+    fake.write_text(f"#!/bin/sh\necho '{json.dumps(status)}'\n")
+    fake.chmod(0o755)
+    # Added out of alphabetical order; `last` is the most recently used one.
+    subprocess.run([sys.executable, '-c', SEED, str(root), *projects], cwd=ROOT, check=True, timeout=60)
+    env = {**os.environ, 'AI_MANAGER_DATA': str(root / 'data'), 'AI_MANAGER_PORT': str(port),
+           'AI_MANAGER_PROJECT_ROOTS': str(root / 'projects'), 'AI_MANAGER_SECURE_COOKIE': '0', 'AI_MANAGER_RESTRICTED': '0',
+           'AI_MANAGER_PROJECT': '', 'AI_MANAGER_MACHINE_ROLE': 'vm', 'PYTHONPATH': str(ROOT), 'TEST_ADDRESS': ADDRESS[name],
+           'AI_MANAGER_ALLOWED_HOSTS': f'127.0.0.1,{name}', 'AI_MANAGER_ALLOWED_CLIENTS': '',
+           'AI_MANAGER_MACHINES_FILE': str(shared), 'PATH': f"{root / 'bin'}:{os.environ['PATH']}"}
+    process = subprocess.Popen([sys.executable, '-c', PROGRAM], env=env, cwd=ROOT)
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            with contextlib.suppress(httpx.HTTPError):
+                if httpx.get(f'http://127.0.0.1:{port}/api/version', timeout=1).status_code == 200:
+                    break
+            time.sleep(0.1)
+        else:
+            pytest.fail('Disposable server did not start')
+        yield f'http://{name}:{port}'
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+SEED = '''
+import sys
+from pathlib import Path
+from ai_manager.config import Settings
+from ai_manager.db import Database
+from ai_manager.registry import Registry
+root = Path(sys.argv[1])
+s = Settings(data_dir=root / 'data', project_roots=(root / 'projects',))
+s.prepare()
+db = Database(s.db_path)
+for i, name in enumerate(sys.argv[2:]):
+    p = Registry(db, s.project_roots).add(root / 'projects' / name)
+    with db.transaction() as conn:
+        conn.execute('UPDATE projects SET created_at=?,last_used_at=? WHERE id=?', (1000 + i, 1000 + i, p['id']))
+db.set_setting('machine_projects', {'http://adminx:8787': [{'id': 'c1', 'name': 'Project C', 'order': 0}]})
+'''
+
+
+@pytest.fixture(scope='module')
+def machines(tmp_path_factory):
+    root = tmp_path_factory.mktemp('menu')
+    ports = {name: free_port() for name in ADDRESS}
+    shared = root / 'machines.json'
+    shared.write_text(json.dumps({'machines': [
+        {'name': 'Main', 'url': f"http://mainbox:{ports['mainbox']}"}, {'name': 'Coding', 'url': f"http://codebox:{ports['codebox']}"},
+        {'name': 'AdminX', 'url': 'http://adminx:8787'}, {'name': 'Old box', 'url': 'http://oldbox:8787'}]}))
+    with (server(root / 'a', 'mainbox', ports['mainbox'], shared, ['Zebra', 'Bot Boss', 'SYSadmin']) as main,
+          server(root / 'b', 'codebox', ports['codebox'], shared, ['Project B', 'Project A', 'An unusually long project name that wraps']) as coding,
+          sync_playwright() as playwright):
+        browser = playwright.chromium.launch(args=['--host-resolver-rules=MAP mainbox 127.0.0.1,MAP codebox 127.0.0.1'])
+        yield browser, {'main': (main, root / 'a'), 'coding': (coding, root / 'b')}
+        browser.close()
+
+
+PASSWORD = secrets.token_urlsafe(16)
+
+
+def sign_in(page, root):
+    page.locator('#username').fill('owner')
+    page.locator('#password').fill(PASSWORD)
+    if page.locator('#setup-token').is_visible():
+        page.locator('#setup-token').fill((root / 'data/setup-token').read_text())
+    page.locator('#login-button').click()
+    ready(page)
+
+
+def ready(page):
+    page.wait_for_function('()=>state.ready&&Array.isArray(state.machines)')
+
+
+@pytest.fixture(params=SIZES)
+def page(request, machines):
+    browser, hosts = machines
+    context = browser.new_context(viewport=SIZES[request.param], has_touch=request.param == 'phone', is_mobile=request.param == 'phone')
+    # These names are plain http here; Tailscale's certificates make the real ones secure, where the browser has this.
+    context.add_init_script("crypto.randomUUID??=()=>'00000000-0000-4000-8000-'+String(Math.random()).slice(2,14).padEnd(12,'0')")
+    page = context.new_page()
+    page.set_default_timeout(15000)
+    page.errors = []
+    page.on('pageerror', lambda error: page.errors.append(str(error)))
+    page.goto(hosts['main'][0])
+    sign_in(page, hosts['main'][1])
+    yield page
+    assert page.errors == []
+    context.close()
+
+
+def middle(page):
+    box = page.locator(BUTTON).bounding_box()
+    return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+
+
+def press(page, ms, to=None):
+    """A real finger on the phone, the mouse on the desktop."""
+    x, y = middle(page)
+    if page.evaluate('()=>navigator.maxTouchPoints') > 0:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y}]})
+        if to:
+            cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': to[0], 'y': to[1]}]})
+        page.wait_for_timeout(ms)
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+    else:
+        page.mouse.move(x, y)
+        page.mouse.down()
+        if to:
+            page.mouse.move(*to)
+        page.wait_for_timeout(ms)
+        page.mouse.up()
+    page.wait_for_timeout(100)
+
+
+def is_open(page):
+    return page.evaluate("()=>document.getElementById('machine-menu').open")
+
+
+def shown(page):
+    """[(title with its note, [(project, can be opened)])] once every machine has answered."""
+    expect(page.locator(MENU)).to_be_visible()
+    page.wait_for_function('()=>machineRows&&!machineRows.some(m=>m.checking)')
+    return [(title, [tuple(p) for p in projects]) for title, projects in page.evaluate(
+        "()=>[...document.querySelectorAll('.machine-menu-section')].map(s=>[s.querySelector('h3').textContent,"
+        "[...s.querySelectorAll('.machine-menu-projects button')].map(b=>[b.textContent,!b.disabled])])")]
+
+
+MAIN = ('Main', [('Zebra', True), ('Bot Boss', True), ('SYSadmin', True)])
+CODING = ('Coding', [('Project B', True), ('Project A', True), ('An unusually long project name that wraps', True)])
+REST = [('AdminX· offline', [('Project C', False)]), ('Old box· needs update', [])]
+
+
+def here(machine):
+    return machine[0] + '· you are here', machine[1]
+
+
+def test_menu_opening_closing_and_opening_projects(page, machines):
+    _, hosts = machines
+    main, coding = hosts['main'][0], hosts['coding'][0]
+    button = page.locator(BUTTON)
+    # Before the first switch: always there, a tap opens the menu.
+    expect(button).to_have_accessible_name('All machines and projects')
+    press(page, 50)
+    assert shown(page) == [here(MAIN), CODING, *REST]
+    box = page.locator(MENU).bounding_box()
+    assert (box['x'], box['y'], box['width'], box['height']) == (0, 0, *page.viewport_size.values())
+    assert page.evaluate("()=>{const c=document.getElementById('machine-menu-content');return c.scrollWidth<=c.clientWidth}")
+    for control in page.locator(f'{MENU} button').all():
+        size = control.bounding_box()
+        assert size['height'] >= 44, control.inner_text()
+
+    # x, Escape and Back all close it on the same page and give the focus back.
+    for close in (lambda: page.locator(CLOSE).click(), lambda: page.keyboard.press('Escape'), lambda: page.evaluate('()=>history.back()')):
+        if not is_open(page):
+            press(page, 700)
+        expect(page.locator(MENU)).to_be_visible()
+        close()
+        expect(page.locator(MENU)).to_be_hidden()
+        expect(button).to_be_focused()
+        page.wait_for_function('()=>!history.state?.machineMenu')
+        assert page.url == main + '/' and page.evaluate('()=>state.ready')
+
+    # Sliding off, or scrolling, opens nothing.
+    x, y = middle(page)
+    press(page, 700, (x - 120, y + 120))
+    assert not is_open(page)
+
+    # A project here opens without a reload, in its Conversation.
+    page.evaluate("()=>{window.sameDocument=true;showView('settings')}")
+    press(page, 700)
+    page.locator(f'{MENU} button', has_text='SYSadmin').click()
+    expect(page.locator(MENU)).to_be_hidden()
+    page.wait_for_function("()=>state.history&&projectName(state.project)==='SYSadmin'&&state.view==='chat'")
+    assert page.evaluate('()=>window.sameDocument') and page.url == main + '/'
+
+    # A project on the other machine, honored after signing in there; the id leaves the address at once.
+    press(page, 700)
+    shown(page)
+    page.locator(f'{MENU} button', has_text='Project A').click()
+    page.wait_for_url(coding + '/')
+    page.reload()  # still waiting to be signed in
+    sign_in(page, hosts['coding'][1])
+    page.wait_for_function("()=>projectName(state.project)==='Project A'")
+    assert page.evaluate("()=>sessionStorage.getItem('ai-manager-machine-project')") is None
+
+    # There the order is the same and only the highlight moves. A hold never switches; a tap still does.
+    expect(button).to_have_accessible_name('Go to Main')
+    expect(button).to_have_attribute('title', re.compile('Hold for all'))
+    press(page, 700)
+    assert shown(page) == [MAIN, here(CODING), *REST]
+    assert page.url == coding + '/'
+    page.keyboard.press('Escape')
+    expect(page.locator(MENU)).to_be_hidden()
+    press(page, 700, (x - 120, y + 120))
+    assert page.url == coding + '/' and not is_open(page)
+
+    # A machine's title switches to it, and Back returns to the page, not to a closed menu.
+    press(page, 700)
+    page.locator('.machine-menu-name', has_text='Main').click()
+    page.wait_for_url(main + '/')
+    ready(page)
+    page.go_back()
+    page.wait_for_url(coding + '/')
+    ready(page)
+    assert not is_open(page) and not page.evaluate('()=>!!history.state?.machineMenu')
+    press(page, 50)
+    page.wait_for_url(main + '/')
+
+
+def test_keyboard_right_click_and_an_untrusted_project_id(page, machines):
+    _, hosts = machines
+    main = hosts['main'][0]
+    page.locator(BUTTON).click(button='right')
+    expect(page.locator(MENU)).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.locator(BUTTON)).to_be_focused()
+    page.wait_for_function('()=>!history.state?.machineMenu')
+    page.keyboard.press('Shift+F10')
+    expect(page.locator(MENU)).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.locator(MENU)).to_be_hidden()
+
+    ids = page.evaluate('()=>Object.fromEntries(state.portfolio.projects.map(p=>[p.name,p.id]))')
+    page.evaluate("async id=>{await openProject(id)}", ids['Zebra'])
+    page.evaluate("async id=>{await setProjectVisibility(state.portfolio.projects.find(p=>p.id===id),false)}", ids['Bot Boss'])
+    for project in ('f' * 32, '../../x', '%3Cimg%3E', 'a' * 400, '', ids['Bot Boss']):
+        page.goto('about:blank')
+        page.goto(f'{main}/#from={main}&project={project}')
+        page.wait_for_url(main + '/')
+        ready(page)
+        assert page.evaluate('()=>state.project') == ids['Zebra'], project
+        assert page.evaluate("()=>sessionStorage.getItem('ai-manager-machine-project')") is None
+    page.goto('about:blank')
+    page.goto(f"{main}/#from=x&project={ids['SYSadmin']}")
+    ready(page)
+    assert page.evaluate('()=>state.project') == ids['SYSadmin']
+    # Hidden projects are not in the menu; a list that does not know this machine still shows its projects.
+    page.evaluate("()=>{state.machines=state.machines.filter(m=>!m.self);api=async()=>{throw new Error('down')};}")
+    page.locator(BUTTON).click(button='right')
+    first = page.locator('.machine-menu-section').first
+    expect(first).to_contain_text('This machine')
+    assert first.locator('.machine-menu-projects button').all_inner_texts() == ['Zebra', 'SYSadmin']
+    expect(page.locator('.machine-menu-section').nth(1)).to_contain_text('project list unavailable')
+    page.keyboard.press('Escape')
+    page.wait_for_function('()=>!history.state?.machineMenu')
+    page.reload()
+    ready(page)
+    page.evaluate("async id=>{await setProjectVisibility(state.portfolio.projects.find(p=>p.id===id),true)}", ids['Bot Boss'])

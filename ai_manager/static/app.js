@@ -126,7 +126,7 @@ async function api(path, options={}){
 }
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
-function showAuth(){clearChatCache();clearTimeout(state.activityTimer);$('activity').hidden=$('activity-failed').hidden=true;$('activity-lines').replaceChildren();$('activity-failed').replaceChildren();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();resetStops();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
+function showAuth(){clearChatCache();clearTimeout(state.activityTimer);$('activity').hidden=$('activity-failed').hidden=true;$('activity-lines').replaceChildren();$('activity-failed').replaceChildren();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if(typeof closeMachineMenu==='function')closeMachineMenu(false);if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();resetStops();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
 async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();renderFastHint();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
 async function loadSettings(){
   const settings=await api('/api/settings');if($('app').hidden)return;
@@ -139,7 +139,8 @@ async function loadSettings(){
 async function enter(){
   state.ready=false;$('auth-screen').hidden=true;$('app').hidden=false;startUsage();
   loadSettings().catch(error=>notice(error.message));
-  const saved=savedContext(),known=!!saved&&!(saved==='all'&&state.restricted),id=saved==='all'?null:saved;
+  const saved=await takeMachineProject()||savedContext();if($('app').hidden)return;
+  const known=!!saved&&!(saved==='all'&&state.restricted),id=saved==='all'?null:saved;
   if(!known)await openRecent();
   else{
     const opening=selectProject(id),selection=state.selection;
@@ -257,19 +258,35 @@ let machinesLoaded=false;
 function sameOrigin(url){try{const u=new URL(url);return u.origin===location.origin;}catch{return false;}}
 // One-tap way back. Machines are different origins, so a switch carries the machine being left in the URL fragment.
 // The fragment is untrusted: it only selects an entry of this installation's own list, whose URL is the one opened.
-const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_BACK_KEY='ai-manager-machine-back';
+// A project id beside it (machine-menu.js) only selects one of this machine's own projects, after signing in if needed.
+const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_BACK_KEY='ai-manager-machine-back',MACHINE_PROJECT_KEY='ai-manager-machine-project';
+let machineBack=null;
 function machineKey(url){try{const u=new URL(url);return u.origin+u.pathname.replace(/\/+$/,'');}catch{return '';}}
 function takeMachineFragment(){
   if(typeof location==='undefined'||!location.hash?.startsWith('#from='))return;
-  const from=new URLSearchParams(location.hash.slice(1)).getAll('from').slice(0,2);
+  const sent=new URLSearchParams(location.hash.slice(1)),from=sent.getAll('from').slice(0,2),project=sent.get('project')||'';
   history.replaceState(history.state,'',location.pathname+location.search);
   try{localStorage.setItem(MACHINE_FROM_KEY,JSON.stringify(from));}catch{}
+  try{if(/^[A-Za-z0-9_-]{1,64}$/.test(project))sessionStorage.setItem(MACHINE_PROJECT_KEY,project);else sessionStorage.removeItem(MACHINE_PROJECT_KEY);}catch{}
 }
-function switchMachine(m){
+// The project another machine's menu asked for, once, and only when it is one this machine shows.
+async function takeMachineProject(){
+  let id=null;try{id=sessionStorage.getItem(MACHINE_PROJECT_KEY);}catch{}
+  if(!id)return null;
+  let found=null;
+  try{found=(await api('/api/portfolio')).projects.find(p=>p.id===id&&p.visible!==false&&p.status!=='archived');}
+  catch(error){if(error.status===401)throw error;}  // signing in again still honors it
+  sessionStorage.removeItem(MACHINE_PROJECT_KEY);
+  if(found)showView('chat');
+  return found?.id||null;
+}
+function switchMachine(m,project){
   const url=new URL(m.url),from=new URLSearchParams(),self=(state.machines||[]).find(x=>x.self||sameOrigin(x.url));
   // The listed address is what the other machine's list most likely holds; the current one is the fallback.
   if(self)from.append('from',self.url);
-  from.append('from',location.origin);url.hash=from.toString();location.assign(url.href);
+  from.append('from',location.origin);if(project)from.append('project',project);url.hash=from.toString();
+  // From the open menu, its history entry is the one replaced: Back returns to this page, not to a closed menu.
+  if(history.state?.machineMenu)location.replace(url.href);else location.assign(url.href);
 }
 function machineLetters(m,list){
   const letters=x=>Array.from(x.name.replace(/\s+/g,'')),first=x=>(letters(x)[0]||'').toLocaleUpperCase();
@@ -286,11 +303,13 @@ function renderMachineBack(){
     }
     const saved=localStorage.getItem(MACHINE_BACK_KEY);back=others.find(m=>m.url===saved);
   }catch{}
-  button.hidden=!back||!!state.restricted;
-  if(button.hidden)return;
-  const label='Go to '+back.name;button.textContent=machineLetters(back,list);button.title=label;button.setAttribute('aria-label',label);
-  button.onclick=()=>switchMachine(back);
+  machineBack=back;button.hidden=!!state.restricted;
+  const label=back?'Go to '+back.name:'All machines and projects';
+  button.textContent=back?machineLetters(back,list):'▦';button.setAttribute('aria-label',label);
+  button.title=back?label+'. Hold for all machines and projects':label;
+  if(back)button.removeAttribute('aria-haspopup');else button.setAttribute('aria-haspopup','dialog');
 }
+$('machine-back-button').onclick=()=>{if(machineBack)switchMachine(machineBack);else if(typeof openMachineMenu==='function')openMachineMenu();};
 takeMachineFragment();
 // A rejected save keeps the form open and says why in one short line under it (state.machineNote), not only in a toast.
 async function saveMachines(list){
