@@ -559,11 +559,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             token = request.cookies.get("ai_manager_session")
             if auth.renew_session(token):
                 set_session_cookie(response, token, request)
+        # Only the usage dashboard may be framed, and only by this app, which shows it over the open chat.
+        ancestors, frame_options = ("'self'", "SAMEORIGIN") if request.url.path == "/usage" else ("'none'", "DENY")
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; base-uri 'none'; form-action 'self'; "
+            f"frame-ancestors {ancestors}"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Frame-Options"] = frame_options
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=(), payment=(), usb=()"
