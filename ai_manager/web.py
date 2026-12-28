@@ -535,8 +535,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 return JSONResponse({"detail": "Origin rejected"}, status_code=403)
             # /api/join/report authenticates with its own single-use token (see join_report) instead of a session.
             # The deploy health routes authenticate with their own secret and loopback-only rule (deploy_health.py).
-            if request.url.path not in {"/api/login", "/api/setup", "/api/join/report",
-                                        deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH, machine_projects.PATH}:
+            # An authenticated Main poll can exchange messages without an owner session.
+            main_exchange = bool(messaging and request.method == "POST" and request.url.path == machine_projects.PATH
+                                 and not origin and not updater.main() and await asyncio.to_thread(
+                                     machine_access.allowed, request, trusted_proxies, main_only=True))
+            if main_exchange:
+                request.state.main_project_exchange = True
+            elif request.url.path not in {"/api/login", "/api/setup", "/api/join/report",
+                                          deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH}:
                 session = auth.session(request.cookies.get("ai_manager_session"))
                 if not session:
                     return JSONResponse({"detail": "Login required"}, status_code=401)
@@ -784,8 +790,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post(machine_projects.PATH)
     async def project_message_exchange(request: Request):
-        if not messaging or updater.main() or request.headers.get("origin") or not await asyncio.to_thread(
-                machine_access.allowed, request, trusted_proxies, main_only=True):
+        if not getattr(request.state, "main_project_exchange", False):
             raise HTTPException(403, "Project messaging accepts only Main's outbound bridge")
         body = bytearray()
         async for chunk in request.stream():

@@ -288,6 +288,7 @@ def test_restricted_and_unauthenticated_routes(tmp_path, monkeypatch):
     settings, app = instance(tmp_path)
     with TestClient(app, base_url="http://localhost") as owner:
         assert owner.get("/api/connections").status_code == 401
+        assert owner.post("/api/peer/projects", json={}).status_code == 401
         sign_in(owner, settings)
         assert owner.get("/api/connections").status_code == 403
         assert owner.put("/api/connections", json={"left": "x:y", "right": "x:z", "connected": True}).status_code == 403
@@ -317,9 +318,13 @@ def test_http_exchange_accepts_only_main_on_the_existing_peer_transport(tmp_path
     packet = main.messaging.outgoing(vm)
     direct = TestClient(app, base_url="http://localhost", client=(main_ip, 50000))
     unauthorized = TestClient(app, base_url="http://localhost", client=(other_ip, 50000))
+    assert unauthorized.post(machine_projects.PATH, json=packet).status_code == 401
+    assert unauthorized.post(machine_projects.PATH, json=packet, headers={"X-Forwarded-For": main_ip}).status_code == 401
+    assert direct.post(machine_projects.PATH, json=packet, headers={"CF-Ray": "test"}).status_code == 401
+    assert direct.post(machine_projects.PATH, json=packet, headers={"Origin": "http://localhost"}).status_code == 401
+    app.state.auth.bootstrap()
+    sign_in(unauthorized, settings)
     assert unauthorized.post(machine_projects.PATH, json=packet).status_code == 403
-    assert unauthorized.post(machine_projects.PATH, json=packet, headers={"X-Forwarded-For": main_ip}).status_code == 403
-    assert direct.post(machine_projects.PATH, json=packet, headers={"CF-Ray": "test"}).status_code == 403
     capability = {"X-Linko-Project-Messaging": "1"}
     assert direct.get(machine_projects.PATH, headers=capability).json()["project_messaging"] == 1
     assert "project_messaging" not in unauthorized.get(machine_projects.PATH, headers=capability).json()
