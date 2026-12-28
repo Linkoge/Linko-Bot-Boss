@@ -72,7 +72,7 @@ Other components worth knowing:
 | Setup notices above the chat | `static/host-helper.js` |
 | Drawbacks of security-weakening Admin and Browser actions, pasted messages | `risk.py`, `browser_agent.py` |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |
-| Usage by minute and day, prices, weekly allowance and Main archive | `usage_base.py` (start date, stamps), `usage_summary.py` (from records), `usage_ledger.py`, `usage_protocol.py`, `usage_sync.py`, `usage_session.py` and `usage_correction.py` (resumed sessions), `usage_logs.py` and `usage_recovery.py` (details from session logs), `usage_detail.py` (Main's minutes), `usage_view.py`, `usage_weekly.py`, `usage_prices.py` (reads the pages), `usage_price_reader.py` (AI help and notices), `usage_archive.py`, [Usage accounting](USAGE_SUMMARY.md) |
+| Usage by minute and day, prices, weekly allowance and Main archive | `usage_base.py` (start date, stamps), `usage_summary.py` (from records), `usage_ledger.py`, `usage_protocol.py`, `usage_sync.py` (collection), `usage_peer.py` (what a machine hands to Main), `usage_fleet.py` (Main's directory of installations: slots, groups, names), `usage_session.py` and `usage_correction.py` (resumed sessions), `usage_logs.py` and `usage_recovery.py` (details from session logs), `usage_detail.py` (Main's minutes), `usage_view.py`, `usage_weekly.py`, `usage_prices.py` (reads the pages), `usage_price_reader.py` (AI help and notices), `usage_archive.py`, [Usage accounting](USAGE_SUMMARY.md) |
 | Health, doctor, emergency repair | `doctor.py`, `recovery.py`, `scripts/emergency_repair.py` |
 
 ## 2. Environments

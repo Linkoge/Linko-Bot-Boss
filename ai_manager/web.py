@@ -8,6 +8,7 @@ import os
 import shutil
 import time
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -24,7 +25,7 @@ from .account_usage import AccountUsage
 from .attachments import Attachments
 from .audio import Audio
 from .auth import Auth
-from . import task_board, usage_cli, usage_cost, usage_sync
+from . import task_board, usage_cli, usage_cost, usage_peer, usage_sync
 from .auto_mode import AutoMode
 from .autonomy import Autonomy
 from . import autopilot
@@ -729,8 +730,24 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                              bucket: int | None = None):
         if not admin_api.on_main():
             raise HTTPException(403, "Combined usage is available on Main")
-        data = await usage_report(usage_sync.combined_view, start, end, begin, to, bucket)
-        return data | {"names": await asyncio.to_thread(usage_sync.read_names, os.getenv(usage_sync.CONFIG_ENV))}
+        names = await asyncio.to_thread(usage_sync.read_names, os.getenv(usage_sync.CONFIG_ENV))
+        return await usage_report(partial(usage_sync.combined_view, names=names), start, end, begin, to, bucket)
+
+    peer_usage_limit = asyncio.Semaphore(4)
+
+    @app.get(usage_peer.PATH)
+    async def usage_for_main(request: Request, instance: str = "", checkpoint: int | None = None, days: str = ""):
+        """No session: only for Main, by its real Tailscale address and its mark in the shared machine list."""
+        if updater.main() or not await asyncio.to_thread(machine_access.allowed, request, trusted_proxies, main_only=True):
+            raise HTTPException(403, "Only for this list's Main")
+        async with peer_usage_limit:
+            try:
+                raw = await asyncio.to_thread(usage_peer.reply, settings.data_dir, instance, checkpoint, days)
+            except ValueError:
+                raise HTTPException(400, "Unknown usage request") from None
+            except usage_sync.ERRORS:
+                raise HTTPException(503, "Usage is unavailable") from None
+        return Response(raw, media_type="application/json", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/usage/weekly", dependencies=[Depends(require_owner)])
     async def weekly_usage():
