@@ -145,8 +145,9 @@ def test_expanded_message_shows_sent_time_left_of_actions(page, browser_context)
     assert sent.bounding_box()['x'] < page.locator('.message-action-buttons button').first.bounding_box()['x']
 
 
-def tone_wav(seconds=1.5):
-    """A real, decodable PCM WAV the browser plays (built at runtime)."""
+def tone_wav(seconds=60):
+    """A real, decodable PCM WAV the browser plays (built at runtime), long enough not to end while a loaded
+    machine is still checking that it plays."""
     out = io.BytesIO()
     with wave.open(out, 'wb') as w:
         w.setnchannels(1)
