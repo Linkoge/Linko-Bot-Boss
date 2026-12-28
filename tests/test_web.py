@@ -245,4 +245,6 @@ def test_machines_api_validates_persists_and_is_owner_only(client, tmp_path, mon
 def test_machines_menu_markup_is_wired():
     from pathlib import Path
     js = (Path(__file__).resolve().parents[1] / 'ai_manager/static/app.js').read_text()
-    assert "renderMachines(group('Machines'))" in js and "/api/machines" in js and 'location.assign(m.url)' in js
+    assert "renderMachines(group('Machines'))" in js and "/api/machines" in js
+    # A switch opens the listed URL (plus the fragment naming this machine).
+    assert 'go.onclick=()=>switchMachine(m)' in js and 'const url=new URL(m.url)' in js and 'location.assign(url.href)' in js
