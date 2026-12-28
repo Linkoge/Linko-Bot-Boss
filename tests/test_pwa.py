@@ -36,8 +36,13 @@ def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
     sign_in(browser, app, settings)
     dashboard = browser.get('/usage')
     assert dashboard.headers['cache-control'] == 'no-store'
-    urls = re.findall(r'(?:src|href)="(/static/assets/[^\"]+)"', html.text + dashboard.text)
-    # Every script and stylesheet we ship is loaded exactly once, through a versioned address.
+    # Every script and stylesheet we ship is loaded exactly once, through a versioned address. Only the app's own style is
+    # on both pages, because the dashboard takes its look from it; both then load the same address.
+    app_urls, dashboard_urls = (re.findall(r'(?:src|href)="(/static/assets/[^\"]+)"', page.text) for page in (html, dashboard))
+    shared = [url for url in app_urls if url in dashboard_urls]
+    assert [url.split('/', 4)[4] for url in shared] == ['style.css']
+    dashboard_urls.remove(shared[0])
+    urls = app_urls + dashboard_urls
     static = Path(web.__file__).parent / 'static'
     shipped = [path.relative_to(static).as_posix() for path in static.rglob('*') if path.suffix in {'.js', '.css'}]
     assert sorted(url.split('/', 4)[4] for url in urls) == sorted(shipped)
