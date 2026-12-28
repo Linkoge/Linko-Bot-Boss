@@ -26,6 +26,12 @@ STATUS = {'Self': {'HostName': 'mainpc', 'DNSName': 'mainpc.tail1.ts.net.', 'Tai
 LIST = [{'name': 'Main', 'url': 'https://mainpc.tail1.ts.net:8787'}, {'name': 'Coding', 'url': 'https://coding.tail1.ts.net:31847'}]
 
 
+@pytest.fixture(autouse=True)
+def match_fixture_port(monkeypatch):
+    # The synthetic Main URLs use this port to distinguish this app from other instances on the same host.
+    monkeypatch.setenv('AI_MANAGER_PORT', '8787')
+
+
 @pytest.fixture
 def shared(tmp_path, monkeypatch):
     path = tmp_path / 'machines.json'
