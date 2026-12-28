@@ -66,3 +66,8 @@ Do: guard the call with `typeof name==='function'` and run the non-browser tests
 When: a disposable server runs with `AI_MANAGER_MACHINE_ROLE=main`.
 Symptom: the machine list gains this host's real peers, e.g. `Actual value: Ma` where a one-letter label was expected.
 Do: put a fake `tailscale` first on its `PATH`, as `tests/test_machine_back_browser.py` does.
+
+### Screenshots registered from another folder are lost (last helped 2026-12-28)
+When: you run `visual.py evidence add` after a `cd` out of the workspace.
+Symptom: the `visual` check fails with `there is no image in .linko-work/evidence/` although the command listed the files.
+Do: run it from the workspace root with absolute image paths, then check `ls .linko-work/evidence`.
