@@ -82,8 +82,10 @@ def goes_to(page, name, letters):
     button = page.locator(BACK)
     expect(button).to_be_visible()
     expect(button).to_have_text(letters)
-    expect(button).to_have_accessible_name('Go to ' + name)
-    expect(button).to_have_attribute('title', f'Go to {name}. Hold for all machines and projects')
+    label = 'All machines and projects. Hold to go to ' + name
+    expect(button).to_have_accessible_name(label)
+    expect(button).to_have_attribute('title', label)
+    expect(button).to_have_attribute('aria-haspopup', 'dialog')
 
 
 def nothing_to_go_back_to(page):
@@ -134,8 +136,8 @@ def test_back_button_between_two_machines(tmp_path):
         page.locator('.project-menu-machine button', has_text='Coding').click()
         arrive(page, coding)
         goes_to(page, 'Main', 'M')
-        # Coding -> Main with one tap; the button then points back.
-        page.locator(BACK).click()
+        # Coding -> Main with a hold (right click); the button then points back.
+        page.locator(BACK).click(button='right')
         arrive(page, main)
         goes_to(page, 'Coding', 'C')
         page.reload()
@@ -146,7 +148,13 @@ def test_back_button_between_two_machines(tmp_path):
         page.locator('#project-menu-button').focus()
         page.keyboard.press('Shift+Tab')
         expect(page.locator(BACK)).to_be_focused()
-        page.keyboard.press('Enter')
+        page.keyboard.press('Enter')  # a tap: the menu, on this page
+        expect(page.locator('#machine-menu')).to_be_visible()
+        assert page.url == main + '/'
+        page.keyboard.press('Escape')
+        expect(page.locator(BACK)).to_be_focused()
+        page.wait_for_function('()=>!history.state?.machineMenu')
+        page.keyboard.press('Shift+F10')  # the hold
         arrive(page, coding)
         goes_to(page, 'Main', 'M')
 

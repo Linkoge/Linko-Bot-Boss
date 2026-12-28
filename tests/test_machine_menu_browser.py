@@ -1,4 +1,4 @@
-"""Real Chromium: hold the machine button for every machine and its projects; two disposable instances and fakes."""
+"""Real Chromium: the machine button (tap: every machine and its projects; hold: back); two disposable instances and fakes."""
 import contextlib
 import json
 import os
@@ -50,7 +50,7 @@ def free_port():
 
 
 @contextlib.contextmanager
-def server(root, name, port, shared, projects):
+def server(root, name, port, shared, projects, role='vm'):
     for project in projects:
         (root / 'projects' / project).mkdir(parents=True)
     (root / 'bin').mkdir()
@@ -63,7 +63,7 @@ def server(root, name, port, shared, projects):
     subprocess.run([sys.executable, '-c', SEED, str(root), *projects], cwd=ROOT, check=True, timeout=60)
     env = {**os.environ, 'AI_MANAGER_DATA': str(root / 'data'), 'AI_MANAGER_PORT': str(port),
            'AI_MANAGER_PROJECT_ROOTS': str(root / 'projects'), 'AI_MANAGER_SECURE_COOKIE': '0', 'AI_MANAGER_RESTRICTED': '0',
-           'AI_MANAGER_PROJECT': '', 'AI_MANAGER_MACHINE_ROLE': 'vm', 'PYTHONPATH': str(ROOT), 'TEST_ADDRESS': ADDRESS[name],
+           'AI_MANAGER_PROJECT': '', 'AI_MANAGER_MACHINE_ROLE': role, 'PYTHONPATH': str(ROOT), 'TEST_ADDRESS': ADDRESS[name],
            'AI_MANAGER_ALLOWED_HOSTS': f'127.0.0.1,{name}', 'AI_MANAGER_ALLOWED_CLIENTS': '',
            'AI_MANAGER_MACHINES_FILE': str(shared), 'PATH': f"{root / 'bin'}:{os.environ['PATH']}"}
     process = subprocess.Popen([sys.executable, '-c', PROGRAM], env=env, cwd=ROOT)
@@ -110,9 +110,9 @@ def machines(tmp_path_factory):
     ports = {name: free_port() for name in ADDRESS}
     shared = root / 'machines.json'
     shared.write_text(json.dumps({'machines': [
-        {'name': 'Main', 'url': f"http://mainbox:{ports['mainbox']}"}, {'name': 'Coding', 'url': f"http://codebox:{ports['codebox']}"},
-        {'name': 'AdminX', 'url': 'http://adminx:8787'}, {'name': 'Old box', 'url': 'http://oldbox:8787'}]}))
-    with (server(root / 'a', 'mainbox', ports['mainbox'], shared, ['Zebra', 'Bot Boss', 'SYSadmin']) as main,
+        {'name': 'Coding', 'url': f"http://codebox:{ports['codebox']}"}, {'name': 'AdminX', 'url': 'http://adminx:8787'},
+        {'name': 'Old box', 'url': 'http://oldbox:8787'}, {'name': 'Main', 'url': f"http://mainbox:{ports['mainbox']}"}]}))
+    with (server(root / 'a', 'mainbox', ports['mainbox'], shared, ['Zebra', 'Bot Boss', 'SYSadmin'], 'main') as main,
           server(root / 'b', 'codebox', ports['codebox'], shared, ['Project B', 'Project A', 'An unusually long project name that wraps']) as coding,
           sync_playwright() as playwright):
         browser = playwright.chromium.launch(args=['--host-resolver-rules=MAP mainbox 127.0.0.1,MAP codebox 127.0.0.1'])
@@ -196,18 +196,34 @@ CODING = ('Coding', [('Project B', True), ('Project A', True), ('An unusually lo
 REST = [('AdminX· offline', [('Project C', False)]), ('Old box· needs update', [])]
 
 
-def here(machine):
-    return machine[0] + '· you are here', machine[1]
+def current(page):
+    """The one highlighted machine, marked for screen readers without any visible text."""
+    expect(page.locator(MENU)).not_to_contain_text('you are here')
+    assert page.locator('.machine-menu-section.current h3[aria-current="true"]').count() == 1
+    assert page.locator('.machine-menu-section h3[aria-current]').count() == 1
+    return page.locator('.machine-menu-section.current .machine-menu-name').text_content()
+
+
+def shot(page, name):
+    if folder := os.getenv('LINKO_MENU_SHOTS'):
+        width = page.viewport_size['width']
+        page.screenshot(path=Path(folder) / f'{width}-{name}.png')
 
 
 def test_menu_opening_closing_and_opening_projects(page, machines):
     _, hosts = machines
     main, coding = hosts['main'][0], hosts['coding'][0]
     button = page.locator(BUTTON)
-    # Before the first switch: always there, a tap opens the menu.
+    # Before the first switch: a tap opens the menu, and so does a hold, which has nowhere to go back to.
     expect(button).to_have_accessible_name('All machines and projects')
+    press(page, 700)
+    expect(page.locator(MENU)).to_be_visible()
+    page.keyboard.press('Escape')
+    page.wait_for_function('()=>!history.state?.machineMenu')
     press(page, 50)
-    assert shown(page) == [here(MAIN), CODING, *REST]
+    assert shown(page) == [MAIN, CODING, *REST]
+    assert current(page) == 'Main'
+    shot(page, 'menu')
     box = page.locator(MENU).bounding_box()
     assert (box['x'], box['y'], box['width'], box['height']) == (0, 0, *page.viewport_size.values())
     assert page.evaluate("()=>{const c=document.getElementById('machine-menu-content');return c.scrollWidth<=c.clientWidth}")
@@ -218,7 +234,7 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     # x, Escape and Back all close it on the same page and give the focus back.
     for close in (lambda: page.locator(CLOSE).click(), lambda: page.keyboard.press('Escape'), lambda: page.evaluate('()=>history.back()')):
         if not is_open(page):
-            press(page, 700)
+            press(page, 50)
         expect(page.locator(MENU)).to_be_visible()
         close()
         expect(page.locator(MENU)).to_be_hidden()
@@ -226,21 +242,21 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
         page.wait_for_function('()=>!history.state?.machineMenu')
         assert page.url == main + '/' and page.evaluate('()=>state.ready')
 
-    # Sliding off, or scrolling, opens nothing.
+    # Sliding off, or scrolling, does nothing.
     x, y = middle(page)
     press(page, 700, (x - 120, y + 120))
     assert not is_open(page)
 
     # A project here opens without a reload, in its Conversation.
     page.evaluate("()=>{window.sameDocument=true;showView('settings')}")
-    press(page, 700)
+    press(page, 50)
     page.locator(f'{MENU} button', has_text='SYSadmin').click()
     expect(page.locator(MENU)).to_be_hidden()
     page.wait_for_function("()=>state.history&&projectName(state.project)==='SYSadmin'&&state.view==='chat'")
     assert page.evaluate('()=>window.sameDocument') and page.url == main + '/'
 
     # A project on the other machine, honored after signing in there; the id leaves the address at once.
-    press(page, 700)
+    press(page, 50)
     shown(page)
     page.locator(f'{MENU} button', has_text='Project A').click()
     page.wait_for_url(coding + '/')
@@ -249,19 +265,47 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     page.wait_for_function("()=>projectName(state.project)==='Project A'")
     assert page.evaluate("()=>sessionStorage.getItem('ai-manager-machine-project')") is None
 
-    # There the order is the same and only the highlight moves. A hold never switches; a tap still does.
-    expect(button).to_have_accessible_name('Go to Main')
-    expect(button).to_have_attribute('title', re.compile('Hold for all'))
-    press(page, 700)
-    assert shown(page) == [MAIN, here(CODING), *REST]
-    assert page.url == coding + '/'
+    # There the order is the same and only the highlight moves. A tap never switches, even with a previous machine.
+    expect(button).to_have_accessible_name('All machines and projects. Hold to go to Main')
+    expect(button).to_have_attribute('title', 'All machines and projects. Hold to go to Main')
+    expect(button).to_have_attribute('aria-haspopup', 'dialog')
+    press(page, 50)
+    assert shown(page) == [MAIN, CODING, *REST]
+    assert current(page) == 'Coding' and page.url == coding + '/'
     page.keyboard.press('Escape')
     expect(page.locator(MENU)).to_be_hidden()
+    page.wait_for_function('()=>!history.state?.machineMenu')
     press(page, 700, (x - 120, y + 120))
     assert page.url == coding + '/' and not is_open(page)
 
-    # A machine's title switches to it, and Back returns to the page, not to a closed menu.
+    # A hold goes back, to the project last open there; a phone's own contextmenu during it does not act a second time.
+    page.evaluate("async()=>{await openProject(state.portfolio.projects.find(p=>p.name==='Project B').id)}")
+    prevented = page.evaluate("""()=>{const b=document.getElementById('machine-back-button'),r=b.getBoundingClientRect();
+      const at={bubbles:true,cancelable:true,button:0,isPrimary:true,pointerId:77,clientX:r.x+r.width/2,clientY:r.y+r.height/2};
+      b.dispatchEvent(new PointerEvent('pointerdown',at));
+      const own=!b.dispatchEvent(new MouseEvent('contextmenu',at));
+      b.dispatchEvent(new PointerEvent('pointercancel',at));return own&&!document.getElementById('machine-menu').open}""")
+    assert prevented and page.url == coding + '/'
     press(page, 700)
+    page.wait_for_url(main + '/')
+    ready(page)
+    page.wait_for_function("()=>projectName(state.project)==='SYSadmin'")
+    assert not is_open(page)
+    # Back after the switch is the page itself, not a menu entry; the next hold returns to the project last open there.
+    page.go_back()
+    page.wait_for_url(coding + '/')
+    ready(page)
+    assert not is_open(page) and not page.evaluate('()=>!!history.state?.machineMenu')
+    press(page, 700)
+    page.wait_for_url(main + '/')
+    ready(page)
+    press(page, 700)
+    page.wait_for_url(coding + '/')
+    ready(page)
+    page.wait_for_function("()=>projectName(state.project)==='Project B'")
+
+    # A machine's title switches to it, and Back returns to the page, not to a closed menu.
+    press(page, 50)
     page.locator('.machine-menu-name', has_text='Main').click()
     page.wait_for_url(main + '/')
     ready(page)
@@ -269,8 +313,6 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     page.wait_for_url(coding + '/')
     ready(page)
     assert not is_open(page) and not page.evaluate('()=>!!history.state?.machineMenu')
-    press(page, 50)
-    page.wait_for_url(main + '/')
 
 
 def test_keyboard_right_click_and_an_untrusted_project_id(page, machines):

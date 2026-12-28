@@ -257,7 +257,7 @@ async function setProjectVisibility(p,visible){
 }
 let machinesLoaded=false;
 function sameOrigin(url){try{const u=new URL(url);return u.origin===location.origin;}catch{return false;}}
-// One-tap way back. Machines are different origins, so a switch carries the machine being left in the URL fragment.
+// The way back (a hold on the machine button, machine-menu.js). Machines are different origins, so a switch carries the machine being left in the URL fragment.
 // The fragment is untrusted: it only selects an entry of this installation's own list, whose URL is the one opened.
 // A project id beside it (machine-menu.js) only selects one of this machine's own projects, after signing in if needed.
 const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_BACK_KEY='ai-manager-machine-back',MACHINE_PROJECT_KEY='ai-manager-machine-project';
@@ -305,12 +305,11 @@ function renderMachineBack(){
     const saved=localStorage.getItem(MACHINE_BACK_KEY);back=others.find(m=>m.url===saved);
   }catch{}
   machineBack=back;button.hidden=!!state.restricted;
-  const label=back?'Go to '+back.name:'All machines and projects';
+  const label='All machines and projects'+(back?'. Hold to go to '+back.name:'');
   button.textContent=back?machineLetters(back,list):'▦';button.setAttribute('aria-label',label);
-  button.title=back?label+'. Hold for all machines and projects':label;
-  if(back)button.removeAttribute('aria-haspopup');else button.setAttribute('aria-haspopup','dialog');
+  button.title=label;button.setAttribute('aria-haspopup','dialog');
 }
-$('machine-back-button').onclick=()=>{if(machineBack)switchMachine(machineBack);else if(typeof openMachineMenu==='function')openMachineMenu();};
+$('machine-back-button').onclick=()=>{if(typeof openMachineMenu==='function')openMachineMenu();};
 takeMachineFragment();
 // A rejected save keeps the form open and says why in one short line under it (state.machineNote), not only in a toast.
 async function saveMachines(list){

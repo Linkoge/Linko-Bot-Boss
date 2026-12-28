@@ -103,7 +103,7 @@ def open_project(page, name):
 
 
 def open_menu(page):
-    page.locator("#machine-back-button").click(button="right")
+    page.locator("#machine-back-button").click()
     expect(page.locator("#machine-menu")).to_be_visible()
 
 

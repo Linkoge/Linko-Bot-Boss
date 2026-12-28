@@ -591,7 +591,7 @@ body:not(.office) .office-only{display:none!important}
 #stop-list{list-style:none;margin:10px 0;padding:0}#stop-list li+li{margin-top:8px}
 #stop-list button{display:block;width:100%;min-height:44px;text-align:left;overflow-wrap:anywhere}#stop-list :is(strong,span){display:block}#stop-list span{color:var(--muted);font-size:13px}
 #stop-dialog .dialog-actions{margin-top:12px;flex-wrap:wrap}
-/* Every machine and its projects, behind a hold on the machine button (machine-menu.js). */
+/* Every machine and its projects, behind a tap on the machine button (machine-menu.js). */
 #machine-back-button{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 :is(#machine-menu,#connections){position:fixed;inset:var(--viewport-top,0px) 0 auto;box-sizing:border-box;width:100%;max-width:none;height:var(--app-height,100dvh);max-height:none;margin:0;padding:0;border:0;border-radius:0;background:var(--bg);overflow:hidden}
 :is(#machine-menu,#connections)[open]{display:flex;flex-direction:column}

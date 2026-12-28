@@ -3,7 +3,8 @@
 Two sources, merged on every read: the shared list `ai_manager/machines.json` (committed; only name, url and an
 optional tailscale hostname; Main's discovery writes it, see machine_discovery.py) and this instance's own settings
 rows (`machines`: local additions, renames; `machines_hidden`: shared entries this instance hides). A local entry with
-the same url or hostname overrides the shared one. Each instance keeps its own login.
+the same url or hostname overrides the shared one. The shared list's order is the order every machine shows; Main keeps
+its own entry first. Each instance keeps its own login.
 """
 import hashlib
 import ipaddress
@@ -306,8 +307,8 @@ def self_entry(identity, port=DEFAULT_PORT, name='Main') -> dict | None:
 
 
 def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
-    """Main: move its old local tailnet entries into the shared file and make sure Main itself is listed; commit like a
-    hand edit. Idempotent; True when the file changed. Does nothing on a VM."""
+    """Main: move its old local tailnet entries into the shared file and make sure Main itself is listed, first (under
+    whatever name the list gives it); commit like a hand edit. Idempotent; True when the file changed. Does nothing on a VM."""
     if vm_role():
         return False
     path = Path(path) if path else shared_path()
@@ -318,8 +319,11 @@ def sync_main(db, identity, port=DEFAULT_PORT, path=None) -> bool:
         if not any(same(s, m) for s in shared):
             shared.append({'name': m['name'], 'url': m['url']})
     mine = self_entry(identity, port)
-    if mine and not any(same(s, mine) for s in shared):
-        shared.insert(0, mine)
+    if mine:
+        at = next((i for i, s in enumerate(shared) if same(s, mine)), None)
+        if at is None:  # listed under its bare tailnet name or a web port
+            at = next((i for i, s in enumerate(mark_self(shared, identity, port=port)) if s.get('self')), None)
+        shared.insert(0, mine if at is None else shared.pop(at))
     changed = write_shared(shared[:MAX_MACHINES], path)
     if time.monotonic() - STARTED >= COMMIT_GRACE and (changed or uncommitted(path)):
         commit_shared(path)  # never right after startup: a new HEAD there makes the deploy health check fail

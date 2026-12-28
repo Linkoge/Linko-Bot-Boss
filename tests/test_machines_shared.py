@@ -345,6 +345,23 @@ def test_sync_main_keeps_a_renamed_main(shared, tmp_path):
     assert machines.sync_main(db, {'100.64.0.1'}, 8787) is False
 
 
+@pytest.mark.parametrize('url', ['https://mainpc.tail1234.ts.net:8787', 'http://mainpc:8787', 'https://mainpc.tail1234.ts.net'])
+def test_sync_main_puts_its_own_entry_first_unchanged(shared, tmp_path, url):
+    others = [{'name': 'coding', 'url': 'http://100.64.0.2:31847'}, {'name': 'adminx', 'url': 'http://100.64.0.3:8787'}]
+    own = {'name': 'homebox', 'url': url, 'hostname': 'mainpc.tail1234.ts.net'}
+    write(shared, [*others, own])
+    db = Database(tmp_path / 'db.sqlite')
+    identity = {'100.64.0.1', 'mainpc.tail1234.ts.net', 'mainpc'}
+    assert machines.sync_main(db, identity, 8787) is True
+    assert json.loads(shared.read_text())['machines'] == [own, *others]
+    assert machines.sync_main(db, identity, 8787) is False
+
+
+def test_the_committed_list_has_main_first():
+    names = [m['name'] for m in machines.read_shared(machines.SHARED_FILE)]
+    assert names[:2] == ['kitmint', 'coding']
+
+
 def test_sync_main_commits_only_after_the_startup_grace(tmp_path, monkeypatch):
     repo = tmp_path / 'repo'
     repo.mkdir()

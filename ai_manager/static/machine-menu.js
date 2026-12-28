@@ -1,6 +1,7 @@
 'use strict';
-// Hold the machine button in the top row: every Bot Boss machine and its projects on one full screen, in the same fixed
-// order on every machine (the list's order; projects by when they were added). ai_manager/machine_projects.py collects
+// The machine button in the top row: a tap shows every Bot Boss machine and its projects on one full screen, in the same
+// fixed order on every machine (the list's order, Main first; projects by when they were added); a hold goes back to the
+// previous machine. ai_manager/machine_projects.py collects
 // the other machines' lists; their names are untrusted and only ever set as text.
 const MACHINE_HOLD_MS=500,MACHINE_HOLD_MOVE=10,MACHINE_FOLLOW_MS=300;
 const machineMenu=$('machine-menu'),machineButton=$('machine-back-button');
@@ -22,7 +23,8 @@ function machineSection(m){
   const heading=element('h3'),name=element(here?'span':'button',m.name,'machine-menu-name');
   if(!here){name.type='button';name.title='Go to '+m.name;name.dataset.key='machine:'+m.id;name.onclick=()=>switchMachine(m);}
   heading.append(name);
-  const note=here?(m.id==='here'?'':'you are here'):machineNotes[m.state]||(m.checking&&!m.projects.length?'checking…':'');
+  if(here)heading.setAttribute('aria-current','true');  // the red highlight says it on screen
+  const note=here?'':machineNotes[m.state]||(m.checking&&!m.projects.length?'checking…':'');
   if(note)heading.append(element('span','· '+note,'machine-menu-note'));
   section.append(heading);
   const list=element('div',undefined,'machine-menu-projects');
@@ -88,10 +90,12 @@ $('machine-menu-close').onclick=()=>closeMachineMenu();
 machineMenu.addEventListener('cancel',event=>{event.preventDefault();closeMachineMenu();});
 machineMenu.addEventListener('close',()=>{if(history.state?.machineMenu)history.go(-1-(history.state.depth||0));});  // the one place that drops the entry, with those of connections.js above it
 window.addEventListener('popstate',()=>{if(!history.state?.machineMenu)closeMachineMenu();});  // connections.js adds entries above the menu's own
-window.addEventListener('pageshow',event=>{if(event.persisted)closeMachineMenu(false);});  // back from another machine
+window.addEventListener('pageshow',event=>{if(event.persisted){endMachineHold();closeMachineMenu(false);}});  // back from another machine
 if(history.state?.machineMenu)history.replaceState(null,'');  // reloaded while it was open
 
-// The hold. Opening does not wait for the release, and the click that a release still makes is swallowed.
+// The hold: back to the previous machine, where its own page reopens the project last open there; the menu while there is
+// none. It does not wait for the release, and the click that a release still makes is swallowed.
+function holdMachineButton(){if(machineBack)switchMachine(machineBack);else openMachineMenu();}
 function endMachineHold(){if(machineHold){clearTimeout(machineHold.timer);machineHold=null;}}
 function machineHoldLeft(event){
   const box=machineButton.getBoundingClientRect();
@@ -100,12 +104,12 @@ function machineHoldLeft(event){
 document.addEventListener('pointerdown',()=>{machineSwallowClick=false;endMachineHold();},true);
 machineButton.addEventListener('pointerdown',event=>{
   if(event.button!==0||!event.isPrimary||state.restricted)return;
-  machineHold={pointer:event.pointerId,x:event.clientX,y:event.clientY,opened:false};
-  machineHold.timer=setTimeout(()=>{if(!machineHold)return;machineHold.opened=machineSwallowClick=true;openMachineMenu();},MACHINE_HOLD_MS);
+  machineHold={pointer:event.pointerId,x:event.clientX,y:event.clientY,fired:false};
+  machineHold.timer=setTimeout(()=>{if(!machineHold)return;machineHold.fired=machineSwallowClick=true;holdMachineButton();},MACHINE_HOLD_MS);
 });
 document.addEventListener('pointermove',event=>{
-  if(machineHold?.pointer!==event.pointerId||machineHold.opened)return;
-  if(machineHoldLeft(event)){endMachineHold();machineSwallowClick=true;}  // slid off: neither the menu nor a switch
+  if(machineHold?.pointer!==event.pointerId||machineHold.fired)return;
+  if(machineHoldLeft(event)){endMachineHold();machineSwallowClick=true;}  // slid off: neither a tap nor a hold
   else if(Math.hypot(event.clientX-machineHold.x,event.clientY-machineHold.y)>MACHINE_HOLD_MOVE)clearTimeout(machineHold.timer);
 },true);
 for(const kind of ['pointerup','pointercancel'])document.addEventListener(kind,event=>{if(machineHold?.pointer===event.pointerId)endMachineHold();},true);
@@ -114,10 +118,10 @@ document.addEventListener('click',event=>{
   if(machineSwallowClick&&event.detail){event.preventDefault();event.stopImmediatePropagation();}
   machineSwallowClick=false;
 },true);
-// Right click, the ContextMenu key and Shift+F10 open it too; a phone's own long-press menu never shows.
+// Right click, the ContextMenu key and Shift+F10 do what the hold does; a phone's own long-press menu never shows.
 document.addEventListener('contextmenu',event=>{
   const own=event.target.closest?.('#machine-back-button');
   if(!own&&!machineHold)return;
-  event.preventDefault();if(own&&!machineHold&&!machineSwallowClick)openMachineMenu();
+  event.preventDefault();if(own&&!machineHold&&!machineSwallowClick)holdMachineButton();
 },true);
 document.addEventListener('selectstart',event=>{if(machineHold)event.preventDefault();},true);

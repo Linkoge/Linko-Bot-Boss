@@ -1357,7 +1357,8 @@ entries: http/https only, no credentials, query or fragment, unique names/URLs, 
 
 - **Shared list**, `ai_manager/machines.json` (committed: only `name`, `url`, optional tailscale `hostname`; no secrets). On
   read only tailnet addresses are kept (100.64.0.0/10, `*.ts.net`, a bare MagicDNS name); anything else is dropped with a log
-  line, so a repo change cannot add outside links. Every machine shows it.
+  line, so a repo change cannot add outside links. Every machine shows it, in its order: Main's entry comes first (Main moves
+  it there, whatever it is named).
 - **Local entries** in this instance's settings (`machines`, plus `machines_hidden` for shared entries removed here). A local
   entry with the same url (or hostname and port) overrides the shared one (rename, hide).
 
@@ -1370,17 +1371,19 @@ writes and commits the file (a machine with another role never does); the normal
 VMs get it with their auto-update. A saved list never holds two entries with the same name or address (the first wins). Each
 instance keeps its own login.
 
-**Machine button** (left of ▾ in the top row; not on a restricted instance). A tap opens the machine you came from. It
-shows that machine's first letter (two letters when another listed machine starts with the same one) and is named "Go to
-<machine>". The machine being left travels in the URL fragment (`#from=`); the destination accepts it only when it matches
-an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own entry's URL. While
-there is no machine to go back to, the button shows ▦ and a tap opens the menu below.
+**Machine button** (left of ▾ in the top row; not on a restricted instance). A tap (or Enter or Space) opens the menu
+below. A hold of half a second (or a right-click, the ContextMenu key or Shift+F10) goes back to the machine you came from,
+which reopens the project last open there; while there is none, it opens the menu. The button shows that machine's first
+letter (two letters when another listed machine starts with the same one), or ▦ without one, and is named "All machines and
+projects. Hold to go to <machine>". The machine being left travels in the URL fragment (`#from=`); the destination accepts it
+only when it matches an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own
+entry's URL.
 
-**All machines and projects.** Hold the button for half a second (or right-click it, or press the ContextMenu key) for a
-full screen with every listed machine and the projects in its top row. The order is the same on every machine and never
-depends on use: machines as in the list, projects by when they were added. This machine is only highlighted. One tap opens
-a project, here or on its own machine; a machine's title switches to it. ×, Escape and Back close the menu. In the Bot Boss
-project on Main its header also has **Connections** ([Project messaging and Connections](#project-messaging-and-connections)).
+**All machines and projects.** A full screen with every listed machine and the projects in its top row. The order is the same
+on every machine and never depends on use: machines as in the list (Main first), projects by when they were added. This
+machine is only highlighted. One tap opens a project, here or on its own machine; a machine's title switches to it. ×, Escape
+and Back close the menu. In the Bot Boss project on Main its header also has **Connections**
+([Project messaging and Connections](#project-messaging-and-connections)).
 
 - For another machine the project id travels in the same fragment. The destination uses it only to select one of its own
   shown projects, also when you must sign in there first, and ignores anything else.
@@ -2320,7 +2323,7 @@ and sign-in rules. Browser replies are untrusted data and return to the task tha
 Restricted instances are excluded. Main projects are outside the Connections picker except the seeded SYSadmin
 and running Bot Boss project pair. To start a request for a Main project, type the goal as the owner.
 
-To change the pairs, open the Bot Boss project on Main, hold the machine button and press **Connections**
+To change the pairs, open the Bot Boss project on Main, tap the machine button and press **Connections**
 (`static/connections.js`). The list shows each pair with its machines. **Delete** asks once, then Main refuses new
 requests between the two; requests it already accepted finish. **+ Connect** lists the projects by machine and connects
 all ticked ones with each other. Offline machines show their last known projects, and a machine that never
