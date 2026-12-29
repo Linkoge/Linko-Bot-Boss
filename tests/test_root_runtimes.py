@@ -50,6 +50,7 @@ class Host:
 def host(tmp_path, monkeypatch):
     root = tmp_path / 'host'
     root.mkdir()
+    root.chmod(0o700)  # whatever the umask
     machine = Host(root)
     monkeypatch.setattr(launcher, 'HOST_HOME', machine.home)
     monkeypatch.setattr(launcher, 'HOST_RUNTIME', machine.config)
@@ -258,3 +259,98 @@ def test_missing_root_runtime_fails_the_request_without_starting_anything(host, 
     row = repair.records()[0]
     assert row['status'] == 'failed' and row['provider'] == provider
     assert f'{provider.title()} runtime is missing or invalid: not installed' in row['result']
+
+
+def as_root_tick(host, tmp_path, monkeypatch):
+    for setter in ('seteuid', 'setegid'):
+        monkeypatch.setattr(launcher.os, setter, lambda _identity: None)
+    repair = root_repair(tmp_path)
+    repair.run()
+    return json.loads((repair.root / 'heartbeat.json').read_text())
+
+
+def kept_aside(host):
+    return sorted(host.home.glob('work.untrusted-*'))
+
+
+def test_a_healthy_working_directory_stays_in_place(host, tmp_path, monkeypatch):
+    host.install(*launcher.PROVIDERS)
+    (host.home / 'work/clone').mkdir()
+    inode = (host.home / 'work').stat().st_ino
+    for _restart in range(2):
+        beat = as_root_tick(host, tmp_path, monkeypatch)
+        assert all(state['ready'] for state in beat['providers'].values())
+    assert (host.home / 'work').stat().st_ino == inode and (host.home / 'work/clone').is_dir() and not kept_aside(host)
+
+
+@pytest.mark.parametrize('damage', ['given away', 'writable', 'symlink', 'file'])
+def test_an_untrusted_working_directory_is_refused_then_replaced_unread(host, tmp_path, monkeypatch, damage):
+    host.install(*launcher.PROVIDERS)
+    work, elsewhere = host.home / 'work', tmp_path / 'elsewhere'
+    (work / 'AGENTS.md').write_text('planted')
+    if damage == 'given away':  # what a root job's `chown -R <user> .` in its working directory did on Main
+        host.owners[work] = 1000
+    elif damage == 'writable':
+        work.chmod(0o770)
+    else:
+        work.rename(elsewhere)
+        work.symlink_to(elsewhere) if damage == 'symlink' else work.write_text('not a directory')
+    for provider in launcher.PROVIDERS:
+        with pytest.raises(launcher.ProviderFailure, match=re.escape(f'untrusted path: {work}')):
+            launcher.privileged_runtime(provider)
+        assert f'untrusted path: {work}' in launcher.runtime_report(provider)['reason']
+    real_rename = Path.rename
+
+    def rename(path, target):  # the simulated owner belongs to the entry, so it moves with it
+        if path in host.owners:
+            host.owners[target] = host.owners.pop(path)
+        return real_rename(path, target)
+
+    monkeypatch.setattr(Path, 'rename', rename)
+    beat = as_root_tick(host, tmp_path, monkeypatch)
+    assert all(state['ready'] for state in beat['providers'].values())
+    assert work.is_dir() and not work.is_symlink() and stat.S_IMODE(work.stat().st_mode) == 0o700 and not list(work.iterdir())
+    [aside] = kept_aside(host)
+    if damage in ('given away', 'writable'):
+        assert (aside / 'AGENTS.md').read_text() == 'planted'
+    else:
+        assert aside.is_symlink() == (damage == 'symlink') and (elsewhere / 'AGENTS.md').read_text() == 'planted'
+
+
+def test_nothing_is_replaced_below_an_untrusted_parent(host, tmp_path, monkeypatch):
+    host.install(*launcher.PROVIDERS)
+    host.owners[host.home] = host.owners[host.home / 'work'] = 1000
+    beat = as_root_tick(host, tmp_path, monkeypatch)
+    assert not any(state['ready'] for state in beat['providers'].values()) and not kept_aside(host)
+
+
+@pytest.mark.parametrize('provider', launcher.PROVIDERS)
+def test_a_job_that_gives_its_working_directory_away_does_not_block_the_next(host, tmp_path, monkeypatch, provider):
+    host.install(provider)
+    for setter in ('seteuid', 'setegid'):
+        monkeypatch.setattr(os, setter, lambda _identity: None)
+    monkeypatch.setattr(launcher.pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_name='owner'))
+    real_rename = Path.rename
+
+    def rename(path, target):
+        if path in host.owners:
+            host.owners[target] = host.owners.pop(path)
+        return real_rename(path, target)
+
+    monkeypatch.setattr(Path, 'rename', rename)
+    started = []
+
+    def popen(command, **options):
+        started.append(options['env']['LINKO_REPAIR_FILES'])
+        host.owners[options['cwd']] = 1000
+        raise OSError('stop here: the launch passed the trust check')
+
+    monkeypatch.setattr(launcher.subprocess, 'Popen', popen)
+    repair = root_repair(tmp_path)
+    repair.config['max_attempts'] = 1
+    monkeypatch.setattr(repair, 'healthy', lambda: False)
+    repair.save_worker_provider(provider)
+    for key in ('first', 'second'):
+        repair.submit(key, 'Fix the host', 'origin')
+        repair.run()
+    assert started == [str(repair.root / 'files')] * 2 and (repair.root / 'files').is_dir()

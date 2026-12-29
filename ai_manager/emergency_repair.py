@@ -25,7 +25,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = '2026.12.28.1'
+VERSION = '2026.12.29.1'
 FINAL = {'succeeded', 'failed'}
 DEFAULT_TURN_SECONDS = 7200
 HOST_HOME = Path('/var/lib/linko-host-repair')
@@ -61,6 +61,8 @@ Read the current README and implementation before acting. If the work is reasona
 or confirmation. You may restart the application's user service and invoke scripts/deploy.py --now --emergency, which
 preserves backup, health checks and rollback. Do not wait on or enqueue normal tasks. Preserve all data,
 workspaces and recovery protections.
+As root, your working directory must stay root:root 0700: never change the owner, group, mode or ACL of it, also not
+through a recursive command on ".". Put files that another user must read or write in $LINKO_REPAIR_FILES.
 STOP and return a failed result asking for specific owner confirmation only for the four things that always wait for them:
 (1) irreversible loss: deleting data or files that cannot be restored (repository, volume, database, unbacked-up user
 files, force-push); (2) weakening security or changing who can get in: accounts, passwords, sudo rights, credentials or
@@ -249,6 +251,23 @@ def verify_runtime(provider, config, *, digest=True):
             binary.seek(0)
             if hashlib.file_digest(binary, 'sha256').hexdigest() != expected:
                 raise ValueError('privileged executable digest mismatch')
+
+
+def prepare_work():
+    """As root, before a launch: replace a working directory that fails the trust check, for example after a root job ran
+    a recursive chown in it. The old one is kept beside it and never read; the parent must itself be trusted."""
+    trusted_path(HOST_HOME, directory=True, private=True)
+    work = HOST_HOME / 'work'
+    try:
+        trusted_path(work, directory=True, private=True)
+        return
+    except FileNotFoundError:
+        pass
+    except ValueError as error:
+        aside = work.with_name(f'work.untrusted-{time.time_ns()}')
+        work.rename(aside)  # the entry itself: a link is moved, not followed
+        print(f'{error}. Moved to {aside}', file=sys.stderr)
+    work.mkdir(mode=0o700)
 
 
 def signed_in(provider):
@@ -2223,6 +2242,7 @@ class Repair:
     @contextlib.contextmanager
     def heartbeat(self):
         stop = threading.Event()
+        self.prepare_work()  # before the runtime check, so a job that broke it does not leave every provider unready
         providers = self.provider_states()
 
         def beat():
@@ -2278,15 +2298,19 @@ class Repair:
             command = self.command(row, output)
             if not self.invoker and (missing := self.missing_cli(row['provider'])):
                 raise ProviderFailure(missing, False)
+            files = self.root / 'files'  # the service user's own: where a job hands files to another user
+            files.mkdir(mode=0o700, exist_ok=True)
             with self.identity_lock, elevated(self.invoker):
                 if self.invoker:
+                    with contextlib.suppress(OSError, ValueError):
+                        prepare_work()  # again: an earlier job of this same tick may have changed it
                     cwd, options = privileged_runtime(row['provider'])
                 else:
                     cwd = self.config['repo'] if Path(self.config['repo']).is_dir() else self.data
                     kept = {k: v for k, v in os.environ.items() if not k.startswith(ADMIN_KEYS)}
                     options = {'env': {**kept, **self.scratch(Path.home(), 'repair')}}
                 job = Job(f"{row['id']}.{row['attempts']}", elevate=self.as_root)
-                options['env'] = {**options['env'], RUN_TAG: job.tag}
+                options['env'] = {**options['env'], RUN_TAG: job.tag, 'LINKO_REPAIR_FILES': str(files)}
                 adopt_orphans()
                 process = subprocess.Popen(command, cwd=cwd, stdin=stdin, stdout=stream,
                                            stderr=subprocess.STDOUT, start_new_session=True,
@@ -2604,6 +2628,11 @@ class Repair:
         else:
             row.update(status='failed', result=row['error'], retry_at=0)
             self.notice(row, 'Emergency repair failed:\n' + row['error'])
+
+    def prepare_work(self):
+        if self.invoker:
+            with contextlib.suppress(OSError, ValueError), self.identity_lock, elevated(self.invoker):
+                prepare_work()  # what cannot be prepared is reported by the runtime check
 
     def run(self, provider=None):
         try:

@@ -56,7 +56,12 @@ digest, and starts in `/var/lib/linko-host-repair/work` with a fixed environment
 provider's own root-only login directory. The root launcher keeps app configuration for spool
 and request context. It never takes its privileged executable, PATH, working directory, or
 credential home from that configuration, and it refuses receipt values that are not plain
-model, effort or session identifiers. App access to the spool continues to be a trust
+model, effort or session identifiers. That working directory is trusted input (a root CLI reads
+instruction and project files from it), so it must be a real `root:root` 0700 directory. Before each
+launcher tick and each launch, an entry that fails this (a job ran a recursive `chown` in it, say) is
+moved unread to `work.untrusted-NANOSECONDS` beside it and an empty one is created; nothing is
+replaced when a parent is untrusted. Files a job hands to another user go to `DATA/repair/files`
+(`LINKO_REPAIR_FILES`), which belongs to the service user. App access to the spool continues to be a trust
 assumption. Repository commands and Git run under the application user's
 identity when the agent follows the repair instructions.
 
