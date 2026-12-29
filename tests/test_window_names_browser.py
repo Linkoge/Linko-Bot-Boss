@@ -45,6 +45,7 @@ def test_window_headers(page, width, height):
         expect(title).to_have_count(1)
         expect(title).to_be_visible()
         assert title.inner_text().strip(), key
+        assert title.evaluate('n=>getComputedStyle(n).fontSize') == '13px', key
         expect(close).to_have_count(1)
         a, b = title.bounding_box(), close.bounding_box()
         assert 0 <= a['x'] < a['x'] + a['width'] <= b['x'] + 1 and b['x'] + b['width'] <= width + 1, key

@@ -29,10 +29,12 @@ def test_dialog_markup_is_the_original_manager_worker_favorites_layout_without_a
     html = (STATIC / 'index.html').read_text()
     dialog = re.search(r'<dialog id="model-dialog".*?</dialog>', html)[0]
     assert 'Privileged Administration' not in html and 'repair-' not in dialog
-    assert digest(dialog.replace(LOCK_HEADER, '').replace(TOP, '').replace(SHOWN, '')) == 'a404aa4d497009e79397bba3ae81fd4a20a731c698cdc58292136896a7e82b96'
+    # The window's name is checked below; the digest pins the rest of the layout.
+    layout = dialog.replace('aria-label="Model picker"', 'aria-label="Manager and worker settings"', 1)
+    assert digest(layout.replace(LOCK_HEADER, '').replace(TOP, '').replace(SHOWN, '')) == 'a404aa4d497009e79397bba3ae81fd4a20a731c698cdc58292136896a7e82b96'
     # The environment selector and the provider switch sit on top; show/hide sits beside the model list it filters.
     assert SHOWN + '<div id="manager-choices">' in dialog
-    assert dialog.startswith('<dialog id="model-dialog" aria-label="Manager and worker settings">' + TOP)
+    assert dialog.startswith('<dialog id="model-dialog" aria-label="Model picker">' + TOP)
     assert 'users-heading' not in dialog and 'instance-models' not in dialog
     assert '<h2 id="manager-heading">Manager</h2>' + LOCK_HEADER in dialog
     assert 'id="repo-lock-container" class="model-choice-row"' in dialog

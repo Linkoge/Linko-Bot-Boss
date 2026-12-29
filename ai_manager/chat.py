@@ -571,9 +571,7 @@ class Chat:
                 "note": "These To-Dos were created automatically (flaky tests). Tell the owner about them briefly, once.",
                 "entries": [{"id": r["id"], "title": r["title"]} for r in fresh][:10]}
         if not self.restricted:
-            context['menu_names'] = ('Chat menu ▾ (chat context tokens, Clear, Archive, Compact, AI messages), '
-                                     'Harness menu ☼, Projects ▾, Machines ▦, Connections, Model picker ⚙, '
-                                     'Account usage, Usage dashboard')
+            context['menus'] = 'Chat menu ▾, Harness menu ☼'  # small: counted in the context ceiling; full table in README
         context['harness'] = harnesses.context(self.db, conversation['project_id'])  # counted in the context ceiling
         if self.autonomy_level and not self.restricted and self.autonomy_level.full():
             context['harness']['autonomy'] = harnesses.FULL  # the machine's level overrides the scope's
