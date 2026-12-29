@@ -17,6 +17,10 @@
     {
       "name": "Atlas",
       "url": "https://atlas.tail5ebb9d.ts.net:8787"
+    },
+    {
+      "name": "browser",
+      "url": "https://vm-cc3ee0e31ccc.tail5ebb9d.ts.net:8787"
     }
   ]
 }
