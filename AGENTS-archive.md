@@ -124,3 +124,8 @@ Do: freeze the page clock (override its now function) before starting, as `test_
 When: Claude CLI flags are reordered in `ai_manager/claude_host.py`.
 Symptom: `test_claude_runs_a_browser_thread_with_no_built_in_tools_or_secrets` reads an empty allowlist.
 Do: read `--allowedTools` values up to the next flag and assert the complete allowlist.
+
+### Manager context must use the thread snapshot (last helped 2026-12-20; archived 2026-12-29)
+When: a manager turn needs settings or availability that can change between messages.
+Symptom: an unchanged resumed prompt gains an extra field and `test_context_updates_survive_restart_and_clear_removed_constraints` fails.
+Do: add the field in Chat.prompt in `ai_manager/chat.py` before computing updates, so the same snapshot is sent and persisted.

@@ -7,11 +7,6 @@ UI: plain JS/CSS in `ai_manager/static/`. Tests: `tests/` (pytest, plus Playwrig
 
 ## Known pitfalls
 
-### Manager context must use the thread snapshot (last helped 2026-12-20)
-When: a manager turn needs settings or availability that can change between messages.
-Symptom: an unchanged resumed prompt gains an extra field and `test_context_updates_survive_restart_and_clear_removed_constraints` fails.
-Do: add the field in Chat.prompt in `ai_manager/chat.py` before computing updates, so the same snapshot is sent and persisted.
-
 ### Browser fixtures inherit the machine role (last helped 2026-12-27)
 When: a disposable browser server copies the application check's environment.
 Symptom: the harness picker has unexpected `Admin` and `Browser` options under Main.
