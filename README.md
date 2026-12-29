@@ -1401,8 +1401,11 @@ and Back close the menu. In the Bot Boss project on Main its header also has **C
   shown projects, also when you must sign in there first, and ignores anything else.
 - The menu opens at once with the last known names (settings row `machine_projects`) and fills in each machine as it answers
   (`ai_manager/machine_projects.py`, `static/machine-menu.js`; owner-only `GET /api/machines/projects`; 3-second limit, no
-  redirects, bounded and checked answers). A machine that does not answer is `offline`, with its last known projects in
-  gray; one without this feature says `needs update`; one that refuses says `project list unavailable`.
+  redirects, bounded and checked answers). When this server gets no HTTP answer (timeout, refused or broken connection,
+  unknown name), the machine is `unknown`: it may only be out of this server's reach, so its title and last known projects
+  still open it. `offline` means an HTTP 502, 503 or 504 (Tailscale Serve is up, Bot Boss is not running), with the last
+  known projects in gray and disabled. A machine without this feature says `needs update`; one that refuses or sends
+  something else says `project list unavailable`.
 - Machines read each other's names from `GET /api/peer/projects`: only project id, display name and order, never hidden,
   archived or removed projects. It has no login. It answers only a machine on this instance's own list, matched by its real
   Tailscale address (`tailscale status --json`, kept for 30 seconds), and refuses everything else: other tailnet devices,
@@ -1413,7 +1416,8 @@ and Back close the menu. In the Bot Boss project on Main its header also has **C
   [automatic collection](docs/USAGE_SUMMARY.md#automatic-collection).
 
 Each saved machine shows its version next to its name: green **latest** (same or newer commit count than this machine),
-orange **behind by N** (commits on main), or **offline** (unreachable, or no Bot Boss answer). This server fetches every
+orange **behind by N** (commits on main), or in gray **unknown** (no HTTP answer reached this server), **offline** (an HTTP
+502, 503 or 504) or **unavailable** (any other answer that is not a Bot Boss version). This server fetches every
 saved address's `GET /api/version` over the tailnet in parallel with a 3-second timeout (owner-only
 `GET /api/machines/versions`), so the page's CSP and CORS stay unchanged.
 

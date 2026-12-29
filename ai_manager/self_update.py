@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import deploy_install, fence
+from .machine_projects import reach
 from .pipeline import read
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,9 +91,11 @@ def is_main(registry=None, root=ROOT):
 
 
 def compare(mine, other):
-    """A peer's label against this machine: latest / behind (by N) / offline."""
+    """A peer's label against this machine: latest / behind (by N), else the state `fetch_peer` gave, or unavailable."""
+    if isinstance(other, str):
+        return {'state': other}
     if not isinstance(other, dict) or not isinstance(other.get('commit_count'), int):
-        return {'state': 'offline'}
+        return {'state': 'unavailable'}
     out = {'state': 'latest', 'version': str(other.get('version', ''))[:40], 'commit': str(other.get('commit', ''))[:12],
            'commit_count': other['commit_count']}
     behind = mine.get('commit_count', 0) - other['commit_count']
@@ -102,14 +105,16 @@ def compare(mine, other):
 
 
 def fetch_peer(url, timeout=PEER_SECONDS):
-    """GET <url>/api/version; None when unreachable or not a Bot Boss answer."""
+    """GET <url>/api/version: the answer, else 'unknown' (no HTTP answer), 'offline' (502, 503 or 504) or
+    'unavailable' (not a Bot Boss answer)."""
     try:
         request = urllib.request.Request(url.rstrip('/') + '/api/version', headers={'Accept': 'application/json'})
         with urllib.request.urlopen(request, timeout=timeout) as response:
             value = json.loads(response.read(4096))
-        return value if isinstance(value, dict) else None
-    except (OSError, ValueError, urllib.error.URLError):
-        return None
+        return value if isinstance(value, dict) else 'unavailable'
+    except Exception as error:
+        state = reach(error)
+        return state if state in ('unknown', 'offline') else 'unavailable'
 
 
 def peers(mine, machines, fetch=fetch_peer):

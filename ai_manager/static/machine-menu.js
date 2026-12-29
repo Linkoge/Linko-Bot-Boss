@@ -6,7 +6,7 @@
 const MACHINE_HOLD_MS=500,MACHINE_HOLD_MOVE=10,MACHINE_FOLLOW_MS=300;
 const machineMenu=$('machine-menu'),machineButton=$('machine-back-button');
 let machineRows=null,machineMenuRun=0,machineHold=null,machineSwallowClick=false;
-const machineNotes={offline:'offline',update:'needs update',unavailable:'project list unavailable'};
+const machineNotes={unknown:'unknown',offline:'offline',update:'needs update',unavailable:'project list unavailable'};
 
 function ownMenuProjects(){
   return (state.portfolio?.projects||[]).filter(p=>p.visible!==false&&!['archived','removed'].includes(p.status))

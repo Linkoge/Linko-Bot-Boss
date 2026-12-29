@@ -163,9 +163,17 @@ def failure(error) -> str:
     return 'offline'  # refused, unresolvable, timed out, broken off or not HTTP at all
 
 
+def reach(error) -> str:
+    """`failure` for what is shown about a machine: 'offline' only when an HTTP answer proves it, 'unknown' when there
+    was no HTTP answer at all, which may mean only that this server cannot reach it."""
+    state = failure(error)
+    return 'unknown' if state == 'offline' and not isinstance(error, urllib.error.HTTPError) else state
+
+
 def fetch(url, headers=None, timeout=FETCH_SECONDS):
-    """(state, projects) of one machine: 'online' with its list, else 'offline', 'update' (no such page there: an older
-    version) or 'unavailable' (it refused, or did not answer with a project list)."""
+    """(state, projects) of one machine: 'online' with its list, else 'unknown' (no HTTP answer in time), 'offline'
+    (502, 503 or 504), 'update' (no such page there: an older version) or 'unavailable' (it refused, or did not answer
+    with a project list)."""
     deadline = time.monotonic() + timeout
     opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url.rstrip('/') + PATH, headers={'Accept': 'application/json', **(headers or {})})
@@ -177,10 +185,10 @@ def fetch(url, headers=None, timeout=FETCH_SECONDS):
                 if len(body) > MAX_BYTES:
                     return 'unavailable', None
                 if time.monotonic() > deadline:
-                    return 'offline', None
+                    return 'unknown', None
         projects = clean_answer(json.loads(body))
     except Exception as error:
-        state = failure(error)
+        state = reach(error)
         return ('unavailable' if state == 'refused' else state), None
     return ('unavailable', None) if projects is None else ('online', projects)
 
@@ -248,7 +256,7 @@ class PeerProjects:
             threading.Thread(target=self._ask, args=(url, urls), name='machine-projects', daemon=True).start()
 
     def _ask(self, url, urls):
-        state, projects = 'offline', None
+        state, projects = 'unknown', None
         try:
             state, projects = self.fetch(url)
         finally:
@@ -278,7 +286,7 @@ class PeerProjects:
             else:
                 late = url in flying and self.clock() - flying[url] > FETCH_SECONDS + 0.5
                 row['checking'] = url in flying and not late
-                row['state'] = 'offline' if late else states.get(url, 'known')
+                row['state'] = 'unknown' if late else states.get(url, 'known')
                 if row['state'] in ('update', 'unavailable'):
                     row['projects'] = []
             out.append(row)

@@ -1,6 +1,7 @@
 """Bot Boss version, machine version labels and auto-update from GitHub (ai_manager/self_update.py)."""
 import importlib.util
 import json
+import socket
 import re
 import subprocess
 import threading
@@ -111,7 +112,8 @@ class Peer(BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = json.dumps(self.server.answer).encode()
-        self.send_response(200 if self.path == '/api/version' else 404)
+        status = self.server.answer if type(self.server.answer) is int else 200
+        self.send_response(status if self.path == '/api/version' else 404)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
         self.wfile.write(body)
@@ -136,7 +138,7 @@ def peers():
         server.server_close()
 
 
-def test_machines_list_labels_latest_behind_offline_with_fake_servers(client, peers, monkeypatch, tmp_path):
+def test_machines_list_labels_latest_behind_unknown_offline_with_fake_servers(client, peers, monkeypatch, tmp_path):
     monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')  # only Main edits the list
     monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path / 'machines.json'))
     browser, app, settings = client
@@ -144,13 +146,14 @@ def test_machines_list_labels_latest_behind_offline_with_fake_servers(client, pe
     mine = app.state.core.pipeline.self_update.version
     latest = peers({'version': mine['version'], 'commit': mine['commit'], 'commit_count': mine['commit_count']})
     behind = peers({'version': '2026.01.01.1', 'commit': 'abcdef1', 'commit_count': mine['commit_count'] - 3})
-    closed = ThreadingHTTPServer(('127.0.0.1', 0), Peer)
-    offline = f'http://127.0.0.1:{closed.server_port}'
-    closed.server_close()
+    closed = socket.socket()  # bound but not listening: refused, and no later fake peer can be given this port
+    closed.bind(('127.0.0.1', 0))
+    offline = f'http://127.0.0.1:{closed.getsockname()[1]}'
     garbage = peers(['not', 'a', 'version'])
     saved = browser.put('/api/machines', json={'machines': [
         {'name': 'Same', 'url': latest}, {'name': 'Old', 'url': behind}, {'name': 'Gone', 'url': offline},
-        {'name': 'Odd', 'url': garbage}]}).json()['machines']
+        {'name': 'Odd', 'url': garbage}, *({'name': f'S{code}', 'url': peers(code)} for code in (502, 503, 504, 404, 500))
+        ]}).json()['machines']
     started = time.monotonic()
     result = browser.get('/api/machines/versions').json()
     assert time.monotonic() - started < 10
@@ -158,8 +161,11 @@ def test_machines_list_labels_latest_behind_offline_with_fake_servers(client, pe
     labels = [by_id[m['id']] for m in saved]
     assert labels[0]['state'] == 'latest' and labels[0]['version'] == mine['version']
     assert labels[1]['state'] == 'behind' and labels[1]['behind'] == 3 and labels[1]['version'] == '2026.01.01.1'
-    assert labels[2] == {'id': saved[2]['id'], 'state': 'offline'}
-    assert labels[3]['state'] == 'offline'
+    assert labels[2] == {'id': saved[2]['id'], 'state': 'unknown'}
+    assert [label['state'] for label in labels[3:]] == ['unavailable', 'offline', 'offline', 'offline',
+                                                        'unavailable', 'unavailable']
+    closed.close()
+    assert compare({'commit_count': 5}, 'unknown') == {'state': 'unknown'}
     assert compare({'commit_count': 5}, {'version': 'v', 'commit': 'c', 'commit_count': 9})['state'] == 'latest'
 
 
@@ -167,7 +173,7 @@ def test_menu_and_settings_markup_are_wired():
     static = Path(__file__).resolve().parents[1] / 'ai_manager/static'
     js, app_js, html = (static / 'version.js').read_text(), (static / 'app.js').read_text(), (static / 'index.html').read_text()
     assert 'renderVersionHead(content)' in app_js and 'machineVersion(m)' in app_js
-    assert "'behind by '" in js and "'offline'" in js and "'latest'" in js and '/api/machines/versions' in js
+    assert "'behind by '" in js and 'peer.state' in js and "'latest'" in js and '/api/machines/versions' in js
     assert 'id="version-panel"' in html and 'Auto-update from GitHub' in html and '/static/version.js' in html
     assert ':not(#version-panel)' in (static / 'style.css').read_text()
 

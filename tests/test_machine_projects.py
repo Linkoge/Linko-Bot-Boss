@@ -1,5 +1,6 @@
 """Project names shared between listed Bot Boss machines: who may read them, what is sent, and how answers are checked."""
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -211,7 +212,8 @@ def test_fetch_states(peer):
     peer.reply = (302, {'Location': peer.url + '/elsewhere'}, b'')
     peer.seen.clear()
     assert mp.fetch(peer.url) == ('unavailable', None) and peer.seen == [mp.PATH]  # the redirect is not followed
-    for status, state in ((404, 'update'), (403, 'unavailable'), (401, 'unavailable'), (500, 'unavailable'), (502, 'offline')):
+    for status, state in ((404, 'update'), (403, 'unavailable'), (401, 'unavailable'), (500, 'unavailable'), (502, 'offline'), (503, 'offline'),
+                          (504, 'offline')):
         peer.reply = (status, {}, b'{"detail":"x"}')
         assert mp.fetch(peer.url) == (state, None), status
     for body in (b'<html>', b'[]', b'\xff\xfe', b'[' * 100000, b' ' * (mp.MAX_BYTES + 1)):
@@ -224,8 +226,20 @@ def test_fetch_states(peer):
             yield b' '
     peer.reply = (200, {}, drip())
     began = time.monotonic()
-    assert mp.fetch(peer.url, timeout=0.5) == ('offline', None) and time.monotonic() - began < 2
-    assert mp.fetch('http://127.0.0.1:1') == ('offline', None)
+    assert mp.fetch(peer.url, timeout=0.5) == ('unknown', None) and time.monotonic() - began < 2
+    # No HTTP answer: refused, unresolvable, broken off and timed out.
+    assert mp.fetch('http://127.0.0.1:1') == ('unknown', None)
+    assert mp.fetch('http://nobody.invalid:1') == ('unknown', None)
+    for silence in (0, 1):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            sock.listen()
+            if not silence:
+                threading.Thread(target=lambda: sock.accept()[0].close(), daemon=True).start()
+            assert mp.fetch(f'http://127.0.0.1:{sock.getsockname()[1]}', timeout=0.5) == ('unknown', None), silence
+    # Project messaging and usage collection keep their own states.
+    assert mp.exchange('http://127.0.0.1:1', {}) == ('unavailable', None)
+    assert mp.failure(ConnectionRefusedError()) == mp.failure(TimeoutError()) == 'offline'
 
 
 # ---- the owner's list --------------------------------------------------------------------------------------------------
@@ -272,17 +286,18 @@ def test_the_owner_list_keeps_order_and_last_known_names_and_never_waits(client,
     browser.get('/api/machines/projects')
     time.sleep(0.05)
     assert asked.count('slow') == 1 and 'mainpc' not in asked and 'example' not in asked  # one request at a time each
-    app.state.peer_projects.clock = lambda: time.monotonic() + 10  # past its time: offline, and no longer waited for
+    app.state.peer_projects.clock = lambda: time.monotonic() + 10  # past its time: unknown, and no longer waited for
     late = browser.get('/api/machines/projects?follow=1').json()['machines'][0]
-    assert (late['state'], late['checking']) == ('offline', False)
+    assert (late['state'], late['checking']) == ('unknown', False)
     app.state.peer_projects.clock = time.monotonic
     release.set()
     assert settled(browser)[0]['projects'] == good[1]
 
-    answers['good'] = ('offline', None)
-    browser.get('/api/machines/projects')
-    row = settled(browser)[1]
-    assert row['state'] == 'offline' and row['projects'] == good[1]
+    for state in ('unknown', 'offline'):
+        answers['good'] = (state, None)
+        browser.get('/api/machines/projects')
+        row = settled(browser)[1]
+        assert row['state'] == state and row['projects'] == good[1]
     # Kept across a restart, and only for machines still on the list.
     again = mp.PeerProjects(app.state.db, fetch)
     assert again.view([{'id': '1', 'name': 'good', 'url': urls['good']}])[0] == {

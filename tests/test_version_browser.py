@@ -1,4 +1,4 @@
-"""Real Chromium: the version line heads the project menu, machines show latest / behind / offline, Settings > Version."""
+"""Real Chromium: the version line heads the project menu, machines show latest / behind / unknown / offline, Settings > Version."""
 import json
 import os
 import secrets
@@ -36,7 +36,7 @@ uvicorn.run(create_app(s, FakeServer(s)), host='127.0.0.1', port=s.port, log_lev
 class Peer(BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps(self.server.answer).encode()
-        self.send_response(200)
+        self.send_response(self.server.answer if type(self.server.answer) is int else 200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
         self.wfile.write(body)
@@ -72,14 +72,15 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
         else:
             pytest.fail('Disposable server did not start')
         mine = httpx.get(url + '/api/version', timeout=5).json()
-        for answer in (mine, {'version': '2026.01.01.1', 'commit': 'abcdef1', 'commit_count': mine['commit_count'] - 2}):
+        for answer in (mine, {'version': '2026.01.01.1', 'commit': 'abcdef1', 'commit_count': mine['commit_count'] - 2}, 502):
             server = ThreadingHTTPServer(('127.0.0.1', 0), Peer)
             server.answer = answer
             threading.Thread(target=server.serve_forever, daemon=True).start()
             servers.append(server)
         machines = [{'name': 'Twin', 'url': f'http://localhost:{servers[0].server_port}'},
                     {'name': 'Old', 'url': f'http://localhost:{servers[1].server_port}'},
-                    {'name': 'Gone', 'url': f'http://localhost:{free_port()}'}]
+                    {'name': 'Gone', 'url': f'http://localhost:{free_port()}'},
+                    {'name': 'Down', 'url': f'http://localhost:{servers[2].server_port}'}]
         (tmp_path / 'machines.json').write_text(json.dumps({'machines': machines}))  # a VM reads the shared list
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
@@ -93,13 +94,13 @@ def test_version_menu_machine_labels_and_settings(tmp_path):
             page.wait_for_function('()=>state.ready&&!!state.history')
             label = f"{mine['version']} ({mine['commit']})"
             page.locator('#project-menu-button').click()
-            page.wait_for_function('()=>document.querySelectorAll("#project-menu .machine-version[data-version-state]").length===3')
+            page.wait_for_function('()=>document.querySelectorAll("#project-menu .machine-version[data-version-state]").length===4')
             head = page.locator('#project-menu-content > :first-child')
             assert 'project-menu-version' in head.get_attribute('class')
             assert label in head.inner_text()
             page.wait_for_function('()=>!!document.querySelector("#project-menu [data-project=install-deploy]")')
             states = page.evaluate('()=>[...document.querySelectorAll("#project-menu .project-menu-machine")].map(r=>r.querySelector(".machine-version").textContent)')
-            assert states == [f"{mine['version']} · latest", '2026.01.01.1 · behind by 2', 'offline']
+            assert states == [f"{mine['version']} · latest", '2026.01.01.1 · behind by 2', 'unknown', 'offline']
             page.locator('#project-menu-close').click()
             page.locator('.tabs [data-view=settings]').click()
             page.wait_for_function('()=>!document.querySelector("#version-auto").hidden')

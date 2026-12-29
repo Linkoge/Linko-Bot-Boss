@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUTTON, MENU, CLOSE = '#machine-back-button', '#machine-menu', '#machine-menu-close'
 SIZES = {'phone': {'width': 390, 'height': 844}, 'desktop': {'width': 1200, 'height': 900}}
 # The other instance is really asked. Its name leads to this computer, and the request carries the address that Tailscale
-# Serve would add, so the real access check runs. Only the unreachable machines are answered here.
+# Serve would add, so the real access check runs. Only the other machines are answered here; 'lostbox' is
+# really asked on a closed port, so nothing answers.
 PROGRAM = '''
 import os, re, sys
 sys.path.insert(0, 'tests')
@@ -33,6 +34,8 @@ def fetch(url):
         return 'offline', None
     if 'oldbox' in url:
         return 'update', None
+    if 'lostbox' in url:
+        return machine_projects.fetch('http://127.0.0.1:1')
     port = re.search(r':(\\d+)$', url).group(1)
     return machine_projects.fetch('http://127.0.0.1:' + port, {'X-Forwarded-For': os.environ['TEST_ADDRESS']})
 s = Settings()
@@ -100,7 +103,8 @@ for i, name in enumerate(sys.argv[2:]):
     p = Registry(db, s.project_roots).add(root / 'projects' / name)
     with db.transaction() as conn:
         conn.execute('UPDATE projects SET created_at=?,last_used_at=? WHERE id=?', (1000 + i, 1000 + i, p['id']))
-db.set_setting('machine_projects', {'http://adminx:8787': [{'id': 'c1', 'name': 'Project C', 'order': 0}]})
+db.set_setting('machine_projects', {'http://adminx:8787': [{'id': 'c1', 'name': 'Project C', 'order': 0}],
+                                    'http://lostbox:8787': [{'id': 'd1', 'name': 'Project D', 'order': 0}]})
 '''
 
 
@@ -111,7 +115,8 @@ def machines(tmp_path_factory):
     shared = root / 'machines.json'
     shared.write_text(json.dumps({'machines': [
         {'name': 'Coding', 'url': f"http://codebox:{ports['codebox']}"}, {'name': 'AdminX', 'url': 'http://adminx:8787'},
-        {'name': 'Old box', 'url': 'http://oldbox:8787'}, {'name': 'Main', 'url': f"http://mainbox:{ports['mainbox']}"}]}))
+        {'name': 'Old box', 'url': 'http://oldbox:8787'}, {'name': 'Lost', 'url': 'http://lostbox:8787'},
+        {'name': 'Main', 'url': f"http://mainbox:{ports['mainbox']}"}]}))
     with (server(root / 'a', 'mainbox', ports['mainbox'], shared, ['Zebra', 'Bot Boss', 'SYSadmin'], 'main') as main,
           server(root / 'b', 'codebox', ports['codebox'], shared, ['Project B', 'Project A', 'An unusually long project name that wraps']) as coding,
           sync_playwright() as playwright):
@@ -193,7 +198,8 @@ def shown(page):
 
 MAIN = ('Main', [('Zebra', True), ('Bot Boss', True), ('SYSadmin', True)])
 CODING = ('Coding', [('Project B', True), ('Project A', True), ('An unusually long project name that wraps', True)])
-REST = [('AdminX· offline', [('Project C', False)]), ('Old box· needs update', [])]
+REST = [('AdminX· offline', [('Project C', False)]), ('Old box· needs update', []),
+        ('Lost· unknown', [('Project D', True)])]
 
 
 def current(page):
@@ -354,3 +360,23 @@ def test_keyboard_right_click_and_an_untrusted_project_id(page, machines):
     page.reload()
     ready(page)
     page.evaluate("async id=>{await setProjectVisibility(state.portfolio.projects.find(p=>p.id===id),true)}", ids['Bot Boss'])
+
+
+def test_an_unknown_machine_still_opens_and_an_offline_title_still_switches(page, machines):
+    _, hosts = machines
+    main = hosts['main'][0]
+    # These two are only stand-ins for where the browser ends up.
+    for host in ('lostbox', 'adminx'):
+        page.context.route(f'http://{host}:8787/**', lambda route: route.fulfill(content_type='text/html', body='there'))
+    for target, host, project in (('name', 'lostbox', None), ('project', 'lostbox', 'd1'), ('name', 'adminx', None)):
+        press(page, 50)
+        assert shown(page) == [MAIN, CODING, *REST]
+        lost = page.locator('.machine-menu-section', has_text='Lost')
+        expect(lost).not_to_have_class(re.compile('offline'))
+        expect(lost).not_to_contain_text('No projects')
+        section = lost if host == 'lostbox' else page.locator('.machine-menu-section', has_text='AdminX')
+        section.locator('.machine-menu-name' if target == 'name' else '.machine-menu-projects button').click()
+        page.wait_for_url(re.compile(f'http://{host}:8787/#from='))
+        assert ('project=d1' in page.url) == (project == 'd1'), page.url
+        page.goto(main)
+        ready(page)

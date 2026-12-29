@@ -1,6 +1,6 @@
 'use strict';
 // Bot Boss's own version (ai_manager/self_update.py): the first line of the project menu, Settings > Version with the
-// auto-update switch and Update now, and each saved machine's version (latest / behind by N / offline).
+// auto-update switch and Update now, and each saved machine's version (latest / behind by N / unknown / offline / unavailable).
 const versionState={data:null,peers:null,peersAt:0,peersLoading:false,updating:false};
 function versionWhen(t){return t?new Date(t*1000).toLocaleString([],{dateStyle:'short',timeStyle:'short'}):'never';}
 function versionLabel(){return versionState.data?.label||state.version||'';}
@@ -73,7 +73,7 @@ async function loadMachineVersions(force){
 function machineVersion(m){
   const peer=versionState.peers?.[m.id];
   if(!peer)return element('span','…','machine-version muted');
-  const text=peer.state==='offline'?'offline':`${peer.version} · ${peer.state==='behind'?'behind by '+peer.behind:'latest'}`;
+  const text=peer.version===undefined?peer.state:`${peer.version} · ${peer.state==='behind'?'behind by '+peer.behind:'latest'}`;
   const badge=element('span',text,'machine-version '+peer.state);badge.dataset.versionState=peer.state;
   if(peer.commit)badge.title=peer.commit;return badge;
 }
