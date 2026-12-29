@@ -68,7 +68,7 @@ Other components worth knowing:
 | Project Connections, owner provenance, journal of requests (`start`, the owner's goal) and manager messages (`send`, rows with a `thread`, no authority), Main outbound exchange, task waits | `project_messaging.py`, `static/connections.js`, `machine_projects.py`, `chat.py`, `core.py`, `scripts/project_message.py` (live check on the host) |
 | Tailscale and Cloudflare in the chat (project switch) through the root service | `cloud_access.py`, `scripts/cloud_approver.py`, `scripts/cloud_vm.py` (the job that connects a VM), `scripts/daily_check.py` (Main's daily check), `scripts/root_update.py` (a deploy updates the installed service) |
 | The one question in the chat before the four always-ask things: what waits, and who can answer | `confirm.py` |
-| Every machine's projects behind the machine button | `machine_projects.py`, `machines.py`, `static/machine-menu.js` |
+| Quick-switch directory collected and distributed by Main's project messaging poll, read locally on each machine | `machine_projects.py`, `project_messaging.py`, `machines.py`, `static/machine-menu.js` |
 | Setup notices above the chat | `static/host-helper.js` |
 | Drawbacks of security-weakening Admin and Browser actions, pasted messages | `risk.py`, `browser_agent.py` |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |

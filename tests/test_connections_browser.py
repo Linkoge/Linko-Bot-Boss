@@ -36,7 +36,6 @@ web.SelfUpdate = lambda *args: original(*args, root=root / 'Bot Boss')
 app = web.create_app(s, FakeServer(s))
 for name in ('Zebra', 'Bot Boss', 'SYSadmin'):
     app.state.registry.add(root / name)
-app.state.peer_projects.fetch = lambda url: ('offline', None)
 app.state.chat.messaging.bridge.transport = lambda url, packet: (STATES.get(url, 'offline'), None)
 app.state.db.set_setting('project_bridge_peers', PEERS)
 uvicorn.run(app, host='127.0.0.1', port=PORT, log_level='error')

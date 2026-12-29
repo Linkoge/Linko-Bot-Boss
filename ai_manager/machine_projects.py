@@ -1,11 +1,4 @@
-"""Project names shared between the owner's own Bot Boss machines, for the menu behind the top row's machine button.
-
-Two halves. `own_projects` with `Access` answers another machine: only id, display name and order, and only to a
-machine on this instance's own list, recognised by its real Tailscale address (anything that cannot be established is
-refused). `PeerProjects` asks the listed machines from the server, each in its own thread with a hard time limit, and
-keeps the last answer of each in the `machine_projects` settings row. A peer's answer is data: it is checked here and
-shown as text only.
-"""
+"""Display-only project directory collected by Main's project messaging bridge."""
 import ipaddress
 import json
 import re
@@ -27,6 +20,12 @@ MESSAGE_BYTES = 1024 * 1024
 FETCH_SECONDS = 3
 STATUS_TTL = 30
 FAILED_TTL = 5
+DIRECTORY_TTL = 90
+# Room for the union of the shared and local lists, each with MAX_PROJECTS full-length UTF-8 names.
+DIRECTORY_BYTES = 9 * 1024 * 1024
+EXCHANGE_BYTES = MESSAGE_BYTES + DIRECTORY_BYTES + 32
+DIRECTORY = 'machine_directory'
+DIRECTORY_STATES = ('online', 'offline', 'update', 'unavailable', 'unknown')
 _ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 # Control characters, and the marks that reorder or hide text around a name.
 _INVISIBLE = re.compile('[\x00-\x1f\x7f-\x9f​‎‏ -‮⁠-⁩﻿]')
@@ -170,29 +169,6 @@ def reach(error) -> str:
     return 'unknown' if state == 'offline' and not isinstance(error, urllib.error.HTTPError) else state
 
 
-def fetch(url, headers=None, timeout=FETCH_SECONDS):
-    """(state, projects) of one machine: 'online' with its list, else 'unknown' (no HTTP answer in time), 'offline'
-    (502, 503 or 504), 'update' (no such page there: an older version) or 'unavailable' (it refused, or did not answer
-    with a project list)."""
-    deadline = time.monotonic() + timeout
-    opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
-    request = urllib.request.Request(url.rstrip('/') + PATH, headers={'Accept': 'application/json', **(headers or {})})
-    body = b''
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            while chunk := response.read1(16384):
-                body += chunk
-                if len(body) > MAX_BYTES:
-                    return 'unavailable', None
-                if time.monotonic() > deadline:
-                    return 'unknown', None
-        projects = clean_answer(json.loads(body))
-    except Exception as error:
-        state = reach(error)
-        return ('unavailable' if state == 'refused' else state), None
-    return ('unavailable', None) if projects is None else ('online', projects)
-
-
 def read_reply(request, limit, deadline) -> bytes:
     """The bounded body of one request to a peer, without redirects or proxies. `failure` names what an exception means."""
     opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
@@ -208,7 +184,7 @@ def read_reply(request, limit, deadline) -> bytes:
     return b"".join(chunks)
 
 
-def exchange(url, packet, timeout=FETCH_SECONDS):
+def exchange(url, packet, timeout=FETCH_SECONDS, *, directory=None):
     """(state, reply) over the same Main-to-peer address and no-redirect transport as the project catalog: 'online' with
     the peer's reply, else a state of `failure` and None."""
     if not machines.tailnet_host(machines.host_of(url)):
@@ -224,70 +200,119 @@ def exchange(url, packet, timeout=FETCH_SECONDS):
 
     try:
         hello = read(urllib.request.Request(address, headers={"X-Linko-Project-Messaging": "1"}), MAX_BYTES)
-        if clean_answer(hello) is None:
-            return 'unavailable', None
-        if hello.get("project_messaging") != 1:
-            # A current version always says whether it accepts this caller; an answer without the field is an older one.
-            return ('refused' if "project_messaging" in hello else 'update'), None
+        projects = clean_answer(hello)
+    except Exception as error:
+        state = failure(error)
+        if directory is not None:
+            menu_state = 'unknown' if state == 'offline' and not isinstance(error, urllib.error.HTTPError) else state
+            directory.record(url, 'unavailable' if menu_state == 'refused' else menu_state)
+        return state, None
+    if directory is not None:
+        directory.record(url, 'unavailable' if projects is None else 'online', projects)
+    if projects is None:
+        return 'unavailable', None
+    if hello.get("project_messaging") != 1:
+        return ('refused' if "project_messaging" in hello else 'update'), None
+
+    if directory is not None and hello.get(DIRECTORY) == 1:
+        encoded = encode_directory(directory.snapshot())
+        field = b', "machine_directory": ' + encoded
+        if len(encoded) <= DIRECTORY_BYTES:
+            body = body[:-1] + field + b'}'
+    try:
         return 'online', read(urllib.request.Request(address, data=body, headers={"Content-Type": "application/json"}),
-                    MESSAGE_BYTES)
+                              MESSAGE_BYTES)
     except Exception as error:
         return failure(error), None
 
 
-class PeerProjects:
-    def __init__(self, db, fetch=fetch, clock=time.monotonic):
-        self.db, self.fetch, self.clock = db, fetch, clock
+def encode_directory(rows):
+    return json.dumps(rows, ensure_ascii=False, allow_nan=False).encode()
+
+
+def validate_directory(rows):
+    if not isinstance(rows, list) or len(rows) > 2 * machines.MAX_MACHINES or len(encode_directory(rows)) > DIRECTORY_BYTES:
+        raise ValueError('Invalid machine directory size')
+    seen, out = set(), []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'url', 'state', 'checked_at', 'projects'}:
+            raise ValueError('Invalid machine directory row')
+        url, state, checked, projects = row['url'], row['state'], row['checked_at'], row['projects']
+        if (machines.clean_url(url) != url or url in seen or state not in DIRECTORY_STATES
+                or (checked is not None and (type(checked) is not int or not 0 <= checked < 10**12))):
+            raise ValueError('Invalid machine directory row')
+        if projects is not None:
+            cleaned = clean_answer(row)
+            if cleaned is None or len(cleaned) != len(projects) or any(set(p) != {'id', 'name', 'order'} for p in projects):
+                raise ValueError('Invalid machine directory projects')
+            row = {**row, 'projects': cleaned}
+        elif state == 'online':
+            raise ValueError('Missing online project list')
+        seen.add(url)
+        out.append(row)
+    return out
+
+
+class Directory:
+    def __init__(self, db, listed, clock=time.monotonic):
+        self.db, self.listed, self.clock = db, listed, clock
         self.lock = threading.Lock()
-        self.states = {}  # url: the last answer's state since this process started
-        self.flying = {}  # url: when the running request started
+        self.states = {}
 
-    def start(self, listed):
-        """Ask every other listed tailnet machine that is not being asked already. Never waits for an answer."""
-        urls = {m['url'] for m in listed}
-        for m in listed:
-            url = m['url']
-            if m.get('self') or not machines.tailnet_host(machines.host_of(url)):
-                continue
-            with self.lock:
-                if url in self.flying:
-                    continue
-                self.flying[url] = self.clock()
-            threading.Thread(target=self._ask, args=(url, urls), name='machine-projects', daemon=True).start()
-
-    def _ask(self, url, urls):
-        state, projects = 'unknown', None
-        try:
-            state, projects = self.fetch(url)
-        finally:
-            with self.lock:
-                try:
-                    if projects is not None:
-                        saved = self.db.setting(KEY, {})
-                        kept = {u: p for u, p in saved.items() if u in urls} | {url: projects}
-                        if kept != saved:
-                            self.db.set_setting(KEY, kept)
-                finally:
-                    self.states[url] = state
-                    self.flying.pop(url, None)
-
-    def view(self, listed) -> list[dict]:
-        """The list in its own order with what is known now. `checking`: an answer may still come in time."""
+    def record(self, url, state, projects=None):
+        """Keep the GET result independently of the messaging POST."""
         with self.lock:
-            saved, states, flying = self.db.setting(KEY, {}), dict(self.states), dict(self.flying)
+            if projects is not None:
+                saved = self.db.setting(KEY, {})
+                if saved.get(url) != projects:
+                    listed = {m['url'] for m in self.listed()}
+                    self.db.set_setting(KEY, {u: p for u, p in (saved | {url: projects}).items() if u in listed})
+            self.states[url] = state, self.clock(), int(time.time())
+
+    def receive(self, rows):
+        """Keep matching projects across restarts and time reachability claims locally."""
+        listed = {m['url'] for m in self.listed()}
+        with self.lock:
+            kept = [r for r in rows if r['url'] in listed]
+            saved = self.db.setting(KEY, {})
+            projects = {u: p for u, p in saved.items() if u in listed}
+            projects.update({r['url']: r['projects'] for r in kept if r['projects'] is not None})
+            if projects != saved:
+                self.db.set_setting(KEY, projects)
+            now = self.clock()
+            self.states = {r['url']: (r['state'], now, r['checked_at']) for r in kept}
+
+    def _rows(self, listed):
+        with self.lock:
+            saved, now = self.db.setting(KEY, {}), self.clock()
+            rows = []
+            for m in listed:
+                url = m['url']
+                state, at, checked = self.states.get(url, ('unknown', now, None))
+                rows.append({'url': url, 'state': state if now - at <= DIRECTORY_TTL else 'unknown',
+                             'checked_at': checked, 'projects': saved.get(url)})
+            return rows
+
+    def snapshot(self):
+        listed = self.listed()
+        rows = self._rows(listed)
+        for m, row in zip(listed, rows):
+            if m.get('self') or m.get('main'):
+                row.update(state='online', checked_at=int(time.time()), projects=own_projects(self.db))
+            elif not machines.tailnet_host(machines.host_of(m['url'])):
+                row.update(state='unavailable', projects=None)
+        return rows
+
+    def view(self, listed, *, main=False):
         out = []
-        for m in listed:
-            url = m['url']
-            row = {'id': m['id'], 'name': m['name'], 'url': url, 'checking': False, 'projects': saved.get(url, [])}
+        for m, row in zip(listed, self._rows(listed)):
+            state, projects = row['state'], row['projects'] or []
             if m.get('self'):
-                row.update(self=True, state='here', projects=[])
-            elif not machines.tailnet_host(machines.host_of(url)):
-                row.update(state='unavailable', projects=[])  # an outside address is never asked
-            else:
-                late = url in flying and self.clock() - flying[url] > FETCH_SECONDS + 0.5
-                row['checking'] = url in flying and not late
-                row['state'] = 'unknown' if late else states.get(url, 'known')
-                if row['state'] in ('update', 'unavailable'):
-                    row['projects'] = []
-            out.append(row)
+                state, projects = 'here', []
+            elif main and not machines.tailnet_host(machines.host_of(m['url'])):
+                state, projects = 'unavailable', []
+            elif state in ('update', 'unavailable'):
+                projects = []
+            out.append({**{k: m[k] for k in ('id', 'name', 'url')}, **({'self': True} if m.get('self') else {}),
+                        'state': state, 'projects': projects, 'checking': False})
         return out

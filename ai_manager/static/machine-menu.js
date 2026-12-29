@@ -3,9 +3,9 @@
 // fixed order on every machine (the list's order, Main first; projects by when they were added); a hold goes back to the
 // previous machine. ai_manager/machine_projects.py collects
 // the other machines' lists; their names are untrusted and only ever set as text.
-const MACHINE_HOLD_MS=500,MACHINE_HOLD_MOVE=10,MACHINE_FOLLOW_MS=300;
+const MACHINE_HOLD_MS=500,MACHINE_HOLD_MOVE=10,MACHINE_REFRESH_MS=10000;
 const machineMenu=$('machine-menu'),machineButton=$('machine-back-button');
-let machineRows=null,machineMenuRun=0,machineHold=null,machineSwallowClick=false;
+let machineRows=null,machineMenuRun=0,machineHold=null,machineSwallowClick=false,machineRefresh=null;
 const machineNotes={unknown:'unknown',offline:'offline',update:'needs update',unavailable:'project list unavailable'};
 
 function ownMenuProjects(){
@@ -13,8 +13,8 @@ function ownMenuProjects(){
     .sort((a,b)=>a.created_at-b.created_at||(a.id<b.id?-1:1)).map(p=>({id:p.id,name:displayName(p)}));
 }
 function machineMenuRows(){
-  const rows=(machineRows||(state.machines||[]).map(m=>({...m,state:'known',projects:[],checking:true})))
-    .map(m=>m.self||sameOrigin(m.url)?{...m,state:'here',checking:false,projects:ownMenuProjects()}:m);
+  const rows=(machineRows||(state.machines||[]).map(m=>({...m,state:'unknown',projects:[]})))
+    .map(m=>m.self||sameOrigin(m.url)?{...m,state:'here',projects:ownMenuProjects()}:m);
   if(!rows.some(m=>m.state==='here'))rows.unshift({id:'here',name:'This machine',state:'here',projects:ownMenuProjects()});
   return rows;
 }
@@ -24,7 +24,7 @@ function machineSection(m){
   if(!here){name.type='button';name.title='Go to '+m.name;name.dataset.key='machine:'+m.id;name.onclick=()=>switchMachine(m);}
   heading.append(name);
   if(here)heading.setAttribute('aria-current','true');  // the red highlight says it on screen
-  const note=here?'':machineNotes[m.state]||(m.checking&&!m.projects.length?'checking…':'');
+  const note=here?'':machineNotes[m.state];
   if(note)heading.append(element('span','· '+note,'machine-menu-note'));
   section.append(heading);
   const list=element('div',undefined,'machine-menu-projects');
@@ -45,7 +45,7 @@ function renderMachineMenu(){
   const content=$('machine-menu-content'),rows=machineMenuRows(),old=new Map([...content.children].map(n=>[n.dataset.machine,n]));
   const key=machineMenu.contains(document.activeElement)?document.activeElement.dataset.key:null,scroll=content.scrollTop;
   const sections=rows.map(m=>{
-    const signature=JSON.stringify([m.name,m.url,m.state,m.projects,m.checking&&!m.projects.length,m.state==='here'&&state.project]),same=old.get(m.id);
+    const signature=JSON.stringify([m.name,m.url,m.state,m.projects,m.state==='here'&&state.project]),same=old.get(m.id);
     if(same?._signature===signature)return same;
     const section=machineSection(m);section.dataset.machine=m.id;section._signature=signature;return section;
   });
@@ -57,33 +57,29 @@ function renderMachineMenu(){
 async function loadMachineMenu(run){
   const current=()=>run===machineMenuRun&&machineMenu.open;
   try{
-    let rows=(await api('/api/machines/projects')).machines;
-    for(;;){
-      if(!current())return;
-      machineRows=rows;renderMachineMenu();
-      if(!rows.some(m=>m.checking))return;
-      await new Promise(done=>setTimeout(done,MACHINE_FOLLOW_MS));
-      if(!current())return;
-      rows=(await api('/api/machines/projects?follow=1')).machines;
-    }
+    const rows=(await api('/api/machines/projects')).machines;
+    if(!current())return;
+    machineRows=rows;
   }catch(error){
     if(!current())return;
-    machineRows=machineMenuRows().filter(m=>m.url).map(m=>m.checking&&!m.projects.length?{...m,checking:false,state:'unavailable'}:m);
-    renderMachineMenu();
+    machineRows=machineMenuRows().filter(m=>m.url).map(m=>({...m,state:'unknown'}));
   }
+  renderMachineMenu();
+  machineRefresh=setTimeout(()=>loadMachineMenu(run),MACHINE_REFRESH_MS);
 }
 function openMachineMenu(){
   if(machineMenu.open||state.restricted||$('app').hidden)return;
   closeProjectMenu();closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
   // One history entry, so the phone's Back button closes the menu instead of leaving the page.
   if(!history.state?.machineMenu)history.pushState({machineMenu:true},'');
+  if(machineRows)machineRows=machineRows.map(m=>({...m,state:'unknown'}));
   renderMachineMenu();machineMenu.showModal();$('machine-menu-content').scrollTop=0;
   $('machine-menu-close').focus({preventScroll:true});
   loadMachineMenu(++machineMenuRun);
 }
 function closeMachineMenu(focus=true){
   if(!machineMenu.open)return;
-  machineMenuRun++;machineMenu.close();
+  machineMenuRun++;clearTimeout(machineRefresh);machineMenu.close();
   if(focus)machineButton.focus({preventScroll:true});else document.activeElement?.blur?.();
 }
 $('machine-menu-close').onclick=()=>closeMachineMenu();

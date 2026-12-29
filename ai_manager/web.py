@@ -410,7 +410,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return machine_list.read(db, main=updater.main())
 
     machine_access = machine_projects.Access(discovery, listed_machines, settings.port)
-    peer_projects = machine_projects.PeerProjects(db)
+
+    def directory_machines():
+        return machine_list.mark_self(listed_machines(), discovery.identity(), "", settings.port)
+
+    directory = machine_projects.Directory(db, directory_machines)
     messaging = None if restricted else project_messaging.Messaging(db, chat, core.tasks, updater.main, updater.root)
     if messaging:
         def other_machines(identity):
@@ -425,7 +429,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
         messaging.listed = lambda: [{"id": row["id"], "name": machine_projects.clean_name(row["name"]) or "Machine"}
                                     for row in other_machines(discovery.identity())]
-        messaging.bridge = project_messaging.Bridge(messaging, outbound_peers, machine_projects.exchange)
+        def exchange_with_peer(url, packet):
+            return machine_projects.exchange(url, packet, directory=directory)
+
+        messaging.bridge = project_messaging.Bridge(messaging, outbound_peers, exchange_with_peer)
         core.messaging = chat.messaging = messaging
     if not restricted:
         from . import remote as remote_access
@@ -514,7 +521,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             lock_file.close()
 
     app = FastAPI(title="Linko Bot Boss", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.machine_discovery, app.state.peer_projects = discovery, peer_projects
+    app.state.machine_discovery, app.state.machine_directory = discovery, directory
     app.state.db, app.state.registry, app.state.chat, app.state.auth = db, registry, chat, auth
     app.state.core, app.state.scheduler = core, scheduler
     app.state.github_projects = github
@@ -824,6 +831,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if request.headers.get("x-linko-project-messaging") == "1":  # 0 tells the caller that it is refused
             response["project_messaging"] = int(bool(messaging) and not updater.main() and await asyncio.to_thread(
                 machine_access.allowed, request, trusted_proxies, main_only=True))
+            if response["project_messaging"]:
+                response[machine_projects.DIRECTORY] = 1
         return response
 
     @app.post(machine_projects.PATH)
@@ -833,13 +842,26 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > machine_projects.MESSAGE_BYTES:
+            if len(body) > machine_projects.EXCHANGE_BYTES:
                 raise HTTPException(413, "Project messaging batch is too large")
-        try:
+        def answer():
             packet = json.loads(body)
             if not isinstance(packet, dict):
                 raise ValueError
-            return await asyncio.to_thread(messaging.exchange, packet)
+            rows = None
+            message_size = len(body)
+            if machine_projects.DIRECTORY in packet:
+                rows = machine_projects.validate_directory(packet.pop(machine_projects.DIRECTORY))
+                message_size = len(json.dumps(packet, ensure_ascii=False).encode())
+            if message_size > machine_projects.MESSAGE_BYTES:
+                raise HTTPException(413, "Project messaging batch is too large")
+            reply = messaging.exchange(packet)
+            if rows is not None:
+                directory.receive(rows)
+            return reply
+
+        try:
+            return await asyncio.to_thread(answer)
         except (ValueError, KeyError, TypeError, RecursionError):
             raise HTTPException(400, "Invalid project messaging batch") from None
 
@@ -858,14 +880,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return await asyncio.to_thread(messaging.connect, body["left"], body["right"], body["connected"])
 
     @app.get('/api/machines/projects', dependencies=[Depends(require_owner), Depends(unrestricted)])
-    async def all_machine_projects(request: Request, follow: bool = False):
-        """What is known now, at once. A first call also asks every machine; the page calls again with follow=1 while
-        a row is `checking`, so a slow machine holds up no other."""
+    async def all_machine_projects(request: Request):
+        """Read the local directory without making any requests to peers."""
         def answer():
             listed = machine_list.mark_self(listed_machines(), discovery.identity(), request.headers.get('host', ''), settings.port)
-            if not follow:
-                peer_projects.start(listed)
-            return {'machines': peer_projects.view(listed)}
+            return {'machines': directory.view(listed, main=updater.main())}
         return await asyncio.to_thread(answer)
 
     # Root host helper (scripts/host_helper.py): checks and the fixed repairs run at once.

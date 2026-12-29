@@ -1364,7 +1364,7 @@ entries: http/https only, no credentials, query or fragment, unique names/URLs, 
   line, so a repo change cannot add outside links. Every machine shows it, in its order: Main's entry comes first (Main moves
   it there, whatever it is named). Main also keeps `"main": true` on its own entry and on no other. The other machines
   recognise Main only by that mark and the entry's Tailscale address: names, local entries and request headers never
-  count, and with no mark or several they refuse Main's project messages.
+  count, and with no mark or several they refuse Main's project messaging and menu directory exchange.
 - **Local entries** in this instance's settings (`machines`, plus `machines_hidden` for shared entries removed here). A local
   entry with the same url (or hostname and port) overrides the shared one (rename, hide).
 
@@ -1399,18 +1399,19 @@ and Back close the menu. In the Bot Boss project on Main its header also has **C
 
 - For another machine the project id travels in the same fragment. The destination uses it only to select one of its own
   shown projects, also when you must sign in there first, and ignores anything else.
-- The menu opens at once with the last known names (settings row `machine_projects`) and fills in each machine as it answers
-  (`ai_manager/machine_projects.py`, `static/machine-menu.js`; owner-only `GET /api/machines/projects`; 3-second limit, no
-  redirects, bounded and checked answers). When this server gets no HTTP answer (timeout, refused or broken connection,
-  unknown name), the machine is `unknown`: it may only be out of this server's reach, so its title and last known projects
-  still open it. `offline` means an HTTP 502, 503 or 504 (Tailscale Serve is up, Bot Boss is not running), with the last
-  known projects in gray and disabled. A machine without this feature says `needs update`; one that refuses or sends
-  something else says `project list unavailable`.
-- Machines read each other's names from `GET /api/peer/projects`: only project id, display name and order, never hidden,
-  archived or removed projects. It has no login. It answers only a machine on this instance's own list, matched by its real
-  Tailscale address (`tailscale status --json`, kept for 30 seconds), and refuses everything else: other tailnet devices,
-  forged headers, anything through Cloudflare, or when the address, list or Tailscale status is missing. So each machine
-  must list the other. `AI_MANAGER_ALLOWED_CLIENTS` still applies first. A restricted instance sends only its one project.
+- Main collects top-row projects during its regular project messaging polls, including from machines that answer the
+  project list but do not support messaging. The list carries project id, display name and order. Hidden, archived and
+  removed projects are excluded. Main includes its own projects and sends the directory to compatible VMs in the same
+  exchange. VMs match rows by exact URL against their own list and use their local names and destinations. The directory
+  is display data for the switcher and is never included in an AI prompt.
+- The owner-only `GET /api/machines/projects` reads the local directory without contacting peers. After about 90 seconds
+  without a directory, or before one arrives, a VM shows `unknown` and keeps previously saved projects enabled.
+  `unknown` also covers a poll with no HTTP response. `offline` means an HTTP 502, 503 or 504 and disables that machine's
+  projects while keeping its title tappable. A machine without the project list endpoint says `needs update`. One that
+  refuses the project list or sends an invalid answer says `project list unavailable`.
+- The bridge's `GET /api/peer/projects` still answers only listed machines matched by their real Tailscale address.
+  `AI_MANAGER_ALLOWED_CLIENTS` still applies first. A restricted instance can return its one project under the existing
+  access check and cannot participate in the directory exchange.
 - Main also reads each machine's usage from `GET /api/peer/usage`: numbers, and the names of its registered instances and
   projects. The same check applies, but only the entry marked `main` is answered. See
   [automatic collection](docs/USAGE_SUMMARY.md#automatic-collection).
@@ -2404,7 +2405,9 @@ bridge status. At most 4000 pairs are stored. Tests: `tests/test_connections.py`
 `tests/test_connections_browser.py`, `tests/test_project_messaging.py`, `tests/test_project_sends.py`.
 The existing machine list provides the outbound Tailnet transport. Main sends and receives project messages through
 `POST /api/peer/projects` on the already listed VMs. VMs authenticate Main by the Tailnet address of the
-one shared entry marked `main` ([Machines switcher](#machines-switcher)). They do not call Main or each other to deliver a message.
+one shared entry marked `main` ([Machines switcher](#machines-switcher)). The same poll carries the bounded quick-switch
+directory after the peer advertises support in its capability answer. The directory has its own size limit within the same
+request, and message batching keeps its existing limit. VMs make no outbound calls for project messaging or the quick-switch menu.
 
 Requests and receipts survive restarts. A task can ask up to three times, with one request open at a time.
 It parks for at most 30 minutes and gives its queue slot to the next task. The chat shows the waiting target and
@@ -2413,7 +2416,8 @@ one batch. Every typed owner turn includes unread updates and receives its own r
 is needed, the manager brings the question to the owner. A successful Browser result resumes the requesting
 task without a manager turn.
 
-For rollout, update Main and its participating unrestricted VMs through the normal release process. Until both
+For rollout, update Main first, then its participating unrestricted VMs through the normal release process. Mixed versions
+continue to exchange messages. An updated VM shows unknown menu states until it receives its first directory. Until both
 ends support the exchange and Main can poll the VM over the existing Tailnet route, the bridge reports
 disconnected. The shared machine list must hold Main's marked entry and each participating VM, and the Browser harness
 requires Main's explicit machine role. The SYSadmin pair seeds once both projects are registered on Main; SYSadmin is

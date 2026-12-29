@@ -17,30 +17,37 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 BUTTON, MENU, CLOSE = '#machine-back-button', '#machine-menu', '#machine-menu-close'
 SIZES = {'phone': {'width': 390, 'height': 844}, 'desktop': {'width': 1200, 'height': 900}}
-# The other instance is really asked. Its name leads to this computer, and the request carries the address that Tailscale
-# Serve would add, so the real access check runs. Only the other machines are answered here; 'lostbox' is
-# really asked on a closed port, so nothing answers.
+# Only Main can reach its peers. Route its real handshake and POST through the disposable local server.
 PROGRAM = '''
-import os, re, sys
+import os, sys, urllib.error
+from urllib.parse import urlsplit
 sys.path.insert(0, 'tests')
+import httpx
 import uvicorn
 from fake_codex import FakeServer
-from ai_manager import machine_projects, self_update
+from ai_manager import machine_projects, project_messaging, self_update
 from ai_manager.config import Settings
 from ai_manager.web import create_app
 self_update.peers = lambda mine, machines, fetch=None: []
-def fetch(url):
-    if 'adminx' in url:
-        return 'offline', None
-    if 'oldbox' in url:
-        return 'update', None
-    if 'lostbox' in url:
-        return machine_projects.fetch('http://127.0.0.1:1')
-    port = re.search(r':(\\d+)$', url).group(1)
-    return machine_projects.fetch('http://127.0.0.1:' + port, {'X-Forwarded-For': os.environ['TEST_ADDRESS']})
+project_messaging.POLL = 1
+def read_reply(request, limit, deadline):
+    assert os.environ['AI_MANAGER_MACHINE_ROLE'] == 'main', 'A VM tried to call out for the menu'
+    url = urlsplit(request.full_url)
+    errors = {'adminx': 502, 'oldbox': 404}
+    if url.hostname in errors:
+        raise urllib.error.HTTPError(request.full_url, errors[url.hostname], '', {}, None)
+    if url.hostname == 'lostbox':
+        raise ConnectionRefusedError()
+    assert url.hostname == 'codebox'
+    answer = httpx.request(request.get_method(), f'http://127.0.0.1:{url.port}{url.path}',
+                          content=request.data, headers={**dict(request.header_items()),
+                          'X-Forwarded-For': os.environ['TEST_ADDRESS']}, timeout=2)
+    if answer.status_code >= 300:
+        raise urllib.error.HTTPError(request.full_url, answer.status_code, '', {}, None)
+    return answer.content
+machine_projects.read_reply = read_reply
 s = Settings()
 app = create_app(s, FakeServer(s))
-app.state.peer_projects.fetch = fetch
 uvicorn.run(app, host='127.0.0.1', port=s.port, log_level='error')
 '''
 ADDRESS = {'mainbox': '100.64.0.1', 'codebox': '100.64.0.2'}
@@ -116,7 +123,7 @@ def machines(tmp_path_factory):
     shared.write_text(json.dumps({'machines': [
         {'name': 'Coding', 'url': f"http://codebox:{ports['codebox']}"}, {'name': 'AdminX', 'url': 'http://adminx:8787'},
         {'name': 'Old box', 'url': 'http://oldbox:8787'}, {'name': 'Lost', 'url': 'http://lostbox:8787'},
-        {'name': 'Main', 'url': f"http://mainbox:{ports['mainbox']}"}]}))
+        {'name': 'Main', 'url': f"http://mainbox:{ports['mainbox']}", 'main': True}]}))
     with (server(root / 'a', 'mainbox', ports['mainbox'], shared, ['Zebra', 'Bot Boss', 'SYSadmin'], 'main') as main,
           server(root / 'b', 'codebox', ports['codebox'], shared, ['Project B', 'Project A', 'An unusually long project name that wraps']) as coding,
           sync_playwright() as playwright):
@@ -190,7 +197,7 @@ def is_open(page):
 def shown(page):
     """[(title with its note, [(project, can be opened)])] once every machine has answered."""
     expect(page.locator(MENU)).to_be_visible()
-    page.wait_for_function('()=>machineRows&&!machineRows.some(m=>m.checking)')
+    page.wait_for_function("()=>machineRows?.some(m=>m.name==='Old box'&&m.state==='update')")
     return [(title, [tuple(p) for p in projects]) for title, projects in page.evaluate(
         "()=>[...document.querySelectorAll('.machine-menu-section')].map(s=>[s.querySelector('h3').textContent,"
         "[...s.querySelectorAll('.machine-menu-projects button')].map(b=>[b.textContent,!b.disabled])])")]
@@ -310,6 +317,17 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     ready(page)
     page.wait_for_function("()=>projectName(state.project)==='Project B'")
 
+    # From the isolated VM a syndicated project also opens on Main.
+    press(page, 50)
+    assert shown(page) == [MAIN, CODING, *REST]
+    shot(page, 'isolated-vm-menu')
+    page.locator(f'{MENU} button', has_text='Zebra').click()
+    page.wait_for_url(main + '/')
+    page.wait_for_function("()=>projectName(state.project)==='Zebra'")
+    page.go_back()
+    page.wait_for_url(coding + '/')
+    ready(page)
+
     # A machine's title switches to it, and Back returns to the page, not to a closed menu.
     press(page, 50)
     page.locator('.machine-menu-name', has_text='Main').click()
@@ -354,7 +372,7 @@ def test_keyboard_right_click_and_an_untrusted_project_id(page, machines):
     first = page.locator('.machine-menu-section').first
     expect(first).to_contain_text('This machine')
     assert first.locator('.machine-menu-projects button').all_inner_texts() == ['Zebra', 'SYSadmin']
-    expect(page.locator('.machine-menu-section').nth(1)).to_contain_text('project list unavailable')
+    expect(page.locator('.machine-menu-section').nth(1)).to_contain_text('unknown')
     page.keyboard.press('Escape')
     page.wait_for_function('()=>!history.state?.machineMenu')
     page.reload()

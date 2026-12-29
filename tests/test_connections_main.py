@@ -128,14 +128,16 @@ def test_only_the_one_marked_entry_is_main(world, entries, accepted):
     assert direct.status_code == (200 if accepted else 401)
 
 
-@pytest.mark.parametrize("answer,state", [
-    (urllib.error.URLError("no route"), "offline"), (TimeoutError(), "offline"), (502, "offline"), (404, "update"),
-    (403, "refused"), (500, "unavailable"), (b"<html>", "unavailable"), (b'{"hello": 1}', "unavailable"),
-    (b'{"projects": []}', "update"),  # an older version does not say whether it accepts the caller
-    (b'{"projects": [], "project_messaging": 0}', "refused"),
+@pytest.mark.parametrize("answer,state,menu_state", [
+    (urllib.error.URLError("no route"), "offline", "unknown"), (TimeoutError(), "offline", "unknown"),
+    (502, "offline", "offline"), (404, "update", "update"),
+    (403, "refused", "unavailable"), (500, "unavailable", "unavailable"),
+    (b"<html>", "unavailable", "unavailable"), (b'{"hello": 1}', "unavailable", "unavailable"),
+    (b'{"projects": []}', "update", "online"),  # an older version does not say whether it accepts the caller
+    (b'{"projects": [], "project_messaging": 0}', "refused", "online"),
 ])
 @pytest.mark.asyncio
-async def test_connections_say_only_what_the_last_poll_proved(world, monkeypatch, answer, state):
+async def test_connections_say_only_what_the_last_poll_proved(world, monkeypatch, answer, state, menu_state):
     (_, main), _, _ = world
 
     class Answer:
@@ -151,6 +153,120 @@ async def test_connections_say_only_what_the_last_poll_proved(world, monkeypatch
     assert shown() == [(False, None)]  # not asked yet
     await poll(main)
     assert shown() == [(False, state)]
+    directory = main.state.machine_directory
+    assert next(row for row in directory.snapshot() if row["url"] == PEER)["state"] == menu_state
     now = messaging.clock()
     messaging.clock = lambda: now + 60
     assert shown() == [(False, None)]  # too long ago to still claim it
+
+
+@pytest.mark.asyncio
+async def test_isolated_menu_uses_main_polls_and_keeps_projects_when_stale(world, monkeypatch):
+    (_, main), (settings, peer), save = world
+    legacy = "https://legacy.tail1.ts.net:8787"
+    save({**KITMINT, "main": True}, CODING, {"name": "Legacy", "url": legacy})
+    calls = []
+    wire = Wire(peer)
+
+    def open_request(request, timeout):
+        calls.append((request.get_method(), request.full_url))
+        if request.full_url == legacy + mp.PATH:
+            assert request.get_method() == "GET"
+            return io.BufferedReader(io.BytesIO(b'{"projects":[{"id":"legacy","name":"Legacy project","order":0}]}'))
+        return wire.open(request, timeout)
+
+    wire_for_main = type("Network", (), {"open": staticmethod(open_request)})()
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: wire_for_main)
+    root = main.state.registry.roots[0]
+
+    def add(name):
+        (root / name).mkdir()
+        return main.state.registry.add(root / name)["id"]
+
+    rename, hide, remove = [add(name) for name in ("Rename", "Hide", "Remove")]
+    peer.state.auth.bootstrap()
+    owner = TestClient(peer, base_url=PEER)
+    sign_in(owner, settings)
+    directory = peer.state.machine_directory
+    directory.clock = lambda: 100
+
+    def menu():
+        before = calls[:]
+        rows = owner.get("/api/machines/projects").json()["machines"]
+        assert calls == before
+        assert not any(row["checking"] for row in rows)
+        assert [row["url"] for row in rows] == [MAIN, PEER, legacy]
+        return rows
+
+    assert [row["state"] for row in menu()] == ["unknown", "here", "unknown"]
+    await poll(main)
+    await poll(main)  # the legacy handshake has been collected by the next directory snapshot
+    rows = menu()
+    assert [row["state"] for row in rows] == ["online", "here", "online"]
+    assert [p["name"] for p in rows[0]["projects"]] == ["Rename", "Hide", "Remove"]
+    assert rows[2]["projects"] == [{"id": "legacy", "name": "Legacy project", "order": 0}]
+    assert main.state.chat.messaging.bridge.state(machines.shared_id(legacy)) == "update"
+
+    main.state.registry.update(rename, main.state.registry.get(rename)["revision"], {"display_name": "<Renamed>"})
+    main.state.registry.set_visibility(hide, False)
+    main.state.db.run("UPDATE projects SET status='removed' WHERE id=?", (remove,))
+    new = add("New")
+    await poll(main)
+    fresh = menu()[0]
+    assert [(p["id"], p["name"]) for p in fresh["projects"]] == [(rename, "<Renamed>"), (new, "New")]
+    directory.clock = lambda: 191
+    assert menu()[0] == {**fresh, "state": "unknown"}
+    assert mp.Directory(peer.state.db, directory.listed).view(directory.listed())[0]["projects"] == fresh["projects"]
+
+
+def test_directory_validation_and_main_authentication(world):
+    (_, main), (_, peer), _ = world
+    packet = main.state.chat.messaging.outgoing(machines.shared_id(PEER))
+    client = Wire(peer).client
+    directory = peer.state.machine_directory
+    row = {"url": MAIN, "state": "online", "checked_at": 1,
+           "projects": [{"id": "one", "name": "<b>\nOne", "order": 0}]}
+    changed = {**row, "url": MAIN + "/different"}
+    extra = {**row, "url": "https://unlisted.tail1.ts.net"}
+    payload = {**packet, mp.DIRECTORY: [row, changed, extra]}
+    assert client.post(mp.PATH, json=payload).status_code == 200
+    saved = peer.state.db.setting(mp.KEY)
+    assert saved == {MAIN: [{"id": "one", "name": "<b> One", "order": 0}]}
+    for bad in (None, [row, row], [dict(row, state="checking")], [dict(row, checked_at=True)],
+                [dict(row, projects=[{"id": "../no", "name": "Bad", "order": 0}])],
+                [dict(row, projects=[dict(row["projects"][0], name="a" * mp.DIRECTORY_BYTES)])],
+                [row] * (2 * machines.MAX_MACHINES + 1)):
+        assert client.post(mp.PATH, json={**packet, mp.DIRECTORY: bad}).status_code == 400
+        assert peer.state.db.setting(mp.KEY) == saved
+        assert directory.view(directory.listed())[0]["state"] == "online"
+    other = TestClient(peer, base_url=PEER, client=(PEER_IP, 50000))
+    assert other.post(mp.PATH, json={**packet, mp.DIRECTORY: []}).status_code == 401
+    assert peer.state.db.setting(mp.KEY) == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_side", ["main", "vm"])
+async def test_directory_mixed_versions_preserve_message_exchange(world, monkeypatch, old_side):
+    (_, main), (_, peer), _ = world
+    wire = Wire(peer)
+    if old_side == "main":
+        main.state.chat.messaging.bridge.transport = mp.exchange
+    else:
+        class OldVM(Wire):
+            def open(self, request, timeout):
+                if request.data:
+                    assert mp.DIRECTORY not in json.loads(request.data)
+                    return super().open(request, timeout)
+                with super().open(request, timeout) as body:
+                    hello = json.load(body)
+                del hello[mp.DIRECTORY]
+                return io.BufferedReader(io.BytesIO(json.dumps(hello).encode()))
+
+        wire = OldVM(peer)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: wire)
+    await poll(main)
+    ident = machines.shared_id(PEER)
+    assert main.state.db.setting("project_bridge_peers")[ident]["messages"]
+    assert peer.state.db.setting("project_bridge_identity") == ident
+    directory = peer.state.machine_directory
+    assert directory.view(directory.listed())[0]["state"] == "unknown"
