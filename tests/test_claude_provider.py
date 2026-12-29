@@ -275,10 +275,11 @@ print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'Saved pairing
         assert invocation["cwd"] == str(folder.parent) and invocation["content"] == "shop-specific behavior"
         args = invocation["args"]
         assert args[args.index("--tools") + 1:args.index("--mcp-config")] == [
-            "Read", "--allowedTools", "Read", "mcp__linko__manager_action", f"mcp__linko__{CHAT_TOOL}"
+            "Read", "--allowedTools", "Read", "mcp__linko__manager_action", "mcp__linko__project_message",
+            f"mcp__linko__{CHAT_TOOL}"
         ]
         listed, searched, read, saved = invocation["responses"]
-        assert listed["result"]["tools"][1] == NOTE_TOOL
+        assert listed["result"]["tools"][2] == NOTE_TOOL
         assert not searched["result"]["isError"], searched
         assert "hiring.md" in json.dumps(searched)
         assert "secret.md" not in json.dumps(searched)

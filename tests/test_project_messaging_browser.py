@@ -34,6 +34,14 @@ target = app.state.registry.add(checkout)
 async def reply(prompt, call):
     if "project_request" in prompt:
         return "The target project received your request."
+    if "from" in prompt.get("project_message", {{}}):
+        return "Two steps:\\n\\n1. Run the smoke tests.\\n2. Run the full suite."
+    if "project_message" in prompt:
+        return "Bot Boss runs the smoke tests first, then the full suite."
+    if prompt.get("message", "").strip() == "Ask Bot Boss how it tests":
+        await call({{"tool": "project_message", "arguments": {{"action": "send", "target": "Bot Boss",
+            "text": "Hello Bot Boss,\\nhow do you run the tests?\\n\\nThe owner wants the same here."}}}})
+        return "I asked Bot Boss."
     if prompt.get("message", "").strip() == "Check archive search":
         try:
             await call({{"tool": "project_message", "arguments": {{
@@ -100,15 +108,39 @@ def test_ordinary_chat_provenance_for_connected_help(browser_context):  # noqa: 
         assert request == {"goal": goal, "state": "answer"}
         assert not db.all("SELECT id FROM tasks")
 
-        if evidence := os.getenv("LINKO_PROJECT_MESSAGING_PREVIEW"):
-            snapshot = page.evaluate("""() => {
-                const doc = document.documentElement.cloneNode(true);
-                doc.querySelectorAll('script').forEach(node => node.remove());
-                return '<!doctype html>' + doc.outerHTML;
-            }""")
-            (root / "preview.html").write_text(snapshot)
-            tool = Path(__file__).resolve().parents[1] / "harnesses/visual/tools/visual.py"
-            subprocess.run([sys.executable, str(tool), "web", "--url", url + "/project-messaging-preview",
-                            "--size", "393x851", "--out", evidence], check=True, timeout=60)
+        # A pasted text can still send a message. The reply comes back here in full, its line breaks kept.
+        page.evaluate("text=>navigator.clipboard.writeText(text)", "Ask Bot Boss how it tests")
+        field.focus()
+        field.press("Control+v")
+        page.locator("#send").click()
+        page.get_by_text("Bot Boss runs the smoke tests first, then the full suite.", exact=True).wait_for()
+        sent = page.locator(".message", has_text="Message to Bot Boss")
+        assert sent.locator("p").all_inner_texts() == ["Message to Bot Boss", "Hello Bot Boss,\nhow do you run the tests?",
+                                                       "The owner wants the same here."]
+        reply = page.locator(".message", has_text="Reply from Bot Boss")
+        assert reply.locator("li").count() == 2 and not page.get_by_text("A connected project replied").count()
+        capture(page, url, root, "asking")
+        target = db.one("SELECT id FROM projects WHERE name='Bot Boss'")["id"]
+        page.goto(f"{url}/#from=x&project={target}")
+        page.reload()
+        page.wait_for_function("id=>state.ready&&state.project===id&&!!state.history", arg=target)
+        page.get_by_text("Message from SYSadmin", exact=True).wait_for()
+        assert page.locator(".message", has_text="Message from SYSadmin").count() == 1
+        capture(page, url, root, "receiving")
+        assert not db.all("SELECT id FROM tasks")
     finally:
         page.close()
+
+
+def capture(page, url, root, name):
+    if evidence := os.getenv("LINKO_PROJECT_MESSAGING_PREVIEW"):
+        snapshot = page.evaluate("""() => {
+            const doc = document.documentElement.cloneNode(true);
+            doc.querySelectorAll('script').forEach(node => node.remove());
+            [...doc.querySelectorAll('.message')].slice(0, -5).forEach(node => node.remove());
+            return '<!doctype html>' + doc.outerHTML;
+        }""")
+        (root / "preview.html").write_text(snapshot)
+        tool = Path(__file__).resolve().parents[1] / "harnesses/visual/tools/visual.py"
+        subprocess.run([sys.executable, str(tool), "web", "--url", url + "/project-messaging-preview",
+                        "--size", "393x851", "--out", f"{evidence}/{name}.png"], check=True, timeout=60)

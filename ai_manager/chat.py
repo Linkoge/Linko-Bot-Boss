@@ -87,7 +87,7 @@ def hidden_message(alias="messages"):
             f"WHERE hidden.key='chat_deleted_message:' || {alias}.id) OR "
             f"({alias}.role='worker' AND EXISTS(SELECT 1 FROM settings p "
             f"WHERE p.key='project_message_turn:' || {alias}.execution_id "
-            f"AND json_extract(p.value, '$.kind')='wake')))")
+            f"AND json_extract(p.value, '$.kind') IN ('wake','reply'))))")
 
 
 PROCESS_RETRIES = 3
@@ -607,6 +607,9 @@ class Chat:
             from .autopilot import setup_note
             if note := setup_note(self.autopilot.settings, self.autopilot):
                 context['autopilot'] = {**context.get('autopilot', {}), **note}
+        if self.messaging and conversation["project_id"] and self.messaging.offered(execution_id) and (
+                connected := self.messaging.context(conversation["project_id"])):
+            context["connected_projects"] = connected
         prompt = {"message": "Internal worker completion; retrieve evidence before deciding next steps." if source else content}
         if source:
             prompt["worker_result"] = result
@@ -620,6 +623,8 @@ class Chat:
         if prior and saved.get("thread_id") == thread_id:
             if "shared_instructions" in saved.get("context", {}):
                 context.setdefault("shared_instructions", "")  # an update emptied the file: withdraw it, once
+            if "connected_projects" in saved.get("context", {}):
+                context.setdefault("connected_projects", "")  # the last connection was deleted
             updates = {k: v for k, v in context.items() if saved.get("context", {}).get(k) != v}
             if "worker" in updates:
                 prompt["worker"] = updates.pop("worker")
@@ -774,7 +779,7 @@ class Chat:
                 conn.execute("INSERT INTO settings VALUES(?,?)", ("execution_todo_sources:"+execution_id,json.dumps(todos)))
             if project_message:
                 self.messaging.claim_turn(conn, project_message, execution_id, conversation["id"])
-            if delivery or (project_message and project_message["kind"] == "wake"):
+            if delivery or (project_message and project_message["kind"] in {"wake", "reply"}):
                 if conn.execute("SELECT 1 FROM executions WHERE agent_id='manager' AND conversation_id=? AND finished_at IS NULL", (conversation['id'],)).fetchone():
                     raise ValueError('Conversation already has a pending manager response')
                 if any(self.db.one('SELECT conversation_id FROM executions WHERE id=?', (k,))['conversation_id'] == conversation['id'] for k in self.jobs):
@@ -941,7 +946,7 @@ class Chat:
         try:
             marker = self.db.setting(project_messaging.TURN + execution_id) if self.messaging else None
             browser_project = marker and marker["kind"] == project_messaging.BROWSER
-            if marker and marker.get("request"):
+            if marker and marker["kind"] != "reply" and marker.get("request"):
                 self.messaging.require_turn(marker, execution_id)
             if not route.get("model") and (provider := self.db.setting("manager_queued_provider:" + execution_id)):
                 route = {**route, "provider": provider}
@@ -1010,7 +1015,7 @@ class Chat:
             admin = harness.id == admin_api.HARNESS
             extra = self.autonomy.tools() if self.autonomy and not self.restricted and not admin and not marker else []
             if marker and not browsing:
-                tool, extra = project_messaging.PROJECT_TOOL, []
+                tool, extra = project_messaging.turn_tool(marker), []
             elif browsing:
                 tool, *extra = browser_agent.tools()
                 if browser_project:
@@ -1018,7 +1023,7 @@ class Chat:
                     tool, *extra = [spec for spec in browser_agent.tools()
                                     if spec["name"].removeprefix(browser_agent.PREFIX) in allowed]
                     extra = [*extra, project_messaging.PROJECT_TOOL]
-            elif self.messaging and self.db.setting("project_typed:" + execution_id) is True:
+            elif self.messaging and conversation["project_id"] and self.messaging.offered(execution_id):
                 extra = [*extra, project_messaging.PROJECT_TOOL]
             wiki_peer = marker and marker["kind"] == "receive"
             if wiki_peer:
@@ -1186,7 +1191,7 @@ class Chat:
 
                         def keep_output():
                             with self.db.transaction() as conn:
-                                shown = project_messaging.clean_output(output, 4000) if marker else output
+                                shown = project_messaging.shown(marker, output) if marker else output
                                 conn.execute("UPDATE messages SET content=? WHERE id=?", (shown, response_id))
                                 conn.execute("UPDATE executions SET output=? WHERE id=?", (shown, execution_id))
                         await patiently(keep_output)
@@ -1218,7 +1223,7 @@ class Chat:
                     if "turn" in params:
                         params["turn"] = {k: v for k, v in params["turn"].items() if k in {"id", "status"}}
                     if text is not None:
-                        text = project_messaging.clean_output(text, 4000)
+                        text = project_messaging.shown(marker, text) if marker else project_messaging.clean_output(text, 4000)
 
                 def keep_event():  # one transaction of what is already worked out, so a retry saves it once
                     with self.db.transaction() as conn:
@@ -1338,8 +1343,9 @@ class Chat:
     def _finish(self, execution_id, response_id, status, error, output, unrecorded=None):
         marker = self.db.setting(project_messaging.TURN + execution_id) if self.messaging else None
         if marker:
-            output = project_messaging.clean_output(output, 1000)
+            output = project_messaging.shown(marker, output, 1000)
             error = "Project message turn failed" if error else ""
+            status, error, output = self.messaging.outcome(marker, status, error, output)
         elif self.messaging and status == "completed" and not output.strip() and self.db.setting(confirm.TYPED + execution_id) is True:
             output = "I received your message. The model returned an empty reply."
         with self.db.transaction() as conn:
@@ -1359,7 +1365,7 @@ class Chat:
             if unrecorded:  # the write of its start may be what was locked
                 conn.execute("UPDATE executions SET turn_id=? WHERE id=?", (unrecorded["turnId"], execution_id))
                 self.db.event(conn, "usage/incomplete", unrecorded, execution_id=execution_id)
-            if marker and marker["kind"] == "wake" and not output and status == "completed":
+            if marker and marker["kind"] in {"wake", "reply"} and not output and status == "completed":
                 project_messaging.save(conn, "chat_deleted_message:" + response_id, True)
             if self.messaging:
                 self.messaging.finish(conn, execution_id, status)

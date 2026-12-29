@@ -213,6 +213,9 @@ class Database:
                 conn.execute("""INSERT INTO settings(key,value)
                     SELECT 'global_last_used_at', CAST(COALESCE(MAX(created_at),0) AS TEXT)
                     FROM events WHERE project_id IS NULL AND kind='chat.queued'""")
+            if "thread" not in {r[1] for r in conn.execute("PRAGMA table_info(project_requests)")}:
+                conn.execute("ALTER TABLE project_requests ADD COLUMN thread TEXT")  # set: a manager's message, not a request
+            conn.execute("CREATE INDEX IF NOT EXISTS project_requests_thread ON project_requests(thread) WHERE thread IS NOT NULL")
             task_columns = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
             for name, definition in (
                 ("origin_conversation", "TEXT"),

@@ -65,7 +65,7 @@ Other components worth knowing:
 | Harnesses | `harness.py`, `harnesses/` |
 | Browser harness (whitelisted browsing, owner sign-in and persistent profile, box folder) | `browser_agent.py`, `browser_driver.py` |
 | Admin harness: GitHub access | `admin_api.py` |
-| Project Connections, owner provenance, request journal, Main outbound exchange, task waits | `project_messaging.py`, `static/connections.js`, `machine_projects.py`, `chat.py`, `core.py` |
+| Project Connections, owner provenance, journal of requests (`start`, the owner's goal) and manager messages (`send`, rows with a `thread`, no authority), Main outbound exchange, task waits | `project_messaging.py`, `static/connections.js`, `machine_projects.py`, `chat.py`, `core.py`, `scripts/project_message.py` (live check on the host) |
 | Tailscale and Cloudflare in the chat (project switch) through the root service | `cloud_access.py`, `scripts/cloud_approver.py`, `scripts/cloud_vm.py` (the job that connects a VM), `scripts/daily_check.py` (Main's daily check), `scripts/root_update.py` (a deploy updates the installed service) |
 | The one question in the chat before the four always-ask things: what waits, and who can answer | `confirm.py` |
 | Every machine's projects behind the machine button | `machine_projects.py`, `machines.py`, `static/machine-menu.js` |

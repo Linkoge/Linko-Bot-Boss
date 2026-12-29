@@ -49,7 +49,7 @@ def one_line(text, limit):
 def recent_chat(db, conversation_id):
     """The end of this chat, so "make that blue" makes sense: owner messages and trusted replies only, bounded."""
     from .chat import hidden_message
-    rows = db.all("SELECT role,content,execution_id FROM messages WHERE conversation_id=? AND role IN ('user','assistant') "
+    rows = db.all("SELECT id,role,content,execution_id FROM messages WHERE conversation_id=? AND role IN ('user','assistant') "
                   "AND status='completed' AND NOT " + hidden_message() + " ORDER BY rowid DESC LIMIT 20", (conversation_id,))
     picked, used = [], 0
     for row in rows:

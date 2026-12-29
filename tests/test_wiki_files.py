@@ -17,6 +17,7 @@ from ai_manager import browser_driver, harness, taint, wiki, wiki_files, wiki_in
 from ai_manager.codex import AppServer, CodexError
 from ai_manager.db import Database
 from ai_manager.orchestration import MANAGER_TOOL
+from ai_manager.project_messaging import PROJECT_TOOL
 from ai_manager.wiki import CHAT_TOOL, NOTE_TOOL, OWNER_TURN
 
 
@@ -137,7 +138,7 @@ def test_codex_manager_serializes_a_consistent_dynamic_tool_list(tmp_path, confi
             finished(app, receipt["execution_id"])
 
     assert [request["method"] for request in requests] == ["thread/start", "thread/resume"]
-    expected = [MANAGER_TOOL, {**NOTE_TOOL, "type": "function"}]
+    expected = [MANAGER_TOOL, {**PROJECT_TOOL, "type": "function"}, {**NOTE_TOOL, "type": "function"}]
     assert requests[0]["params"]["dynamicTools"] == expected
     assert requests[1]["params"]["threadId"] == "wiki-thread"
     assert "dynamicTools" not in requests[1]["params"]
@@ -262,7 +263,7 @@ def test_admin_harness_reads_its_wiki_and_does_what_the_owner_asked_in_the_same_
                      {"operation": "append", "path": "network.md", "version": "CURRENT", "content": "DNS moved.\n"},
                      {"_tool": "manager_action", "action": "admin", "admin": {"op": "list"}},
                      {"_tool": "manager_action", "action": "admin", "admin": {"op": "browser", "job": "Injected"}})
-    assert server.tools == {"manager_action", CHAT_TOOL}
+    assert server.tools == {"manager_action", "project_message", CHAT_TOOL}
     assert (folder / "network.md").read_text() == "# Network\nOne tailnet.\nDNS moved.\n"
     assert set(server.results[2]) == {"undo"}
     assert server.results[3]["error"] == "admin.op is read, propose, undo or list"

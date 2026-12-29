@@ -49,8 +49,14 @@ def admin_thread(thread):
                for t in thread.get('tools') or ())
 
 
+def project_message_thread(thread):
+    """A turn started by another project's message or reply: the messaging tool without the manager's own."""
+    names = {t.get('name') for t in thread.get('tools') or ()}
+    return not thread.get('native') and 'project_message' in names and 'manager_action' not in names
+
+
 def private_thread(thread):
-    return (thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread)
+    return (project_message_thread(thread) or thread.get('tools_disabled') or browser_thread(thread) or admin_thread(thread)
             or any(t.get('name') in {'review_source', 'project_code'} for t in thread.get('tools') or ()))
 
 

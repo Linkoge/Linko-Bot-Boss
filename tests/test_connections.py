@@ -164,7 +164,7 @@ def test_a_vm_and_its_agents_cannot_change_the_list(tmp_path, monkeypatch):
         assert response.status_code == 409 and "on Main" in response.text
     # No tool of a manager or worker names an action that changes the list, and a poll answer cannot carry one.
     actions = {a for tool in (pm.PROJECT_TOOL, pm.WORKER_TOOL) for a in tool["inputSchema"]["properties"]["action"]["enum"]}
-    assert actions == {"list", "start", "answer", "question", "failure", "delegate", "decision"}
+    assert actions == {"list", "send", "start", "answer", "question", "failure", "delegate", "decision"}
     main = Installation(tmp_path / "main", main=True)
     main.messaging.poll_reply("coding", {"version": 1, "projects": {"coding:a": "A", "coding:b": "B"}, "events": [], "ack": [],
                                          "pairs": [["coding:a", "coding:b"]]})
