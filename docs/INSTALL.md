@@ -677,7 +677,7 @@ service user. Group membership is not root access and does not require passwordl
 
 **The standard way to make a VM on Main.** Main's VM library (`/mnt/2TB/linko-vm-library`, its own README) has the scripts:
 
-1. `python3 /mnt/2TB/linko-vm-library/definitions/clone-vm mint NAME` (or `ubuntu`), as the app user: an independent copy of a checked master.
+1. `python3 /mnt/2TB/linko-vm-library/definitions/clone-vm mint NAME`, as the app user: an independent copy of the checked desktop master.
 2. `sudo /mnt/2TB/linko-vm-library/definitions/finish-vm NAME`: starts it behind its own network filter, then installs Tailscale and RustDesk in it. The owner sets
    the VM's administrator name and password once on its own screen. Repeat the same command after each step it asks for.
 3. In the chat: "connect the VM NAME to Tailscale", and one yes.
