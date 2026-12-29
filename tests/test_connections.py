@@ -150,16 +150,29 @@ def test_only_the_owners_page_on_main_changes_the_list(tmp_path, monkeypatch):
     assert saved.status_code == 200, saved.text
     assert saved.json()["pairs"] == [body["projects"]]
     assert saved.json()["machines"] == [{"id": coding, "name": "Coding", "online": True, "state": "online"}]
-    assert owner.get("/api/machines").json()["connections_project"] == app.state.boss
+    assert saved.json()["stages"] == ["chat"]
+
+    # A stage: for new pairs only, changed for one pair, and never an unknown one or one of a Main project.
+    left, right = body["projects"]
+    assert owner.put("/api/connections", json={**body, "stage": "everything"}).json()["stages"] == ["chat"]
+    change = lambda stage, **ends: owner.put("/api/connections", json={"left": left, "right": right, **ends, "stage": stage})
+    assert change("wiki").json()["stages"] == ["wiki"]
+    for wrong in (change("all"), change(2), change("wiki", right=f"{coding}:c"), change("wiki", right="browser"),
+                  owner.put("/api/connections", json={**body, "stage": None})):
+        assert wrong.status_code == 409
+    assert owner.get("/api/connections").json()["stages"] == ["wiki"]
+    assert owner.put("/api/connections", json={"left": left, "right": right, "stage": "everything"},
+                     headers={browser_driver.BROWSER_ORIGIN_HEADER: "1"}).status_code == 403
 
 
 def test_a_vm_and_its_agents_cannot_change_the_list(tmp_path, monkeypatch):
     settings, app = app_on(tmp_path, monkeypatch, "coding")
     owner = TestClient(app, base_url="http://localhost")
     sign_in(owner, settings)
-    assert owner.get("/api/machines").json().get("connections_project") is None
+    assert owner.get("/api/machines").json()["main"] is False
     for body in ({"projects": ["x:a", "x:b"]}, {"left": "x:a", "right": "x:b", "connected": True},
-                 {"left": "x:a", "right": "x:b", "connected": False}):
+                 {"left": "x:a", "right": "x:b", "connected": False}, {"left": "x:a", "right": "x:b", "stage": "wiki"},
+                 {"projects": ["x:a", "x:b"], "stage": "everything"}):
         response = owner.put("/api/connections", json=body)
         assert response.status_code == 409 and "on Main" in response.text
     # No tool of a manager or worker names an action that changes the list, and a poll answer cannot carry one.

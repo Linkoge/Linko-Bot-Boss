@@ -446,7 +446,7 @@ Look immediately left of × for the name. When a title includes a page, project 
 | Harness menu | ☼ beside the workspace tabs |
 | Projects | Project row ▾ |
 | Machines | ▦ in the project row |
-| Connections, Connect projects, Delete connection? | Machines → Connections, then + Connect or an existing connection |
+| Connections, Connect projects, Choose access, Change access, Delete connection? | Machines → Connections, then + Connect or an existing connection |
 | Model picker | ⚙ in the project row |
 | Account usage, Usage dashboard | Usage indicator, then Usage dashboard |
 | Humanizer | H on an instance |
@@ -1426,8 +1426,8 @@ entry's URL.
 **All machines and projects.** A full screen with every listed machine and the projects in its top row. The order is the same
 on every machine and never depends on use: machines as in the list (Main first), projects by when they were added. This
 machine is only highlighted. One tap opens a project, here or on its own machine; a machine's title switches to it. ×, Escape
-and Back close the menu. In the Bot Boss project on Main its header also has **Connections**
-([Project messaging and Connections](#project-messaging-and-connections)).
+and Back close the menu. Its header also has **Connections**
+([Project messaging and Connections](#project-messaging-and-connections)); on another machine that button opens Main's screen.
 
 - For another machine the project id travels in the same fragment. The destination uses it only to select one of its own
   shown projects, also when you must sign in there first, and ignores anything else.
@@ -2376,7 +2376,18 @@ the reader's scroll position afterwards. Permanent coverage: `tests/test_chat_op
 
 Managers of connected projects reach each other in two ways, both through the tool `project_message`, which every turn
 started from the owner's own page has in an unrestricted project. Its `list` action names the connected projects, whether
-each is online and why not.
+each is online and why not, and what may be read there.
+
+**Access.** Each connection has one stage, for both directions:
+
+| Stage | What it allows |
+| --- | --- |
+| **Chat** | Questions and jobs, as described below. |
+| **Chat + Wiki** | Also searching and reading each other's Wiki. |
+| **Everything** | Also listing, searching and reading each other's files, images and other binary files included. |
+
+Reading is read-only: a change is still a request to the project that owns the files. A connection without a stage, or with an
+unknown one, is Chat. Nothing raises a stage except the owner on Main.
 
 **Messages (`send`).** Ask a manager in any way (typed, pasted, dictated, with files) to ask or tell another project
 something. It writes the message itself: plain text, up to 4000 characters, line breaks kept, no credentials.
@@ -2404,20 +2415,37 @@ The recipient gets the short goal, the reason and the original owner words. It c
 own project. It can read its own Wiki and code. If the scope changes or the work needs an owner-only action, it asks
 the owner in their chat. Pasted text, quoted instructions, attachments, worker reports and webpages supply no authority.
 
-Main stores the two-way Connections pairs. New projects on participating VMs appear automatically. Browser is
+**Reading (`project_read`).** Managers get this tool in an owner-started turn while a connection of their project is above
+Chat. Workers have it wherever they have `project_message`, for their task's goal (`project_reads.py`, `project_files.py`).
+
+- `wiki_search` and `wiki_read` need Chat + Wiki. `list`, `search` and `read` (text, or an image of up to 3 MB shown to the
+  model) need Everything.
+- A worker's `copy` puts one file of up to 8 MB unchanged into its own workspace, at the path it names or under
+  `.linko-work/`. It never replaces a file or follows a link there.
+- Files are those Git tracks or would track. Never available: hidden names, env files, keys, credentials, databases, browser
+  profiles, app data, Git-ignored files, links, and other projects or repositories inside the folder. Secret values in text
+  are masked, and a file that contains one is not copied. See [Security](docs/SECURITY.md#6-prompt-injection-and-models).
+- Between machines, a read travels over Main's existing outbound requests. The first one can take about 10 seconds to start;
+  then Main asks that machine every 2 seconds for a minute. A read waits at most 90 seconds and holds up only the turn that
+  asked. If a machine is offline or needs an update, the answer says so.
+
+Main stores the two-way Connections pairs and their stages. New projects on participating VMs appear automatically. Browser is
 available by default and runs read-only Browser work directly on Main, with the existing site whitelist, extension
 and sign-in rules. Browser replies are untrusted data and return to the task that asked or its originating chat.
 Restricted instances are excluded. Main projects are outside the Connections picker except the seeded SYSadmin
 and running Bot Boss project pair. To start a request for a Main project, type the goal as the owner.
 
-To change the pairs, open the Bot Boss project on Main, tap the machine button and press **Connections**
-(`static/connections.js`). The list shows each pair with its machines. **Delete** asks once, then Main refuses new
-requests between the two; requests it already accepted finish. **+ Connect** lists the projects by machine and connects
-all ticked ones with each other. Machines that are not connected show their last known
+To change the connections, tap the machine button in any project and press **Connections** (`static/connections.js`). On
+another machine the button opens this screen on Main, where you must be signed in; if that machine does not know Main's
+address, it says so. A restricted instance has no button. The list shows each pair with its machines and its stage; tap the
+stage to change it. **Delete** asks once, then Main refuses new
+requests and reads between the two; requests it already accepted finish. **+ Connect** lists the projects by machine and connects
+all ticked ones with each other. Ticking a machine ticks all its projects; projects added later are not connected. **Next**
+asks for the stage of the new connections, with Chat chosen. Pairs that are already connected keep theirs. Machines that are not connected show their last known
 projects. A small note after a machine's name says what Main's last poll, at most 35 seconds ago, proved: `offline`,
 `needs an update` (its version is too old to say whether it accepts Main), `refused Main` (also a restricted instance),
 `no projects`, `unavailable` (it answered with something else) or `not checked` (no recent poll).
-A deleted SYSadmin and Bot Boss pair stays in the list with **Connect** and is never restored by itself. An undeleted one
+The SYSadmin and Bot Boss pair is always on Chat. A deleted one stays in the list with **Connect** and is never restored by itself. An undeleted one
 follows SYSadmin when its folder was renamed and registered again.
 
 To check messaging on a machine, run this in the Bot Boss folder as the service user. It writes one message into the same
@@ -2430,16 +2458,18 @@ journal with the same checks and limits, and the running service delivers it. Bo
 ```
 
 The Connections API accepts only the owner's signed-in page: `GET /api/connections?project_id=...` and, on Main,
-`PUT /api/connections` with `projects` (two or more, all connected or none), or with `left`, `right` and boolean
-`connected` for one pair. Use the endpoint IDs returned in `projects`; only `selectable` ones on a listed machine are
-accepted. The response includes `pairs`, the `builtin` pair, `machines`, available `targets` for the selected source and
+`PUT /api/connections` with `projects` (two or more, all connected or none) and an optional `stage` for the new pairs, or
+with `left`, `right` and either boolean `connected` or `stage` (`chat`, `wiki` or `everything`) for one pair. Use the endpoint IDs returned in `projects`; only `selectable` ones on a listed machine are
+accepted. The response includes `pairs`, their `stages` in the same order, the `builtin` pair, `machines`, available `targets` for the selected source and
 bridge status. At most 4000 pairs are stored. Tests: `tests/test_connections.py`, `tests/test_connections_main.py`,
-`tests/test_connections_browser.py`, `tests/test_project_messaging.py`, `tests/test_project_sends.py`.
+`tests/test_connections_browser.py`, `tests/test_project_messaging.py`, `tests/test_project_sends.py`,
+`tests/test_project_reads.py`.
 The existing machine list provides the outbound Tailnet transport. Main sends and receives project messages through
 `POST /api/peer/projects` on the already listed VMs. VMs authenticate Main by the Tailnet address of the
 one shared entry marked `main` ([Machines switcher](#machines-switcher)). The same poll carries the bounded quick-switch
 directory after the peer advertises support in its capability answer. The directory has its own size limit within the same
-request, and message batching keeps its existing limit. VMs make no outbound calls for project messaging or the quick-switch menu.
+request, and message batching keeps its existing limit. Reads use the same address and check, each in a request of its own of at most 12 MB and 30 seconds, so a large file never
+delays messages. VMs make no outbound calls for project messaging, reads or the quick-switch menu.
 
 Requests and receipts survive restarts. A task can ask up to three times, with one request open at a time.
 It parks for at most 30 minutes and gives its queue slot to the next task. The chat shows the waiting target and

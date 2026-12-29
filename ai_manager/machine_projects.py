@@ -23,6 +23,9 @@ FAILED_TTL = 5
 DIRECTORY_TTL = 90
 # Room for the union of the shared and local lists, each with MAX_PROJECTS full-length UTF-8 names.
 DIRECTORY_BYTES = 9 * 1024 * 1024
+READ_HEADER = 'x-linko-project-read'  # a read of a connected project (project_reads.py) on the same authenticated POST
+READ_BYTES = 12 * 1024 * 1024  # one file of project_files.MAX_FILE as base64, with room for its fields
+READ_SECONDS = 30
 EXCHANGE_BYTES = MESSAGE_BYTES + DIRECTORY_BYTES + 32
 DIRECTORY = 'machine_directory'
 DIRECTORY_STATES = ('online', 'offline', 'update', 'unavailable', 'unknown')
@@ -222,6 +225,20 @@ def exchange(url, packet, timeout=FETCH_SECONDS, *, directory=None):
     try:
         return 'online', read(urllib.request.Request(address, data=body, headers={"Content-Type": "application/json"}),
                               MESSAGE_BYTES)
+    except Exception as error:
+        return failure(error), None
+
+
+def carry(url, packet, timeout=READ_SECONDS):
+    """(state, reply) of one read that Main carries to or from a listed machine: `exchange` without the polling, with its
+    own deadline and size limit, so a large file or a slow machine never delays the messages."""
+    body = json.dumps(packet, ensure_ascii=False, allow_nan=False).encode()
+    if not machines.tailnet_host(machines.host_of(url)) or len(body) > READ_BYTES:
+        return 'unavailable', None
+    request = urllib.request.Request(url.rstrip('/') + PATH, data=body,
+                                     headers={'Content-Type': 'application/json', READ_HEADER: '1'})
+    try:
+        return 'online', json.loads(read_reply(request, READ_BYTES, time.monotonic() + timeout))
     except Exception as error:
         return failure(error), None
 

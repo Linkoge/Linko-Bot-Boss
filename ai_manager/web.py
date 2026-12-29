@@ -433,6 +433,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             return machine_projects.exchange(url, packet, directory=directory)
 
         messaging.bridge = project_messaging.Bridge(messaging, outbound_peers, exchange_with_peer)
+        messaging.reads.private = tuple(path for path in (
+            settings.data_dir, settings.env_file, settings.onboarding_config, settings.github_token_file,
+            settings.github_company_token_file) if path)
         core.messaging = chat.messaging = messaging
     if not restricted:
         from . import remote as remote_access
@@ -839,15 +842,19 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def project_message_exchange(request: Request):
         if not getattr(request.state, "main_project_exchange", False):
             raise HTTPException(403, "Project messaging accepts only Main's outbound bridge")
+        reading = request.headers.get(machine_projects.READ_HEADER) == "1"
+        limit = machine_projects.READ_BYTES if reading else machine_projects.EXCHANGE_BYTES
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > machine_projects.EXCHANGE_BYTES:
+            if len(body) > limit:
                 raise HTTPException(413, "Project messaging batch is too large")
         def answer():
             packet = json.loads(body)
             if not isinstance(packet, dict):
                 raise ValueError
+            if reading:
+                return messaging.reads.receive(packet)
             rows = None
             message_size = len(body)
             if machine_projects.DIRECTORY in packet:
@@ -873,10 +880,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.put("/api/connections", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def connections_set(request: Request, body: dict):
         owner_cloud(request)
-        if set(body) == {"projects"}:
-            return await asyncio.to_thread(messaging.connect_all, body["projects"])
+        if "projects" in body and body.keys() <= {"projects", "stage"}:
+            return await asyncio.to_thread(messaging.connect_all, body["projects"], body.get("stage", project_messaging.CHAT))
+        if set(body) == {"left", "right", "stage"}:
+            return await asyncio.to_thread(messaging.set_stage, body["left"], body["right"], body["stage"])
         if set(body) != {"left", "right", "connected"} or type(body["connected"]) is not bool:
-            raise ValueError("Send the projects to connect, or two project endpoints and a connected flag")
+            raise ValueError("Send the projects to connect, or two project endpoints with a connected flag or a stage")
         return await asyncio.to_thread(messaging.connect, body["left"], body["right"], body["connected"])
 
     @app.get('/api/machines/projects', dependencies=[Depends(require_owner), Depends(unrestricted)])
@@ -1533,8 +1542,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 await asyncio.to_thread(update_machine_list, identity, sync_main, db, identity, settings.port)
             except (fence.Busy, machine_list.ReadOnly):
                 pass  # The saved list is readable even when this request cannot update it.
-        home = await asyncio.to_thread(messaging.home)
-        return {'main': updater.main(), **({'connections_project': home} if home else {}),
+        return {'main': updater.main(),
                 'machines': mark_self(read(db, main=updater.main()), identity, request.headers.get('host', ''), settings.port)}
 
     @app.post('/api/machines/discover', dependencies=[Depends(require_owner), Depends(unrestricted)])

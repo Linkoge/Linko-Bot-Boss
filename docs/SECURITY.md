@@ -182,6 +182,25 @@ Summary of RULES.md 12-18, enforced in code:
   metadata. The manager context and its snapshots include bounded article metadata, and the selected provider sees
   excerpts requested by its tool. [Wiki operations and storage](../README.md#wiki-knowledge-editing)
 
+- **Connected projects** can read each other only as far as the owner's connection allows (`project_reads.py`): nothing at
+  Chat, the Wiki at Chat + Wiki, also files at Everything. Only the owner's signed-in page on Main sets a stage; a missing or
+  unknown one is Chat. There is no write operation.
+  - *Who decides.* The machine that has the project checks every read against its copy of Main's list, at most 35 seconds old
+    and normally renewed within seconds of a change. Between machines Main checks its own list as well, before asking and
+    before handing the result over. A read names no stage; one that does is refused. Deleting or lowering a connection
+    therefore stops new reads at once between machines, and at the next poll within one machine.
+  - *The way.* Main carries reads on its existing outbound requests with the check described for messages. There is no new
+    address or access into Main, or between VMs, and Main stores nothing it carries. Restricted instances and Browser take no
+    part; Main's one pair stays on Chat.
+  - *Files.* `project_files.py` opens each file with the kernel lookup the Wiki uses, below the open project folder and
+    without following any link, and checks the opened file itself. It refuses hidden names, the secret, database and browser
+    profile names of Machine access and a few more, app data, Git-ignored files, hard links, and registered projects or
+    repositories inside the folder. Text is masked with the Wiki's detector, also before a search matches it. A file with a
+    detected secret is not copied. A secret inside an archive or another binary format is not detected.
+  - *What was read* is labelled as untrusted peer data, like a peer's reply. A manager reply that used it is marked as such in
+    later history. Both projects record who read which path, without the content.
+  - *A worker's copy* is written only as a new file inside its own workspace, never through a link.
+
 ## 7. Not done yet / known gaps
 
 | # | Gap | Effect today | Where |

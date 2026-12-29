@@ -73,6 +73,7 @@ function openMachineMenu(){
   // One history entry, so the phone's Back button closes the menu instead of leaving the page.
   if(!history.state?.machineMenu)history.pushState({machineMenu:true},'');
   if(machineRows)machineRows=machineRows.map(m=>({...m,state:'unknown'}));
+  $('machine-menu-problem').textContent='';
   renderMachineMenu();machineMenu.showModal();$('machine-menu-content').scrollTop=0;
   $('machine-menu-close').focus({preventScroll:true});
   loadMachineMenu(++machineMenuRun);

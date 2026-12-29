@@ -116,6 +116,12 @@ CREATE TABLE IF NOT EXISTS chat_requests(
 CREATE TABLE IF NOT EXISTS project_connections(
  left_endpoint TEXT NOT NULL, right_endpoint TEXT NOT NULL,
  PRIMARY KEY(left_endpoint,right_endpoint), CHECK(left_endpoint<right_endpoint));
+CREATE TABLE IF NOT EXISTS project_connection_stages(
+ left_endpoint TEXT NOT NULL, right_endpoint TEXT NOT NULL, stage TEXT NOT NULL,
+ PRIMARY KEY(left_endpoint,right_endpoint));
+CREATE TRIGGER IF NOT EXISTS project_connection_deleted AFTER DELETE ON project_connections BEGIN
+ DELETE FROM project_connection_stages WHERE left_endpoint=OLD.left_endpoint AND right_endpoint=OLD.right_endpoint;
+END;
 CREATE TABLE IF NOT EXISTS project_requests(
  id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL, goal TEXT NOT NULL,
  reason TEXT NOT NULL, owner_words TEXT NOT NULL, provenance TEXT NOT NULL,

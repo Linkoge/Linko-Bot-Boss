@@ -311,6 +311,18 @@ class Wiki:
             with self.scope(conn, project_id, conversation["id"], prepare=False) as (_, root, seed, _):
                 return self.reference(conn, (project_id, root), seed, args)
 
+    def project_read(self, project_id, args):
+        """One search or read for a connected project (project_reads.py checked the connection and the fields). It reads the
+        notes as they are on disk and records no version, so it changes nothing here."""
+        self.check_arguments(args)
+        with self.chat.deploy_fence(), closing(self.db.connect()) as conn, \
+                self.scope(conn, project_id, UPDATE, prepare=False) as (_, root, seed, _):
+            if args["operation"] == "search":
+                return self.reference(conn, (project_id, root), seed, args)
+            if not (note := seed.note(args["path"])):
+                raise ValueError(f"Wiki has no note `{args['path']}`. Search for the right path")
+            return self.excerpt(args, note)
+
     def chat_call(self, execution_id, turn_id, selected, raw):
         args = json.loads(raw) if isinstance(raw, str) else raw
         operation = self.check_arguments(args)
@@ -421,10 +433,7 @@ class Wiki:
             entries, limited, cursor = wiki_index.scan(seed, query=query.casefold().split(), after=after)
             return wiki_index.reference({"matches": entries, "partial": limited, "after": cursor})
         path = args["path"]
-        start, end = args.get("start_line", 1), args.get("end_line", wiki_source.MAX_BYTES)
-        section = args.get("section", "")
-        if not 1 <= start <= end <= wiki_source.MAX_BYTES or len(section) > 200 or (section and "start_line" in args):
-            raise ValueError("Wiki read needs a valid line range or a heading")
+        self.lines(args)
         key = (*scope, path)
         current = self.files.current(conn, key, seed)
         if current is None or (current["archived"] and not args.get("version")):
@@ -432,10 +441,21 @@ class Wiki:
                              f"Wiki note `{path}` is archived. Use history to choose a version to read or restore")
         note = self.saved(conn, key, args["version"], current) if args.get("version") else current
         self.db.event(conn, "wiki.read", {"path": path, "version": note["version"]}, scope[0])
+        return self.excerpt(args, note)
+
+    @staticmethod
+    def lines(args):
+        start, end = args.get("start_line", 1), args.get("end_line", wiki_source.MAX_BYTES)
+        section = args.get("section", "")
+        if not 1 <= start <= end <= wiki_source.MAX_BYTES or len(section) > 200 or (section and "start_line" in args):
+            raise ValueError("Wiki read needs a valid line range or a heading")
+        return start, end, section
+
+    def excerpt(self, args, note):
         content = wiki_secrets.mask(note["content"], note["version"])
-        data = wiki_index.read(content, start, end, section)
+        data = wiki_index.read(content, *self.lines(args))
         warning = {"masked": MASKED} if content != note["content"] else {}
-        return {"version": note["version"], **warning, **wiki_index.reference({"path": path, **data})}
+        return {"version": note["version"], **warning, **wiki_index.reference({"path": args["path"], **data})}
 
     @staticmethod
     def saved(conn, key, version, current):

@@ -13,7 +13,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
-from . import dependencies, lessons, office_work, resume, project_messaging, taint, usage_cost
+from . import dependencies, lessons, office_work, resume, project_messaging, project_reads, taint, usage_cost
 from .usage_base import obj
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, locked, new_id, patiently
@@ -1042,7 +1042,8 @@ class Chat:
                                     if spec["name"].removeprefix(browser_agent.PREFIX) in allowed]
                     extra = [*extra, project_messaging.PROJECT_TOOL]
             elif self.messaging and conversation["project_id"] and self.messaging.offered(execution_id):
-                extra = [*extra, project_messaging.PROJECT_TOOL]
+                extra = [*extra, project_messaging.PROJECT_TOOL,
+                         *([project_reads.READ_TOOL] if self.messaging.reads.available(conversation["project_id"]) else [])]
             wiki_peer = marker and marker["kind"] == "receive"
             if wiki_peer:
                 extra = [*extra, project_messaging.PROJECT_CODE_TOOL]
@@ -1068,6 +1069,8 @@ class Chat:
                 name = params.get("tool")
                 if self.messaging and name == project_messaging.PROJECT_TOOL["name"] and (marker or not browsing):
                     return self.messaging.manager_call(conversation, execution_id, params.get("arguments"))
+                if self.messaging and name == project_reads.READ_TOOL["name"] and not (marker or browsing):
+                    return self.messaging.reads.call(conversation["project_id"], execution_id, params.get("arguments"))
                 if browsing:
                     if browser_project:
                         self.messaging.require_turn(marker, execution_id)

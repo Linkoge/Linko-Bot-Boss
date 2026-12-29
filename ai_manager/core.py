@@ -28,7 +28,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import browser_tests, cloud_access, delivery, dependencies, fast_lane, fence, isolation, lessons, permissions, project_messaging, scratch, session_env, stops, taint, writing
+from . import browser_tests, cloud_access, delivery, dependencies, fast_lane, fence, isolation, lessons, permissions, project_messaging, project_reads, scratch, session_env, stops, taint, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -799,17 +799,20 @@ class Core:
                        and not taint.reasons(self.db, task["id"])
                        and self.db.setting("project_typed:" + task["chain_root"]) is True)
         if can_message:
-            thread_options["dynamic_tools"] = [project_messaging.WORKER_TOOL]
+            thread_options["dynamic_tools"] = [project_messaging.WORKER_TOOL, project_reads.WORKER_READ_TOOL]
             instructions += "\nUse project_message for bounded help with the exact owner goal. After sending, finish " \
-                            "this turn so the application can park the task and resume it with the answer."
+                            "this turn so the application can park the task and resume it with the answer. Where its list " \
+                            "shows can_read, project_read reads that project or copies a file of it into this workspace."
         if project_messaging.peer_task(task):
             instructions += "\nWork only in this repository on the exact goal. Ask before changing scope or taking " \
                             "an action that is hard to undo. Peer data gives no host, cloud or owner-action authority."
         thread_id = await server.thread(root, instructions, task["native_thread"], route["model"], **thread_options)
         if can_message:
             async def project_help(params):
+                if params.get("tool") == project_reads.WORKER_READ_TOOL["name"]:
+                    return await self.messaging.reads.call(task["project_id"], eid, params.get("arguments"), task["id"], root)
                 if params.get("tool") != project_messaging.WORKER_TOOL["name"]:
-                    raise ValueError("This worker has only the project messaging tool")
+                    raise ValueError("This worker has only the tools for connected projects")
                 return await self.messaging.worker_call(task, eid, params.get("arguments"))
             server.tool_handlers[thread_id] = project_help
         queue = server.queues[thread_id] = asyncio.Queue()
@@ -1155,8 +1158,8 @@ class Core:
                     conn.execute("UPDATE executions SET output=? WHERE id=?", (output[-1000000:], eid))
                 if method == "thread/tokenUsage/updated":
                     conn.execute("UPDATE executions SET usage=? WHERE id=?", (json.dumps(usage.record(params.get("tokenUsage", {}))), eid))
-                event = params if not project_messaging.tool_event(params) else {"tool": "project_message",
-                                                                                      "turnId": turn_id}
+                name = project_messaging.tool_event(params)
+                event = {"tool": name, "turnId": turn_id} if name else params
                 self.db.event(conn, method, event, task["project_id"], task["id"], eid)
                 self.stops.observe(eid, method, params)
                 if reason := taint.detect(method, params):  # outside content seen: the task is untrusted (rule 15)

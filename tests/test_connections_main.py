@@ -1,6 +1,7 @@
 """Other machines recognise Main by its mark in the shared list. Two real apps, Main saved as "kitmint" and one peer,
 exchange over the real transport with only the network replaced."""
 import asyncio
+import base64
 import io
 import json
 import urllib.error
@@ -270,3 +271,36 @@ async def test_directory_mixed_versions_preserve_message_exchange(world, monkeyp
     assert peer.state.db.setting("project_bridge_identity") == ident
     directory = peer.state.machine_directory
     assert directory.view(directory.listed())[0]["state"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_read_is_carried_over_http_and_only_for_main(world):
+    """The isolated peer opens no connection: Main asks it, on the same authenticated address as the messages."""
+    (_, main), (_, peer), _ = world
+    root = peer.state.registry.roots[0]
+    for name in ("Social", "Website"):
+        (root / name).mkdir()
+    banner = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 20000  # larger than a whole message batch
+    (root / "Social" / "banner.png").write_bytes(banner)
+    social, website = (peer.state.registry.add(root / name)["id"] for name in ("Social", "Website"))
+    await poll(main)
+    coding, messaging = machines.shared_id(PEER), main.state.chat.messaging
+    ends = [f"{coding}:{p}" for p in (website, social)]
+    messaging.connect_all(ends, "everything")
+    await poll(main)
+    op = {"action": "copy", "path": "banner.png"}
+    read = lambda op: messaging.reads.fetch(coding, {"id": "r", "source": ends[0], "target": ends[1], "op": op},
+                                            messaging.bridge.urls, messaging.bridge.carry)
+    assert base64.b64decode(read(op)["result"]["data"]) == banner
+    assert "data" not in str(read({"action": "read", "path": "../data/manager.sqlite3"}))
+    assert mp.carry("https://example.com", {}) == ("unavailable", None)
+
+    packet = {"version": 1, "machine": coding, "read": {"source": ends[0], "target": ends[1], "op": op}}
+    headers = {mp.READ_HEADER: "1"}
+    assert Wire(peer).client.post(mp.PATH, json=packet, headers=headers).status_code == 200
+    assert TestClient(peer, base_url=PEER, client=(PEER_IP, 50000)).post(mp.PATH, json=packet, headers=headers).status_code == 401
+    assert TestClient(main, base_url="http://localhost", client=(PEER_IP, 50000)).post(
+        mp.PATH, json=packet, headers=headers).status_code == 401  # no new way into Main
+    for wrong in ({"version": 1}, {**packet, "machine": "other"}, {"version": 1, "machine": coding}):
+        assert Wire(peer).client.post(mp.PATH, json=wrong, headers=headers).status_code == 400
+    assert Wire(peer).client.post(mp.PATH, content=b"x" * (mp.READ_BYTES + 1), headers=headers).status_code == 413

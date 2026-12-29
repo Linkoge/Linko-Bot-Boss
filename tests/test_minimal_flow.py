@@ -455,6 +455,7 @@ def test_fresh_schema_contains_only_current_storage(system):
         "schema_version",
         "projects",
         "project_connections",
+        "project_connection_stages",
         "project_requests",
         "project_messages",
         "tasks",

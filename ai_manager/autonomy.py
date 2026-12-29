@@ -67,6 +67,16 @@ def machine_grant(settings, locks, env=None):
     return FULL if role and role != "main" and locks.config() and locks.os_lock() else READ
 
 
+def private_name(part):
+    """Why one path component is private by its name alone (a secret, a database, a browser profile), else None."""
+    part = part.lower()
+    if part in DENY_PARTS:
+        return f"{part} is private"
+    if any(fnmatch.fnmatch(part, pattern) for pattern in DENY_NAMES):
+        return f"{part} looks like a secret or database"
+    return None
+
+
 def make_deny(settings):
     specials = []
     for path in (settings.env_file, settings.data_dir, getattr(settings, "onboarding_config", None)):
@@ -79,13 +89,7 @@ def make_deny(settings):
         for tree in trees:
             if path == tree or path.startswith(tree.rstrip("/") + "/"):
                 return f"{path} is private"
-        parts = [p.lower() for p in path.split("/") if p]
-        for part in parts:
-            if part in DENY_PARTS:
-                return f"{part} is private"
-            if any(fnmatch.fnmatch(part, pattern) for pattern in DENY_NAMES):
-                return f"{part} looks like a secret or database"
-        return None
+        return next((reason for part in path.split("/") if part and (reason := private_name(part))), None)
     return deny
 
 

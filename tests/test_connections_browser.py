@@ -81,9 +81,9 @@ def page(request, site):
     if page.locator("#setup-token").is_visible():
         page.locator("#setup-token").fill((root / "data/setup-token").read_text())
     page.locator("#login-button").click()
-    page.wait_for_function("()=>state.ready&&state.connectionsProject")
+    page.wait_for_function("()=>state.ready&&state.machinesMain")
     page.wait_for_function("()=>api('/api/connections').then(d=>d.machines.every(m=>m.state))")  # every machine was asked
-    db.run("DELETE FROM project_connections")
+    db.run("DELETE FROM project_connections")  # and with them their stages
     db.run("INSERT INTO project_connections VALUES(?,?)", builtin(db))
     yield page
     assert page.errors == []
@@ -129,22 +129,151 @@ def test_page_never_builds_markup_from_names():
     assert "innerHTML" not in script and "insertAdjacentHTML" not in script
 
 
-def test_button_only_in_bot_boss_on_main(page):
+def test_button_in_every_project_on_main_opens_the_screen_in_place(page):
     button = page.locator("#connections-open")
-    for name in ("Zebra", "SYSadmin", None):
+    for name in ("Zebra", "SYSadmin", None, "Bot Boss"):
         open_project(page, name)
         open_menu(page)
-        expect(button).to_have_count(0)
+        expect(button).to_be_visible()
+        expect(page.locator("#machine-menu-close")).to_be_focused()
+        button.click()
+        expect(page.locator(".connections-pairs li").first).to_be_visible()
+        page.go_back()
+        expect(page.locator("#connections")).to_be_hidden()
         page.keyboard.press("Escape")
         expect(page.locator("#machine-menu")).to_be_hidden()
         page.wait_for_function("()=>!history.state?.machineMenu")
-    open_project(page, "Bot Boss")
     open_menu(page)
-    expect(button).to_be_visible()
-    expect(page.locator("#machine-menu-close")).to_be_focused()
     shot(page, "1-menu")
-    page.evaluate("()=>{state.machinesMain=false;state.connectionsProject=null;renderMachineMenu()}")  # what a VM answers
+    page.evaluate("()=>{state.restricted=true;renderMachineMenu()}")  # an instance such as Kaxa
     expect(button).to_have_count(0)
+
+
+def test_another_machine_links_to_main(page):
+    """What a VM answers: it is not Main, and its list marks Main's entry or, at first, does not."""
+    main = "http://kitmint.invalid:8787"
+    seen = []
+
+    def destination(route):
+        seen.append(route.request.url)
+        route.fulfill(content_type="text/html", body="<title>Main</title>")
+    page.route(main + "/**", destination)
+    page.evaluate("""main=>{state.machinesMain=false;
+        state.machines=[{id:'m',name:'kitmint',url:main},{id:'h',name:'Coding',url:location.origin,self:true}];}""", main)
+    open_menu(page)
+    page.locator("#connections-open").click()
+    problem = page.locator("#machine-menu-problem")
+    expect(problem).to_contain_text("does not know Main’s address")
+    expect(page.locator("#connections")).to_be_hidden()
+    shot(page, "6-unknown-main")
+    page.keyboard.press("Escape")
+    page.wait_for_function("()=>!history.state?.machineMenu")
+    open_menu(page)
+    expect(problem).to_have_text("")
+    page.evaluate("()=>{state.machines[0].main=true}")
+    page.locator("#connections-open").click()
+    page.wait_for_url(main + "/**")
+    assert "connections=1" in page.url and page.url.startswith(main + "/#from=")
+
+
+def test_the_link_opens_the_screen_on_main_once(page, site):
+    _, url, _ = site
+    page.goto(f"{url}/?linked=1#from=http%3A%2F%2Fcodingbox%3A8787&connections=1")
+    expect(page.locator(".connections-pairs li").first).to_be_visible()
+    assert "#" not in page.url
+    page.go_back()
+    expect(page.locator("#connections")).to_be_hidden()
+    expect(page.locator("#machine-menu")).to_be_visible()
+    page.reload()
+    page.wait_for_function("()=>state.ready&&state.machinesMain")
+    expect(page.locator("#machine-menu")).to_be_hidden()
+
+
+def connect(page, stage=None):
+    """The question after the checklist: Chat unless another stage is chosen."""
+    page.locator("#connections-next").click()
+    question = page.locator("#connections-stage")
+    expect(question).to_be_visible()
+    expect(question.get_by_role("radio", checked=True)).to_have_value("chat")
+    if stage:
+        question.get_by_text(stage, exact=True).click()
+    page.locator("#connections-stage-save").click()
+    expect(question).to_be_hidden()
+
+
+def stages(page):
+    return {(r["left_endpoint"], r["right_endpoint"]): r["stage"] for r in page.db.all("SELECT * FROM project_connection_stages")}
+
+
+def test_tick_a_machine_and_choose_a_stage_then_change_it(page):
+    open_list(page)
+    row, content = page.locator(".connections-pairs li"), page.locator("#connections-content")
+    page.locator("#connections-add").click()
+    machine, archive = content.get_by_label("All projects on Coding"), content.get_by_label("Archive", exact=True)
+    machine.check()
+    for name in ("Archive", LONG, "<img src=x>"):
+        expect(content.get_by_label(name, exact=True)).to_be_checked()
+    expect(content.get_by_label("Calendar", exact=True)).not_to_be_checked()
+    archive.uncheck()
+    assert machine.evaluate("n=>[n.checked,n.indeterminate]") == [False, True]
+    archive.check()
+    expect(machine).to_be_checked()
+    machine.uncheck()
+    expect(page.locator("#connections-next")).to_be_disabled()
+    archive.check()
+    content.get_by_label("All projects on Office").check()
+    expect(content.get_by_label("All projects on Empty")).to_have_count(0)
+    shot(page, "3-checklist")
+
+    # Back and Cancel return to the checklist with its ticks.
+    question = page.locator("#connections-stage")
+    for leave in (page.go_back, lambda: page.locator("#connections-stage-cancel").click(), lambda: page.keyboard.press("Escape")):
+        page.locator("#connections-next").click()
+        expect(question).to_contain_text("already connected keep their access")
+        assert question.locator("label strong").all_inner_texts() == ["Chat", "Chat + Wiki", "Everything"]
+        assert question.locator("label small").all_inner_texts()[2].count("Read-only") == 1
+        leave()
+        expect(question).to_be_hidden()
+        page.wait_for_function("()=>history.state?.connections==='add'&&!connectionsLeaving")
+        expect(archive).to_be_checked()
+    page.locator("#connections-next").click()
+    question.get_by_text("Chat + Wiki", exact=True).click()
+    shot(page, "7-choose")
+    page.locator("#connections-stage-save").click()
+    expect(row).to_have_count(2)
+    page.wait_for_function("()=>history.state?.connections==='list'")
+    edge = tuple(sorted((f"{IDS['coding']}:a", f"{IDS['office']}:c")))
+    assert stages(page) == {edge: "wiki"}
+
+    # A wider choice later adds pairs and leaves this one as it is.
+    page.locator("#connections-add").click()
+    for name in ("Archive", "Calendar", "Dormant"):
+        content.get_by_label(name, exact=True).check()
+    connect(page, "Everything")
+    expect(row).to_have_count(4)
+    assert stages(page).pop(edge) == "wiki" and sorted(stages(page).values()) == ["everything", "everything", "wiki"]
+    assert sorted(page.locator(".connections-stage").all_inner_texts()) == ["Chat", "Chat + Wiki", "Everything", "Everything"]
+    expect(row.filter(has_text="SYSadmin").get_by_role("button")).to_have_count(1)  # Main's own pair stays on Chat
+    shot(page, "8-stages")
+
+    target = row.filter(has_text="Archive").filter(has_text="Calendar")
+    access = target.locator("button.connections-stage")
+    for stage, saved in (("Everything", "everything"), ("Chat", None)):
+        access.click()
+        expect(page.locator("#connections-stage-pair")).to_have_text("Archive (Coding) ↔ Calendar (Office)")
+        expect(question.get_by_role("radio", checked=True)).to_have_value("wiki" if saved else "everything")
+        if saved:
+            shot(page, "9-change")
+        question.get_by_text(stage, exact=True).click()
+        page.locator("#connections-stage-save").click()
+        expect(access).to_have_text(stage)
+        expect(access).to_be_focused()
+        assert stages(page).get(edge) == saved
+    page.route("**/api/connections", lambda route: route.fulfill(status=409, json={"detail": "These projects are not connected"}))
+    access.click()
+    page.locator("#connections-stage-save").click()
+    expect(page.locator("#connections-stage-error")).to_have_text("These projects are not connected")
+    page.unroute("**/api/connections")
 
 
 def test_connect_three_then_delete_one(page):
@@ -155,18 +284,17 @@ def test_connect_three_then_delete_one(page):
         expect(row).to_contain_text(text)
 
     page.locator("#connections-add").click()
-    save = page.locator("#connections-save")
+    save = page.locator("#connections-next")
     content = page.locator("#connections-content")
     assert content.locator("h3").all_inner_texts() == ["CODING", "OFFICE", "SLEEPY\n· offline", "LOCKED\n· refused Main",
                                                    "OLDER\n· needs an update", "EMPTY\n· no projects", "ODD\n· unavailable"]
-    assert content.locator("label").all_inner_texts() == ["<img src=x>", LONG, "Archive", "Calendar", "Dormant"]
+    assert content.locator(".connections-choices label").all_inner_texts() == ["<img src=x>", LONG, "Archive", "Calendar", "Dormant"]
     expect(save).to_be_disabled()
     for name in ("Archive", LONG):
         content.get_by_label(name, exact=True).check()
     expect(save).to_be_enabled()
     content.get_by_label("Calendar", exact=True).check()
-    shot(page, "3-checklist")
-    save.click()
+    connect(page)
     expect(row).to_have_count(4)
     expect(page.locator("#connections-title")).to_have_text("Connections")
     a, b, c = f"{IDS['coding']}:a", f"{IDS['coding']}:b", f"{IDS['office']}:c"
@@ -178,7 +306,7 @@ def test_connect_three_then_delete_one(page):
     expect(save).to_be_disabled()
     for name in ("Archive", "Calendar", "Dormant"):
         content.get_by_label(name, exact=True).check()
-    save.click()
+    connect(page)
     expect(row).to_have_count(6)
     expect(row.filter(has_text="Dormant").first).to_contain_text("Sleepy · offline")
     assert row.locator("strong").all_inner_texts() == [LONG, "Archive", LONG, "Calendar", "Archive", "Calendar", "Archive", "Dormant",
@@ -187,16 +315,17 @@ def test_connect_three_then_delete_one(page):
 
     # Delete asks; Cancel, Escape and Back keep the pair.
     target = row.filter(has_text="Archive").filter(has_text="Calendar")
+    delete = target.get_by_role("button", name="Delete connection")
     confirm = page.locator("#connections-confirm")
     for keep in (lambda: page.locator("#connections-confirm-cancel").click(), lambda: page.keyboard.press("Escape"), page.go_back):
-        target.get_by_role("button").click()
+        delete.click()
         expect(confirm).to_be_visible()
         keep()
         expect(confirm).to_be_hidden()
-        expect(target.get_by_role("button")).to_be_focused()
+        expect(delete).to_be_focused()
         page.wait_for_function("()=>history.state?.connections==='list'")
     assert len(pairs(page)) == 6
-    target.get_by_role("button").click()
+    delete.click()
     expect(page.locator("#connections-confirm-pair")).to_have_text("Archive (Coding) ↔ Calendar (Office)")
     shot(page, "4-delete")
     page.locator("#connections-confirm-delete").click()
@@ -270,8 +399,9 @@ def test_empty_failed_and_refused(page):
     for name in ("Archive", "Calendar"):
         content.get_by_label(name, exact=True).check()
     page.route("**/api/connections", lambda route: route.fulfill(status=409, json={"detail": "Too many connections"}))
-    page.locator("#connections-save").click()
-    expect(page.locator("#connections-error")).to_have_text("Too many connections")
+    page.locator("#connections-next").click()
+    page.locator("#connections-stage-save").click()
+    expect(page.locator("#connections-stage-error")).to_have_text("Too many connections")
     expect(content.get_by_label("Archive", exact=True)).to_be_checked()
     shot(page, "5-refused")
     assert pairs(page) == []

@@ -631,11 +631,13 @@ button.machine-menu-name{min-height:44px;padding:0;border:0;background:transpare
 .machine-menu-projects button:disabled{opacity:1;background:transparent;cursor:default}
 /* Connections (connections.js), above the machine menu. */
 :is(#machine-menu,#connections) .project-menu-header h2{margin-right:auto}
-#connections-open,#connections-add,#connections-save{flex:none;min-height:44px;padding:6px 14px}
-#connections-error{flex:none;margin:0;padding:8px 16px;color:#f2a7a7}#connections-error:empty{display:none}
+#connections-open,#connections-add,#connections-next{flex:none;min-height:44px;padding:6px 14px}
+:is(#connections-error,#machine-menu-problem){flex:none;margin:0;padding:8px 16px;color:#f2a7a7}:is(#connections-error,#machine-menu-problem):empty{display:none}
 .connections-note{max-width:960px;margin:16px auto}.connections-note button{min-height:44px;margin-top:8px}
 .connections-pairs{max-width:960px;margin:0 auto;padding:0;list-style:none}
-.connections-pairs li{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 0}
+.connections-pairs li{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) 124px auto;align-items:center;gap:10px;padding:10px 0}
+.connections-pairs span.connections-stage{padding:6px 10px;text-align:center;color:var(--muted)}
+@media (max-width:640px){.connections-pairs li{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto}.connections-pairs .connections-stage{grid-row:2;grid-column:1/4;justify-self:start}.connections-pairs span.connections-stage{padding:0}}
 .connections-pairs li+li{border-top:1px solid var(--border)}
 .connections-pairs :is(strong,small){display:block;overflow-wrap:anywhere;line-height:1.35}
 .connections-pairs strong{font-weight:600}.connections-pairs small,.connections-arrow{color:var(--muted)}
@@ -645,9 +647,13 @@ button.machine-menu-name{min-height:44px;padding:0;border:0;background:transpare
 .connections-choices label:has(:checked){border-color:var(--accent-border);background:var(--accent-bg)}
 .connections-choices input{flex:none;padding:0;width:20px;height:20px;margin:0}
 .connections-choices span{min-width:0;overflow-wrap:anywhere}
-#connections-confirm{max-width:420px;padding:14px 16px}#connections-confirm h2{margin:0;font-size:18px}
-#connections-confirm p{margin:8px 0;overflow-wrap:anywhere}#connections-confirm p:empty{display:none}#connections-confirm-error{color:#f2a7a7}
-#connections-confirm button{min-height:44px}
+.connections-machine{margin:0;display:flex;align-items:center;gap:10px;min-height:44px;font:inherit;color:inherit;letter-spacing:inherit;cursor:pointer}
+.connections-machine input{flex:none;padding:0;width:20px;height:20px;margin:0}
+#connections-stage .connections-choices{grid-template-columns:1fr;margin:12px 0}
+#connections-stage :is(strong,small){display:block;line-height:1.4}#connections-stage strong{font-weight:600}#connections-stage small{color:var(--muted);font-size:13px}
+:is(#connections-confirm,#connections-stage){max-width:420px;padding:14px 16px}:is(#connections-confirm,#connections-stage) h2{margin:0;font-size:18px}
+:is(#connections-confirm,#connections-stage) p{margin:8px 0;overflow-wrap:anywhere}:is(#connections-confirm,#connections-stage) p:empty{display:none}:is(#connections-confirm-error,#connections-stage-error){color:#f2a7a7}
+:is(#connections-confirm,#connections-stage) button{min-height:44px}
 
 /* One compact title row for menus and dialogs. */
 .window-header,#model-dialog .model-top.window-header,#humanizer-dialog .humanizer-head.window-header{

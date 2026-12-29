@@ -155,7 +155,7 @@ async function enter(){
   }
   rememberContext(state.project);await positionInitialChat(state.selection);
   if($('app').hidden)return;
-  state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere();}
+  state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere().then(()=>{if(typeof openLinkedConnections==='function')openLinkedConnections();});}
 }
 function recentContext(){
   const contexts=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)];
@@ -261,7 +261,8 @@ function sameOrigin(url){try{const u=new URL(url);return u.origin===location.ori
 // The way back (a hold on the machine button, machine-menu.js). Machines are different origins, so a switch carries the machine being left in the URL fragment.
 // The fragment is untrusted: it only selects an entry of this installation's own list, whose URL is the one opened.
 // A project id beside it (machine-menu.js) only selects one of this machine's own projects, after signing in if needed.
-const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_BACK_KEY='ai-manager-machine-back',MACHINE_PROJECT_KEY='ai-manager-machine-project';
+// `connections=1` opens Main's Connections screen (connections.js), also after signing in, and changes nothing.
+const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_BACK_KEY='ai-manager-machine-back',MACHINE_PROJECT_KEY='ai-manager-machine-project',MACHINE_CONNECTIONS_KEY='ai-manager-machine-connections';
 let machineBack=null;
 function machineKey(url){try{const u=new URL(url);return u.origin+u.pathname.replace(/\/+$/,'');}catch{return '';}}
 function takeMachineFragment(){
@@ -270,6 +271,7 @@ function takeMachineFragment(){
   history.replaceState(history.state,'',location.pathname+location.search);
   try{localStorage.setItem(MACHINE_FROM_KEY,JSON.stringify(from));}catch{}
   try{if(/^[A-Za-z0-9_-]{1,64}$/.test(project))sessionStorage.setItem(MACHINE_PROJECT_KEY,project);else sessionStorage.removeItem(MACHINE_PROJECT_KEY);}catch{}
+  try{if(sent.get('connections')==='1')sessionStorage.setItem(MACHINE_CONNECTIONS_KEY,'1');}catch{}
 }
 // The project another machine's menu asked for, once, and only when it is one this machine shows.
 async function takeMachineProject(){
@@ -282,11 +284,11 @@ async function takeMachineProject(){
   if(found)showView('chat');
   return found?.id||null;
 }
-function switchMachine(m,project){
+function switchMachine(m,project,connections){
   const url=new URL(m.url),from=new URLSearchParams(),self=(state.machines||[]).find(x=>x.self||sameOrigin(x.url));
   // The listed address is what the other machine's list most likely holds; the current one is the fallback.
   if(self)from.append('from',self.url);
-  from.append('from',location.origin);if(project)from.append('project',project);url.hash=from.toString();
+  from.append('from',location.origin);if(project)from.append('project',project);if(connections)from.append('connections','1');url.hash=from.toString();
   // From the open menu, its history entry is the one replaced: Back returns to this page, not to a closed menu.
   if(history.state?.machineMenu)location.replace(url.href);else location.assign(url.href);
 }
@@ -323,10 +325,10 @@ async function findMachines(){
   catch(error){state.machineNote=error.message;state.machineDetails=[];}
   renderProjectMenu();
 }
-function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;state.connectionsProject=r.connections_project;renderMachineBack();}).catch(()=>{machinesLoaded=false;});}
+function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();}).catch(()=>{machinesLoaded=false;});}
 function renderMachines(section){
   const list=state.machines||[],editable=state.machinesMain!==false;
-  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;state.connectionsProject=r.connections_project;renderMachineBack();if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
+  if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
   for(const m of list){
     const row=element('div',undefined,'project-menu-machine');
     if(m.self||sameOrigin(m.url)){row.append(element('span','✓ '+m.name,undefined),typeof machineVersion==='function'?machineVersion(m):'');row.classList.add('current');}

@@ -35,7 +35,7 @@ def test_window_headers(page, width, height):
     panels = page.get_by_role('dialog', include_hidden=True).or_(page.get_by_role('menu', include_hidden=True))
     ids = panels.evaluate_all('nodes=>nodes.map(n=>n.id)')
     assert set(ids) == set('''project-menu harness-menu chat-menu import-dialog humanizer-dialog machine-menu connections
-        connections-confirm wiki-page history-reader editor chat-confirm delete-project-dialog stop-dialog schedule-dialog
+        connections-confirm connections-stage wiki-page history-reader editor chat-confirm delete-project-dialog stop-dialog schedule-dialog
         access-confirm onboarding-dialog usage-page usage-dialog model-dialog'''.split())
 
     def check(panel, root, key):
@@ -62,6 +62,7 @@ def test_window_headers(page, width, height):
         'access-confirm': "confirmDisableAccess('Office')", 'editor': 'createOfflineProject()',
         'connections': "openMachineMenu();enterConnections('list')",
         'connections-confirm': "history.pushState({machineMenu:true,connections:'delete'},'');connectionsConfirm.showModal()",
+        'connections-stage': "history.pushState({machineMenu:true,connections:'choose'},'');connectionsStage.showModal()",
     }
     for key in ids:
         panel = page.locator('#' + key)
