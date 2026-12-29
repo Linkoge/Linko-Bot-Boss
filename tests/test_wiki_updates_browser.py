@@ -87,7 +87,7 @@ def test_the_tick_only_toggles_persists_and_works_by_keyboard(page, browser_cont
     project, _, db = open_project(page, root, *(f'We hire in pairs {n}' for n in range(12)))
     page.locator('#chat-menu-button').click()
     labels = page.evaluate("()=>chatMenuButtons().map(b=>b.textContent.trim()||b.getAttribute('aria-label'))")
-    assert labels[:11] == ['Clear', 'Archive', '10', '20', 'Compact', 'Wiki', '10', '20', 'Add to Wiki', 'Copy 5', 'Copy all']
+    assert labels[:12] == ['Clear', 'Archive', '10', '20', 'Compact', 'Wiki', '10', '20', 'Add to Wiki', 'AI messages', 'Copy 5', 'Copy all']
     tick = page.get_by_role('menuitemcheckbox', name='Wiki')
     assert checked(page) == 'true' and tick.get_attribute('aria-checked') == 'true'
     boxes = page.evaluate("""()=>['archive-chat','compact-chat','compact-wiki','add-to-wiki','archive-keep-10','archive-keep-20','compact-keep-10','compact-keep-20'].map(id=>{
@@ -120,6 +120,12 @@ def test_the_tick_only_toggles_persists_and_works_by_keyboard(page, browser_cont
     for _ in range(3):
         page.keyboard.press('ArrowDown')
     assert page.evaluate('document.activeElement.id') == 'add-to-wiki'
+    page.keyboard.press('ArrowDown')
+    assert page.evaluate('document.activeElement.id') == 'show-ai-messages'
+    page.keyboard.press('ArrowDown')
+    assert page.evaluate('document.activeElement.id') == 'copy-five'
+    page.keyboard.press('ArrowUp')
+    page.keyboard.press('ArrowUp')
     for _ in range(4):
         page.keyboard.press('ArrowUp')
     assert page.evaluate('document.activeElement.id') == 'compact-chat'

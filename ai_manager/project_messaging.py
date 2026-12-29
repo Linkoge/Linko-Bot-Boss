@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import time
+from contextlib import closing
 from itertools import combinations
 from pathlib import Path
 
@@ -22,6 +23,8 @@ MAIN = "main"
 BROWSER = "browser"
 TASK_KEY = "project-request:"
 TURN = "project_message_turn:"
+SHOW_IN_CHAT = "show_ai_messages"
+CHAT_LINE = "project-message-"
 SNAPSHOT = "project_updates:"
 WINDOW = 30 * 60
 POLL = 10
@@ -598,7 +601,84 @@ class Messaging:
     def line(self, conn, chat, key, content):
         conn.execute("""INSERT OR IGNORE INTO messages(id,conversation_id,role,content,status,created_at)
                         SELECT ?,id,'assistant',?,'completed',? FROM conversations WHERE id=? AND context=project_id""",
-                     ("project-message-" + key, content, self.clock(), chat))
+                     (CHAT_LINE + key, content, self.clock(), chat))
+
+    def decorate_history(self, rows):
+        """Add display metadata to existing chat rows without changing stored transcripts."""
+        candidates = {row["id"]: row for row in rows if row["execution_id"] or row["id"].startswith(CHAT_LINE)}
+        if not candidates:
+            return
+        slots = ",".join("?" for _ in candidates)
+        links = self.db.all(f"""
+            SELECT m.id,r.id AS request,r.source,r.target,r.thread,r.state,r.provenance,
+                   event.kind,event.text,event.created_at
+            FROM messages m
+            JOIN project_messages event ON event.id=substr(m.id,?) AND substr(m.id,1,?)=?
+            JOIN project_requests r ON r.id=event.request_id
+            WHERE m.id IN ({slots})
+            UNION ALL
+            SELECT m.id,r.id,r.source,r.target,r.thread,r.state,r.provenance,
+                   COALESCE(event.kind,CASE WHEN m.role='assistant' THEN 'waiting' ELSE 'open' END),
+                   CASE WHEN m.role='worker' THEN r.goal ELSE event.text END,
+                   COALESCE(event.created_at,m.created_at)
+            FROM messages m
+            JOIN settings marker ON marker.key=? || m.execution_id AND json_extract(marker.value,'$.kind')='receive'
+            JOIN project_requests r ON r.id=json_extract(marker.value,'$.request')
+            LEFT JOIN project_messages event ON event.seq=(
+                SELECT seq FROM project_messages WHERE request_id=r.id AND
+                ((m.role='worker' AND kind IN ('send','open')) OR
+                 (m.role='assistant' AND kind IN ('reply','answer','question','failure','expired')))
+                ORDER BY seq DESC LIMIT 1)
+            WHERE m.id IN ({slots}) AND (m.role='worker' OR (m.role='assistant' AND r.thread IS NOT NULL))
+            """, (len(CHAT_LINE) + 1, len(CHAT_LINE), CHAT_LINE, *candidates, TURN, *candidates))
+        linked = {link["id"] for link in links}
+        for key, row in candidates.items():
+            if key not in linked and key.startswith(CHAT_LINE):
+                # A refusal never entered the journal. The limit notice has its own reserved ID.
+                limit = key.startswith(CHAT_LINE + "limit-")
+                row["project_message"] = {"kind": "limit" if limit else "notice", "thread": key.removeprefix(
+                    CHAT_LINE + "limit-") if limit else None, "hideable": limit, "text": row["content"]}
+        links = [link for link in links if link["target"] != BROWSER]
+        if not links:
+            return
+        with closing(self.db.connect()) as conn:
+            local = self.local(conn)
+            names = self.catalog(conn, local)
+            if local:
+                # Archived projects stay named in old exchanges.
+                names.update({local + ":" + ident: clean_output(label, 80) for ident, label in
+                              conn.execute("SELECT id,COALESCE(display_name,name) FROM projects")})
+            machines = setting(conn, "project_bridge_names", {})
+
+        def participant(key):
+            ident = machine(key)
+            return {"id": key, "name": names.get(key) or "Connected project", "machine": {
+                "id": ident, "name": ("Main" if ident == MAIN else machines.get(ident) or "The other machine"),
+                "remote": ident != local,
+            }}
+
+        for link in links:
+            row = candidates[link["id"]]
+            kind = link["kind"]
+            sent_by_target = kind in {"reply", "answer", "question", "success", "waiting"}
+            source, target = (link["target"], link["source"]) if sent_by_target else (link["source"], link["target"])
+            journal_line = row["id"].startswith(CHAT_LINE)
+            status = None
+            if kind == "waiting" or (journal_line and kind == "send" and link["state"] == "sent"):
+                status = "Waiting for " + participant(source if kind == "waiting" else target)["name"]
+            body = kind in {"send", "reply"} or (kind == "open" and not journal_line) or (
+                kind in {"answer", "success"} and bool(link["text"]))
+            shown = row["content"] if journal_line and kind not in {"send", "reply"} else link["text"]
+            if kind == "waiting":
+                shown = ""
+            elif not shown and kind in {"expired", "failure"}:
+                shown = "Project request expired." if kind == "expired" else "The project could not reply."
+            row["project_message"] = {
+                "kind": kind, "request": link["request"], "thread": link["thread"] or link["request"],
+                "sender": participant(source), "recipient": participant(target), "time": link["created_at"],
+                "text": shown, "status": status, "provenance": link["provenance"], "compact": not body,
+                "hideable": kind not in {"failure", "expired", "question"},
+            }
 
     def message_line(self, conn, request, kind, value, key):
         """The asking chat shows what was sent, the reply in full, or the reason there is none."""

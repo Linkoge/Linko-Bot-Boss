@@ -680,6 +680,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "release_commit": release_commit,
             "version": self_update.label(updater.version),
             "restricted": restricted,
+            "show_ai_messages": db.setting(project_messaging.SHOW_IN_CHAT, True) if session and messaging else None,
             "office": restricted,  # every instance but Main is restricted: office mode shows only the chat
             "scheduler_running": bool(scheduler.job and not scheduler.job.done()),
             # The harness menu's Autopilot switch; only for the signed-in owner. A restricted instance is always off
@@ -1119,7 +1120,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.get("/api/history", dependencies=[Depends(require_owner)])
     def history(project_id: str | None = None, search: str = "", before: str | None = None,
                 since: str | None = None, watch: str = ""):
-        return wiki.owner_display(chat.history(scope(project_id), search, before, since, watch.split(',') if watch else ()))
+        result = chat.history(scope(project_id), search, before, since, watch.split(',') if watch else ())
+        if messaging:
+            messaging.decorate_history(result["messages"] + result["updates"])
+            result["show_ai_messages"] = db.setting(project_messaging.SHOW_IN_CHAT, True)
+        return wiki.owner_display(result)
 
     @app.get("/api/chat-history", dependencies=[Depends(require_owner)])
     def search_history(
@@ -1136,7 +1141,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         before: str | None = None,
         search: str = Query(default="", max_length=500),
     ):
-        return wiki.owner_display(chat.saved_history(conversation_id, scope(project_id), before, search))
+        result = chat.saved_history(conversation_id, scope(project_id), before, search)
+        if messaging:
+            messaging.decorate_history(result["messages"])
+        return wiki.owner_display(result)
 
     @app.post("/api/chat/message/delete", dependencies=[Depends(require_owner)])
     def delete_chat_message(body: ChatMessageDeleteBody):
@@ -1207,6 +1215,11 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         wiki_updates.set_tick(body.enabled)
         publish()
         return {"enabled": wiki_updates.ticked()}
+
+    @app.put("/api/chat/ai-messages", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def save_ai_messages(body: CompactWikiTick):
+        db.set_setting(project_messaging.SHOW_IN_CHAT, body.enabled)
+        return {"enabled": body.enabled}
 
     @app.put("/api/chat/keep", dependencies=[Depends(require_owner), Depends(unrestricted)])
     def save_keep_tick(body: ChatKeepTick):

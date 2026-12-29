@@ -41,6 +41,7 @@ const KA={
   'Compact: keep the latest 10 messages':'შეკუმშვა: ბოლო 10 შეტყობინება რჩება','Compact: keep the latest 20 messages':'შეკუმშვა: ბოლო 20 შეტყობინება რჩება',
   'Archive earlier messages?':'დაარქივდეს ადრინდელი შეტყობინებები?','Archive earlier':'ადრინდელის დაარქივება',
   'Compact':'შეკუმშვა','Wiki':'ვიკი','Add to Wiki':'ვიკიში დამატება',
+  'AI messages':'AI შეტყობინებები','Show more':'მეტის ჩვენება','Show less':'ნაკლების ჩვენება',
   'Also update the Wiki when compacting':'შეკუმშვისას ვიკის განახლებაც',
   'Update the project Wiki from this chat in the background; the chat stays as it is':'პროექტის ვიკის განახლება ამ ჩატიდან ფონურ რეჟიმში; ჩატი უცვლელი რჩება',
   'Undo':'უკან დაბრუნება','This page is archived.':'ეს გვერდი დაარქივებულია.',

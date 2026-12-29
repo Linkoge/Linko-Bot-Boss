@@ -297,6 +297,19 @@ input,textarea,select{accent-color:var(--accent-solid)}
 .chat-trash-controls{display:flex;align-items:center;justify-content:space-between;gap:12px}#chat-menu .chat-trash-controls #restore-trash{width:auto;flex:1}#chat-menu .chat-trash-controls #empty-trash{margin-left:auto;width:44px;min-width:44px;flex:none;text-align:center;padding:10px}#empty-trash svg{display:block;margin:auto}
 /* Compact and its Wiki tick share one row, like Restore Trash and its bin. */
 .chat-archive-controls,.chat-compact-controls{display:flex;align-items:center}#chat-menu #archive-chat,#chat-menu #compact-chat{width:auto;flex:1;min-width:0}#chat-menu button.chat-tick{display:flex;align-items:center;justify-content:center;gap:8px;width:auto;min-width:44px;flex:none;padding:10px 5px}#chat-menu button.chat-tick:last-child{padding-right:13px}.chat-tick svg{display:block;width:18px;height:18px;flex:none}.chat-tick[aria-checked=false] .tick-mark{display:none}
+#chat-menu #show-ai-messages{width:100%;justify-content:space-between;padding-inline:12px}
+#chat-menu #show-ai-messages[hidden],.hide-ai-messages [data-hide-ai]{display:none}
+.message.project-message{position:relative;background:#182e37;border-left:3px solid #62b5b0;border-radius:8px;padding:8px 12px}
+.project-message:has(>.message-actions:not([open]))>div:first-child{padding-right:28px}
+.project-message>.message-actions:not([open]){position:absolute;top:3px;right:5px;margin:0}
+.project-message-meta{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;margin-bottom:4px;color:#b4d9dc;font-size:12px;overflow-wrap:anywhere}
+.project-message-meta time,.project-message-state{color:#a0bbc5;font-size:12px}
+.project-message .message-content{line-height:1.45}
+.project-message-clamped{max-height:5.8em;overflow:hidden}
+.project-message-state{margin-top:4px}
+.message.project-message-compact .message-content{color:#c0d5dd;font-size:13px}
+.project-message-more{border:0;background:none;color:#a8dcd8;font:inherit;font-size:13px;min-height:28px;padding:2px 0;text-decoration:underline;text-underline-offset:2px}
+.project-message-more:hover{color:var(--text);background:none}
 /* The Wiki update's one line in the chat, and the read-only page it opens. */
 .message.wiki .message-content{color:var(--muted);font-size:13px;line-height:1.9;overflow-wrap:anywhere}.message.wiki button{display:inline;min-height:0;margin:-12px 0;padding:12px 0;border:0;border-radius:4px;background:none;color:var(--accent);font:inherit;text-align:left;overflow-wrap:anywhere}.message.wiki .wiki-action{min-width:44px}.message.wiki button:hover{text-decoration:underline}.message.wiki button:disabled{color:var(--muted)}
 #wiki-page{max-width:720px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;overscroll-behavior:contain;padding:0 16px 16px}#wiki-page p.muted{margin:0 0 8px;font-size:13px}

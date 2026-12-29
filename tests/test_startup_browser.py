@@ -9,7 +9,7 @@ from test_model_picker_browser import browser_context, page, server  # noqa: F40
 from test_chat_switch_browser import make_project
 from test_remembered_project_browser import two_projects
 
-CACHE = 'linko-chat-cache-v1'
+CACHE = 'linko-chat-cache-v2'
 
 
 def open_with_cache(page, project):

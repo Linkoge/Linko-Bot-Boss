@@ -2348,12 +2348,12 @@ each is online and why not.
 **Messages (`send`).** Ask a manager in any way (typed, pasted, dictated, with files) to ask or tell another project
 something. It writes the message itself: plain text, up to 4000 characters, line breaks kept, no credentials.
 
-- The other project's chat shows it once as "Message from <project>", with the machine's name when that is another one. Its
-  manager gets one restricted turn: it can read its own Wiki and code and a small excerpt of its own chat, and can only
-  answer. It cannot queue a task, act on the machine or write to anyone.
-- The full reply appears in the chat that asked as "Reply from <project>". The asking manager then gets one turn, in which it
-  can only tell you what matters or send one follow-up. One owner message leads to at most 3 messages, follow-ups
-  included; the chat says so when that limit is reached.
+- Both ordinary chats show the sent text and the reply once, in order. The blue-green cards show sender → recipient
+  and time, with a machine name before any remote project. Long messages can be expanded with **Show more**.
+- The recipient manager gets one restricted turn. It can read its own Wiki and code and a small excerpt of its own chat,
+  and can only answer. It cannot queue a task, act on the machine or write to anyone.
+- The asking manager then gets one turn, in which it can tell you what matters or send one follow-up. Its words to you
+  appear as an ordinary manager reply. One owner message leads to at most 3 messages, follow-ups included.
 - A message carries no owner words, goal or approval, and neither does a reply. Both managers' next normal turns see the
   exchange as untrusted data. Changing access, spending, deleting for good and sending as you still need your own answer.
 - A message waits up to 30 minutes, also through restarts, deploys and a busy chat, and is delivered once. When it cannot be
@@ -2361,6 +2361,10 @@ something. It writes the message itself: plain text, up to 4000 characters, line
   unavailable, expired before it was received, or received but not answered. A paused project still answers.
 - Messages between machines need this version on Main and on both machines. An older one is refused as "needs an update";
   requests keep working with it. Workers cannot send messages, and Browser takes none.
+
+**AI messages** in the ▾ chat menu is ticked by default. Untick it to hide exchanges and their progress in every chat on
+this Bot Boss. The server saves the choice across devices and reloads. Owner questions and delivery failures stay visible.
+**Copy 5** and **Copy all** follow the current display choice. The stored history, delivery and manager context are preserved.
 
 **Requests (`start`).** Type the goal in the originating project chat and ask its manager to contact a connected project.
 The recipient gets the short goal, the reason and the original owner words. It can answer, ask one question, or queue that goal in its

@@ -77,7 +77,7 @@ def test_restricted_ui_selects_the_one_project_and_hides_rejected_controls(tmp_p
                 assert page.locator(visible).is_visible(), visible
             # No chat menu at all on an instance: the round H button replaces it.
             for hidden in ('#chat-menu-button', '#chat-menu', '#compact-chat', '#archive-chat', '#archive-keep-10', '#archive-keep-20', '#compact-keep-10', '#compact-keep-20',
-                           '#clear-chat', '#copy-all', '#copy-five', '#restore-trash', '#empty-trash'):
+                           '#clear-chat', '#show-ai-messages', '#copy-all', '#copy-five', '#restore-trash', '#empty-trash'):
                 assert not page.locator(hidden).is_visible(), hidden
             # UI hiding only: no new server-side refusal of the chat-scoped endpoints.
             assert page.evaluate("async()=>(await fetch('/api/harnesses')).status") == 200

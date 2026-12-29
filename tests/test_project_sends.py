@@ -245,6 +245,22 @@ async def test_between_machines_with_a_restart_and_a_replay_at_each_step(tmp_pat
     assert b.shown(b.p) == ["**Message from A on Alpha**\n\n" + LONG, LONG]
     assert a.shown(a.p)[2:] == [f"**Message to {'Bot Boss' if target == 'main' else 'B'} on {place}**\n\n" + LONG,
                                 f"**Reply from {'Bot Boss' if target == 'main' else 'B'} on {place}**\n\n" + LONG]
+    sent_event = a.db.one("SELECT id FROM project_messages WHERE request_id=? AND kind='send'", (key,))
+    a.db.run("UPDATE messages SET content='Message sent.' WHERE id=?", (pm.CHAT_LINE + sent_event["id"],))
+    for box, source_is_remote in ((a, False), (b, True)):
+        rows = box.chat.history(box.p)["messages"]
+        box.messaging.decorate_history(rows)
+        sent, reply = [row["project_message"] for row in rows if "project_message" in row]
+        assert [m["kind"] for m in (sent, reply)] == ["send", "reply"]
+        assert sent["request"] == reply["request"] == key
+        assert sent["thread"] == reply["thread"] and sent["thread"]
+        assert sent["text"] == reply["text"] == LONG and sent["time"] <= reply["time"]
+        assert sent["sender"] == reply["recipient"]
+        assert sent["recipient"] == reply["sender"]
+        assert sent["sender"]["name"] == "A"
+        assert sent["sender"]["machine"] == {"id": "alpha", "name": "Alpha", "remote": source_is_remote}
+        assert sent["recipient"]["machine"]["name"] == place
+        assert sent["recipient"]["machine"]["remote"] is not source_is_remote
     assert a.state(key) == b.state(key) == main.state(key) == "answer"
     assert not any(box.db.all("SELECT id FROM tasks") for box in boxes)
 
@@ -513,6 +529,11 @@ async def test_expiry_says_whether_the_message_was_received(two):
     late = await a.send(a.p, b.endpoint(b.p), "Second")
     with a.db.transaction() as conn:
         a.messaging.emit(conn, a.messaging.request(conn, late), "received")
+    pending = a.chat.history(a.p)["messages"]
+    a.messaging.decorate_history(pending)
+    waiting = [m["project_message"] for m in pending if "project_message" in m]
+    assert [m["text"] for m in waiting] == ["First", "Second"]
+    assert all(m["hideable"] and m["status"] == "Waiting for B" for m in waiting)
     now = a.messaging.clock()
     a.messaging.clock = lambda: now + pm.WINDOW + 5
     await a.tick()
@@ -523,6 +544,11 @@ async def test_expiry_says_whether_the_message_was_received(two):
     assert a.shown(a.p)[-2:] == [
         "Message to B on Beta got no reply. It expired after 30 minutes, before it was received. Main is offline.",
         "Message to B on Beta got no reply. It was received but not answered within 30 minutes."]
+    finished = a.chat.history(a.p)["messages"]
+    a.messaging.decorate_history(finished)
+    records = [m["project_message"] for m in finished if "project_message" in m]
+    assert all(m["status"] is None for m in records)
+    assert [m["kind"] for m in records if not m["hideable"]] == ["expired", "expired"]
     assert a.kinds(lost) == ["send", "expired"] and len(a.server.prompts) == 2  # no turn is spent on a failure
 
 
