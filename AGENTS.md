@@ -66,3 +66,8 @@ Do: put a fake `tailscale` first on its `PATH`, as `tests/test_machine_back_brow
 When: you run `visual.py evidence add` after a `cd` out of the workspace.
 Symptom: the `visual` check fails with `there is no image in .linko-work/evidence/` although the command listed the files.
 Do: run it from the workspace root with absolute image paths, then check `ls .linko-work/evidence`.
+
+### Deploy-install tests need an owned checkout (last helped 2026-12-29)
+When: a worker runs `tests/test_self_update.py` or `tests/test_version_browser.py` in its own worktree.
+Symptom: `This user does not own the checkout; install deploy as its owner`, or a wait on `deploy_installed===true` times out.
+Do: copy the tracked files into a fresh `mktemp -d` Git repo and run those files there; do not change the tests.
