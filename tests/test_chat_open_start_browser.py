@@ -27,6 +27,26 @@ def bottom(page):
     return page.locator('#messages').evaluate('n=>Math.abs(n.scrollHeight-n.clientHeight-n.scrollTop)<=1')
 
 
+def wheel_up_and_wait(page, pixels):
+    messages = page.locator('#messages')
+    messages.hover()
+    messages.evaluate("""list=>{
+        const top=list.scrollTop;
+        let wheelDispatched=false;
+        window.chatWheelFinished=false;
+        function scrolled(){
+            if(!wheelDispatched||list.scrollTop>=top)return;
+            list.removeEventListener('scrollend',scrolled);
+            window.chatWheelFinished=true;
+        }
+        list.addEventListener('wheel',()=>{wheelDispatched=true;},{once:true,passive:true});
+        list.addEventListener('scrollend',scrolled);
+    }""")
+    page.mouse.wheel(0, -pixels)
+    # Wheel dispatch can return before Chromium applies the scroll.
+    page.wait_for_function('()=>window.chatWheelFinished&&!initialChatPosition')
+
+
 @pytest.mark.parametrize('width,height', [(1200, 900), (393, 851), (320, 640)])
 def test_long_history_reload_reopen_and_recovery_settle_at_bottom(page, browser_context, width, height):
     seed_history(browser_context)
@@ -62,9 +82,7 @@ def test_manual_gesture_during_open_and_load_older_preserve_reading(page, browse
     """)
     page.reload()
     page.wait_for_function('()=>state.history?.messages.length===30')
-    page.locator('#messages').hover()
-    page.mouse.wheel(0, -500)
-    page.wait_for_timeout(100)
+    wheel_up_and_wait(page, 500)
     page.locator('#messages').evaluate('n=>n.scrollTop=600')
     page.evaluate('releaseFonts()')
     page.wait_for_function('()=>state.ready')

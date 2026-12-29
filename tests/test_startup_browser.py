@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 from test_model_picker_browser import browser_context, page, server  # noqa: F401
+from test_chat_open_start_browser import wheel_up_and_wait
 from test_chat_switch_browser import make_project
 from test_remembered_project_browser import two_projects
 
@@ -131,9 +132,7 @@ def test_reading_position_in_the_cached_chat_survives_its_sync(page, browser_con
     held = Hold(page, '**/api/history*')
     page.reload()
     page.locator('#messages [data-message]').first.wait_for()
-    page.locator('#messages').hover()
-    page.mouse.wheel(0, -300)
-    page.wait_for_function('()=>!initialChatPosition')
+    wheel_up_and_wait(page, 300)
     page.locator('#messages').evaluate('n=>n.scrollTop=700')
     held.release()
     page.locator(f'[data-message="{new}"]').wait_for()
