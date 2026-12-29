@@ -129,3 +129,8 @@ Do: read `--allowedTools` values up to the next flag and assert the complete all
 When: a manager turn needs settings or availability that can change between messages.
 Symptom: an unchanged resumed prompt gains an extra field and `test_context_updates_survive_restart_and_clear_removed_constraints` fails.
 Do: add the field in Chat.prompt in `ai_manager/chat.py` before computing updates, so the same snapshot is sent and persisted.
+
+### Fixed sleep after core.launch hides a not-yet-started worker (last helped 2026-12-20; archived 2026-12-30)
+When: a test launches a runner and uses a fixed sleep before acting on mid-turn state.
+Symptom: `KeyError: None` reading fake native history, empty `native_thread` or missing `continuation`.
+Do: wait for the persisted thread and turn IDs to match the fake history, as in `running_turn` in `tests/test_chat_reliability.py`.
