@@ -109,6 +109,7 @@ async def test_claude_host_reports_prompt_size_and_cache_lifetime_of_every_reque
     finally:
         await server.close()
     final = [e["params"]["tokenUsage"] for e in events if e["method"] == "thread/tokenUsage/updated"][-1]
+    assert final["managerLast"]["inputTokens"] == 150420  # second prompt, including cache reads and writes
     # By context band: fresh, read, writes of unknown, 5-minute and 1-hour lifetime, and the real output counts.
     assert final["final"] and final["requests"] == {"claude-haiku-5-5": {
         "1": [10, 90000, 0, 200, 0, 300], "2": [20, 150000, 0, 0, 400, 500]}}

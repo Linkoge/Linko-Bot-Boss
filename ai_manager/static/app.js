@@ -445,14 +445,19 @@ $('project-menu').addEventListener('focusout',event=>{if(!renderingProjectMenu&&
 document.addEventListener('pointerdown',event=>{if(!event.target.closest('#project-menu')&&!event.target.closest('#project-menu-button'))closeProjectMenu();});
 function closeChatMenu(focus=false){$('chat-menu').closest('.navigation').classList.remove('chat-menu-open');$('chat-menu').hidden=true;$('chat-menu-button').setAttribute('aria-expanded','false');if(focus)$('chat-menu-button').focus({preventScroll:true});}
 function openChatMenu(last=false){closeProjectMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();$('chat-menu').hidden=false;$('chat-menu').closest('.navigation').classList.add('chat-menu-open');$('chat-menu-button').setAttribute('aria-expanded','true');const buttons=chatMenuButtons();buttons[last?buttons.length-1:0]?.focus();}
-function chatMenuButtons(){return [...$('chat-menu').querySelectorAll('button:not(:disabled):not([hidden])')];}
+function chatMenuButtons(){return [...$('chat-menu').querySelectorAll('button[role]:not(:disabled):not([hidden])')];}
 $('chat-menu-button').onclick=()=>{$('chat-menu').hidden?openChatMenu():closeChatMenu(true);};
 $('chat-menu-button').onkeydown=event=>{if(['ArrowDown','ArrowUp'].includes(event.key)){event.preventDefault();openChatMenu(event.key==='ArrowUp');}};
 $('chat-menu').onkeydown=event=>{
   const buttons=chatMenuButtons(),index=buttons.indexOf(document.activeElement);
   if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeChatMenu(true);}
   if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){event.preventDefault();buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}
-  if(event.key==='Tab')closeChatMenu(true);
+  if(event.key==='Tab'){
+    const close=$('chat-menu').querySelector('.window-close');
+    if(event.shiftKey&&index===0){event.preventDefault();close.focus();}
+    else if(!event.shiftKey&&event.target===close&&buttons.length){event.preventDefault();buttons[0].focus();}
+    else closeChatMenu(true);
+  }
 };
 $('chat-menu').addEventListener('focusout',event=>{if(!$('chat-menu').contains(event.relatedTarget)&&event.relatedTarget!==$('chat-menu-button'))closeChatMenu();});
 document.addEventListener('pointerdown',event=>{if(!event.target.closest('#chat-menu')&&!event.target.closest('#chat-menu-button'))closeChatMenu();});
@@ -991,6 +996,8 @@ function attachStream(execution,messageId,cursor=0){
   };
 }
 function updateChatActions(){
+  const tokens=state.history?.context_tokens;
+  if($('chat-context'))$('chat-context').textContent=tokens?'about '+(tokens>=10000?Math.round(tokens/1000)+'k':String(tokens))+' tokens':'Unknown';
   const disabled=!state.history?.messages.length||state.pending.has(state.project)||!!state.execution||state.history.messages.some(m=>['queued','streaming','waiting'].includes(m.status));
   for(const id of ['archive-chat','clear-chat'])$(id).disabled=disabled;
   $('compact-chat').disabled=!state.history?.messages.length;if(typeof renderCompactionNotice==='function')renderCompactionNotice();
@@ -1196,6 +1203,7 @@ function editor(title,fields,onSave,reloadContext=true,open=null){
     }catch(error){$('editor-error').textContent=error.message;}
     finally{saving=false;cancel.disabled=save.disabled=false;save.textContent='Save';}
   };dialog.showModal();
+  $('editor-fields').querySelector('input,select,textarea')?.focus();
 }
 function githubRemoteForms(remote){
   const match=String(remote||'').match(/^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/github\.com\/)([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/i);
@@ -1631,3 +1639,35 @@ $('import-x').onclick=()=>{if(!importBusy)$('import-dialog').close();};
 $('import-dialog').oncancel=event=>{if(importBusy)event.preventDefault();};
 $('import-search').oninput=renderImportList;
 $('import-form').onsubmit=event=>{event.preventDefault();const url=$('import-url').value.trim();if(url)runImport(url);};
+
+// Keep the existing title nodes (some change with the action) and close handlers.
+function windowHeader(panel,title,close){
+  const bar=close&&close.parentElement!==panel?close.parentElement:element('div');
+  if(!bar.parentElement){
+    if(title?.parentElement)title.before(bar);else panel.prepend(bar);
+  }
+  if(!title)title=element('span',panel.getAttribute('aria-label'));
+  if(!close){
+    close=element('button','×');close.type='button';close.setAttribute('aria-label','Close');
+    close.onclick=()=>{
+      if(panel.id==='chat-menu')closeChatMenu(true);
+      else if(panel.id==='harness-menu')closeHarnessMenu(true);
+      else if(panel.id==='chat-sidebar')setOfficeSidebar(false);
+      else {
+        const cancel=panel.querySelector('[id$="-cancel"]');
+        if(cancel)cancel.click();else panel.close();
+      }
+    };
+  }
+  bar.classList.add('window-header');
+  title.classList.add('window-name');close.classList.add('window-close');
+  bar.append(title,close);
+  return bar;
+}
+document.addEventListener('DOMContentLoaded',()=>{
+  for(const panel of document.querySelectorAll('dialog:not(#usage-page),#chat-sidebar,[role="dialog"],[role="menu"]')){
+    const title=$(panel.getAttribute('aria-labelledby')||'');
+    const close=[...panel.querySelectorAll('button')].find(b=>b.textContent==='×');
+    windowHeader(panel,title,close);
+  }
+});

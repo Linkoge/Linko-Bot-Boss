@@ -13,7 +13,7 @@ function openUsagePage(){
     if(path==='/usage'){usagePage.classList.remove('loading');frame.focus();return;}
     closeUsagePage();$('usage-dialog').close();notice('The usage dashboard could not be opened. Try again.');
   };
-  usagePage.classList.add('loading');usagePage.replaceChildren(frame,close);
+  usagePage.classList.add('loading');usagePage.replaceChildren(frame,close);windowHeader(usagePage,null,close);
   history.pushState({usagePage:true},'');usagePage.showModal();
 }
 function closeUsagePage(){if(usagePage.open)usagePage.close();}

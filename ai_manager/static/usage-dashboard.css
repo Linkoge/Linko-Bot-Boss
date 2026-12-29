@@ -140,3 +140,4 @@ section > .choices { width: fit-content; margin-top: 10px; }
   #ranking th, #ranking td { padding-inline: 4px; }
   #ranking .number { width: 72px; }
 }
+.top h1.window-name{font-size:13px;font-weight:400;color:var(--muted);align-self:center;margin:0 6px}

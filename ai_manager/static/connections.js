@@ -12,7 +12,7 @@ function renderConnectionsButton(){
   if(!shown){old?.remove();return;}
   if(old)return;
   const button=element('button','Connections');button.id='connections-open';button.type='button';
-  button.onclick=()=>enterConnections('list');$('machine-menu-close').before(button);
+  button.onclick=()=>enterConnections('list');$('machine-menu-title').before(button);
 }
 function enterConnections(step){
   if(connectionsLeaving)return;

@@ -32,6 +32,8 @@ function setupHumanizerSheet(restricted){
   if(!restricted)return;
   $('humanizer-body').append($('writing-panel'));
   $('writing-heading').textContent='Humanizer';
+  const heading=$('writing-heading');heading.classList.add('window-name');
+  $('humanizer-dialog').querySelector('.window-name').replaceWith(heading);
   $('writing-intro').textContent='Paste a few paragraphs you wrote yourself, in English and in Georgian. Humanizer writes like them. To use it, attach a document in the chat and ask, for example, "humanize this, typos 0.5%".';
   $('writing-label-en').textContent='Style copy — English';$('writing-label-ka').textContent='Style copy — Georgian';
   $('writing-typo-rate').closest('label').firstChild.data='Typos (% of words)';

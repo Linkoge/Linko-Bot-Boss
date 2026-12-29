@@ -436,6 +436,38 @@ before the first worktree is made and again right before the merge. It asks `ori
 A start cut by a crash is completed at the next start or merge (`DATA/deploy/merge.json`). File-delivery tasks (Office,
 Humanizer) work in the project folder while main has no commit. Coverage: `tests/test_first_commit.py`.
 
+## Menu and window names
+
+Look immediately left of × for the name. When a title includes a page, project or action, use the title shown.
+
+| Name | Where it opens |
+| --- | --- |
+| Chat menu | ▾ beside ☼. Includes Clear, Archive, Compact, Add to Wiki and AI messages |
+| Harness menu | ☼ beside the workspace tabs |
+| Projects | Project row ▾ |
+| Machines | ▦ in the project row |
+| Connections, Connect projects, Delete connection? | Machines → Connections, then + Connect or an existing connection |
+| Model picker | ⚙ in the project row |
+| Account usage, Usage dashboard | Usage indicator, then Usage dashboard |
+| Humanizer | H on an instance |
+| Chats | Chat list button on an instance |
+| Add user, Import from GitHub | Projects |
+| Create project, Create offline project, Project settings, Rename project, Delete project | Project actions |
+| Rename chat | Chats |
+| Clear this chat?, Archive all?, Archive earlier messages?, Empty Trash?, Delete this message? | Chat confirmations |
+| Stop which job?, No longer running, Stopping this job, Stop anyway?, Stopped, This job finished first, Could not be stopped, This job cannot be stopped now | Stop and its progress window |
+| Schedule | Schedule a To-Do |
+| Add or Edit followed by To-Do, idea or project idea | Editors in To-Do, Ideas and Project ideas |
+| Edit memory, Wiki page title | Memory or a link to a Wiki page |
+| Task history, Worker history | History reader |
+| Screenshot viewer | Open a chat image |
+| Disable access to …? | Harness menu → instance access |
+
+**This chat** in the Chat menu estimates how many input tokens the manager read on the last model call of
+the latest completed turn, including cached input. Earlier calls and output tokens are excluded. It uses
+saved usage without calling a model. **Unknown** means no usable reading yet, including after Clear or
+Compact, even when messages were kept. The next completed reply supplies a new reading.
+
 ## Stopping a job
 
 One operation stops worker tasks, admin jobs (host agent) and deploys: `Stops.stop()` in `ai_manager/stops.py`. The page's
@@ -748,7 +780,7 @@ with their statistics per language, the punctuation habits (periods and question
 typical AI, exclamation marks rare, hyphens moderate, colons occasional, no semicolons, no em or en dashes) and the
 Humanizer's default rates.
 
-**Choosing.** The round ☼ button left of the chat menu (▾) opens the harness picker for the current chat. It has the
+**Choosing.** The round ☼ button left of the chat menu (▾) opens the Harness menu for the current chat. It has the
 manager harness, its autonomy (a separate setting) and, for a project, the **Default worker**, each with a short
 description. Every
 change saves at once (`GET`/`PUT /api/harnesses?project_id=`). The All view has its own manager choice. A manager change

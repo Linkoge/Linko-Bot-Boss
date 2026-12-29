@@ -5,6 +5,7 @@
 // switching back restores it. Per profile: the choice is kept in this browser's localStorage.
 const LANGUAGE_KEY='linko-language';
 const KA={
+  "Harness menu":"ჰარნესის მენიუ","Chat menu":"ჩატის მენიუ","Model picker":"მოდელის არჩევა","Machines":"მანქანები","This chat:":"ეს ჩატი:","Unknown":"უცნობია","Screenshot viewer":"ეკრანის სურათი","Usage dashboard":"გამოყენების დაფა","about":"დაახლოებით","tokens":"ტოკენი",
   'Chats':'ჩატები','Search chats':'ჩატების ძიება','Search chats…':'ჩატების ძიება…','Settings':'პარამეტრები',
   'Start a new chat':'ახალი ჩატის დაწყება','+ New':'+ ახალი','Conversation':'საუბარი','Search in chat':'ძიება ჩატში',
   'All':'ყველა','◈ All':'◈ ყველა','All projects':'ყველა პროექტი','To-Do':'გასაკეთებელი','Ideas':'იდეები','Tasks':'ამოცანები','Memory':'მეხსიერება',
@@ -102,7 +103,7 @@ const KA={
 function currentLanguage(){try{return localStorage.getItem(LANGUAGE_KEY)==='ka'?'ka':'en';}catch{return 'en';}}
 let i18nActive=false;
 function tr(text){return i18nActive&&currentLanguage()==='ka'?(KA[text]??text):text;}
-function trWhole(base){const t=base.trim();if(!t||!(t in KA))return base;return base.replace(t,KA[t]);}
+function trWhole(base){if(/^about [0-9]+k? tokens$/.test(base))return base.replace('about',KA.about).replace('tokens',KA.tokens);const t=base.trim();if(!t||!(t in KA))return base;return base.replace(t,KA[t]);}
 const textRecords=new WeakMap();
 const I18N_ATTRS=['title','aria-label','placeholder'];
 function i18nSkip(node){return !!node.parentElement?.closest('#messages,#reader-content,#wiki-page-title,#wiki-page-content,textarea,script,style,.message');}

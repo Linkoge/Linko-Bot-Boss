@@ -675,6 +675,7 @@ class Host:
     async def pump(self, thread_id, turn_id, process, login=None, again=None, baseline=((), True)):
         ids = {'threadId': thread_id, 'turnId': turn_id}
         texts, result, separate, block_is_text = [], None, False, False
+        manager_key = None
         per_message, rejected, reported = {}, None, {}
         open_messages = {}  # sub-agent or main thread -> the message its stream is writing, as it was started
         attempt = 2 if again and again[2] else 1
@@ -687,9 +688,12 @@ class Host:
                 parts.setdefault(name if identified else None, []).append(usage)
             return {name: sum_counts(usages) for name, usages in parts.items()}
 
-        def observe(message_id, usage, name=''):
+        def observe(message_id, usage, name='', main_message=False):
             """Merge one of the several reports of an API message; counts only ever grow."""
+            nonlocal manager_key
             key = (bool(message_id), message_id or len(per_message))
+            if main_message:
+                manager_key = key
             last = usage_counts(usage)
             old_name, old, lifetimes = per_message.get(key, ('', {}, (0, 0)))
             merged = {k: max(v, old.get(k, 0)) for k, v in last.items()}
@@ -709,6 +713,7 @@ class Host:
                 models, reported = {name: part for name, part in observed_models().items() if name is not None}, total
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                     'total': total, 'last': last, 'modelContextWindow': None, 'modelUsage': models, 'requests': details(),
+                    'managerLast': per_message[manager_key][1] if manager_key else None,
                     'runCumulative': True, 'usageAttempt': attempt, 'noStableMessages': not models}})
         try:
             async for line in process.stdout:
@@ -759,7 +764,7 @@ class Host:
                     if has_token_counts(message.get('usage'), TOKEN_FIELDS):
                         # One API message can arrive in multiple content blocks.
                         await report(observe(message.get('id'), message['usage'],
-                                             message.get('model') or (reported_model if not child else '')))
+                                             message.get('model') or (reported_model if not child else ''), not child))
                 elif kind == 'rate_limit_event':
                     info = event.get('rate_limit_info') or {}
                     if isinstance(info, dict):
@@ -795,6 +800,7 @@ class Host:
                 await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
                     'total': final, 'last': final, 'final': True, 'modelContextWindow': None,
                     'model': reported_model, 'modelUsage': models, 'sessionUsage': session_total(result), 'requests': details(),
+                    'managerLast': per_message[manager_key][1] if manager_key else None,
                     'usageAttempt': attempt}})
         finally:
             state = self.running.pop(thread_id, {})

@@ -143,6 +143,7 @@ async def test_claude_host_translates_turns_resume_interrupt_and_limits(tmp_path
         assert completed['id'] == turn_id and completed['status'] == 'completed'
         usage = [e for e in events if e['method'] == 'thread/tokenUsage/updated'][-1]['params']['tokenUsage']
         assert usage['total']['inputTokens'] == 10 and usage['last']['outputTokens'] == 1
+        assert usage['managerLast']['inputTokens'] == 5
         assert limits[-1]['rateLimits']['primary']['usedPercent'] == 25.0
         assert (await server.request('account/rateLimits/read', {}))['rateLimits']['secondary']['windowDurationMins'] == 10080
 

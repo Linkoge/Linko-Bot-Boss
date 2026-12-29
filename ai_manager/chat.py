@@ -14,6 +14,7 @@ from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
 from . import dependencies, lessons, office_work, resume, project_messaging, taint, usage_cost
+from .usage_base import obj
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, locked, new_id, patiently
 from .history import CHAT_WINDOW
@@ -158,6 +159,19 @@ class Chat:
             )
             return dict(conn.execute("SELECT * FROM conversations WHERE context=?", (context,)).fetchone())
 
+    def context_tokens(self, conversation_id):
+        row = self.db.one("""SELECT usage FROM executions WHERE conversation_id=? AND agent_id='manager'
+            AND status='completed' AND finished_at>COALESCE((SELECT CAST(value AS REAL) FROM settings
+            WHERE key='context_reset:' || ?),0) ORDER BY finished_at DESC,rowid DESC LIMIT 1""",
+            (conversation_id, conversation_id))
+        if not row:
+            return None
+        usage = obj(row['usage'])
+        # Claude's final "last" includes the entire run, including child agents.
+        last = usage.get('managerLast') if usage.get('final') or usage.get('runCumulative') else usage.get('last')
+        if isinstance(last, dict) and type(size := last.get('inputTokens')) is int and size > 0:
+            return size
+
     def history(self, project_id=None, search="", before=None, since=None, watch=()):
         """Bounded rowid pages. Since returns new rows plus explicitly watched mutable replies."""
         if before and since:
@@ -225,6 +239,7 @@ class Chat:
         first = self.db.one('SELECT rowid AS position FROM messages WHERE conversation_id=? AND NOT '
                             + hidden_message() + ' ORDER BY rowid LIMIT 1', (conversation['id'],))
         return {**({'opus': office_work.opus_state(self.db, project_id)} if self.restricted else {}),
+                'context_tokens': self.context_tokens(conversation['id']),
                 'conversation': conversation, 'messages': rows, 'updates': updates,
                 'has_more': more if not incremental else False, 'sync_has_more': more if incremental else False,
                 'incremental': incremental, 'reset': bool(since and not boundary), 'cursor': rows[-1]['id'] if rows else since if incremental else None,
@@ -387,6 +402,7 @@ class Chat:
         ).rowcount
         conn.execute("UPDATE conversations SET thread_id=NULL,summary='' WHERE id=?", (conversation["id"],))
         conn.execute("DELETE FROM settings WHERE key=?", ("manager_context:" + conversation["id"],))
+        conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", ("context_reset:" + conversation["id"], str(now)))
         conn.execute("INSERT INTO chat_archives VALUES(?,?,?)", (archive_id, title, now))
         return archive_id, count
 
@@ -554,6 +570,10 @@ class Chat:
             context['new_auto_todos'] = {
                 "note": "These To-Dos were created automatically (flaky tests). Tell the owner about them briefly, once.",
                 "entries": [{"id": r["id"], "title": r["title"]} for r in fresh][:10]}
+        if not self.restricted:
+            context['menu_names'] = ('Chat menu ▾ (chat context tokens, Clear, Archive, Compact, AI messages), '
+                                     'Harness menu ☼, Projects ▾, Machines ▦, Connections, Model picker ⚙, '
+                                     'Account usage, Usage dashboard')
         context['harness'] = harnesses.context(self.db, conversation['project_id'])  # counted in the context ceiling
         if self.autonomy_level and not self.restricted and self.autonomy_level.full():
             context['harness']['autonomy'] = harnesses.FULL  # the machine's level overrides the scope's

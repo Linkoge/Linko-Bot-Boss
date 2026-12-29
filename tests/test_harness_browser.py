@@ -90,6 +90,8 @@ def test_harness_picker_keyboard_persistence_task_card_and_mobile(page, browser_
     assert page.evaluate('document.activeElement.id') == 'autonomy-jobs'
     page.keyboard.press('Shift+Tab')
     page.keyboard.press('Shift+Tab')
+    page.keyboard.press("Shift+Tab")
+    assert page.locator("#harness-menu .window-close").evaluate("e=>e===document.activeElement")
     page.keyboard.press('Shift+Tab')  # wraps inside the menu, to its last control: the default worker
     assert page.evaluate('document.activeElement.id') == 'harness-worker'
     page.keyboard.press('Shift+Tab')

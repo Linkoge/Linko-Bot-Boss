@@ -10,7 +10,7 @@ import time
 import httpx
 import pytest
 from ai_manager.db import Database
-from test_chat_open_start_browser import seed_history
+from test_chat_open_start_browser import record_context_usage, seed_history
 from test_model_picker_browser import ROOT, browser_context, page  # noqa: F401
 
 PROGRAM = '''
@@ -59,8 +59,10 @@ def server(tmp_path_factory):
 
 def test_compact_from_the_chat_menu_by_keyboard_compacts_in_the_background(page, browser_context):
     seed_history(browser_context)
+    record_context_usage(browser_context, page.evaluate('state.history.conversation.id'), {'last': {'inputTokens': 12000}})
     page.reload()
     page.wait_for_function('()=>state.history?.messages.length===30')
+    assert page.locator('#chat-context').text_content() == 'about 12k tokens'
     current = page.evaluate('state.history.conversation.id')
     page.locator('#chat-menu-button').focus()
     page.keyboard.press('ArrowDown')
@@ -98,6 +100,7 @@ def test_compact_from_the_chat_menu_by_keyboard_compacts_in_the_background(page,
                            timeout=20000)
     page.wait_for_function("()=>state.history?.messages.length<=3")
     assert page.evaluate('state.history.conversation.id') == current
+    assert page.locator('#chat-context').text_content() == 'Unknown'
     contents = page.evaluate('state.history.messages.map(m=>m.content)')
     assert contents[0].startswith('Chat compacted: 2 items kept') and contents[1] == 'Sent during compaction'
     assert page.locator('#messages').inner_text().count('Chat compacted: 2 items kept') == 1

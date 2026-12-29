@@ -145,7 +145,7 @@ async function openHarnessMenu(last=false){
   $('harness-button').setAttribute('aria-expanded','true');
   if(harnessMenu.project!==state.project&&!harnessMenu.env){harnessMenu.data=null;$('harness-manager').replaceChildren();}
   else renderHarnessMenu();
-  const focusFirst=()=>{const controls=harnessControls();controls[last?controls.length-1:0]?.focus({preventScroll:true});};
+  const focusFirst=()=>{const controls=harnessControls();(last?controls.at(-1):controls[1]||controls[0])?.focus({preventScroll:true});};
   focusFirst();
   await loadHarnessEnvironments();
   await loadHarnessMenu();

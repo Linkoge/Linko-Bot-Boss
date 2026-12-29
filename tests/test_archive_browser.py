@@ -1,6 +1,6 @@
 """Archive controls round trip through the real UI and a disposable database."""
 # ruff: noqa: F811 -- pytest fixtures imported by name
-from test_chat_open_start_browser import seed_history
+from test_chat_open_start_browser import record_context_usage, seed_history
 from test_model_picker_browser import browser_context, page, server  # noqa: F401
 
 
@@ -43,8 +43,10 @@ def test_archive_part_then_all(page, browser_context):
 
 def test_clearing_and_restoring_a_chat_ask_only_before_the_trash_is_replaced(page, browser_context):
     seed_history(browser_context)
+    record_context_usage(browser_context, page.evaluate('state.history.conversation.id'), {'last': {'inputTokens': 12000}})
     page.reload()
     page.wait_for_function('()=>state.history?.messages.length===30')
+    assert page.locator('#chat-context').text_content() == 'about 12k tokens'
 
     def press(name):
         page.get_by_role('button', name='Chat controls', exact=True).click()
@@ -52,6 +54,7 @@ def test_clearing_and_restoring_a_chat_ask_only_before_the_trash_is_replaced(pag
 
     press('Clear')
     page.wait_for_function('()=>state.history?.messages.length===0')
+    assert page.locator('#chat-context').text_content() == 'Unknown'
     press('Restore Trash')
     page.wait_for_function('()=>state.history?.messages.length===30')
     assert page.locator('#chat-confirm').is_hidden()

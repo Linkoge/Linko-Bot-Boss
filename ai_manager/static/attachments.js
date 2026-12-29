@@ -115,7 +115,7 @@ function openShotViewer(images,start){
   view.addEventListener('touchend',event=>{if(x0===null||images.length<2)return;const dx=event.changedTouches[0].clientX-x0;x0=null;if(Math.abs(dx)>50)move(dx<0?1:-1);});
   const keys=event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeShotViewer();}else if(event.key==='ArrowLeft'&&images.length>1)move(-1);else if(event.key==='ArrowRight'&&images.length>1)move(1);};
   document.addEventListener('keydown',keys,true);
-  view.append(img,name,close,download,prev,next);document.body.append(view);show();close.focus();
+  view.append(img,name,close,download,prev,next);windowHeader(view,null,close).prepend(download);document.body.append(view);show();close.focus();
   shotViewer={view,keys,opener:document.activeElement};
 }
 function closeShotViewer(){

@@ -648,3 +648,21 @@ button.machine-menu-name{min-height:44px;padding:0;border:0;background:transpare
 #connections-confirm{max-width:420px;padding:14px 16px}#connections-confirm h2{margin:0;font-size:18px}
 #connections-confirm p{margin:8px 0;overflow-wrap:anywhere}#connections-confirm p:empty{display:none}#connections-confirm-error{color:#f2a7a7}
 #connections-confirm button{min-height:44px}
+
+/* One compact title row for menus and dialogs. */
+.window-header,#model-dialog .model-top.window-header,#humanizer-dialog .humanizer-head.window-header{
+  display:flex;align-items:center;justify-content:flex-end;gap:6px;float:none;position:relative;inset:auto;margin:0;
+}
+.window-header.project-menu-header,.window-header.wiki-page-head{position:sticky;top:0}
+.window-header>.window-name,body dialog[id] .window-header>.window-name:is(h2,h3){
+  padding:0;margin:0 0 0 auto!important;font-size:13px;font-weight:400;line-height:1.3;color:var(--muted);text-align:right;overflow-wrap:anywhere;min-width:0;
+}
+.window-header>.window-close,#chat-menu .window-close,#humanizer-dialog #humanizer-x,#model-dialog #model-close{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;width:36px;min-height:36px;padding:0;margin:0;font-size:22px;line-height:1;
+}
+#chat-menu{max-height:min(calc(var(--app-height,100dvh) - 120px),530px)}
+.context-line{font-size:13px;color:var(--muted);padding:0 10px 4px}
+.shot-viewer .window-header,#usage-page.loading .window-header{position:absolute;top:max(8px,env(safe-area-inset-top));right:8px;background:var(--panel);border-radius:10px;padding-left:8px}
+.shot-viewer .window-header>*,#usage-page.loading .window-header button{position:static}
+#usage-page:not(.loading) .window-header{display:none}
+#model-environment{min-width:0}

@@ -12,6 +12,13 @@ from ai_manager.db import Database
 from ai_manager.registry import Registry
 
 
+def record_context_usage(browser_context, conversation, usage):
+    db = Database(browser_context[2] / 'data/manager.sqlite3')
+    now = time.time()
+    db.run("""INSERT INTO executions(id,agent_id,conversation_id,status,started_at,finished_at,usage)
+        VALUES(?,'manager',?,'completed',?,?,?)""", (uuid.uuid4().hex, conversation, now, now, json.dumps(usage)))
+
+
 def seed_history(browser_context):
     _, _, root = browser_context
     db = Database(root / 'data/manager.sqlite3')
