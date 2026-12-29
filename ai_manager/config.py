@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,17 @@ def provider_binary(provider, configured, home, path):
         if local:
             return local
     return shutil.which(configured, path=path)
+
+
+def login_aliases(text):
+    """{hostname: login name} from HOST:NAME[,HOST:NAME]. A mistake stops the start instead of being ignored."""
+    found = {}
+    for part in filter(None, map(str.strip, text.split(","))):
+        host, _, name = (piece.strip() for piece in part.partition(":"))
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", host) or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", name) or host.lower() in found:
+            raise ValueError("AI_MANAGER_LOGIN_ALIASES must be HOST:NAME[,HOST:NAME], each host once")
+        found[host.lower()] = name
+    return found
 
 
 @dataclass
@@ -77,6 +89,8 @@ class Settings:
     public_hosts: tuple[str, ...] = field(
         default_factory=lambda: tuple(os.getenv("AI_MANAGER_PUBLIC_HOSTS", "").split(","))
     )
+    # A short login name that stands for the owner's own at one hostname only, as HOST:NAME[,HOST:NAME]. Same account and password.
+    login_aliases: dict[str, str] = field(default_factory=lambda: login_aliases(os.getenv("AI_MANAGER_LOGIN_ALIASES", "")))
     # Direct peers whose CF-Connecting-IP / X-Forwarded-For / X-Forwarded-Proto are believed (IPs or CIDRs).
     trusted_proxies: tuple[str, ...] = field(
         default_factory=lambda: tuple(os.getenv("AI_MANAGER_TRUSTED_PROXIES", "127.0.0.1,::1").split(","))

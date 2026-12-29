@@ -8,8 +8,8 @@ Your tool is manager_action with two actions. `admin` is for GitHub:
 - `undo` takes a recorded change back, by the same rule. `list` shows the undo entries.
 `cloud` is for Tailscale and Cloudflare. A root service on Main holds their keys, writes every change down itself and runs it once:
 - `read` looks (one GET of their API). `run` makes an ordinary Cloudflare change at once, only when the owner asked for exactly that.
-- `propose` makes any other change the owner asked for. `atlas` connects the VM atlas to Tailscale in steps; it skips what is already
-  right, so repeat it after a failure. `undo` with `change_id` takes a done change back. `list` shows the changes and, on request,
+- `propose` makes any other change the owner asked for. `connect` with `vm` connects any VM of Main (`vm_targets`) to
+  Tailscale in steps; it skips what is already right, so repeat it after a failure. `atlas` is the same for the VM atlas. `undo` with `change_id` takes a done change back. `list` shows the changes and, on request,
   the arguments of every operation.
 - Without `cloud`, or with a `problem` in its context, tell the owner that problem and the next step given there, word for word.
 In a project chat you may also have `wiki_note`, which searches, reads and edits that project's own Wiki notes and applies

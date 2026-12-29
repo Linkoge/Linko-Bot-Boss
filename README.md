@@ -1270,6 +1270,8 @@ one-time setup token, revocable sessions); there is no Google sign-in.
 - **Hosts**: `AI_MANAGER_ALLOWED_HOSTS` (localhost and the Tailscale name) is always extended by
   `AI_MANAGER_PUBLIC_HOSTS` (comma-separated; no built-in default, so the main app accepts only what is configured;
   a restricted instance lists its own hostname in `AI_MANAGER_ALLOWED_HOSTS` or `AI_MANAGER_PUBLIC_HOSTS`). Other `Host` headers get 400; a cross-site `Origin` on a write gets 403.
+- **Short login name**: `AI_MANAGER_LOGIN_ALIASES=HOST:NAME[,HOST:NAME]` lets the owner type NAME instead of the account's own login name, at that
+  hostname only. It is the same account, password and attempt limit; the own name keeps working everywhere. A malformed value stops the start.
   There is no CORS: the API sends no CORS headers.
 - **Client IP**: `CF-Connecting-IP`, then the right-most untrusted `X-Forwarded-For` hop, are believed only when the
   direct peer is in `AI_MANAGER_TRUSTED_PROXIES` (default `127.0.0.1,::1`; IPs or CIDRs). Otherwise the peer address is
@@ -2038,7 +2040,7 @@ Tailscale and Cloudflare changes asked for in the chat, run by a small root serv
 work. A change to who can get in, or one that cannot be restored, is asked about in the chat first ([One question first](#one-question-first)); every
 other one runs at once. The service itself decides which is which. Code:
 `scripts/cloud_approver.py` (service, socket, installer, root commands), `scripts/cloud_operations.py` (the fixed menu and
-the texts), `scripts/cloud_atlas.py` (the Atlas job), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
+the texts), `scripts/cloud_vm.py` (the VM job), with `ai_manager/risk.py` and `ai_manager/dns_rules.py` as
 root-owned copies. The app's side is `ai_manager/cloud_access.py` ("In the chat" below). Until the owner installs the service,
 nothing is offered and nothing changes.
 
@@ -2057,32 +2059,33 @@ HTTPS code exist once. Answers of the services are masked: the keys, the bearer 
 3. The change and its way back are written down, root-only, **before** the one request is sent, once. One change runs at a time.
 4. No clear answer, or a stop in between, gives `unknown` ("look before asking for it again"). It is never repeated by itself.
 
-**Connect Atlas to Tailscale** (`atlas`) is one question and then a job of repeatable steps: read the live state, put the Atlas rules into the
-policy, join the VM, check the connection. Every step looks at the live state first, skips what is already right and stops at a real failure,
-which it names with the expected and the found value. Nothing is remembered between runs, so asking again after a stop, a restart or a
-fixed cause continues at the first missing step after the usual one question; when nothing is left, it says so. It uses the
-root-registered VM target `atlas`. Main must match the configured origin host
-uniquely in the authorized tailnet inventory, and it must be untagged with a clear owner. The service adds a dedicated
-`tag:atlas` owned by tailnet admins and one grant: the login that owns Main (read from Tailscale's device list, never
-from the request) may reach that tag on TCP 8787, from every device signed in with it. All other policy text stays as
-it is, comments included. People the owner shares devices with are not in the grant.
-* *Accepted*: the sections `tagOwners`, `groups`, `hosts`, `nodeAttrs`, `acls`, `grants`, `tests` and `ssh` with logins,
-  groups, other tags, `autogroup:member`, addresses, ranges and host names, `autogroup:shared` as a source and
-  `autogroup:self` as a destination. A tagged device has no user, so member and login rules never include Atlas.
-* *Refused, naming the rule*: a source that could be Atlas (`*`, or an address or range, also behind a host name or
-  group, that overlaps `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unless it is one address that another device of the
-  tailnet holds now), a node attribute whose target could be Atlas, a tag Atlas could take, any mention of `tag:atlas`
-  other than the job's own two pieces, once each, and every other section, field or selector.
-* *Said in the question*: every existing rule whose destination includes Atlas, with its people and ports. For
-  `autogroup:shared` it says that Tailscale limits those people to devices
-  [shared with them](https://tailscale.com/kb/1084/sharing): Atlas joins unshared, but sharing it later would let them in.
+**Connect a VM to Tailscale** (`connect`, with the VM's name; `atlas` is the same for the VM atlas) is one question and then a job of
+repeatable steps: read the live state, put what is missing into the policy, join the VM, check the connection. Every step looks at the live state
+first, skips what is already right and stops at a real failure, which it names together with the next step. Nothing is remembered between runs, so
+asking again after a stop, a restart or a fixed cause continues at the first missing step after the usual one question; when nothing is left, it says so.
+
+* *Which VM*: every VM that libvirt on Main has at that moment, in `qemu:///system` or in the app user's own `qemu:///session`. Nothing is registered
+  first. The name is checked strictly (letters, digits and `_.+-`), looked up on every call and pinned to the VM's UUID, which the question covers: a VM
+  made again under the same name is a new question. A name in both places, an unknown name or a libvirt that does not answer stops the job.
+* *Under which tag*: `tag:NAME`, or the `tag` in the request. When the policy does not have it, the same question covers adding it, owned by the
+  tailnet admins and, where the policy has it, `tag:sysadmin` (the tag of Bot Boss's own key, which may only hand out tags it owns).
+* *Who may open it*: the login that owns Main (read from Tailscale's device list, never from the request), from every device signed in with it, on TCP
+  8787 for atlas and 21118 (RustDesk) for every other VM, or on the `ports` in the request. The grant is added only when no live rule allows this
+  already. All other policy text stays as it is, comments included.
+* *Refused, naming the rule and the next step*: whatever lets the VM start connections to other devices. That is a source that includes it (`*`, its own tag,
+  `autogroup:tagged`, or an address or range, also behind a host name or group, that overlaps `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unless it is
+  one address that another device holds now), a source that cannot be read, and a tag that this tag owns. A tagged device has no user, so member and
+  login rules never include it.
+* *Said in the question*: every existing rule whose destination includes the VM, with its people and ports, a node attribute it gets, and other devices
+  with the same tag. For `autogroup:shared` it says that Tailscale limits those people to devices
+  [shared with them](https://tailscale.com/kb/1084/sharing): the VM joins unshared, but sharing it later would let them in.
 
 The service validates the new policy, backs up the old one and writes conditionally. Then it checks the live state, before
 it issues and delivers a fresh five-minute, one-use, preauthorized tagged key, and again after the guest joined:
-* the live policy means the same as planned (layout, comments and the order of names in an object do not count);
-* Main has one clear owner, and the VM is the registered one. If either is another one than in the question, the owner is asked again;
-* no device but the Atlas VM itself, by the node ID the guest reports, has `tag:atlas`, and it has an address of its own;
-* no rule lets Atlas start connections, judged by the live rules and the addresses other devices hold at that moment.
+* the live policy means the same as planned: layout, comments, repeats and the order of names, rules and members do not count;
+* Main has one clear owner, and the VM is the one in the question. If either is another one, the owner is asked again;
+* the VM, by the node ID the guest reports, is authorized and has only this tag;
+* no rule lets it start connections, judged by the live rules and the addresses other devices hold at that moment.
 
 Other devices may come, go, or change name or address meanwhile, unless that frees an address which a rule has as a
 source. A policy or a joined device that Tailscale shows late is read again for up to 30 seconds per check.
@@ -2090,6 +2093,10 @@ source. A policy or a joined device that Tailscale shows late is read again for 
 No old invite link is used. This checks control-plane state, not application reachability. A failed join
 triggers attempted key revocation. A joined device must be removed separately. External administrators can still change
 policy between reads or reassign an address or tag later.
+
+**The app user's own VMs.** Root cannot open `qemu:///session` of another user, so the installer adds `linko-cloud-session.socket` (root only, mode 0600). Each
+connection starts the installed copy as the app user, which answers two calls: list the VMs, and one command for a VM's guest agent. That user owns those VMs
+completely, their disks included, so code running as that user could read a key on its way into one of them or answer in the guest's place.
 
 **Undo** (`undo`, by the change's id) is a new change that follows the same rule, made from the root-only saved state (the last 100 changes are kept). The
 Tailscale policy is handled as its original HuJSON text, comments included, and written with `If-Match`. Cloudflare has no
@@ -2102,11 +2109,11 @@ could be overwritten. What cannot come back (a deleted device, revoked key, tunn
 | --- | --- |
 | At once, on request (`change`) | Cloudflare: DNS records that open nothing (add, change, delete: the old record is kept for undo), zone settings that open nothing (speed, a stricter protection); Tailscale: a device's name, unless it is or becomes Bot Boss's own. |
 | At once (`call`) | Reads, except addresses that hand out secrets; Tailscale policy validate and preview; and exactly what `linko-cloudflare --change` allows, by the same code: cache purge, speed settings (the old value is returned), a DNS record at a new name, a new Worker, Worker versions and deployments, Pages deployments. |
-| Asked first: who can get in (`change`, `atlas`) | Tailscale: the policy; devices (authorize, tags, routes, key expiry, expire, delete, Bot Boss's own name); auth keys (join a VM, revoke). Cloudflare: custom firewall rules; IP access rules; tunnels and their configuration; self-hosted Access apps and policies; a weaker protection (TLS, WAF, security level and the like); DNS that opens something: a record that points at a tunnel, turning the proxy off, mail (MX), name servers (NS), certificate rules (CAA) and record types the service does not know. |
+| Asked first: who can get in (`change`, `connect`) | Tailscale: the policy; devices (authorize, tags, routes, key expiry, expire, delete, Bot Boss's own name); auth keys (join a VM, revoke). Cloudflare: custom firewall rules; IP access rules; tunnels and their configuration; self-hosted Access apps and policies; a weaker protection (TLS, WAF, security level and the like); DNS that opens something: a record that points at a tunnel, turning the proxy off, mail (MX), name servers (NS), certificate rules (CAA) and record types the service does not know. |
 | Asked first: cannot be restored (`change`) | Cloudflare: deleting a Worker or a Pages project. |
 | Never | Cloudflare API tokens, members, billing, account settings, deleting a zone; Tailscale OAuth clients, users and other account administration; anything not listed. A second fixed list of methods and paths (`WRITES`) guards the way out. |
 
-**Joining a VM** (`tailscale_create_auth_key`): the target must be on a root-only list (empty at first). The service first asks the VM's QEMU guest
+**Joining a VM** (`tailscale_create_auth_key`): the `target` is the name of a VM, found as above, and the policy must have the tag already; `connect` is the way that also takes care of the policy. The service first asks the VM's QEMU guest
 agent whether Tailscale is there and not joined; only then it creates a key (one use, pre-authorized, tagged, at most 1 hour)
 and hands it to a fixed script in the VM as input. The key is in no reply, log, file or command line. If joining
 fails it is revoked at once, and the result says whether that worked.
@@ -2116,12 +2123,13 @@ fails it is revoked at once, and the result says whether that worked.
 
 | Action | Arguments | Result |
 | --- | --- | --- |
-| `status` | | `protocol` (5), `version` (running file manifest), `origin`, `keys`, `applying`, `targets` |
+| `status` | | `protocol` (6), `version` (running file manifest), `origin`, `keys`, `applying`, `vms` (at most a minute old) |
 | `operations` | | name → `args`, `optional`, `does` |
 | `call` | `service`, `method`, `path`, and `body` or `body_base64`, `content_type` | `success`, `data`, `note` |
 | `change` | `operation`, `args`, and `state` after the owner's answer | the result, or `status: ask` |
 | `undo` | `change_id`, and `state` | as `change` |
-| `atlas` | `state` | as `change`, with `steps` |
+| `connect` | `vm`, and `tag`, `ports`, `state` | as `change`, with `steps` |
+| `vms` | | every VM with its libvirt address, UUID and whether it runs, and `problems` of the look-up |
 | `list` | | the last 30 changes without `diff` |
 
 A result has `status` (`done`, `failed`, `unknown`), `code`, `text`, `summary`, `diff`, `warnings`, `undoable` (`yes`, `partly`, `no`), `undo_text` and, for a single
@@ -2137,10 +2145,10 @@ value (`cloud_access:PROJECT`) that is shown, offered and checked again at every
 | `read` | One GET, or a Tailscale policy validate / preview. The answer is marked untrusted and comes in pages of 20,000 characters (`next_offset`) | no |
 | `run` | An ordinary Cloudflare change from the "At once (`call`)" row above | yes |
 | `propose`, `undo` | Any other change: asked about first, or at once, by the table above | yes |
-| `atlas` | Connects the VM `atlas`, in the steps above | yes |
+| `connect`, `atlas` | Connects the VM `vm` (or atlas), in the steps above | yes |
 | `list` | The changes of this chat, service state and, on request, every operation with its arguments | no |
 
-A worker result, an automatic turn, an untrusted turn or a page the Browser harness opened cannot run, propose, undo or connect Atlas. Where the
+A worker result, an automatic turn, an untrusted turn or a page the Browser harness opened cannot run, propose, undo or connect a VM. Where the
 service is installed, Machine access never gets full control, and a worker does not start without the separate worker user: either
 would have the app's own rights on the socket. Switching the project off stops the chat at once, also for a question that still waits.
 
@@ -2152,12 +2160,16 @@ tests passed and while the app is stopped, `scripts/deploy.py` (through `scripts
 deploys and, only when a file of the service differs, sends `update`. The updater reads the fixed list of files that this commit's
 `cloud_approver.py` declares (`SOURCES`, `TOOL`) from Git's objects at the checkout's `HEAD` (Git runs as the app user), stops the service, which first
 lets a running change finish, and runs that version's own `install`: backup, files, units. Healthy means: the unit is active, the running manifest is
-the deployed one, the protocol matches, and address, targets, saved changes and keys are the same as before. If not, or if the app is unhealthy
+the deployed one, the protocol matches, and address, saved changes and keys are the same as before. If not, or if the app is unhealthy
 afterwards, `restore` puts every file back as it was, also removed ones, and the app goes back with it. `restore` works once, within an hour.
 While a change is being applied, the deploy waits as for any other work. Every wait has a limit (one update: 20 minutes). A deploy that ran no full tests (fast lane) leaves the service as it is and
 says so; so does one on a machine whose installation has no updater yet. Without the service nothing happens.
 
-Install, targets and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, question, change, step and result is one line without bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
+**Daily check.** The installer also sets up `linko-daily-check.timer` (09:00, or at the next start of Main). As root, `scripts/daily_check.py` runs the host agent launcher's
+`runtime-check` for Claude and for Codex and the `vms` look-up. It reads only and asks no AI model. When all is well it says nothing. A problem becomes one message a day
+in the chat that also gets the host agent's own notices. By hand: `sudo python3 -I /usr/local/lib/linko-cloud-approver/daily_check.py --print`. Tests: `tests/test_daily_check.py`.
+
+Install and uninstall: [INSTALL](docs/INSTALL.md#52-optional-root-cloud-approver). Every call, question, change, step and result is one line without bodies in `/var/log/linko-cloud-approver/audit.log` (root only, at most 2 MB).
 
 **Limits.** The service cannot tell the app from any other code that runs as the app user. Compromised app code, or anything that
 gets code execution as that user, could make any change on the menu without the owner. That includes test code: the application runs a
@@ -2168,7 +2180,7 @@ to root for a process that can run code. Anything running as the app user can al
 
 Permanent coverage: `tests/test_cloud_approver.py`, with fake services, a fake guest agent (`tests/fake_cloud.py`);
 `tests/test_cloud_access.py` (the app against that service: switch, action, question, keys, web routes, and what else could reach it);
-`tests/test_cloud_atlas.py` (the Atlas job, resumed after a failure at each step), `tests/test_cloud_update.py` (updates in a deploy) and
+`tests/test_cloud_vm.py` (the VM job, resumed after a failure at each step), `tests/test_cloud_update.py` (updates in a deploy) and
 `tests/test_cloud_chat_browser.py` (Chromium, desktop and phone: the Settings block, and question, answer and result in the chat).
 
 

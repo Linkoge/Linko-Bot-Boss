@@ -130,9 +130,11 @@ class FakeCloud:
 
 
 class FakeVm:
-    """libvirt plus the guest agent of one VM. Runs nothing: it recognises the two fixed scripts."""
+    """One libvirt address with its VMs (`names`: name -> uuid) and their one guest agent. Runs nothing: it recognises the two
+    fixed scripts."""
 
-    def __init__(self, guests, state='NeedsLogin', join=0):
+    def __init__(self, guests, state='NeedsLogin', join=0, names=(('vm-one', '11111111-2222-3333-4444-555555555555'),)):
+        self.names, self.off = dict(names), set()
         self.guests, self.state, self.join, self.commands, self.done, self.down = guests, state, join, [], {}, False
 
     def __call__(self):
@@ -141,13 +143,11 @@ class FakeVm:
     def close(self):
         pass
 
-    def find(self, name):
-        if name != 'vm-one':
-            raise LookupError(name)
-        return '11111111-2222-3333-4444-555555555555'
+    def all(self):
+        return [{'name': name, 'uuid': uuid, 'running': name not in self.off} for name, uuid in self.names.items()]
 
     def agent(self, target, command, seconds):
-        if self.down or target['uuid'] != self.find(target['domain']):
+        if self.down or target['domain'] in self.off or target['uuid'] != self.names.get(target['domain']):
             raise RuntimeError(f'guest agent is not connected {json.dumps(command)}')
         self.commands.append(command)
         given = command['arguments']

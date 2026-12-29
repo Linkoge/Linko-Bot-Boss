@@ -2,7 +2,7 @@
 
 The service (scripts/cloud_approver.py) runs in a thread on its own socket with fake Tailscale and Cloudflare APIs and a fake
 VM; every key is made at run time. The owner's side in a real browser:
-tests/test_cloud_chat_browser.py. The Atlas job: tests/test_cloud_atlas.py.
+tests/test_cloud_chat_browser.py. The VM job: tests/test_cloud_vm.py.
 """
 import asyncio
 import json
@@ -158,8 +158,7 @@ def test_a_stopped_service_changes_nothing(db, box):
 
 
 def test_a_new_auth_key_shows_only_its_facts(db, box):
-    approver.add_target(box.paths, 'one', 'vm-one', connect=box.vm, output=lambda *_: None)
-    request = {'operation': 'tailscale_create_auth_key', 'args': {'target': 'one', 'tag': 'tag:server'}}
+    request = {'operation': 'tailscale_create_auth_key', 'args': {'target': 'vm-one', 'tag': 'tag:server'}}
     admin(db, 'propose', **request)
     done = admin(db, 'propose', **request)
     assert done['status'] == 'done' and 'joined the tailnet as tag:server' in done['text'] and done['undoable'] == 'no'

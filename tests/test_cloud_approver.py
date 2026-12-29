@@ -60,7 +60,7 @@ class Box:
         monkeypatch.setattr(approver.cloud, 'record_call', None)
         for name, value in (('cloudflare', {'token': self.cloud.token}), ('tailscale', {'id': self.cloud.client, 'secret': self.cloud.secret})):
             (self.paths.store / f'{name}.json').write_text(json.dumps(value))
-        self.vm = FakeVm(approver.Guests)
+        self.vm, self.mine = FakeVm(approver.Guests), FakeVm(approver.Guests, names=())  # qemu:///system and qemu:///session
         self.start()
         self.fill()
         self.replies = []
@@ -71,7 +71,7 @@ class Box:
 
     def start(self):
         """What a restart of the service does."""
-        self.service = approver.Approver(self.paths, approver.Guests(self.vm, wait=lambda _: None), now=lambda: self.time,
+        self.service = approver.Approver(self.paths, approver.Guests({'qemu:///system': self.vm, 'qemu:///session': self.mine}, wait=lambda _: None), now=lambda: self.time,
                                          clock=lambda: self.time, sleep=self.sleep)
         return self.service
 
@@ -255,7 +255,7 @@ def test_the_socket_reaches_no_configuration():
     assert not {a for a in approver.ACTIONS if re.search('target|remove|confirm|activate|install|require', a)}
     source = (ROOT / 'scripts/cloud_approver.py').read_text()
     service = source[source.index('class Approver:'):source.index('# -- the socket')]
-    assert not re.search(r'write_file\(self\.paths\.(targets|config)', service)
+    assert not re.search(r'write_file\(self\.paths\.config', service)
 
 
 # -- the socket --------------------------------------------------------------------------------------------------------
@@ -634,14 +634,10 @@ def test_the_way_back_is_saved_root_only_before_writing(box):
 
 # -- joining a VM ------------------------------------------------------------------------------------------------------
 
-JOIN = {'target': 'one', 'tag': 'tag:server', 'expiry_seconds': 300}
+JOIN = {'target': 'vm-one', 'tag': 'tag:server', 'expiry_seconds': 300}
 
 
 def test_a_new_auth_key_goes_only_into_the_vm(box):
-    assert 'target-add one' in box.refused('change', 'unknown_target', operation='tailscale_create_auth_key', args=JOIN)
-    approver.add_target(box.paths, 'one', 'vm-one', box.vm, lambda _: None)
-    with pytest.raises(SystemExit):
-        approver.add_target(box.paths, 'two', 'no-such-vm', box.vm)
     card = box.propose('tailscale_create_auth_key', **JOIN)
     assert 'vm-one' in card['summary'] and 'shows it to nobody' in card['summary'] and box.cloud.auth_keys == []
     done = box.agree(card)
@@ -658,7 +654,6 @@ def test_a_new_auth_key_goes_only_into_the_vm(box):
 
 
 def test_a_failed_join_revokes_the_key(box):
-    approver.add_target(box.paths, 'one', 'vm-one', box.vm, lambda _: None)
     box.vm.join = 1
     done = box.agree(box.propose('tailscale_create_auth_key', **JOIN))
     key_id = done['key']['id']
@@ -677,7 +672,6 @@ def test_a_failed_join_revokes_the_key(box):
 
 
 def test_no_key_is_created_for_a_target_that_cannot_join(box):
-    approver.add_target(box.paths, 'one', 'vm-one', box.vm, lambda _: None)
     card = box.propose('tailscale_create_auth_key', **JOIN)
     for state, code in ((None, 'target_missing'), ('down', 'target_stopped'), ('Running', 'target_joined'), ('Stopped', 'target_joined')):
         box.vm.state = state
@@ -685,14 +679,15 @@ def test_no_key_is_created_for_a_target_that_cannot_join(box):
     assert box.agree(card)['code'] == 'target_joined'  # joined since the card was made
     box.vm.state, box.vm.down = 'NeedsLogin', True
     box.refused('change', 'target_unreachable', operation='tailscale_create_auth_key', args=JOIN)
-    box.refused('change', 'invalid', operation='tailscale_create_auth_key', args={**JOIN, 'tag': 'tag:unknown'})
-    approver.remove_target(box.paths, 'one', lambda _: None)
-    box.refused('change', 'unknown_target', operation='tailscale_create_auth_key', args=JOIN)
+    assert 'agent does not answer' in box.replies[-1]['error']
+    box.vm.off.add('vm-one')
+    assert 'virsh -c qemu:///system start vm-one' in box.refused('change', 'target_unreachable', operation='tailscale_create_auth_key', args=JOIN)
+    assert 'op connect' in box.refused('change', 'invalid', operation='tailscale_create_auth_key', args={**JOIN, 'tag': 'tag:unknown'})
+    assert '"vm-one"' in box.refused('change', 'unknown_target', operation='tailscale_create_auth_key', args={**JOIN, 'target': 'vm-two'})
     assert box.cloud.auth_keys == [] and box.cloud.writes == []
 
 
 def test_a_stop_while_joining_names_the_key_after_restart(box, monkeypatch):
-    approver.add_target(box.paths, 'one', 'vm-one', box.vm, lambda _: None)
     card = box.propose('tailscale_create_auth_key', **JOIN)
 
     class PowerCut(BaseException):
@@ -704,6 +699,77 @@ def test_a_stop_while_joining_names_the_key_after_restart(box, monkeypatch):
     [shown] = box.ask('list')['result']['changes']
     key_id = next(p.rsplit('/', 1)[1] for p in box.cloud.store if p.startswith('/tailnet/-/keys/') and p[-8:] not in ('/k1CNTRL', '/k2CNTRL'))
     assert shown['status'] == 'unknown' and key_id in shown['text'] and box.cloud.auth_keys[0] not in box.everything_written()
+
+
+# -- which VM ------------------------------------------------------------------------------------------------------------
+
+def test_every_vm_is_found_by_name_whenever_it_was_made(box):
+    guests = box.service.guests
+    assert guests.find('vm-one') == {'domain': 'vm-one', 'uuid': '11111111-2222-3333-4444-555555555555', 'where': 'qemu:///system'}
+    box.mine.names['desk_2.a'] = 'u2'  # made later, in the app user's own libvirt
+    assert guests.find('desk_2.a') == {'domain': 'desk_2.a', 'uuid': 'u2', 'where': 'qemu:///session'}
+    box.time += approver.VMS_SECONDS + 1
+    assert box.ask('status')['result']['vms'] == [{'name': 'desk_2.a', 'where': 'qemu:///session', 'running': True},
+                                                  {'name': 'vm-one', 'where': 'qemu:///system', 'running': True}]
+    assert box.ask('vms')['result']['problems'] == [] and not box.cloud.calls
+    box.mine.names['vm-one'] = 'u3'
+    said = box.refused('connect', 'ambiguous_vm', vm='vm-one')
+    assert 'qemu:///session and qemu:///system' in said and 'domrename' in said
+    assert box.ask('vms')['result']['problems'] == ['Main has more than one VM named "vm-one".']
+
+
+def test_a_libvirt_that_does_not_answer_is_named_and_nothing_is_guessed(box):
+    def broken():
+        raise OSError('secret detail')
+    box.service.guests.links['qemu:///session'] = broken
+    said = box.refused('connect', 'libvirt', vm='vm-one')
+    assert 'qemu:///session' in said and 'Next step' in said and 'secret detail' not in said
+    assert box.ask('vms')['result']['problems'] == ['The VMs of qemu:///session cannot be read (OSError).']
+    assert box.ask('status')['result']['vms'][0]['name'] == 'vm-one'
+
+
+@pytest.mark.parametrize('args,said', [({'vm': name}, 'vm: ') for name in ('', '-c', 'a b', 'a;b', '../x', 'a\nb', 'x' * 101, None, 7, ['a'], 'vm-onе')] + [
+    ({'vm': 'vm-one', 'tag': 'server'}, 'tag: '), ({'vm': 'vm-one', 'ports': []}, 'ports: '), ({'vm': 'vm-one', 'ports': [0]}, 'ports: ')])
+def test_an_invalid_name_never_reaches_libvirt(box, args, said):
+    box.service.guests.links = {}
+    assert said in box.refused('connect', 'invalid', **args) and not box.cloud.calls
+
+
+def test_the_session_unit_answers_root_and_passes_only_the_two_calls(short, monkeypatch):
+    """Both ends over a real socket, with this user as the app user."""
+    mine = FakeVm(approver.Guests, names=(('desk', 'u2'),))
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(short / 's'))
+    server.listen(1)
+    monkeypatch.setattr(approver, 'harden', lambda: None)
+
+    def serve(times):
+        for _ in range(times):
+            with pytest.MonkeyPatch.context():
+                approver.session(server.accept()[0], lambda: mine)
+    thread = threading.Thread(target=serve, args=(5,), daemon=True)
+    thread.start()
+    guests = approver.Guests({'qemu:///session': lambda: approver.Session(short / 's')}, wait=lambda _: None)
+    target = guests.find('desk')
+    assert target['where'] == 'qemu:///session' and guests.state(target) == 'free' and guests.join(target, 'made-up') and mine.state == 'Running'
+    thread.join(20)
+    link = approver.Session.__new__(approver.Session)
+    ours, theirs = socket.socketpair()
+    threading.Thread(target=approver.session, args=(theirs, lambda: mine), daemon=True).start()
+    link.sock, link.stream = ours, ours.makefile('rwb')
+    for do in ('close', '__init__', 'shell'):
+        with pytest.raises(RuntimeError, match='KeyError'):
+            link.ask(do)
+    link.close()
+    server.close()
+    monkeypatch.setattr(approver, 'peer_uid', lambda _: 12345)
+    with pytest.raises(SystemExit, match='not root'):
+        approver.session(socket.socketpair()[0], lambda: mine)
+
+
+def test_the_session_unit_is_the_app_users_and_only_root_may_ask():
+    assert 'SocketMode=0600' in approver.SESSION_SOCKET and 'SocketUser=root' in approver.SESSION_SOCKET
+    assert 'User=@USER@' in approver.SESSION_UNIT and 'KillMode=process' in approver.SESSION_UNIT  # a daemon it started outlives it
 
 
 # -- secrets -----------------------------------------------------------------------------------------------------------
@@ -741,7 +807,7 @@ def test_no_error_detail_of_a_crash_and_no_process_argument_leaks(box, monkeypat
     assert box.refused('change', 'internal', operation='cloudflare_set_zone_setting', args=SSL) == 'Internal error (RuntimeError).'
     source = (ROOT / 'scripts/cloud_approver.py').read_text() + (ROOT / 'scripts/cloud_operations.py').read_text()
     assert 'shell=True' not in source and 'os.system' not in source and 'environ' not in source
-    assert 'virsh' not in re.sub(r'virsh list shows', '', source)
+    assert not re.search(r'''[/'"]virsh\b''', source)  # named in texts for people, never started
 
 
 def test_the_log_is_bounded_and_has_no_bodies(box, monkeypatch):
@@ -798,10 +864,9 @@ def test_install_upgrade_and_uninstall_in_a_temporary_root(tmp_path):
     tool = subprocess.run(['/usr/bin/python3', '-I', str(old / 'test_linko_cloud.py')], capture_output=True, text=True, timeout=60, cwd='/')
     assert tool.returncode == 0, tool.stderr[-2000:]
     (paths.lib / 'risk.py').write_text('# old version\n')
-    paths.targets.write_text('{}')
-    assert run('install', '--origin', ORIGIN + '/') == 0 and 'were saved in' in out[-1] and paths.targets.exists()
+    assert run('install', '--origin', ORIGIN + '/') == 0 and 'were saved in' in out[-1]
     (paths.store / 'cloudflare.json').write_text('{}')
-    assert run('uninstall') == 0 and not paths.lib.exists() and not paths.unit.exists() and not paths.command.exists() and paths.targets.exists()
+    assert run('uninstall') == 0 and not paths.lib.exists() and not paths.unit.exists() and not paths.command.exists() and not any(p.exists() for p in paths.session_units)
     assert run('uninstall', '--purge') == 0 and not paths.config_dir.exists() and not paths.state.exists()
     assert (paths.store / 'cloudflare.json').exists() and (old / 'linko_cloud.py').exists()
 
@@ -813,7 +878,8 @@ def test_an_upgrade_removes_the_passkey_files_and_keeps_everything_else(box, was
     done = box.agree(box.propose('cloudflare_set_zone_setting', **SSL))
     waiting = box.propose('cloudflare_delete_access_rule', zone_id=ZONE, rule_id=RULE)
     claim = paths.plans / f'{done["id"]}.claim'
-    paths.targets.write_text(json.dumps({'vm': {'domain': 'vm-one', 'uuid': 'u'}}))
+    list_of_before = paths.config_dir / 'targets.json'  # what versions with a fixed list of VMs left: it is not read and not touched
+    list_of_before.write_text('{"vm": {}}')
     config = json.loads(paths.config.read_text())
     paths.config.write_text(json.dumps({k: v for k, v in config.items() if k != 'checkout'} | {'rp_id': HOST}))
     manifest = json.loads(paths.manifest.read_text())
@@ -826,7 +892,7 @@ def test_an_upgrade_removes_the_passkey_files_and_keeps_everything_else(box, was
                  paths.state / 'enrol-candidate.json': '{}', paths.state / 'require-passkey.json': json.dumps({'require_passkey': was == 'required'})}
     for path, text in left.items():
         path.write_text(text)
-    kept = [paths.targets, paths.log, *paths.store.iterdir(), *paths.plans.iterdir()]
+    kept = [list_of_before, paths.log, *paths.store.iterdir(), *paths.plans.iterdir()]
     before = {p: p.read_bytes() for p in kept}
     approver.install(paths, output=lambda *_: None)
     assert not [p for p in left if p.exists()] and {p.name for p in paths.lib.iterdir()} == {*approver.SOURCES, 'manifest.json'}

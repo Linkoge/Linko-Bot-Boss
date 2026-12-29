@@ -205,6 +205,7 @@ Existing optional configuration (no need to set these unless used):
 | --- | --- |
 | `AI_MANAGER_CLAUDE_MODELS` | Comma-separated Claude picker IDs; default `claude-haiku-5-5,claude-sonnet-5-6,claude-opus-5-6,claude-opus-5-5`. Keep `claude-opus-5-5` in it: the Admin and Browser harnesses run only on that release |
 | `AI_MANAGER_PUBLIC_HOSTS` | Additional accepted public hostnames; empty by default |
+| `AI_MANAGER_LOGIN_ALIASES` | Short login name for one hostname, as `HOST:NAME[,HOST:NAME]`; same account and password; empty by default |
 | `AI_MANAGER_TRUSTED_PROXIES` | Trusted direct proxy IPs/CIDRs; default `127.0.0.1,::1`; scope to your proxy |
 | `AI_MANAGER_SECURE_COOKIE` | `1` for HTTPS; `0` only for local HTTP development |
 | `AI_MANAGER_SESSION_SECONDS` | Owner session lifetime; default `2592000` |
@@ -508,7 +509,7 @@ Main only. Makes Tailscale and Cloudflare changes from the chat, those to who ca
 ```bash
 # the exact address of Bot Boss in the browser; later installs keep it
 sudo python3 scripts/cloud_approver.py install --origin https://HOSTNAME.TAILNET.ts.net:8787
-sudo linko-cloud-approver status                       # service, versions, targets
+sudo linko-cloud-approver status                       # service, versions, VMs
 ```
 
 Verify: `status` says `Service: active` and no file is marked `CHANGED`. Reload Bot Boss: Settings →
@@ -517,19 +518,18 @@ Tailscale and Cloudflare names no problem. Nothing else is needed: the owner ans
 **Run it once.** From then on a deploy that changes one of the service's files updates the installed copy itself, after the full tests and with the
 app's own rollback ([details](../README.md#root-cloud-approver)). An installation from before this needs the same command one last time (without
 `--origin`); until then a deploy still succeeds and says so in its result. Repeating it is safe. It keeps the keys, the address,
-targets, saved changes, undo states and the log. It also installs the key tool from
+saved changes, undo states and the log. It also installs the key tool from
 `scripts/linko_cloud.py`; every file it replaces is first copied to `/root/linko-cloud-approver-backup/TIME/`.
 
-Rollback: `sudo linko-cloud-approver uninstall` stops and removes the service (keys, key tool, targets, undo states and the log stay). To go back
+Rollback: `sudo linko-cloud-approver uninstall` stops and removes the service (keys, key tool, undo states and the log stay). To go back
 to an earlier version, run `install` from a checkout of that version, together with the matching app. Look at the audit log and the saved state before asking for more changes.
 
-VMs that may be joined to the tailnet (the list is empty at first; needs `python3-libvirt`, and in the VM the QEMU guest agent and Tailscale):
+Every VM on Main can be joined to the tailnet by its name; nothing is registered first. Main needs `python3-libvirt`, the VM needs the QEMU guest agent and
+Tailscale (section 7 has the standard way to make one).
 
 ```bash
-sudo linko-cloud-approver targets
-sudo linko-cloud-approver target-add NAME VM           # VM: its name in `virsh list --all`
-sudo linko-cloud-approver target-remove NAME
-sudo linko-cloud-approver uninstall                    # keeps the keys and the key tool; --purge also removes targets, undo states and the log
+sudo linko-cloud-approver vms                          # every VM the service finds, and what is wrong with the look-up
+sudo linko-cloud-approver uninstall                    # keeps the keys and the key tool; --purge also removes undo states and the log
 ```
 
 Then, in Bot Boss (reload the page after the update):
@@ -541,14 +541,11 @@ Then, in Bot Boss (reload the page after the update):
 
 Verify: ask that project "Which devices are in my tailnet?". Settings and the chat name what is missing, with the next command.
 
-For **Connect Atlas to Tailscale**, the owner must first identify the correct guest and register it as
-`atlas` using `sudo linko-cloud-approver target-add atlas VM-NAME` on Main. Verify its pinned UUID with
-`sudo linko-cloud-approver targets`. The guest must be running with a working agent and Tailscale, signed out or already joined as Atlas.
-Check that the saved Tailscale client can read devices, validate, read and write policy, and issue and revoke scoped
-keys. Main must be signed in as the owner, not tagged: the job lets every device signed in with that login open Atlas on
-TCP 8787. The question names existing rules that already include Atlas. If it is refused or stops, the message names the rule, device or
-value that differs; see the [accepted policies](../README.md#root-cloud-approver). Fix that and ask again, without editing the
-policy: the job skips what is already right and continues with the first missing step. Never reuse an earlier link.
+To **connect a VM to Tailscale**, ask in the chat, for example "connect the VM browser to Tailscale". Bot Boss asks one question and does the rest, a missing tag
+and rule included. The VM must run, with a working guest agent and Tailscale signed out (or already joined under the same tag). The saved Tailscale client
+must be able to read devices, validate, read and write policy, and issue and revoke keys for the tag. Main must be signed in as the owner, not
+tagged: every device signed in with that login may open the VM. If it stops, the message names the cause and the next step; ask again
+afterwards, and it continues with the first missing step. [What is checked](../README.md#root-cloud-approver).
 
 A changed address (another host name) needs `install --origin ...` again.
 
@@ -677,6 +674,14 @@ Log out and back in to refresh group membership. A lingering systemd user manage
 may retain its old groups until reboot; reboot before testing VM access from the
 service. Check `id`, `/dev/kvm` access and `virsh -c qemu:///system list` as the
 service user. Group membership is not root access and does not require passwordless sudo.
+
+**The standard way to make a VM on Main.** Main's VM library (`/mnt/2TB/linko-vm-library`, its own README) has the scripts:
+
+1. `python3 /mnt/2TB/linko-vm-library/definitions/clone-vm mint NAME` (or `ubuntu`), as the app user: an independent copy of a checked master.
+2. `sudo /mnt/2TB/linko-vm-library/definitions/finish-vm NAME`: starts it behind its own network filter, then installs Tailscale and RustDesk in it. The owner sets
+   the VM's administrator name and password once on its own screen. Repeat the same command after each step it asks for.
+3. In the chat: "connect the VM NAME to Tailscale", and one yes.
+4. `finish-vm NAME` again: it says `FINISHED` only after Main has reached RustDesk in the VM over Tailscale and the VM could not reach Main. Until then the VM is not done.
 
 ## 8. Verify and update
 

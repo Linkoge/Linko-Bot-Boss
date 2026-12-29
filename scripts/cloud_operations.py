@@ -344,7 +344,7 @@ TAG = match(r'tag:[a-z][a-z0-9-]{0,49}', 'a tag such as tag:server')
 UUID_RULE = match(UUID, 'an id such as 01234567-89ab-cdef-0123-456789abcdef')
 ID_RULE = match(ID, 'a 32-character Cloudflare id')
 DEVICE = match(NODE, 'a Tailscale device id')
-TARGET = match(r'[a-z0-9][a-z0-9-]{0,40}', 'the name of a target on the list')
+VM = match(r'[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}', 'the name of a VM of Main: letters, digits and _ . + -')
 RULE_ACTIONS = ('block', 'managed_challenge', 'js_challenge', 'challenge', 'log')
 ACCESS_MODES = ('block', 'managed_challenge', 'js_challenge', 'challenge', 'whitelist')
 
@@ -463,8 +463,8 @@ OPERATIONS = {
     'tailscale_rename_device': ('tailscale', {'device_id': DEVICE, 'name': match('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', 'a short machine name')}, (), 'rename a device'),
     'tailscale_expire_device': ('tailscale', {'device_id': DEVICE}, (), 'expire the key of a device now'),
     'tailscale_delete_device': ('tailscale', {'device_id': DEVICE}, (), 'remove a device from the tailnet'),
-    'tailscale_create_auth_key': ('tailscale', {'target': TARGET, 'tag': TAG, 'expiry_seconds': number(60, 3600)}, ('expiry_seconds',),
-                                  'join a listed VM with a one-time key nobody sees'),
+    'tailscale_create_auth_key': ('tailscale', {'target': VM, 'tag': TAG, 'expiry_seconds': number(60, 3600)}, ('expiry_seconds',),
+                                  'join a VM of Main under a tag the policy has already (cloud op connect also adds the tag)'),
     'tailscale_revoke_auth_key': ('tailscale', {'key_id': DEVICE}, (), 'revoke an auth key'),
     'cloudflare_add_dns_record': ('cloudflare', {**ZONE_ARG, 'type': any_value, **DNS_ARGS}, ('ttl', 'proxied', 'priority', 'comment'), 'add a DNS record'),
     'cloudflare_update_dns_record': ('cloudflare', {**ZONE_ARG, 'record_id': ID_RULE, **DNS_ARGS}, tuple(DNS_ARGS), 'change a DNS record'),
@@ -498,6 +498,17 @@ UNDO_ONLY = {'restore_dns_record': 'cloudflare', 'restore_zone_setting': 'cloudf
              'reset_firewall_rule': 'cloudflare', 'restore_tunnel_config': 'cloudflare', 'restore_access_app': 'cloudflare',
              'reset_access_app': 'cloudflare', 'restore_access_policy': 'cloudflare', 'reset_access_policy': 'cloudflare'}
 CHANGE_NEEDS_ONE = {name: optional for name, (_, _, optional, _) in OPERATIONS.items() if '_update_' in name}
+
+
+def check_vm(vm, tag=None, ports=None):
+    """The checked arguments of the VM job (cloud_vm.py): (name, tag or None, ports or None)."""
+    checked = []
+    for name, rule, value in (('vm', VM, vm), ('tag', TAG, tag), ('ports', list_of(number(1, 65535), 1, 10), ports)):
+        try:
+            checked.append(None if value is None and name != 'vm' else rule(value))
+        except Refused as problem:
+            raise Refused('invalid', f'{name}: {problem}') from None
+    return checked
 
 
 def describe():
@@ -555,8 +566,8 @@ def request(method, path, body=None):
 
 
 class Planner:
-    def __init__(self, api, risk, dns, guests=None, targets=None, address=''):
-        self.api, self.risk, self.dns, self.guests, self.targets, self.address = api, risk, dns, guests, targets or {}, address
+    def __init__(self, api, risk, dns, guests=None, address=''):
+        self.api, self.risk, self.dns, self.guests, self.address = api, risk, dns, guests, address
         self.hidden = False
 
     def draft(self, operation, args, undo=False):
@@ -728,22 +739,19 @@ class Planner:
                      'no', 'Cannot be undone: to come back the device must join again, and gets a new id and maybe a new address.', warnings)
 
     def tailscale_create_auth_key(self, target, tag, expiry_seconds=600):
-        found = self.targets.get(target)
-        if not found:
-            raise Refused('unknown_target', f'{quote(target)} is not on the target list (now: {", ".join(sorted(self.targets)) or "empty"}). Next step, as root on '
-                                            f'Main: sudo linko-cloud-approver target-add {target} VM-NAME')
+        found = self.guests.find(target)
         policy, _ = self.api.policy()
         owners = hujson(policy).get('tagOwners')
         if not isinstance(owners, dict) or tag not in owners:
-            raise Refused('invalid', f'The Tailscale policy does not define {tag}.')
-        return self.joining(target, found, tag, expiry_seconds)
+            raise Refused('invalid', f'The Tailscale policy does not define {tag}. Next step: cloud op connect with this VM and tag adds it with the same one question.')
+        return self.joining(found, tag, expiry_seconds)
 
-    def joining(self, target, found, tag, expiry_seconds):
+    def joining(self, found, tag, expiry_seconds):
         self.guests.ready(found)  # refuses before any key exists
-        body = {'keyType': 'auth', 'description': f'linko {target}'[:50], 'expirySeconds': expiry_seconds, 'capabilities': {'devices': {'create': {
+        body = {'keyType': 'auth', 'description': 'linko ' + re.sub('[^A-Za-z0-9-]', '-', found["domain"])[:44], 'expirySeconds': expiry_seconds, 'capabilities': {'devices': {'create': {
             'reusable': False, 'ephemeral': False, 'preauthorized': True, 'tags': [tag]}}}}
         return Draft({'target': found, 'tag': tag, 'joined': False}, request('POST', '/tailnet/-/keys', body),
-                     f'Join the VM {quote(found["domain"])} (target {target}) to the tailnet as {tag}. Main creates a key for one use that is valid for '
+                     f'Join the VM {quote(found["domain"])} ({found["where"]}) to the tailnet as {tag}. Main creates a key for one use that is valid for '
                      f'{expiry_seconds} seconds, gives it directly to the VM and shows it to nobody. If joining fails the key is revoked at once.',
                      self.difference(None, body, 'key'), 'no',
                      'Undo is not automatic: to take the VM out again, delete its device. The key itself is used up by joining.',

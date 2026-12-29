@@ -228,3 +228,54 @@ def test_security_headers_and_hsts_only_over_https(tunnel):
     _, plain_app = make(settings.data_dir.parent / "plain", secure_cookie=False)
     with TestClient(plain_app, base_url="http://localhost") as plain:
         assert "strict-transport-security" not in plain.get("/api/auth-status").headers
+
+
+# ---- a short login name for one hostname (AI_MANAGER_LOGIN_ALIASES) ----
+
+@pytest.fixture
+def alias(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_MANAGER_LOGIN_ALIASES", "short.example:kax")
+    settings, app = make(tmp_path, secure_cookie=False, trusted_proxies=("testclient",), public_hosts=("short.example", "long.example"))
+    with TestClient(app, base_url="https://short.example") as client:
+        token = (settings.data_dir / "setup-token").read_text()
+        assert client.post("/api/setup", json={"username": "me@long.example", "password": OWNER_SECRET, "token": token}).status_code == 200
+        yield client, app
+
+
+def sign_in(client, host, username, password=OWNER_SECRET, ip="203.0.113.7"):
+    client.cookies.clear()
+    response = client.post(f"https://{host}/api/login", json={"username": username, "password": password}, headers={"CF-Connecting-IP": ip})
+    signed_in = client.get(f"https://{host}/api/auth-status").json()["authenticated"]
+    assert signed_in == (response.status_code == 200)
+    return response.status_code
+
+
+@pytest.mark.smoke
+def test_the_short_name_works_at_its_own_hostname_only(alias):
+    client, app = alias
+    before = app.state.db.one("SELECT * FROM owner")
+    assert sign_in(client, "short.example", "kax") == 200
+    assert sign_in(client, "short.example", "me@long.example") == 200  # the account's own name works everywhere
+    assert sign_in(client, "long.example", "me@long.example") == 200
+    assert sign_in(client, "long.example", "kax") == 401 and sign_in(client, "localhost", "kax") == 401
+    assert sign_in(client, "short.example", "kax", "not the password") == 401 and sign_in(client, "short.example", "short") == 401
+    assert sign_in(client, "short.example", "ქაქ") == 401  # not only ASCII
+    assert app.state.db.one("SELECT * FROM owner") == before  # one account, untouched
+
+
+def test_the_short_name_counts_against_the_same_limit(alias):
+    client, _ = alias
+    for number in range(10):
+        assert sign_in(client, "short.example", ("kax", "me@long.example")[number % 2], "not the password") == 401
+    assert sign_in(client, "short.example", "kax") == 429 and sign_in(client, "long.example", "me@long.example") == 429
+    assert sign_in(client, "short.example", "kax", ip="203.0.113.8") == 200
+
+
+def test_without_the_setting_nothing_changes_and_a_mistake_stops_the_start(tmp_path, monkeypatch):
+    assert Settings(data_dir=tmp_path).login_aliases == {}
+    monkeypatch.setenv("AI_MANAGER_LOGIN_ALIASES", " A.example:one , b.example:two,")
+    assert Settings(data_dir=tmp_path).login_aliases == {"a.example": "one", "b.example": "two"}
+    for wrong in ("kax", ":kax", "a.example:", "a.example:x y", "a.example:x,A.example:y", "https://a.example:x"):
+        monkeypatch.setenv("AI_MANAGER_LOGIN_ALIASES", wrong)
+        with pytest.raises(ValueError, match="HOST:NAME"):
+            Settings(data_dir=tmp_path)

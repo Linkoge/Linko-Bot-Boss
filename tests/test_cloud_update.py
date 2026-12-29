@@ -52,7 +52,7 @@ class Units:
 
 
 class Installed:
-    """The service installed from `checkout`, running, with an address, a target, a saved plan, an undo state and keys."""
+    """The service installed from `checkout`, running, with an address, a saved plan, an undo state and keys."""
 
     def __init__(self, checkout, monkeypatch):
         self.checkout, self.folder = Path(checkout), Path(tempfile.mkdtemp(prefix='cu-', dir='/tmp'))  # short: socket paths
@@ -62,7 +62,7 @@ class Installed:
         assert done.returncode == 0, done.stderr
         self.plan = self.paths.plans / ('a' * 32 + '.json')
         self.paths.plans.mkdir(mode=0o700)
-        self.kept = {self.paths.targets: '{"vm": {"domain": "vm-one", "uuid": "u"}}', self.paths.store / 'cloudflare.json': '{"token": "made-up"}',
+        self.kept = {self.paths.store / 'cloudflare.json': '{"token": "made-up"}',
                      self.plan: json.dumps({'id': 'a' * 32, 'kind': 'set', 'operation': 'x', 'created_at': 1, 'expires_at': 2}),
                      self.paths.plans / ('a' * 32 + '.undo'): '{"status": "available"}'}
         for path, text in self.kept.items():
@@ -81,7 +81,7 @@ class Installed:
     def files(self):
         """Everything the installer owns: {path: content}."""
         folders = [self.paths.lib, self.paths.tool, self.paths.unit.parent, self.paths.command.parent, self.paths.config_dir]
-        return {p: p.read_text() for folder in folders for p in folder.rglob('*') if p.is_file() and p != self.paths.targets}
+        return {p: p.read_text() for folder in folders for p in folder.rglob('*') if p.is_file()}
 
     def updater(self, **options):
         return approver.Updater(self.paths, self.units, **{'seconds': self.seconds, **options})
@@ -197,11 +197,11 @@ def test_nothing_can_be_told_to_the_updater_but_the_two_words(service, data):
 
 @pytest.mark.parametrize('case, said', [
     ('crash', 'is not running'), ('syntax', 'installation failed'), ('silent', 'does not answer'), ('other', 'not the deployed one'),
-    ('protocol', 'protocol does not match'), ('targets', 'targets, saved plans or keys changed'), ('hang', 'TimeoutExpired')])
+    ('protocol', 'protocol does not match'), ('plans', 'saved plans or keys changed'), ('hang', 'TimeoutExpired')])
 def test_an_unhealthy_version_is_put_back_at_once(service, monkeypatch, case, said):
     edits = {'crash': (SERVE, '    raise SystemExit(1)\n'), 'syntax': (VERSION, 'VERSION = ('),
              'silent': (SERVE, '    time.sleep(100)\n' + SERVE), 'other': ("{'protocol': PROTOCOL, 'version': self.version", "{'protocol': PROTOCOL, 'version': {}"),
-             'protocol': ("{'protocol': PROTOCOL,", "{'protocol': 0,"), 'targets': (SERVE, SERVE + "    paths.targets.write_text('{}')\n"),
+             'protocol': ("{'protocol': PROTOCOL,", "{'protocol': 0,"), 'plans': (SERVE, SERVE + "    [p.write_text(p.read_text() + ' ') for p in paths.plans.glob('*.json')]\n"),
              'hang': ('def install(paths,', 'def install(*_, **__):\n    time.sleep(100)\n\n\ndef unused(paths,')}
     service.seconds = 2
     if case == 'syntax':  # the list of files can still be read: only running the file shows the mistake
@@ -210,7 +210,7 @@ def test_an_unhealthy_version_is_put_back_at_once(service, monkeypatch, case, sa
     if case == 'hang':
         real = subprocess.run
         monkeypatch.setattr(approver.subprocess, 'run', lambda argv, **more: real(argv, **{**more, 'timeout': 1} if 'install' in argv else more))
-    if case == 'targets':  # the owner's own list is not the installer's to put back: only the change of it is noticed
+    if case == 'plans':  # a saved plan is not the installer's to put back: only the change of it is noticed
         reply = service.updater().answer(UPDATE)
         assert said in reply['error'] and service.files() == service.version
         return

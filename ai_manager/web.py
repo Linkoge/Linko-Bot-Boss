@@ -1033,7 +1033,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     async def login(body: LoginBody, request: Request):
         try:
             token, csrf = await asyncio.to_thread(
-                auth.login, body.username, body.password, client_ip(request, trusted_proxies)
+                auth.login, body.username, body.password, client_ip(request, trusted_proxies), request.url.hostname
             )
         except ValueError as error:
             raise HTTPException(429 if "Too many" in str(error) else 401, str(error)) from error

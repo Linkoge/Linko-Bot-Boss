@@ -10,12 +10,13 @@ code of the same user, so the app never runs such code as its own user (README "
 limits). Standard library only, and for joining VMs the system's python3-libvirt.
 
   sudo python3 scripts/cloud_approver.py install --origin https://HOSTNAME.TAILNET.ts.net:8787     from the checkout
-  sudo linko-cloud-approver status | targets | target-add NAME VM | target-remove NAME | uninstall [--purge]
+  sudo linko-cloud-approver status | vms | uninstall [--purge]
 
   install    copy the program into /usr/local/lib/linko-cloud-approver (root-owned; replaced files are backed up), install the
              key tool (scripts/linko_cloud.py) in /usr/local/lib/linko-cloud, write the units and start them. Safe to repeat.
              Needed once: from then on a deploy that changes one of these files updates the installed copy itself.
   serve      (the service's unit) answer requests.
+  session    (the session unit, as the app user, one per connection of the service) reach that user's own VMs, which root cannot.
   update     (the updater's unit, one per connection of scripts/deploy.py) install the same fixed list of files from the
              commit the checkout is at, or put the version before that back.
 
@@ -47,23 +48,25 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = '2026.12.27.1'  # the installed copy runs outside the repository: bump on every change
+VERSION = '2026.12.29.1'  # the installed copy runs outside the repository: bump on every change
 HERE = Path(__file__).resolve().parent
 UNIT_NAME = 'linko-cloud-approver.service'
-UPDATE_NAME = 'linko-cloud-update'  # .socket and @.service
+UPDATE_NAME, SESSION_NAME = 'linko-cloud-update', 'linko-cloud-session'  # .socket and @.service
+DAILY_NAME = 'linko-daily-check'  # .timer and .service
 PYTHON, SYSTEMCTL = '/usr/bin/python3', '/usr/bin/systemctl'
 COMMAND = 'sudo linko-cloud-approver'
-SOURCES = {'cloud_atlas.py': 'scripts/cloud_atlas.py', 'cloud_approver.py': 'scripts/cloud_approver.py', 'cloud_operations.py': 'scripts/cloud_operations.py',
-           'risk.py': 'ai_manager/risk.py', 'dns_rules.py': 'ai_manager/dns_rules.py'}
+SOURCES = {'cloud_vm.py': 'scripts/cloud_vm.py', 'cloud_approver.py': 'scripts/cloud_approver.py', 'cloud_operations.py': 'scripts/cloud_operations.py',
+           'daily_check.py': 'scripts/daily_check.py', 'risk.py': 'ai_manager/risk.py', 'dns_rules.py': 'ai_manager/dns_rules.py'}
 TOOL = {'linko_cloud.py': ('scripts/linko_cloud.py', 0o755), 'test_linko_cloud.py': ('tests/test_linko_cloud.py', 0o644)}
-MAX_KEPT, MAX_TARGETS, MAX_CONNECTIONS = 100, 50, 8
+MAX_KEPT, MAX_CONNECTIONS = 100, 8
 MAX_REQUEST, MAX_CALL_REQUEST, MAX_SHOWN, MAX_LOG = 2_000_000, 12_000_000, 150_000, 1_000_000
 READ_SECONDS, SEND_SECONDS = 30, 30
 FINISH_SECONDS = 580  # a stop waits this long for a change that is running: longer than any change takes
 UPDATE_SECONDS, RESTORE_SECONDS = 1200, 3600  # one update altogether; how long afterwards it can be taken back
 CHANGE_ID = re.compile('[0-9a-f]{32}')
 TURN_SECONDS = 10  # how long a request waits for the change before it
-PROTOCOL = 5
+PROTOCOL = 6
+VMS_SECONDS = 60  # how old the list of VMs in `status` may be; a request about a VM always looks again
 
 
 def _load(name):
@@ -80,7 +83,7 @@ def _load(name):
 if __name__ == '__main__':
     sys.dont_write_bytecode = True  # root must not leave files in the checkout
 cloud, operations, risk, dns_rules = (_load(n) for n in ('linko_cloud', 'cloud_operations', 'risk', 'dns_rules'))
-atlas = _load('cloud_atlas')
+cloud_vm = _load('cloud_vm')
 Refused, Unknown, plain = operations.Refused, operations.Unknown, operations.plain
 
 
@@ -94,14 +97,17 @@ class Paths:
         self.lib, self.tool = at('/usr/local/lib/linko-cloud-approver'), at('/usr/local/lib/linko-cloud')
         self.manifest = self.lib / 'manifest.json'
         self.config_dir = at('/etc/linko/cloud-approver')  # read-only for the service: only root commands write here
-        self.config, self.targets = self.config_dir / 'config.json', self.config_dir / 'targets.json'
+        self.config = self.config_dir / 'config.json'
         self.state = at('/var/lib/linko-cloud-approver')
         self.plans = self.state / 'plans'
         self.log = at('/var/log/linko-cloud-approver/audit.log')
         self.unit = at(f'/etc/systemd/system/{UNIT_NAME}')
         self.socket = at('/run/linko-cloud-approver/approver.sock')
         self.update_socket = at('/run/linko-cloud-update/update.sock')  # its own folder: the other one goes when the service stops
-        self.update_units = tuple(at(f'/etc/systemd/system/{UPDATE_NAME}{kind}') for kind in ('.socket', '@.service'))
+        self.session_socket = at('/run/linko-cloud-session/session.sock')
+        self.update_units, self.session_units = (tuple(at(f'/etc/systemd/system/{name}{kind}') for kind in ('.socket', '@.service'))
+                                                 for name in (UPDATE_NAME, SESSION_NAME))
+        self.daily_units = tuple(at(f'/etc/systemd/system/{DAILY_NAME}{kind}') for kind in ('.timer', '.service'))
         self.command = at('/usr/local/sbin/linko-cloud-approver')
         self.wrappers = {at('/usr/local/bin/cloud-keys'): ('', 0o755), at('/usr/local/sbin/linko-cloudflare'): ('api cloudflare ', 0o750),
                          at('/usr/local/sbin/linko-tailscale'): ('api tailscale ', 0o750)}
@@ -185,17 +191,16 @@ def bounded(work, seconds):
 
 
 class Libvirt:
-    """Main's own VMs. Commands go to the QEMU guest agent inside this process, never through a command line."""
+    """Main's own VMs at one libvirt address. Commands go to the QEMU guest agent inside this process, never through a command line."""
 
-    def __init__(self):
+    def __init__(self, address='qemu:///system'):
         import libvirt
         import libvirt_qemu
         libvirt.registerErrorHandler(lambda *_: None, None)  # nothing of ours may reach the journal
-        self.connection, self.qemu = libvirt.open('qemu:///system'), libvirt_qemu
+        self.connection, self.qemu = libvirt.open(address), libvirt_qemu
 
-    def find(self, name):
-        """The uuid of a VM by name."""
-        return self.connection.lookupByName(name).UUIDString()
+    def all(self):
+        return [{'name': d.name(), 'uuid': d.UUIDString(), 'running': bool(d.isActive())} for d in self.connection.listAllDomains()]
 
     def agent(self, target, command, seconds):
         domain = self.connection.lookupByUUIDString(target['uuid'])
@@ -207,18 +212,100 @@ class Libvirt:
         self.connection.close()
 
 
+class Session:
+    """The app user's own VMs (qemu:///session). Only that user reaches them, so the session unit runs `session` as that user."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(30)
+        self.sock.connect(str(path))
+        self.stream = self.sock.makefile('rwb')
+
+    def ask(self, do, *args):
+        self.stream.write((json.dumps([do, *args]) + '\n').encode())
+        self.stream.flush()
+        reply = json.loads(self.stream.readline(MAX_REQUEST))
+        if 'ok' not in reply:
+            raise RuntimeError(reply.get('error'))
+        return reply['ok']
+
+    def all(self):
+        return self.ask('all')
+
+    def agent(self, target, command, seconds):
+        return self.ask('agent', target, command, seconds)
+
+    def close(self):
+        self.stream.close()
+        self.sock.close()
+
+
+def session(connection=None, connect=lambda: Libvirt('qemu:///session')):
+    """The other end of Session: the same two calls for the VMs of the user it runs as. It answers root only and keeps nothing."""
+    harden()
+    connection = connection or socket.socket(fileno=os.dup(0))
+    with connection, connection.makefile('rwb') as stream:
+        if peer_uid(connection) not in (0, os.getuid()):
+            raise SystemExit('not root')
+        link = None
+        while line := stream.readline(MAX_REQUEST):
+            try:
+                do, *args = json.loads(line)
+                link = link or connect()
+                reply = {'ok': {'all': link.all, 'agent': link.agent}[do](*args)}
+            except Exception as error:
+                reply = {'error': type(error).__name__}
+            stream.write((json.dumps(reply) + '\n').encode())
+            stream.flush()
+
+
 class Guests:
-    """The two fixed scripts run inside a target VM. A key travels only as the input of the second one."""
+    """Every VM of Main, looked up when it is asked for, and the two fixed scripts run inside one. A key travels only as the input
+    of the second one. `links`: the libvirt address the owner knows -> how to reach it."""
     PATH = 'PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin; export PATH; '
     PROBE = PATH + 'command -v tailscale >/dev/null 2>&1 || exit 40; exec timeout 10 tailscale status --json --peers=false 2>/dev/null'
     JOIN = PATH + 'exec timeout 90 tailscale up --auth-key=file:/dev/stdin --timeout=80s >/dev/null 2>&1'  # no file is written
 
-    def __init__(self, connect=Libvirt, wait=time.sleep):
-        self.connect, self.wait = connect, wait
+    def __init__(self, links, wait=time.sleep):
+        self.links, self.wait = links, wait
+
+    def vms(self):
+        """([{name, uuid, running, where}] of every VM now, {address that did not answer: why})."""
+        found, problems = [], {}
+        for where, connect in self.links.items():
+            def look():
+                link = connect()
+                try:
+                    return link.all()
+                finally:
+                    link.close()
+            try:
+                found += [{**vm, 'where': where} for vm in bounded(look, 15)]
+            except Exception as error:
+                problems[where] = type(error).__name__
+        return sorted(found, key=lambda vm: (vm['name'], vm['where'])), problems
+
+    def find(self, name):
+        """The one VM with this name, pinned by its uuid."""
+        vms, problems = self.vms()
+        same = [vm for vm in vms if vm['name'] == name]
+        if problems:  # the name could be there too
+            raise Refused('libvirt', f'The VMs of {" and ".join(problems)} cannot be read ({", ".join(problems.values())}), so it is not certain which VM is meant. '
+                                     'Next step: the host agent checks libvirt on Main with `sudo linko-cloud-approver vms`; then ask again. Nothing was changed.')
+        if len(same) > 1:
+            raise Refused('ambiguous_vm', f'Main has {len(same)} VMs named {operations.quote(name)}: in {" and ".join(vm["where"] for vm in same)}. Next step: rename one '
+                                          'while it is off (virsh -c ADDRESS domrename OLD NEW), then ask again. Nothing was changed.')
+        if not same:
+            raise Refused('unknown_target', f'Main has no VM named {operations.quote(name)}. Its VMs now: {", ".join(operations.quote(vm["name"]) for vm in vms) or "none"}. '
+                                            'Next step: ask again with one of these names. Nothing was changed.')
+        return {'domain': name, 'uuid': same[0]['uuid'], 'where': same[0]['where']}
+
+    def running(self, target):
+        return any(vm['running'] for vm in self.vms()[0] if vm['uuid'] == target['uuid'])
 
     def run(self, target, script, data=None, seconds=20):
         """(exit code, output) of a fixed script in the VM. Raises anything when the VM does not answer."""
-        link = self.connect()
+        link = self.links[target['where']]()
         try:
             def ask(execute, **arguments):
                 return json.loads(link.agent(target, {'execute': execute, 'arguments': arguments}, 10))['return']
@@ -249,11 +336,16 @@ class Guests:
         try:
             state = self.state(target)
         except Exception:
-            raise Refused('target_unreachable', f'The VM {name} does not answer (is it running, with the QEMU guest agent?). No key was created.') from None
+            raise Refused('target_unreachable', (
+                f'The VM {name} runs, but its QEMU guest agent does not answer. Next step, in the VM: sudo apt install qemu-guest-agent && sudo systemctl start '
+                'qemu-guest-agent.' if self.running(target) else
+                f'The VM {name} is switched off. Next step: start it with virsh -c {target["where"]} start {target["domain"]}.')
+                + ' The host agent can do that; then ask again. No key was created.') from None
         if state != 'free':
-            raise Refused(f'target_{state}', {'missing': f'Tailscale is not installed in the VM {name}. No key was created.',
-                                              'stopped': f'Tailscale does not run in the VM {name}. No key was created.',
-                                              'joined': f'The VM {name} already belongs to a tailnet. No key was created.'}[state])
+            raise Refused(f'target_{state}', {
+                'missing': f'Tailscale is not installed in the VM {name}. Next step: the host agent installs it there from https://tailscale.com/install.sh; then ask again.',
+                'stopped': f'Tailscale does not run in the VM {name}. Next step, in the VM: sudo systemctl enable --now tailscaled; then ask again.',
+                'joined': f'The VM {name} already belongs to a tailnet.'}[state] + ' No key was created.')
 
     def identity(self, target):
         code, output = bounded(lambda: self.run(target, self.PROBE), 45)
@@ -279,7 +371,8 @@ class Guests:
 
 ACTIONS = {  # action -> (needed, optional) arguments
     'status': ((), ()), 'operations': ((), ()), 'call': (('service', 'method', 'path'), ('body', 'body_base64', 'content_type')),
-    'change': (('operation', 'args'), ('state',)), 'undo': (('change_id',), ('state',)), 'atlas': ((), ('state',)), 'list': ((), ())}
+    'change': (('operation', 'args'), ('state',)), 'undo': (('change_id',), ('state',)), 'connect': (('vm',), ('tag', 'ports', 'state')),
+    'list': ((), ()), 'vms': ((), ())}
 # Reads that hand out secrets as their normal answer, on top of the ones the key tool refuses.
 SECRET_READS = re.compile(r'/(?:storage/kv/namespaces/[^/]+/(?:values|bulk)|stream/(?:live_inputs|keys)|images/v1/keys|logpush|secrets_store)(?:/|$)')
 SECRET_FIELD = re.compile(r'(?i)(secret|passw|passphrase|private_?key|api_?key|credential|psk|stream_?key|destination_conf)')
@@ -301,7 +394,9 @@ def rights(value):
 
 class Approver:
     def __init__(self, paths, guests=None, now=time.time, clock=time.monotonic, sleep=time.sleep):
-        self.paths, self.guests, self.now, self.clock, self.sleep = paths, guests or Guests(), now, clock, sleep
+        self.paths, self.now, self.clock, self.sleep = paths, now, clock, sleep
+        self.guests = guests or Guests({'qemu:///system': Libvirt, 'qemu:///session': lambda: Session(paths.session_socket)})
+        self.seen = None  # (when, the VMs) for `status`
         self.config = read_json(paths.config)
         if not self.config:
             raise SystemExit(f'{paths.config} is missing or damaged: install again')
@@ -362,7 +457,7 @@ class Approver:
                 self.file(change['id'], kind).unlink(missing_ok=True)
 
     def planner(self, api):
-        return operations.Planner(api, risk, dns_rules, self.guests, read_json(self.paths.targets, {}), urlsplit(self.config['origin']).hostname)
+        return operations.Planner(api, risk, dns_rules, self.guests, urlsplit(self.config['origin']).hostname)
 
     # requests
 
@@ -383,14 +478,30 @@ class Approver:
             code, text = 'unreachable', 'Tailscale or Cloudflare could not be reached or is having trouble. Nothing was changed.'
         except Exception as error:
             code, text = 'internal', f'Internal error ({type(error).__name__}).'
-        if action not in ('status', 'list', 'operations'):
+        if action not in ('status', 'list', 'operations', 'vms'):
             self.audit('refused', action=action if isinstance(action, str) and action in ACTIONS else '?', code=code)
         return {'ok': False, 'code': code, 'error': text}
 
     def status(self):
         return {'protocol': PROTOCOL, 'version': self.version, 'origin': self.config['origin'],
                 'keys': {s: cloud.saved(s) is not None for s in cloud.SERVICES},
-                'applying': self.applying.locked(), 'targets': sorted(read_json(self.paths.targets, {}))}
+                'applying': self.applying.locked(), 'vms': self.known_vms()}
+
+    def known_vms(self):
+        """For the app's page and prompt, which ask often: at most VMS_SECONDS old, and a slow libvirt only makes it older."""
+        def look():
+            self.seen = (self.clock(), [{k: vm[k] for k in ('name', 'where', 'running')} for vm in self.guests.vms()[0]])
+        if not self.seen or self.clock() - self.seen[0] > VMS_SECONDS:
+            with contextlib.suppress(TimeoutError):
+                bounded(look, 2)
+        return self.seen[1] if self.seen else []
+
+    def vms(self):
+        """Reads only: every VM as `connect` would find it, and what is wrong with the look-up."""
+        found, problems = self.guests.vms()
+        names = [vm['name'] for vm in found]
+        return {'vms': found, 'problems': [*(f'The VMs of {where} cannot be read ({why}).' for where, why in problems.items()), *(
+            f'Main has more than one VM named {operations.quote(name)}.' for name in sorted({n for n in names if names.count(n) > 1}))]}
 
     def operations(self):
         return operations.describe()
@@ -436,12 +547,13 @@ class Approver:
             raise Refused('changed', 'Something changed since the owner was asked, so nothing was sent.')
         return state is not None
 
-    def atlas(self, state=None):
+    def connect(self, vm, tag=None, ports=None, state=None):
+        wanted = operations.check_vm(vm, tag, ports)
         with self.turn():
-            job = atlas.Atlas(self, operations.Api(cloud), operations)
+            job = cloud_vm.Vm(self, operations.Api(cloud), operations, *wanted)
             plan = job.plan()
             if not plan['left']:
-                return {'operation': plan['operation'], 'status': 'done', 'code': '', 'text': 'Atlas is already connected; there was nothing left to do.'}
+                return {'operation': plan['operation'], 'status': 'done', 'code': '', 'text': f'The VM {job.vm} is already connected as {job.tag}; there was nothing left to do.'}
             if self.agreed(state, plan['state']):
                 return job.run()
         self.audit('asked', operation=plan['operation'], asks='access')
@@ -739,6 +851,59 @@ MemoryMax=512M
 [Install]
 WantedBy=multi-user.target
 """
+# Runs as the app user, with that user's libvirt. It may have to start that user's libvirt daemon, which others then use too: so
+# the daemon stays when the unit ends (it stops by itself when idle) and nothing here narrows what it may do.
+SESSION_SOCKET = f"""[Unit]
+Description=Linko Bot Boss cloud approver: the app user's own VMs
+
+[Socket]
+ListenStream=/run/{SESSION_NAME}/session.sock
+Accept=yes
+SocketUser=root
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
+"""
+SESSION_UNIT = f"""[Unit]
+Description=Linko Bot Boss cloud approver: one look at the app user's own VMs
+
+[Service]
+User=@USER@
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+ExecStart={PYTHON} -I /usr/local/lib/linko-cloud-approver/cloud_approver.py session
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=600
+KillMode=process
+"""
+DAILY_TIMER = """[Unit]
+Description=Linko Bot Boss daily check of the host agent and the VM look-up
+
+[Timer]
+OnCalendar=*-*-* 09:00:00
+RandomizedDelaySec=5m
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
+"""
+DAILY_UNIT = f"""[Unit]
+Description=Linko Bot Boss daily check: silent when all is well, a message in the chat when not
+After=network-online.target {UNIT_NAME}
+
+[Service]
+Type=oneshot
+ExecStart={PYTHON} -I /usr/local/lib/linko-cloud-approver/daily_check.py
+SuccessExitStatus=1
+TimeoutStartSec=600
+UMask=0077
+PrivateTmp=yes
+"""
 UPDATE_SOCKET = f"""[Unit]
 Description=Linko Bot Boss cloud approver: updates that belong to a deploy
 
@@ -877,8 +1042,9 @@ def install(paths, origin=None, user=None, checkout=None, run=subprocess.run, ou
     installer.put(paths.command, f'#!/bin/sh\nexec {PYTHON} -I /usr/local/lib/linko-cloud-approver/cloud_approver.py "$@"\n', 0o750)
     installer.put(paths.config, json.dumps({'user': account.pw_name, 'uid': account.pw_uid, 'origin': origin,
                                              'checkout': str(before['checkout'] if saved else checkout or repo)}, indent=1), 0o600)
-    for path, text in ((paths.unit, UNIT_TEXT), *zip(paths.update_units, (UPDATE_SOCKET.replace('@USER@', account.pw_name), UPDATE_UNIT))):
-        installer.put(path, text, 0o644)
+    for path, text in ((paths.unit, UNIT_TEXT), *zip(
+            (*paths.update_units, *paths.session_units, *paths.daily_units), (UPDATE_SOCKET, UPDATE_UNIT, SESSION_SOCKET, SESSION_UNIT, DAILY_TIMER, DAILY_UNIT))):
+        installer.put(path, text.replace('@USER@', account.pw_name).replace('@UID@', str(account.pw_uid)), 0o644)
     earlier = (read_json(paths.manifest) or {}).get('files') or {}
     for source in set(earlier) - set(hashes):  # no longer part of it
         installer.remove(paths.lib / Path(source).name)
@@ -888,8 +1054,9 @@ def install(paths, origin=None, user=None, checkout=None, run=subprocess.run, ou
     for path in paths.old:
         installer.remove(path)
     if paths.real:
-        socket_unit = f'{UPDATE_NAME}.socket'
-        for argv in (['daemon-reload'], ['enable', UNIT_NAME, socket_unit], ['restart' if installer.changed else 'start', UNIT_NAME],
+        socket_unit, session_unit = f'{UPDATE_NAME}.socket', f'{SESSION_NAME}.socket'
+        for argv in (['daemon-reload'], ['enable', UNIT_NAME, socket_unit, session_unit], ['enable', '--now', f'{DAILY_NAME}.timer'],
+                     ['restart' if paths.session_units[0] in installer.changed else 'start', session_unit], ['restart' if installer.changed else 'start', UNIT_NAME],
                      ['restart' if paths.update_units[0] in installer.changed and not saved else 'start', socket_unit]):
             run([SYSTEMCTL, *argv], check=True, timeout=FINISH_SECONDS + 60)
     output(f'{"Installed" if installer.changed else "Already up to date"}: {paths.lib}, app user {account.pw_name}, address {origin}.')
@@ -900,15 +1067,15 @@ def install(paths, origin=None, user=None, checkout=None, run=subprocess.run, ou
 
 def uninstall(paths, purge=False, run=subprocess.run, output=print):
     if paths.real:
-        run([SYSTEMCTL, 'disable', '--now', f'{UPDATE_NAME}.socket', UNIT_NAME], timeout=FINISH_SECONDS + 60)
-    for path in (paths.unit, *paths.update_units, paths.command, paths.socket, paths.update_socket):
+        run([SYSTEMCTL, 'disable', '--now', f'{DAILY_NAME}.timer', f'{UPDATE_NAME}.socket', f'{SESSION_NAME}.socket', UNIT_NAME], timeout=FINISH_SECONDS + 60)
+    for path in (paths.unit, *paths.update_units, *paths.session_units, *paths.daily_units, paths.command, paths.socket, paths.update_socket, paths.session_socket):
         path.unlink(missing_ok=True)
     for folder in (paths.lib, *((paths.config_dir, paths.state, paths.log.parent) if purge else ())):
         shutil.rmtree(folder, ignore_errors=True)
     if paths.real:
         run([SYSTEMCTL, 'daemon-reload'], timeout=60)
     output('The cloud approver is removed. The key tool (cloud-keys, linko-cloudflare, linko-tailscale) and the keys stay' + (
-        '.' if purge else f'; so do the VM list, saved undo states and the log (add --purge to remove {paths.config_dir}, {paths.state}, {paths.log.parent}).'))
+        '.' if purge else f'; so do saved undo states and the log (add --purge to remove {paths.config_dir}, {paths.state}, {paths.log.parent}).'))
     if paths.backup.is_dir():
         output(f'Files replaced by install, including an earlier key tool: {paths.backup}')
 
@@ -992,9 +1159,9 @@ class Updater:
     # what has to stay as it is, and whether the service answers
 
     def kept(self):
-        """Digests of the address, targets, saved plans and keys."""
+        """Digests of the address, saved plans and keys."""
         config = read_json(self.paths.config, {})
-        files = [self.paths.targets, *sorted(self.paths.plans.glob('*.json')), *sorted(self.paths.store.glob('*.json'))]
+        files = [*sorted(self.paths.plans.glob('*.json')), *sorted(self.paths.store.glob('*.json'))]
         return {'config': {k: config.get(k) for k in ('user', 'uid', 'origin', 'checkout')},
                 **{str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()}}
 
@@ -1045,7 +1212,7 @@ class Updater:
                 problem = self.wait(lambda now: 'the running version is not the deployed one' if (now.get('version') or {}).get('files') != hashes
                                     else 'its protocol does not match' if now.get('protocol') != protocol else '')
             if not problem and self.kept() != before:
-                problem = 'its address, targets, saved plans or keys changed'
+                problem = 'its address, saved plans or keys changed'
         except Exception as error:
             problem = f'internal error ({type(error).__name__})'
         shutil.rmtree(copy, ignore_errors=True)
@@ -1083,43 +1250,21 @@ def update(paths, connection=None, units=None, **options):
         connection.sendall((json.dumps(reply) + '\n').encode())
 
 
-def list_targets(paths, output=print):
-    found = read_json(paths.targets, {})
-    for name, t in sorted(found.items()):
-        output(f'{name}  VM {t["domain"]}  {t["uuid"]}')
-    if not found:
-        output(f'The target list is empty: no VM can be joined. Add one: {COMMAND} target-add NAME VM')
-
-
-def add_target(paths, name, domain, connect=Libvirt, output=print):
-    if not re.fullmatch('[a-z0-9][a-z0-9-]{0,40}', name) or not re.fullmatch('[A-Za-z0-9_.+-]{1,100}', domain):
-        raise SystemExit('NAME: small letters, digits and - ; VM: the name virsh list shows')
-    found = read_json(paths.targets, {})
-    if name in found or len(found) >= MAX_TARGETS:
-        raise SystemExit('This target exists already, or the list is full: remove one first')
+def list_vms(paths, output=print):
+    """What the running service sees, asked over its socket."""
     try:
-        link = connect()
-    except ImportError:
-        raise SystemExit('The package python3-libvirt is missing: sudo apt install python3-libvirt') from None
-    except Exception:
-        raise SystemExit('libvirt does not answer on this machine') from None
-    try:
-        uuid = str(link.find(domain))
-    except Exception:
-        raise SystemExit(f'libvirt has no VM named {domain}') from None
-    finally:
-        link.close()
-    write_file(paths.targets, json.dumps(found | {name: {'domain': domain, 'uuid': uuid}}, indent=1))
-    output(f'Added: {name} is the VM {domain} ({uuid}).')
-
-
-def remove_target(paths, name, output=print):
-    found = read_json(paths.targets, {})
-    if name not in found:
-        raise SystemExit('There is no such target')
-    del found[name]
-    write_file(paths.targets, json.dumps(found, indent=1))
-    output('Removed.')
+        with socket.socket(socket.AF_UNIX) as link:
+            link.settimeout(60)
+            link.connect(str(paths.socket))
+            link.sendall(b'{"action": "vms", "args": {}}\n')
+            with link.makefile('rb') as stream:
+                found = json.loads(stream.readline(MAX_REQUEST))['result']
+    except (OSError, ValueError, KeyError):
+        return output(f'VMs: the service does not answer. Next step: {SYSTEMCTL} restart {UNIT_NAME}')
+    for vm in found['vms']:
+        output(f'VM {plain(vm["name"])}  {vm["where"]}  {vm["uuid"]}  {"running" if vm["running"] else "off"}')
+    for problem in found['problems']:
+        output(problem)
 
 
 def show_status(paths, run=subprocess.run, output=print):
@@ -1134,7 +1279,7 @@ def show_status(paths, run=subprocess.run, output=print):
         path = installed.get(source)
         same = path and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
         output(f'  {source} {digest[:16]}{"" if same else "  CHANGED since it was installed"}')
-    list_targets(paths, output)
+    list_vms(paths, output)
 
 
 def main(argv=None):
@@ -1146,22 +1291,18 @@ def main(argv=None):
     add.add_argument('--origin', help='exact https address of Bot Boss in the browser (kept on later installs)')
     add.add_argument('--user', help="the app user (default: the checkout's owner)")
     add.add_argument('--saved', type=Path, help=argparse.SUPPRESS)  # the updater
-    commands.add_parser('uninstall').add_argument('--purge', action='store_true', help='also remove the VM list, saved undo states and the log')
-    target = commands.add_parser('target-add')
-    target.add_argument('name')
-    target.add_argument('vm')
-    commands.add_parser('target-remove').add_argument('name')
-    for name in ('status', 'targets', 'serve', 'update'):
+    commands.add_parser('uninstall').add_argument('--purge', action='store_true', help='also remove saved undo states and the log')
+    for name in ('status', 'vms', 'serve', 'session', 'update'):
         commands.add_parser(name)
     args = parser.parse_args(argv)
     paths = Paths(args.root)
+    if args.command == 'session':
+        return session()
     if paths.real and os.geteuid() != 0:
         raise SystemExit('Only root may use this: put sudo in front.')
     os.umask(0o077)
     {'install': lambda: install(paths, args.origin, args.user, saved=args.saved), 'uninstall': lambda: uninstall(paths, args.purge),
-     'targets': lambda: list_targets(paths),
-     'target-add': lambda: add_target(paths, args.name, args.vm), 'target-remove': lambda: remove_target(paths, args.name),
-     'status': lambda: show_status(paths), 'serve': lambda: serve(paths), 'update': lambda: update(paths)}[args.command]()
+     'vms': lambda: list_vms(paths), 'status': lambda: show_status(paths), 'serve': lambda: serve(paths), 'update': lambda: update(paths)}[args.command]()
     return 0
 
 

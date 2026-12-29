@@ -15,7 +15,7 @@ import uvicorn
 from fake_codex import FakeServer
 from playwright.sync_api import expect, sync_playwright
 from test_cloud_access import box, cloud_install, nothing_installed  # noqa: F401 -- fixtures
-from test_cloud_atlas import rows  # noqa: F401 -- fixture
+from test_cloud_vm import rows  # noqa: F401 -- fixture
 
 from ai_manager import cloud_access
 from ai_manager.config import Settings

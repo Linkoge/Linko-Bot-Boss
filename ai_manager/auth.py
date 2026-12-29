@@ -74,13 +74,17 @@ class Auth:
                 raise ValueError("Too many attempts; try again in 15 minutes")
             conn.execute("INSERT INTO login_attempts VALUES(?,?)", (ip, now))
 
-    def login(self, username, password, ip):
+    def login(self, username, password, ip, host=""):
+        """The one owner account, by its login name or by the short name set for `host` (Settings.login_aliases)."""
         now = time.time()
         self.throttle(ip)
         owner = self.db.one("SELECT * FROM owner")
         try:
             self.hasher.verify(owner["password_hash"] if owner else self.dummy_hash, password)
-            valid = owner and hmac.compare_digest(owner["username"], username)
+            names = [owner["username"]] if owner else []
+            if alias := self.settings.login_aliases.get((host or "").lower().rstrip(".")):
+                names.append(alias)
+            valid = owner and any([hmac.compare_digest(name.encode(), username.encode()) for name in names])
         except VerificationError:
             valid = False
         if not valid:
