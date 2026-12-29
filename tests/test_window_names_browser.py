@@ -47,7 +47,9 @@ def test_window_headers(page, width, height):
         assert title.inner_text().strip(), key
         assert title.evaluate('n=>getComputedStyle(n).fontSize') == '13px', key
         expect(close).to_have_count(1)
-        a, b = title.bounding_box(), close.bounding_box()
+        # Both at one moment: a centered dialog moves while its content loads.
+        a, b = title.evaluate("""(title,close)=>[title,close].map(n=>{
+            const {x,y,width,height}=n.getBoundingClientRect();return {x,y,width,height};})""", close.element_handle())
         assert 0 <= a['x'] < a['x'] + a['width'] <= b['x'] + 1 and b['x'] + b['width'] <= width + 1, key
         assert a['y'] < b['y'] + b['height'] and b['y'] < a['y'] + a['height'], key
         close.click()

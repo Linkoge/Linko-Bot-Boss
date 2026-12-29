@@ -66,3 +66,8 @@ Do: run it from the workspace root with absolute image paths, then check `ls .li
 When: a worker runs `tests/test_self_update.py` or `tests/test_version_browser.py` in its own worktree.
 Symptom: `This user does not own the checkout; install deploy as its owner`, or a wait on `deploy_installed===true` times out.
 Do: copy the tracked files into a fresh `mktemp -d` Git repo and run those files there; do not change the tests.
+
+### Eleventh sign-in of a shared browser server is refused (last helped 2026-12-30)
+When: you add tests to a browser file whose module-scoped server is signed in to once per test; parallel runs (`-n`) hide it.
+Symptom: the later tests end as `ERROR` in the fixture with `Page.wait_for_function: Timeout 10000ms exceeded` after the login.
+Do: delete the disposable server's `login_attempts` rows before each sign-in, as `tests/test_connections_browser.py` does; run the file without `-n`.

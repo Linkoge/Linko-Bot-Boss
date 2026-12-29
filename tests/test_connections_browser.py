@@ -75,6 +75,7 @@ def page(request, site):
     page.set_default_timeout(10000)
     page.size, page.db, page.errors = request.param, db, []
     page.on("pageerror", lambda error: page.errors.append(str(error)))
+    db.run("DELETE FROM login_attempts")  # every test signs in, and the app allows ten attempts in 15 minutes
     page.goto(url)
     page.locator("#username").fill("owner")
     page.locator("#password").fill(PASSWORD)
