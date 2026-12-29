@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import subprocess
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -110,10 +111,21 @@ class Network:
             self.main.messaging.set_stage(*self.edge, stage)
         await self.sync()
 
-    async def pump(self):
-        while True:
-            await self.sync()
-            await asyncio.sleep(0.005)
+    @asynccontextmanager
+    async def polling(self):
+        """Main polls all the time. It ends between two polls: cancelling one would also cancel Main's own jobs."""
+        going = True
+
+        async def pump():
+            while going:
+                await self.sync()
+                await asyncio.sleep(0.005)
+        task = asyncio.create_task(pump())
+        try:
+            yield
+        finally:
+            going = False
+            await task
 
     async def ask(self, *calls, vm=None, project=None):
         """The results of project_read calls in one owner turn; a refusal is returned as its text."""
@@ -128,14 +140,10 @@ class Network:
             return "Done."
 
         vm.server.run = run
-        pump = asyncio.create_task(self.pump())
-        try:
+        async with self.polling():
             await vm.typed(project or self.site, "Use the discount banner")
             await vm.settle()
-        finally:
-            pump.cancel()
-            await asyncio.gather(pump, return_exceptions=True)
-            vm.server.run = None
+        vm.server.run = None
         return results
 
 
@@ -408,13 +416,9 @@ async def test_a_worker_gets_exact_copies_in_its_own_workspace(network):
     vm = network.website
 
     async def copy(**args):
-        pump = asyncio.create_task(network.pump())
-        try:
+        async with network.polling():
             return await vm.messaging.reads.call(network.site, task["lease_owner"], {"action": "copy", "target": "Social", **args},
                                                  task["id"], workspace)
-        finally:
-            pump.cancel()
-            await asyncio.gather(pump, return_exceptions=True)
 
     first = await copy(path="images/banner.png", to="assets/new/banner.png")
     assert first["data"]["copied_to"] == "assets/new/banner.png" and "data" not in first["data"]
