@@ -80,6 +80,7 @@ def test_start_loads_each_thing_once_and_side_by_side(page, browser_context):
 def test_first_visit_prefers_visible_project_over_global_recency(page, browser_context):
     _, _, root = browser_context
     project, chat = make_project(browser_context, count=1)
+    last_used = chat.db.one('SELECT last_used_at FROM projects WHERE id=?', (project,))['last_used_at']
     chat.db.run('UPDATE projects SET last_used_at=? WHERE id=?', (time.time() + 10000, project))
     chat.db.set_setting('global_last_used_at', time.time() + 20000)
     try:
@@ -90,6 +91,7 @@ def test_first_visit_prefers_visible_project_over_global_recency(page, browser_c
         assert page.evaluate('state.project') == project
         assert [path for path in seen if path.startswith('portfolio')] == ['portfolio', f'portfolio?project_id={project}']
     finally:
+        chat.db.run('UPDATE projects SET last_used_at=? WHERE id=?', (last_used, project))
         chat.db.set_setting('global_last_used_at', 0)
 
 

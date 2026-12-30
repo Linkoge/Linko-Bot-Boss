@@ -484,7 +484,7 @@ def test_create_options_require_their_own_tokens_and_link_to_settings(page, miss
 
 
 @pytest.mark.parametrize('width', [1200, 390])
-def test_project_menu_labels_groups_repository_and_global_order(page, browser_app, width):
+def test_project_menu_labels_groups_repository_and_project_order(page, browser_app, width):
     page.set_viewport_size({'width': width, 'height': 800})
     page.evaluate("""()=>{
       state.portfolio.global_last_used_at=Number.MAX_SAFE_INTEGER;
@@ -499,7 +499,7 @@ def test_project_menu_labels_groups_repository_and_global_order(page, browser_ap
     page.locator('#machine-back-button').click()
     tabs = page.locator('#machine-menu .current .machine-menu-projects button').evaluate_all(
         '(buttons)=>buttons.map(b=>b.dataset.project)')
-    assert tabs[-1] == '' and tabs.index('menu-a') < tabs.index('menu-z')
+    assert '' not in tabs and tabs.index('menu-a') < tabs.index('menu-z')
     assert 'menu-stashed' not in tabs
     page.locator('#machine-menu-close').click()
     page.screenshot(path=str(browser_app[2] / f'project-overview-{width}.png'))
@@ -518,10 +518,9 @@ def test_project_menu_labels_groups_repository_and_global_order(page, browser_ap
     assert actions.evaluate('e=>e.nextElementSibling.getAttribute("aria-label")') == 'Settings'
     projects = menu.get_by_role('group', name='Projects and stashed projects')
     ids = projects.locator('button').evaluate_all('(buttons)=>buttons.map(b=>b.dataset.project)')
-    assert ids[0] == 'menu-a' and ids[-2:] == ['menu-z', '']
-    assert projects.locator(':scope > :last-child').get_attribute('data-project') == ''
-    assert projects.locator('[data-project=""] input').count() == 0
-    assert projects.locator('input').count() == len(tabs)  # includes stashed; excludes global
+    assert ids[0] == 'menu-a' and ids[-1] == 'menu-z'
+    assert '' not in ids
+    assert projects.locator('input').count() == len(tabs) + 1  # includes the stashed project
     expect(menu.locator('[data-project=github-rename]')).to_be_enabled()
     menu.locator('summary').click()
     expect(menu.locator('[data-visibility=menu-stashed]')).not_to_be_checked()
@@ -545,9 +544,10 @@ def test_menu_stash_restore_keeps_project_draft(page, width):
     page.set_viewport_size({'width': width, 'height': 800})
     project = page.evaluate('()=>state.project')
     page.locator('#message-input').fill('Retained draft')
+    fallback = page.evaluate("p=>state.portfolio.projects.filter(x=>x.id!==p&&x.visible!==false).sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0]?.id||null", project)
     page.locator('#project-menu-button').click()
     page.locator(f'[data-visibility="{project}"]').uncheck()
-    page.wait_for_function('()=>state.project===null&&state.history?.conversation.project_id===null')
+    page.wait_for_function('id=>state.project===id&&state.history?.conversation.project_id===id', arg=fallback)
     expect(page.locator('#all-projects')).to_have_count(0)
     expect(page.locator('#project-menu')).to_be_visible()
     summary = page.locator('#project-menu summary')
@@ -555,7 +555,7 @@ def test_menu_stash_restore_keeps_project_draft(page, width):
         summary.click()
     page.locator(f'[data-visibility="{project}"]').check()
     page.wait_for_function('(id)=>state.portfolio.projects.find(p=>p.id===id).visible', arg=project)
-    assert page.evaluate('()=>state.project') is None
+    assert page.evaluate('()=>state.project') == fallback
     page.locator(f'#project-menu [data-project="{project}"]').click()
     expect(page.locator('#message-input')).to_have_value('Retained draft')
     page.locator('#machine-back-button').click()
@@ -729,7 +729,7 @@ def test_tapping_any_project_shows_the_conversation(page, width):
     alpha, other = page.evaluate('()=>state.project'), new_project(page)
     page.locator('#message-input').fill('A draft for alpha')
     for source, view in [('tabs', 'todo'), ('menu', 'todo-ideas'), ('tabs', 'tasks'), ('tabs', 'settings'), ('menu', 'memory')]:
-        for target in (other, other, None, None, alpha):  # another project, the selected one again, All Projects
+        for target in (other, other, alpha, alpha, other, alpha):  # switching and selecting the current project
             page.evaluate('view=>showView(view)', view)
             expect_view(page, view)
             if source == 'menu':
@@ -753,11 +753,12 @@ def test_internal_reselection_and_refreshes_keep_the_view(page):
     expect(page.locator('#editor')).not_to_be_visible()
     assert page.evaluate('()=>editorChecks.select') >= 2
     expect_view(page, 'settings')
-    # Stashing the selected project moves to All Projects without leaving the view.
+    # Stashing the selected project chooses another visible project without leaving the view.
     page.evaluate('id=>selectProject(id)', other)
+    fallback = page.evaluate("p=>state.portfolio.projects.filter(x=>x.id!==p&&x.visible!==false).sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0]?.id||null", other)
     page.locator('#project-menu-button').click()
     page.locator(f'#project-menu [data-visibility="{other}"]').click()
-    page.wait_for_function('()=>state.project===null')
+    page.wait_for_function('id=>state.project===id', arg=fallback)
     expect_view(page, 'settings')
 
 
