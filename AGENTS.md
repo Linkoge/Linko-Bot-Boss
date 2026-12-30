@@ -32,11 +32,6 @@ When: you edit `MANAGER_TOOL` in `ai_manager/orchestration.py` (description or s
 Symptom: `tests/test_harness.py::test_default_harnesses_are_byte_for_byte_todays_prompts_and_tools` fails on `digest(...) == TOOL_BEFORE`.
 Do: tell the manager through data it already gets (`result_notice`, manager context); change the tool and `TOOL_BEFORE` together only if it must change.
 
-### A deploy repair round after a parallel task touched the same file (last helped 2026-12-21)
-When: a deploy repair round arrives and main's last commit is "Merge task; preserve user files and save AI versions".
-Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
-Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
-
 ### Test fakes pin internals outside the targeted files (last helped 2026-12-30)
 When: you change the parameters of a function that tests monkeypatch, or a turn makes one more model call (such as the chat title).
 Symptom: turn checks pass, then the full suite fails with `positional arguments but`, `KeyError: 'fixture-title-` or an extra thread.

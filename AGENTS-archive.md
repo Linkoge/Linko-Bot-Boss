@@ -139,3 +139,8 @@ Do: wait for the persisted thread and turn IDs to match the fake history, as in 
 When: you add a label, switch or focusable control to `#harness-menu` (`ai_manager/static/index.html`).
 Symptom: `tests/test_harness_browser.py` fails on the label list or Shift+Tab order; `tests/test_autopilot_browser.py` on the group's height.
 Do: update the label list, focus steps and height bound in the same commit; run both files.
+
+### A deploy repair round after a parallel task touched the same file (last helped 2026-12-21; archived 2026-12-30)
+When: a deploy repair round arrives and main's last commit is "Merge task; preserve user files and save AI versions".
+Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
+Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
