@@ -60,6 +60,15 @@ def private_thread(thread):
             or any(t.get('name') in {'review_source', 'project_code'} for t in thread.get('tools') or ()))
 
 
+def context_dropped(event):
+    """The CLI compacted its session, or the API cleared old tool results before this reply (applied_edits)."""
+    if event.get('type') == 'system':
+        return event.get('subtype') in {'compact_boundary', 'microcompact_boundary'}
+    inner = (event.get('event') if event.get('type') == 'stream_event' else event.get('message')) or {}
+    edits = inner.get('context_management') if isinstance(inner, dict) else None
+    return bool(isinstance(edits, dict) and edits.get('applied_edits'))
+
+
 @functools.cache
 def sibling(name):
     """Another file of this package. Loaded by path because this host runs alone with `python -I`."""
@@ -783,6 +792,8 @@ class Host:
                     if not thread['session']:
                         thread['session'] = True
                         self.save(thread)
+                if not self.native and context_dropped(event):
+                    await self.notify('thread/compacted', ids)  # turn_reads.py: earlier tool results may be gone from its context
                 if kind == 'stream_event':
                     # The end of a message carries its real output count. It goes out with the next report.
                     inner, parent = event.get('event') or {}, event.get('parent_tool_use_id')

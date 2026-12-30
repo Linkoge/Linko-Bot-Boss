@@ -38,6 +38,7 @@ from .recovery import (
 )
 from .registry import Registry
 from .todos import Todos
+from .turn_reads import TurnEvents, TurnReads
 from .wiki import CHAT_TOOL as WIKI_TOOL
 from .wiki import NOTE_TOOL, OWNER_TURN, reference_request
 
@@ -1144,7 +1145,8 @@ class Chat:
             project_path = (self.registry.allowed_path(self.registry.get(conversation["project_id"])["path"])
                             if conversation["project_id"] else None)
             cwd = self.browser.workspace if browsing else (self.workspace if marker else project_path or self.workspace)
-            queue = asyncio.Queue()
+            reads = TurnReads()
+            queue = TurnEvents(reads)
             def handler(params):
                 name = params.get("tool")
                 if self.messaging and name == project_messaging.PROJECT_TOOL["name"] and (marker or not browsing):
@@ -1184,7 +1186,8 @@ class Chat:
                 return self.action_handler(
                     conversation["project_id"],
                     {**params, "manager_execution_id": execution_id, "conversation_id": conversation["id"],
-                     "internal": not owner_authored(self.db, execution_id), "harness": harness.id, "autonomy": autonomy},
+                     "internal": not owner_authored(self.db, execution_id), "harness": harness.id, "autonomy": autonomy,
+                     "reads": reads},
                 )
             if prior:
                 # A resumed (recovered) thread may call tools as soon as it is loaded: register first.

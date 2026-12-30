@@ -31,6 +31,30 @@ Estimates use a bounded local lexical tokenizer with UTF-8 subword sizing. It ap
 
 The SQLite diagnostics table stores only opaque execution and turn IDs, role and provider, fixed labels, and counts. It stores no prompt, tool result, Wiki entry, image, or message identifier from the provider stream. It has no external endpoint or billing role. Collection never waits for diagnostic disk I/O on the request path. A full write queue, contested SQLite write, abrupt stop, or missing provider report can leave gaps. Text above the measurement cap and incomplete tool-response sampling yield null estimates. Claude's observed message aggregate is unavailable if the bounded per-attempt message window overflows. Historical rows and active turns may have no diagnostic record.
 
+## Repeated repository reads
+
+An exact repeat of a manager's `read_document`, `search_code` or `list_files` call with an identical result answers with a
+short reference inside one turn ([rules](../README.md#how-work-runs), `ai_manager/turn_reads.py`). The tool-response
+estimates above count the reference as sent, so they fall by the difference.
+
+Measured offline on the generated project of `tests/test_turn_reads.py`, which checks this table. Each cell is characters of
+the JSON reply / estimated tokens, or estimated tokens alone.
+
+| Action | Full reply | Reference | Two full replies | Full reply and reference | Less reply text |
+| --- | --- | --- | --- | --- | --- |
+| `read_document` | 12,740 / 5,510 | 169 / 77 | 11,020 | 5,587 | 49% |
+| `search_code` | 3,840 / 1,831 | 183 / 84 | 3,662 | 1,915 | 48% |
+| `list_files` | 1,599 / 572 | 164 / 75 | 1,144 | 647 | 43% |
+
+These are estimates of reply text by the local tokenizer. They are not provider savings:
+
+- Only exact repeats shrink. How often managers make them, and so the effect on a whole turn, is not measured here.
+- A reply stays in the context of the turn's later requests, mostly as cached input at a lower price. Provider totals and cost
+  move by an amount that this estimate does not show; the usage ledger holds what the provider reported.
+- When the model does want the text again, the reference costs its own 75 to 84 tokens and one more tool call.
+- A provider that drops old tool results without reporting it, within 5 minutes, leaves a reference to text the model no longer
+  has. The next identical call returns it in full.
+
 ## Disposable fixture examples
 
 These values come from the read-only command against the test databases in `tests/test_token_diagnostics.py`. Tuple order is input, cached, uncached, output.
