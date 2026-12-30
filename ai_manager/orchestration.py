@@ -530,7 +530,14 @@ class Scheduler:
                     raise ValueError('Task document belongs to another project')
                 if task['workspace']:
                     root = self.core.workspace(task, project)
-            return inspect_repository(root, action, args.get("path", "."), args.get("query", ""), offset)
+            path, query = args.get("path", "."), args.get("query", "")
+
+            def read():
+                return inspect_repository(root, action, path, query, offset)
+            if not (params.get("reads") and params.get("turnId")):
+                return read()
+            return params["reads"].reply(
+                [params["turnId"], project_id, args.get("task_id"), str(root), action, path, query, offset], read)
         raise ValueError("Unsupported action")
 
     def owner_turn(self, params):

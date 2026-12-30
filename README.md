@@ -421,6 +421,21 @@ shell and patch tools disabled; Claude exposes only Read (also used for attachme
 The scratch directory is used only for the All view and
 attachment storage. Permanent coverage: `tests/test_manager_repository.py` and `tests/test_claude_provider.py`.
 
+When one of these three actions repeats an exact call within a turn and its fresh result is identical, the reply is a short
+reference to the earlier result (`path`, `query`, `next_offset` and an `unchanged` note) instead of the same text
+(`ai_manager/turn_reads.py`). Every call still passes all access checks and reads the files again. The call after a
+reference always returns the full text, so repeating the call is the way to reread; no option or prompt text is involved.
+The full text also goes out when anything is in doubt:
+
+- the turn, project, task, folder, path spelling, query or offset differs, or the result changed (also when it changed back);
+- the call failed in between, or the provider names no turn;
+- the provider reported that it compacted or cleared its context, or the earlier full result is older than 5 minutes;
+- the reply is over 40,000 characters as JSON, or a reference would save under about 200 estimated tokens.
+
+The record of a turn is a digest and a time per call, in memory only; a new turn or a restarted one begins without it. Other
+tools and actions, among them Claude's own `Read`, memory, history, task results and connected projects' files, always reply in
+full. Sizes: [Token diagnostics](docs/TOKEN_DIAGNOSTICS.md#repeated-repository-reads). Coverage: `tests/test_turn_reads.py`.
+
 ### Repositories without a commit
 
 When `HEAD` names a `main` or `master` and neither branch has a commit, `ai_manager/first_commit.py` looks for history
