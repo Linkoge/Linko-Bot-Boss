@@ -381,22 +381,24 @@ class Pipeline:
         self.first = FirstCommit(self)
         self.backups.join = self.first.join
 
-    def setup(self, project_id):
+    def setup(self, project_id, *, migrate=True):
         project = self.registry.get(project_id)
         if self.restricted:
             return None  # restricted instances merge only; they never deploy
         key = 'deploy_setup:' + project_id
         saved = self.db.setting(key, 'unmigrated')
         if saved != 'unmigrated':
-            return self.live_runtime(key, saved)
+            return self.live_runtime(key, saved, migrate=migrate)
         # Migrate the existing installation once, without inventing a setup for other repositories.
         installed = read(self.root / 'installed.json') or {}
         if installed.get('repo') and Path(installed['repo']).resolve() == Path(project['path']).resolve():
+            if not migrate:
+                return {'runtime': installed}
             self.db.run('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', (key, json.dumps({'runtime': True})))
             return self.live_runtime(key, self.db.setting(key))
         return None
 
-    def live_runtime(self, key, saved):
+    def live_runtime(self, key, saved, *, migrate=True):
         """The one reader of the runtime setup: a {'runtime': ...} row is only a marker; the installation itself is
         always the current <data>/deploy/installed.json, so a moved port or service is never read from a stale copy."""
         if not isinstance(saved, dict) or 'runtime' not in saved:
@@ -405,7 +407,7 @@ class Pipeline:
         if not isinstance(live, dict) or not live.get('repo'):
             raise ValueError('The runtime deploy setup needs a readable ' + str(self.root / 'installed.json')
                              + '; repair or reinstall it (no stale copy is used)')
-        if saved['runtime'] is not True:  # legacy frozen copy: keep only the marker
+        if migrate and saved['runtime'] is not True:  # legacy frozen copy: keep only the marker
             self.db.set_setting(key, {'runtime': True})
         return {'runtime': live}
 

@@ -26,6 +26,9 @@ DIRECTORY_BYTES = 9 * 1024 * 1024
 READ_HEADER = 'x-linko-project-read'  # a read of a connected project (project_reads.py) on the same authenticated POST
 READ_BYTES = 12 * 1024 * 1024  # one file of project_files.MAX_FILE as base64, with room for its fields
 READ_SECONDS = 30
+RENAME_HEADER = 'x-linko-project-rename'
+RENAME_REQUEST_BYTES = 2048
+RENAME_APPLY_SECONDS = 25
 EXCHANGE_BYTES = MESSAGE_BYTES + DIRECTORY_BYTES + 32
 DIRECTORY = 'machine_directory'
 DIRECTORY_STATES = ('online', 'offline', 'update', 'unavailable', 'unknown')
@@ -241,6 +244,35 @@ def carry(url, packet, timeout=READ_SECONDS):
         return 'online', json.loads(read_reply(request, READ_BYTES, time.monotonic() + timeout))
     except Exception as error:
         return failure(error), None
+
+
+def rename_exchange(url, packet):
+    """One owner rename request over the listed Tailnet peer's existing POST."""
+    body = json.dumps(packet, allow_nan=False).encode()
+    if not machines.tailnet_host(machines.host_of(url)) or len(body) > RENAME_REQUEST_BYTES:
+        return 'unavailable', None
+    timeout = RENAME_APPLY_SECONDS if packet['op'] == 'apply' else FETCH_SECONDS
+    request = urllib.request.Request(url.rstrip('/') + PATH, data=body,
+                                     headers={'Content-Type': 'application/json', RENAME_HEADER: '1'})
+    try:
+        return 'online', json.loads(read_reply(request, MAX_BYTES, time.monotonic() + timeout))
+    except Exception as error:
+        state = failure(error)
+        if isinstance(error, urllib.error.HTTPError) and error.code == 400 and packet['op'] in ('catalog', 'validate'):
+            state = 'update'  # Earlier peers parse this POST only as a messaging batch.
+        return state, None
+
+
+def fetch_projects(url):
+    """Refresh the normal quick-switch catalog, including its visibility filter and order."""
+    if not machines.tailnet_host(machines.host_of(url)):
+        return None
+    try:
+        request = urllib.request.Request(url.rstrip('/') + PATH)
+        return clean_answer(json.loads(read_reply(request, MAX_BYTES, time.monotonic() + FETCH_SECONDS)))
+    except Exception as error:
+        failure(error)  # closes HTTPError responses
+        return None
 
 
 def encode_directory(rows):

@@ -13,13 +13,14 @@ import importlib.util
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
-import uuid
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -606,7 +607,35 @@ class Host:
         return self.configure(thread, params)
 
     async def rpc_thread_resume(self, params):
-        return self.configure(self.load(params['threadId']), params)
+        thread = self.load(params['threadId'])
+        if not self.native and thread.get('session') and thread.get('cwd') != params['cwd']:
+            self.move_session(thread, params['cwd'])
+        return self.configure(thread, params)
+
+    @staticmethod
+    def move_session(thread, cwd):
+        # Claude stores transcripts by its launch directory. Keep the exact session UUID and transcript bytes.
+        previous, session = thread.get('cwd'), thread['id']
+        if not previous or str(uuid.UUID(session)) != session:
+            return
+        environment = scrubbed_env() if private_thread(thread) else os.environ
+        root = Path(environment.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'projects'
+        old, new = (root / re.sub(r'[^A-Za-z0-9]', '-', path) for path in (previous, cwd))
+        if old == new or old.is_symlink() or new.is_symlink() or not old.is_dir():
+            return
+        source, target = old / f'{session}.jsonl', new / f'{session}.jsonl'
+        if source.is_symlink() or not source.is_file():
+            return
+        new.mkdir(mode=0o700, exist_ok=True)
+        try:
+            os.link(source, target)
+        except FileExistsError:
+            if target.is_symlink() or not source.samefile(target):
+                raise ValueError('The resumed Claude session already has a transcript in the new project folder') from None
+        assets, destination = old / session, new / session
+        if assets.is_dir() and not assets.is_symlink() and not os.path.lexists(destination):
+            assets.rename(destination)
+        source.unlink()
 
     def configure(self, thread, params):
         tools = params.get('dynamicTools')

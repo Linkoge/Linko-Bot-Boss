@@ -19,7 +19,7 @@ from pathlib import Path
 from . import fence
 from .config import CODE_ROOT
 from .pipeline import RESTRICTED
-from .registry import OFFLINE, git, safe_remote
+from .registry import OFFLINE, git, git_result, safe_remote
 
 API = 'https://api.github.com'
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
@@ -43,9 +43,15 @@ log = logging.getLogger(__name__)
 class GitHubError(ValueError):
     """A rejected or failed action. `steps` states exactly what was and was not done."""
 
-    def __init__(self, message, steps=None):
+    def __init__(self, message, steps=None, *, status=None):
         super().__init__(message)
         self.steps = steps or []
+        self.status = status
+
+
+class LocalRenameError(Exception):
+    def __init__(self, restored):
+        self.restored = restored
 
 
 def default_token_file():
@@ -92,11 +98,17 @@ class TokenStore:
         self.path.unlink(missing_ok=True)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def urllib_fetch(method, url, headers, body, timeout):
     """(status, headers, parsed JSON). HTTP error statuses are returned, not raised."""
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        open_request = urllib.request.build_opener(NoRedirect()).open if method == 'PATCH' else urllib.request.urlopen
+        with open_request(request, timeout=timeout) as response:
             status, received, raw = response.status, response.headers, response.read()
     except urllib.error.HTTPError as error:
         status, received, raw = error.code, error.headers, error.read()
@@ -132,11 +144,11 @@ class GitHubApi:
         except Exception:
             # Transport errors can echo request details. Never keep their text.
             raise GitHubError('GitHub could not be reached') from None
-        if status >= 400:
+        if status >= 300:
             if org_creation and status in (401, 403, 404):
                 raise GitHubError(f"GitHub refused organization creation ({status}). The token's account needs "
                                   f'permission to create repositories in the organization {org}')
-            raise GitHubError(self.explain(status, data, token))
+            raise GitHubError(self.explain(status, data, token), status=status)
         return received, data or {}
 
     @staticmethod
@@ -208,7 +220,7 @@ class GitHubProjects:
 
     @staticmethod
     def check_name(name):
-        if not isinstance(name, str) or not NAME.match(name) or name.endswith('.git') or '..' in name:
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name.endswith('.git') or '..' in name:
             raise GitHubError('Use 1-100 letters, digits, dots, hyphens or underscores, starting with a letter or digit')
         return name
 
@@ -512,45 +524,88 @@ class GitHubProjects:
 
     # ---- rename -----------------------------------------------------------------------------------------------
 
-    def rename(self, project_id, new_name):
+    def inspect_rename(self, project_id, new_name=None):
+        """Read the checkout and its blockers without changing the filesystem or database."""
         self.guard()
-        self.check_name(new_name)
         project = self.registry.get(project_id)
         if project.get('github_tier') == OFFLINE:
             raise GitHubError(OFFLINE_ERROR)
-        if project['status'] == 'removed':
-            raise GitHubError('Unknown or removed project')
+        if project['status'] == 'removed' or self.registry.deleting(project_id):
+            raise GitHubError('Project removed or being deleted')
         old_path = Path(project['path'])
-        new_path = old_path.parent / new_name
-        if old_path.resolve() == CODE_ROOT:
-            raise GitHubError("The manager cannot rename its own live checkout; nothing was changed")
-        if old_path.name == new_name:
-            raise GitHubError('The project already has that name')
-        if new_path.exists() or new_path.is_symlink() or self.db.one('SELECT 1 FROM projects WHERE path=?', (str(new_path),)):
-            raise GitHubError(f'The folder {new_name} already exists; nothing was changed')
-        remote = git(old_path, 'remote', 'get-url', 'origin')
-        match = REMOTE.match(remote)
-        if not match:
-            raise GitHubError('The project has no github.com origin; nothing was changed')
-        self.require_token(project.get('github_tier') or 'personal')
-        try:
-            with fence.hold(self.db.path.parent, exclusive=True, wait=5):
-                # Held for the whole rename: no task can start, nothing merges and nothing deploys meanwhile.
-                self.ensure_idle(project_id)
-                return self.rename_locked(project, old_path, new_path, new_name, match)
-        except fence.Busy:
-            raise GitHubError('A merge or deploy is using the checkout; try again shortly. Nothing was changed') from None
+        if CODE_ROOT.is_relative_to(old_path.resolve()):
+            raise GitHubError("Bot Boss cannot rename its own live checkout")
+        if not old_path.is_dir() or old_path.is_symlink():
+            raise GitHubError('Project folder is offline')
+        if new_name is not None:
+            self.check_name(new_name)
+            if old_path.name == new_name:
+                raise GitHubError('The project already has that name')
+            self.check_rename_destination(old_path.with_name(new_name))
+        if self.db.one("SELECT 1 FROM projects WHERE status!='removed' AND substr(path,1,?)=?",
+                       (len(str(old_path)) + 1, str(old_path) + '/')):
+            raise GitHubError('The folder contains another registered project')
+        top = git_result(old_path, 'rev-parse', '--show-toplevel', timeout=3)
+        if top.returncode or top.stdout.rstrip('\n') != str(old_path):
+            raise GitHubError('The project has no supported github.com origin')
+        urls = self.rename_urls(old_path)
+        origin = self.rename_origin(urls[0][0]) if len(urls[0]) == 1 else None
+        if not origin:
+            raise GitHubError('The project has no supported github.com origin')
+        if len(urls[1]) > 4 or any(not self.rename_origin(url) for url in urls[1]):
+            raise GitHubError('The project has an unsupported GitHub push URL')
+        if new_name is not None and origin['repo'].casefold() == new_name.casefold():
+            raise GitHubError('The GitHub repository already has that name')
+        self.ensure_idle(project_id)
+        return project, origin, urls
+
+    @staticmethod
+    def rename_origin(url):
+        if not IMPORT_URL.fullmatch(url):
+            return None
+        match = REMOTE.fullmatch(url)
+        if match and OWNER.fullmatch(match['owner']) and NAME.fullmatch(match['repo']):
+            return match
+        return None
+
+    @staticmethod
+    def rename_urls(path):
+        urls = []
+        for key in ('url', 'pushurl'):
+            result = git_result(path, 'config', '--null', '--local', '--get-all', f'remote.origin.{key}', timeout=3)
+            if result.returncode not in (0, 1):
+                raise GitHubError('Git origin could not be read')
+            urls.append(result.stdout.split('\0')[:-1])
+        return urls
+
+    def check_rename_destination(self, path):
+        if os.path.lexists(path) or self.db.one('SELECT 1 FROM projects WHERE path=?', (str(path),)):
+            raise GitHubError(f'The folder {path.name} already exists')
 
     def ensure_idle(self, project_id):
         if self.db.one("SELECT 1 FROM tasks WHERE project_id=? AND state='running'", (project_id,)) or self.db.one(
                 'SELECT 1 FROM executions WHERE project_id=? AND finished_at IS NULL', (project_id,)):
-            raise GitHubError('This project has a running task. Rename after it finishes; nothing was changed')
-        if self.pipeline.deployable(project_id) or self.pipeline.pending():
-            raise GitHubError('This project has a saved deploy setup or a pending deployment tied to its folder path; '
-                              'nothing was changed')
+            raise GitHubError('This project has a running task or execution. Rename after it finishes')
+        try:
+            setup = self.pipeline.setup(project_id, migrate=False)
+        except ValueError:
+            setup = True
+        if setup is not None or self.pipeline.pending():
+            raise GitHubError('A saved deploy setup or pending deployment uses the project folder path')
 
-    def rename_locked(self, project, old_path, new_path, new_name, match):
-        steps, owner, old_repo = [], match['owner'], match['repo']
+    def rename(self, project_id, new_name):
+        self.guard()
+        self.check_name(new_name)
+        try:
+            with fence.hold(self.db.path.parent, exclusive=True, wait=5):
+                project, origin, urls = self.inspect_rename(project_id, new_name)
+                self.require_token(project.get('github_tier') or 'personal')
+                return self.rename_locked(project, new_name, origin, urls)
+        except fence.Busy:
+            raise GitHubError('A merge or deploy is using the checkout. Try again shortly') from None
+
+    def rename_locked(self, project, new_name, origin, urls):
+        steps, owner, old_repo = [], origin['owner'], origin['repo']
         api = self.apis[project.get('github_tier') or 'personal']
         try:
             api.request('PATCH', f'/repos/{owner}/{old_repo}', {'name': new_name})
@@ -558,36 +613,83 @@ class GitHubProjects:
         except GitHubError as error:
             step(steps, 'rename GitHub repository', 'failed', str(error))
             raise GitHubError(f'{error}. Nothing was changed', steps) from None
-        undo = [('rename GitHub repository back', lambda: api.request(
-            'PATCH', f'/repos/{owner}/{new_name}', {'name': old_repo}))]
-        new_remote = f'{match["prefix"]}{owner}/{new_name}{match["suffix"] or ""}'
+        old_path = Path(project['path'])
+        try:
+            self.apply_local_rename(project, old_path, old_path.with_name(new_name), urls, steps)
+        except LocalRenameError as error:
+            if error.restored:
+                try:
+                    api.request('PATCH', f'/repos/{owner}/{new_name}', {'name': old_repo})
+                    step(steps, 'rename GitHub repository back', 'rolled back')
+                except GitHubError:
+                    step(steps, 'rename GitHub repository back', 'failed')
+            raise GitHubError('Rename stopped. See the step report.', steps) from None
+        return {'result': 'done', 'message': f'Renamed to {new_name} (GitHub, folder, remote and manager)',
+                'project': self.registry.get(project['id']), 'steps': steps}
+
+    def apply_local_rename(self, project, old_path, new_path, urls, steps, *, moved=False, commit=None, undoing=None):
+        target = self.renamed_urls(urls, new_path.name)
         stage = 'rename local folder'
         try:
-            os.rename(old_path, new_path)
-            undo.append(('rename local folder back', lambda: os.rename(new_path, old_path)))
-            step(steps, stage, 'done', f'{old_path.name} -> {new_name}')
+            if not moved:
+                self.check_rename_destination(new_path)
+                fence.rename_checkout(old_path, new_path)
+                moved = True
+            fence.sync_checkout_parent(new_path)
+            step(steps, stage, 'done', f'{old_path.name} -> {new_path.name}')
             stage = 'update git remote'
-            self.set_remote(new_path, new_remote)
-            undo.append(('restore git remote', lambda: self.set_remote(new_path, match.string)))
+            self.write_rename_urls(new_path, target)
             step(steps, stage, 'done')
             stage = 'update project in manager'
-            self.repair_worktrees(new_path)
-            updated = self.update_project(project, new_path, new_name, old_path.name, new_remote)
+            self.repair_worktrees(new_path, old_path)
+            self.update_project(project, new_path, new_path.name, old_path.name, target[0][0], commit=commit)
             step(steps, stage, 'done')
         except Exception as error:
             step(steps, stage, 'failed', self.safe_text(error))
-            for label, action in reversed(undo):
-                try:
-                    action()
-                    step(steps, label, 'rolled back')
-                except Exception:
-                    step(steps, label, 'failed', 'could not be undone; fix manually')
-            if old_path.is_dir():
-                self.repair_worktrees(old_path)
-            raise GitHubError('Rename stopped. ' + '; '.join(f'{s["step"]}: {s["status"]}' for s in steps),
-                              steps) from None
-        return {'result': 'done', 'message': f'Renamed to {new_name} (GitHub, folder, remote and manager)',
-                'project': updated, 'steps': steps}
+            if undoing:
+                undoing(steps)
+            restored = not moved or self.undo_local_rename(old_path, new_path, urls, steps)
+            raise LocalRenameError(restored) from None
+
+    @classmethod
+    def renamed_urls(cls, urls, name):
+        owner = cls.rename_origin(urls[0][0])['owner']
+
+        def replace(url):
+            match = cls.rename_origin(url)
+            return f'{match["prefix"]}{owner}/{name}{match["suffix"] or ""}'
+
+        return [[replace(url) for url in entries] for entries in urls]
+
+    @staticmethod
+    def write_rename_urls(path, urls):
+        for key, values in zip(('remote.origin.url', 'remote.origin.pushurl'), urls):
+            if not values:
+                continue
+            git_result(path, 'config', '--local', '--replace-all', key, values[0], timeout=3).check_returncode()
+            for value in values[1:]:
+                git_result(path, 'config', '--local', '--add', key, value, timeout=3).check_returncode()
+
+    def undo_local_rename(self, old_path, new_path, urls, steps, *, moved=True):
+        label = 'restore git remote'
+        try:
+            path = new_path if moved else old_path
+            if self.rename_urls(path) != urls:
+                self.write_rename_urls(path, urls)
+            if any(row['step'] == 'update git remote' for row in steps):
+                step(steps, label, 'rolled back')
+            label = 'rename local folder back'
+            if path == new_path:
+                if os.path.lexists(old_path):
+                    raise GitHubError('Original folder is occupied')
+                fence.rename_checkout(new_path, old_path)
+            fence.sync_checkout_parent(old_path)
+            self.repair_worktrees(old_path, new_path)
+            step(steps, label, 'rolled back')
+            return True
+        except Exception as error:
+            step(steps, label, 'failed', self.safe_text(error))
+            return False
 
     @staticmethod
     def set_remote(path, url):
@@ -604,23 +706,56 @@ class GitHubProjects:
             run('remote', 'set-url', '--push', 'origin', url)
 
     @staticmethod
-    def repair_worktrees(path):
-        """Retained task workspaces point back at the checkout; best effort, a failure leaves them recoverable."""
-        listing = subprocess.run(['git', '-C', str(path), 'worktree', 'list', '--porcelain'], capture_output=True,
-                                 text=True, timeout=30)
-        others = [line[9:] for line in listing.stdout.splitlines() if line.startswith('worktree ')][1:]
-        if others:
-            subprocess.run(['git', '-C', str(path), 'worktree', 'repair', *others], capture_output=True, timeout=60)
+    def repair_worktrees(path, previous):
+        """Repair retained task workspaces before committing the project row."""
+        listing = git_result(path, 'worktree', 'list', '--porcelain', '-z', timeout=5)
+        listing.check_returncode()
+        others = [part[9:] for part in listing.stdout.split('\0') if part.startswith('worktree ')][1:]
+        retained = [path / candidate.relative_to(previous) if candidate.is_relative_to(previous) else candidate
+                    for candidate in map(Path, others)]
+        if retained:
+            git_result(path, 'worktree', 'repair', *map(str, retained), timeout=10).check_returncode()
 
-    def update_project(self, project, new_path, new_name, old_name, new_remote):
+    def update_project(self, project, new_path, new_name, old_name, new_remote, *, commit=None):
+        project_id, old_path = project['id'], project['path']
         with self.db.transaction() as conn:
-            display = project.get('display_name')
+            display = conn.execute('SELECT display_name FROM projects WHERE id=?', (project_id,)).fetchone()[0]
             conn.execute(
                 'UPDATE projects SET name=?,path=?,repository=?,display_name=?,revision=revision+1,updated_at=? WHERE id=?',
                 (new_name, str(new_path), safe_remote(new_remote), None if display == old_name else display,
-                 time.time(), project['id']))
-            self.db.event(conn, 'project.renamed', {'from': old_name, 'to': new_name}, project['id'])
-        return self.registry.get(project['id'])
+                 time.time(), project_id))
+            self.move_project_paths(conn, project_id, old_path, str(new_path))
+            self.db.event(conn, 'project.renamed', {'from': old_name, 'to': new_name}, project_id)
+            if commit:
+                commit(conn)
+
+    @staticmethod
+    def move_project_paths(conn, project_id, old, new):
+        def moved(path):
+            if isinstance(path, str) and (path == old or path.startswith(old + '/')):
+                return new + path[len(old):]
+            return path
+
+        # Wiki note paths are relative to their absolute root. Defer the roots' foreign keys until both sides move.
+        conn.execute('PRAGMA defer_foreign_keys=ON')
+        prefix = (project_id, old, len(old) + 1, old + '/')
+        for table in ('wiki_versions', 'wiki_file_roots', 'wiki_file_heads', 'wiki_file_pending'):
+            conn.execute(f'UPDATE {table} SET root=? || substr(root,?) WHERE project_id=? '
+                         'AND (root=? OR substr(root,1,?)=?)', (new, len(old) + 1, *prefix))
+        for table, column in (('executions', 'worktree'), ('tasks', 'workspace'), ('conversations', 'session_cwd')):
+            conn.execute(f'UPDATE {table} SET {column}=? || substr({column},?) WHERE project_id=? '
+                         f'AND ({column}=? OR substr({column},1,?)=?)', (new, len(old) + 1, *prefix))
+        # Older project chats did not persist their launch directory separately from the project row.
+        conn.execute('UPDATE conversations SET session_cwd=? WHERE project_id=? AND thread_id IS NOT NULL '
+                     'AND session_cwd IS NULL', (new, project_id))
+        key = 'wiki_migration:' + project_id
+        if row := conn.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone():
+            state = json.loads(row[0])
+            if 'root' in state:
+                state['root'] = moved(state['root'])
+            if 'sources' in state:
+                state['sources'] = {moved(root): value for root, value in state['sources'].items()}
+            conn.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(state), key))
 
     def safe_text(self, error):
         # Git and OS errors may carry paths or URLs; the type alone is enough for the owner.

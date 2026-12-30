@@ -671,3 +671,23 @@ button.machine-menu-name{min-height:44px;padding:0;border:0;background:transpare
 #current-project{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;margin-inline:2px}
 .chat-unread{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:middle}
 @media(max-width:900px){body:not(.office) #chat-sidebar{padding-top:calc(104px + env(safe-area-inset-top))}}
+
+.rename-editor .window-header{justify-content:space-between;margin-bottom:10px}
+body dialog#editor.rename-editor .window-header>.window-name{margin:0!important;color:var(--text);text-align:left}
+.rename-label{margin:0 0 5px;color:#c0cbda}
+.rename-picker{margin:0}
+.rename-picker summary{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg);overflow-wrap:anywhere}
+.rename-picker summary:focus-visible{outline:2px solid var(--accent-focus);outline-offset:2px}
+.rename-choices{max-height:min(41dvh,340px);overflow:auto;overscroll-behavior:contain;margin-top:6px;padding:4px 8px 8px;border:1px solid var(--border);border-radius:8px;background:var(--bg)}
+.rename-group{padding:5px 0}
+.rename-group+.rename-group{border-top:1px solid var(--border)}
+.rename-group h3{margin:4px 6px;font-size:13px;color:var(--muted)}
+.rename-group p{margin:4px 6px}
+.rename-option{display:block;width:100%;text-align:left;padding:5px 9px;margin:3px 0}
+.rename-option:disabled{opacity:1;color:var(--muted);background:transparent;cursor:default}
+.rename-option:disabled:hover{border-color:var(--border)}
+.rename-option small,.rename-steps small{display:block}
+.rename-origin{margin:7px 0 0}
+.rename-progress p{margin-bottom:3px}
+.rename-steps{margin:5px 0;padding-inline-start:22px}
+.rename-resume:not(:empty){display:grid;gap:6px;margin:10px 0}

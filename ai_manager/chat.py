@@ -409,15 +409,15 @@ class Chat:
         keeps its id (pending worker results still reach it) and starts a fresh AI thread. Returns (archive_id, count)."""
         archive_id = new_id()
         conn.execute(
-            "INSERT INTO conversations(id,context,project_id,thread_id,summary,created_at) VALUES(?,?,?,?,?,?)",
-            (archive_id, "archive:" + archive_id, project_id, conversation["thread_id"],
+            "INSERT INTO conversations(id,context,project_id,thread_id,session_cwd,summary,created_at) VALUES(?,?,?,?,?,?,?)",
+            (archive_id, "archive:" + archive_id, project_id, conversation["thread_id"], conversation["session_cwd"],
              conversation["summary"], conversation["created_at"]),
         )
         count = conn.execute(
             "UPDATE messages SET conversation_id=? WHERE conversation_id=? AND (? IS NULL OR rowid<?)",
             (archive_id, conversation["id"], cutoff, cutoff),
         ).rowcount
-        conn.execute("UPDATE conversations SET thread_id=NULL,summary='' WHERE id=?", (conversation["id"],))
+        conn.execute("UPDATE conversations SET thread_id=NULL,session_cwd=NULL,summary='' WHERE id=?", (conversation["id"],))
         conn.execute("DELETE FROM settings WHERE key=?", ("manager_context:" + conversation["id"],))
         conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", ("context_reset:" + conversation["id"], str(now)))
         conn.execute("INSERT INTO chat_archives VALUES(?,?,?)", (archive_id, title, now))
@@ -1206,7 +1206,8 @@ class Chat:
             def keep_thread():
                 with self.db.transaction() as conn:
                     if not marker:
-                        conn.execute("UPDATE conversations SET thread_id=? WHERE id=?", (thread_id, conversation["id"]))
+                        conn.execute("UPDATE conversations SET thread_id=?,session_cwd=? WHERE id=?",
+                                     (thread_id, str(cwd), conversation["id"]))
                     conn.execute(
                         "UPDATE executions SET thread_id=?,pid=?,process_start=?,status='queued' WHERE id=?",
                         (thread_id, pid, process_start(pid), execution_id),
@@ -1271,6 +1272,7 @@ class Chat:
                 self.server,
                 {
                     "threadId": thread_id,
+                    "cwd": str(cwd),
                     "clientUserMessageId": launch_key,
                     "input": native_input,
                     **route,

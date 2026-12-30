@@ -277,7 +277,7 @@ def test_rename_failure_after_github_rolls_github_back(hub, monkeypatch):
     def refuse(src, dst):
         raise PermissionError('read-only')
 
-    monkeypatch.setattr(github_projects.os, 'rename', refuse)
+    monkeypatch.setattr(github_projects.fence, 'rename_checkout', refuse)
     response = browser.post(f"/api/github/projects/{project['id']}/rename", json={'name': 'beta'})
     statuses = {s['step']: s['status'] for s in response.json()['steps']}
     assert statuses == {'rename GitHub repository': 'done', 'rename local folder': 'failed',

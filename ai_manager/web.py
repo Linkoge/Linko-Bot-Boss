@@ -55,7 +55,7 @@ from .project_memory import MemoryReviews, ProjectMemory
 from .proxy import client_allowed, client_ip, report_address, is_https, parse_clients, parse_trusted
 from .registry import Registry, release_head
 from . import deploy_health, deploy_install, fence, real_capture, self_update, project_messaging
-from . import machine_projects
+from . import machine_projects, project_rename
 from . import machines as machine_list
 from .machine_discovery import Discovery
 from .self_update import SelfUpdate
@@ -422,6 +422,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         return machine_list.mark_self(listed_machines(), discovery.identity(), "", settings.port)
 
     directory = machine_projects.Directory(db, directory_machines)
+    rename_host = project_rename.Host(github)
+    rename_main = project_rename.Main(github, rename_host, directory)
     messaging = None if restricted else project_messaging.Messaging(db, chat, core.tasks, updater.main, updater.root)
     if messaging:
         def other_machines(identity):
@@ -485,6 +487,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             auth.bootstrap()
             deletion.recover()
+            if not restricted:
+                await asyncio.to_thread(rename_host.recover)
             registry.discover()
             reviews.recover()
             wiki_updates.recover()
@@ -660,6 +664,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.exception_handler(RequestValidationError)
     async def invalid_body(request, error):
+        if request.url.path == '/api/github/rename':
+            return JSONResponse({'detail': 'Invalid project rename request'}, status_code=422)
         if request.url.path == '/api/github/token' or request.url.path.startswith('/api/github/tokens/'):
             # FastAPI's default 422 response includes the submitted input, including credentials.
             return JSONResponse({'detail': 'Invalid GitHub token request'}, status_code=422)
@@ -845,13 +851,25 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if not getattr(request.state, "main_project_exchange", False):
             raise HTTPException(403, "Project messaging accepts only Main's outbound bridge")
         reading = request.headers.get(machine_projects.READ_HEADER) == "1"
-        limit = machine_projects.READ_BYTES if reading else machine_projects.EXCHANGE_BYTES
+        renaming = machine_projects.RENAME_HEADER in request.headers
+        if renaming and (machine_projects.READ_HEADER in request.headers
+                         or request.headers.getlist(machine_projects.RENAME_HEADER) != ["1"]):
+            raise HTTPException(400, "Invalid rename operation header")
+        limit = (machine_projects.RENAME_REQUEST_BYTES if renaming else
+                 machine_projects.READ_BYTES if reading else machine_projects.EXCHANGE_BYTES)
         body = bytearray()
-        async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > limit:
-                raise HTTPException(413, "Project messaging batch is too large")
+        try:
+            async with asyncio.timeout(machine_projects.FETCH_SECONDS if renaming else None):
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > limit:
+                        raise HTTPException(413, "Project exchange is too large")
+                    body.extend(chunk)
+        except TimeoutError:
+            raise HTTPException(408, "Project exchange timed out") from None
+
         def answer():
+            if renaming:
+                return rename_host.receive(json.loads(body, object_pairs_hook=project_rename.unique_fields))
             packet = json.loads(body)
             if not isinstance(packet, dict):
                 raise ValueError
@@ -872,7 +890,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         try:
             return await asyncio.to_thread(answer)
         except (ValueError, KeyError, TypeError, RecursionError):
-            raise HTTPException(400, "Invalid project messaging batch") from None
+            raise HTTPException(400, "Invalid project rename request" if renaming else "Invalid project messaging batch") from None
 
     @app.get("/api/connections", dependencies=[Depends(require_owner), Depends(unrestricted)])
     async def connections_view(request: Request, project_id: str | None = None):
@@ -1953,8 +1971,31 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def github_visibility_refresh():
         return github.refresh_visibility()
 
+    def require_main_rename(request: Request):
+        owner_cloud(request)
+        if not updater.main():
+            raise HTTPException(403, 'Only Main can rename a project on another machine')
+        if not any(store.configured() for store in github.stores.values()):
+            raise HTTPException(409, 'Set up GitHub on Main to rename projects')
+
+    def rename_machines():
+        return [m for m in directory_machines() if not m.get('self') and not m.get('main')]
+
+    @app.get("/api/github/rename", dependencies=owner_only)
+    def rename_choices(request: Request):
+        require_main_rename(request)
+        return rename_main.catalog(rename_machines())
+
+    @app.post("/api/github/rename", dependencies=owner_only)
+    def rename_from_main(request: Request, body: dict):
+        require_main_rename(request)
+        return rename_main.submit(rename_machines(), body)
+
     @app.post("/api/github/projects/{project_id}/rename", dependencies=[Depends(require_owner), Depends(unrestricted)])
-    def github_rename(project_id: str, body: GitHubRename):
+    def github_rename(project_id: str, body: GitHubRename, request: Request):
+        owner_cloud(request)
+        if updater.main():
+            raise HTTPException(409, 'Open Rename project in Manage projects on Main')
         return github.rename(project_id, body.name)
 
     @app.patch("/api/projects/{project_id}", dependencies=[Depends(require_owner)])

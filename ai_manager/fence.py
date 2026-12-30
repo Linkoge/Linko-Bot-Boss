@@ -5,7 +5,9 @@ merges into main take it exclusively, task claims and chat submissions take it s
 exclusively from its final idle check until the service is healthy again (or rolled back). While a deploy holds it,
 no merge happens and no new work can start, so nothing is interrupted between the idle check and the restart.
 """
+import ctypes
 import fcntl
+import os
 import subprocess
 import time
 from contextlib import contextmanager
@@ -35,6 +37,22 @@ def hold(data, exclusive=True, wait=0.0):
         yield stream
     finally:
         stream.close()  # closing releases the flock
+
+
+def rename_checkout(source, destination):
+    """Atomically move a checkout within its parent without replacing a pre-existing directory."""
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    if rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1):  # AT_FDCWD, RENAME_NOREPLACE
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def sync_checkout_parent(path):
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def share(stream):

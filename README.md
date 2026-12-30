@@ -1154,25 +1154,31 @@ On success it sets `origin` and registers the project so the existing backup can
 initializing and registering the local project. No transfer, copy, mirror, publication or destination-change action exists.
 The saved tier survives rename and organization changes.
 
-*Rename project*: (1) rename the GitHub repository under its actual owner (GitHub redirects old links); (2) rename the local folder; (3) update `origin`, repair retained task worktrees, and update the
-project's name, path and repository in the manager. Rename sends only the new name to GitHub and never changes an
-existing repository's visibility. A display name equal to the old name is cleared; a custom one stays.
-Rename holds the checkout fence (no task starts, merge or deploy meanwhile) and is refused while the project has a
-running task or execution, a saved deploy setup or pending deployment (those embed the folder path), or when it is the
-manager's own live checkout.
+**Rename project** in **Manage projects** on Main lists projects by machine whenever either GitHub tier is
+configured. It selects the current project if eligible and displays the chosen repository's GitHub owner and name.
+Unavailable projects remain listed with a reason. Main uses its Personal or Company credential for the selected
+project. The hosting machine validates the project and destination before Main renames the GitHub repository.
+The host then rechecks the checkout under its fence, moves the folder, updates `origin` and its push URLs, repairs
+retained worktrees, and updates the project registry, Wiki history and chat working directories together. Project
+identity, open and parked chats, custom display names, visibility, and project settings and records are preserved.
+GitHub redirects the old name, and Main refreshes the Projects switcher after confirmation.
 
-Once **Save** dispatches a create or rename, the dialog stays open and cannot be dismissed until it finishes. A failed save
-keeps the editor open with the error; a successful save closes even if the following project refresh fails, which is reported
-separately.
+Remote rename requires this feature on Main and each VM that hosts a project to be renamed. A VM can use its existing
+local rename dialog with its own token. Offline projects, missing GitHub origins, running tasks or executions, the
+Bot Boss checkout, and saved deploy setups or pending deployments are blocked. Deploy settings and services embed
+the folder path.
 
-If a step fails the action stops, undoes what is safely reversible (renames are renamed back, a just-created empty
-folder is removed) and returns the per-step report (`steps`: `done`, `failed`, `rolled back`, `not run`). A repository
-created on GitHub cannot be undone by the application (no delete): the report says so and it must be deleted or
-reused on GitHub. Restricted instances reject all GitHub routes (`/api/github*`) with `Not available on a restricted
-instance`.
+If the host confirms a failure and restores the checkout, Main rolls the GitHub name back. Main checks the
+operation's durable record after a lost reply. If the outcome remains uncertain, the dialog shows the confirmed
+steps and lets the owner retry. The same operation can be resumed after closing the dialog or restarting either
+machine.
 
-Permanent coverage: `tests/test_github_projects.py`, `tests/test_github_projects_browser.py` and, for restricted
-instances, `tests/test_restricted_browser.py`.
+The rename report shows each step as `done`, `failed`, `rolled back`, or `not run`. If project creation fails,
+the app removes a newly created empty local folder where possible. A GitHub repository left by a failed creation
+can be deleted or reused on GitHub. Restricted instances reject the GitHub routes and the peer rename operation.
+
+Permanent coverage: `tests/test_github_projects.py`, `tests/test_github_projects_browser.py`, `tests/test_project_rename.py`,
+`tests/test_project_rename_browser.py`, and `tests/test_restricted_browser.py`.
 
 ### Delete a project from this computer
 
@@ -2486,7 +2492,10 @@ The existing machine list provides the outbound Tailnet transport. Main sends an
 one shared entry marked `main` ([Projects switcher](#projects-switcher)). The same poll carries the bounded quick-switch
 directory after the peer advertises support in its capability answer. The directory has its own size limit within the same
 request, and message batching keeps its existing limit. Reads use the same address and check, each in a request of its own of at most 12 MB and 30 seconds, so a large file never
-delays messages. VMs make no outbound calls for project messaging, reads or the quick-switch menu.
+delays messages. Rename shares the authenticated POST with a separate versioned operation and its own byte and time
+limits. Only the signed-in owner's page on Main can start it. The hosting machine receives project and operation IDs,
+the new name and the checkout validation fingerprint. GitHub credentials stay on Main. VMs make no outbound calls
+for project messaging, reads, rename, or the quick-switch menu.
 
 Requests and receipts survive restarts. A task can ask up to three times, with one request open at a time.
 It parks for at most 30 minutes and gives its queue slot to the next task. The chat shows the waiting target and

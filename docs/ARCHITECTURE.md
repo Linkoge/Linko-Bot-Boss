@@ -70,6 +70,7 @@ Other components worth knowing:
 | The one question in the chat before the four always-ask things: what waits, and who can answer | `confirm.py` |
 | What a connection's stage lets a project read: checks, tool and Main's relay; safe read-only file access and a worker's copy | `project_reads.py`, `project_files.py`, `project_messaging.py` (`Bridge.relay`) |
 | Quick-switch directory collected and distributed by Main's project messaging poll, read locally on each machine | `machine_projects.py`, `project_messaging.py`, `machines.py`, `static/machine-menu.js` |
+| Owner-only project rename. Main performs the GitHub change, and the hosting machine applies the checkout and path changes. Both sides journal the operation for safe retries. | `project_rename.py`, `github_projects.py`, `machine_projects.py`, `db.py` |
 | Setup notices above the chat | `static/host-helper.js` |
 | Drawbacks of security-weakening Admin and Browser actions, pasted messages | `risk.py`, `browser_agent.py` |
 | Instances registry and per-instance settings | `registry.py`, `instance_models.py`, `code_view.py` |

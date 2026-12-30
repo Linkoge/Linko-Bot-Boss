@@ -69,6 +69,13 @@ async function loadMachineMenu(run){
   renderMachineMenu();
   machineRefresh=setTimeout(()=>loadMachineMenu(run),MACHINE_REFRESH_MS);
 }
+function invalidateMachineProjects(){
+  machineRows=null;
+  if(machineMenu.open){
+    clearTimeout(machineRefresh);
+    loadMachineMenu(++machineMenuRun);
+  }
+}
 function openMachineMenu(){
   if(machineMenu.open||state.restricted||$('app').hidden)return;
   closeProjectMenu();closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();

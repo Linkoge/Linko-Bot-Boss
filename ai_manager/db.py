@@ -80,6 +80,11 @@ CREATE TABLE IF NOT EXISTS projects(
  instructions TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 50,
  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','archived','removed')),
  agent_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS project_renames(
+ side TEXT NOT NULL CHECK(side IN ('main','host')), id TEXT NOT NULL,
+ machine TEXT NOT NULL, project_id TEXT NOT NULL, phase TEXT NOT NULL,
+ data TEXT NOT NULL, PRIMARY KEY(side,id));
+CREATE INDEX IF NOT EXISTS project_renames_active ON project_renames(side,machine,project_id,phase);
 CREATE TABLE IF NOT EXISTS tasks(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), description TEXT NOT NULL,
  acceptance TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
@@ -103,7 +108,7 @@ CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, csrf TEXT NOT N
 CREATE TABLE IF NOT EXISTS login_attempts(ip TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS conversations(
  id TEXT PRIMARY KEY, context TEXT NOT NULL UNIQUE, project_id TEXT REFERENCES projects(id),
- thread_id TEXT, summary TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
+ thread_id TEXT, session_cwd TEXT, summary TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS messages(
  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id), role TEXT NOT NULL,
  content TEXT NOT NULL, status TEXT NOT NULL, execution_id TEXT, created_at REAL NOT NULL);
@@ -208,6 +213,8 @@ class Database:
             if "port" not in {r[1] for r in conn.execute("PRAGMA table_info(onboarding)")}:
                 conn.execute("ALTER TABLE onboarding ADD COLUMN port INTEGER")
             self.rename_joining(conn)
+            if "session_cwd" not in {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}:
+                conn.execute("ALTER TABLE conversations ADD COLUMN session_cwd TEXT")
             columns = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
             for name, definition in (("display_name", "TEXT"), ("last_used_at", "REAL NOT NULL DEFAULT 0")):
                 if name not in columns:

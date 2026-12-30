@@ -124,7 +124,7 @@ async function api(path, options={}){
     try{result=await response.json();}catch{result={detail:response.ok?'Invalid server response. Please retry.':`Request failed (${response.status}). Please retry.`};if(response.ok)throw new Error(result.detail);}
   }catch(error){if(error.name==='AbortError')throw new Error('Request timed out. Please retry.');if(error instanceof TypeError)throw new Error('Connection interrupted. Please retry.');throw error;}
   finally{if(timeout)clearTimeout(timeout);}
-  if(!response.ok){if(response.status===401 && !path.includes('login'))showAuth();const error=new Error(result.detail||result.message||'Request failed');error.status=response.status;error.readiness=result.readiness;error.result=result.result||(response.status<500?'rejected':'failed');throw error;}
+  if(!response.ok){if(response.status===401 && !path.includes('login'))showAuth();const error=new Error(result.detail||result.message||'Request failed');error.status=response.status;error.readiness=result.readiness;error.steps=result.steps;error.result=result.result||(response.status<500?'rejected':'failed');throw error;}
   return result;
 }
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
@@ -323,7 +323,7 @@ async function findMachines(){
   catch(error){state.machineNote=error.message;state.machineDetails=[];}
   renderProjectMenu();
 }
-function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();}).catch(()=>{machinesLoaded=false;});}
+function loadMachineHere(){machinesLoaded=true;return api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
 function renderMachines(section){
   const list=state.machines||[],editable=state.machinesMain!==false;
   if(!machinesLoaded){machinesLoaded=true;api('/api/machines').then(r=>{state.machines=r.machines;state.machinesMain=r.main;renderMachineBack();if(!$('project-menu').hidden)refreshProjectMenu();}).catch(()=>{machinesLoaded=false;});}
@@ -418,7 +418,10 @@ function renderProjectMenu(){
         finally{push.disabled=false;}
         await refresh(false);renderProjectMenu();});actions.append(push);
       if(state.pushResult?.project===state.project)actions.append(element('p',state.pushResult.text,`push-result ${state.pushResult.ok?'muted':'warning'}`));}
-    if(state.project&&!offline&&state.githubStatus?.[tier]?.configured){const rename=element('button','Rename project');rename.dataset.project='github-rename';rename.title='Renames the GitHub repository, the local folder and the git remote';rename.onclick=()=>{closeProjectMenu();renameGithubProject();};actions.append(rename);}
+    const canRename=state.machinesMain===true
+      ? state.githubStatus?.personal?.configured||state.githubStatus?.company?.configured
+      : state.project&&!offline&&state.githubStatus?.[tier]?.configured;
+    if(canRename){const rename=element('button','Rename project');rename.dataset.project='github-rename';rename.title='Renames the GitHub repository and its folder on the hosting machine';rename.onclick=()=>{closeProjectMenu();renameGithubProject();};actions.append(rename);}
     const create=element('button','Create project');create.dataset.project='github-create';create.onclick=action(async()=>{closeProjectMenu();await createGithubProject();});actions.append(create);
     const imp=element('button','Import from GitHub');imp.dataset.project='github-import';imp.onclick=action(async()=>{closeProjectMenu();openImportSheet();});actions.append(imp);
     const local=element('button','Create offline project');local.dataset.project='offline-create';local.title='Local-only: git repository on main, never uploaded anywhere';local.onclick=action(async()=>{closeProjectMenu();createOfflineProject();});actions.append(local);
@@ -1200,12 +1203,13 @@ function showView(view){if(view==='ideas'&&state.restricted)return;if(view==='id
 function editor(title,fields,onSave,reloadContext=true,open=null){
   const dialog=$('editor'),form=$('editor-form'),cancel=$('editor-cancel'),save=form.querySelector('.primary');
   if(dialog.open)return;
+  dialog.classList.remove('rename-editor');
   $('editor-title').textContent=title;$('editor-fields').replaceChildren();$('editor-error').textContent='';
   for(const f of fields){const label=element('label',f.label);let control;if(f.options){control=element('select');for(const [value,text] of f.options){const option=element('option',text);option.value=value;control.append(option);}}else{control=element(f.long?'textarea':'input');if(f.long)control.rows=f.rows||4;else control.type=f.type||'text';}control.name=f.name;control.value=f.value??'';control.required=!!f.required;control.readOnly=!!f.readonly;if(f.min!==undefined)control.min=f.min;if(f.max!==undefined)control.max=f.max;label.append(control);$('editor-fields').append(label);}
   let saving=false;
   // Closing a draft never submits or validates it. A dispatched save must finish before it can be dismissed.
   cancel.onclick=dialog.oncancel=event=>{event.preventDefault();if(!saving)dialog.close();};
-  cancel.disabled=save.disabled=false;save.textContent='Save';
+  cancel.disabled=save.disabled=false;cancel.textContent='Cancel';save.textContent='Save';
   form.onsubmit=async event=>{
     event.preventDefault();if(saving)return;
     saving=true;cancel.disabled=save.disabled=true;save.textContent='Saving…';
@@ -1215,7 +1219,13 @@ function editor(title,fields,onSave,reloadContext=true,open=null){
       // A failed read after a successful write must not invite another submission of that write.
       if(reloadContext){try{await refresh();await(open?open(result):selectProject(state.project));}catch(error){notice('Saved, but project refresh failed: '+error.message);}}
       dialog.close();
-    }catch(error){$('editor-error').textContent=error.message;}
+    }catch(error){
+      $('editor-error').textContent=error.message;
+      if(error.steps?.length){
+        $('editor-fields').querySelector('.rename-steps')?.remove();
+        $('editor-fields').append(renameStepList(error.steps));
+      }
+    }
     finally{saving=false;cancel.disabled=save.disabled=false;save.textContent='Save';}
   };dialog.showModal();
   $('editor-fields').querySelector('input,select,textarea')?.focus();
@@ -1409,12 +1419,139 @@ async function createGithubProject(){
   destination.onchange=()=>{const company=destination.value==='company';confirmation.closest('label').hidden=!company;confirmation.disabled=!company;confirmation.required=company;confirmation.checked=false;};destination.onchange();
 }
 function createOfflineProject(){if($('editor').open)return;editor('Create offline project',[{name:'name',label:'Name (folder name; local-only, never uploaded)',required:true}],async values=>{const result=await api('/api/projects/offline',{method:'POST',body:JSON.stringify({name:values.name})});return result;},true,result=>openProject(result.project.id));}
-function renameGithubProject(){const p=state.portfolio.projects.find(p=>p.id===state.project);if(p)editor('Rename project',[{name:'name',label:'New name (renames the GitHub repository, local folder and registry name; updates the git remote; visibility unchanged; blocked while a task is running)',value:p.name,required:true}],values=>api(`/api/github/projects/${p.id}/rename`,{method:'POST',body:JSON.stringify({name:values.name})}));}
+function renameGithubProject(){if(state.machinesMain===true)return renameFromMain();const p=state.portfolio.projects.find(p=>p.id===state.project);if(p)editor('Rename project',[{name:'name',label:'New name (renames the GitHub repository, local folder and registry name; updates the git remote; visibility unchanged; blocked while a task is running)',value:p.name,required:true}],values=>api(`/api/github/projects/${p.id}/rename`,{method:'POST',body:JSON.stringify({name:values.name})}));}
+function renameStepList(steps){
+  const list=element('ul',undefined,'rename-steps');
+  for(const item of steps){
+    const label=item.step[0].toUpperCase()+item.step.slice(1);
+    const row=element('li',label+' · '+item.status);
+    if(item.detail)row.append(element('small',item.detail));
+    list.append(row);
+  }
+  return list;
+}
+
+async function renameFromMain(){
+  const dialog=$('editor');
+  if(dialog.open)return;
+  editor('Rename project',[],()=>{},false);
+  dialog.classList.add('rename-editor');
+  const fields=$('editor-fields'),form=$('editor-form'),cancel=$('editor-cancel');
+  const save=form.querySelector('[type=submit]'),error=$('editor-error');
+  const loading=element('p','Checking projects…','muted');
+  fields.append(loading);
+  save.textContent='Rename';save.disabled=true;cancel.focus();
+  const active=()=>dialog.open&&fields.contains(loading);
+  let choices;
+  try{choices=await api('/api/github/rename',{signal:AbortSignal.timeout(25000)});}
+  catch(problem){if(active())loading.textContent=problem.message;return;}
+  if(!active())return;
+  const picker=element('details',undefined,'rename-picker');
+  const caption=element('p','Project','rename-label');
+  const summary=element('summary','Choose a project');
+  summary.setAttribute('aria-label','Project');
+  const options=element('div',undefined,'rename-choices');
+  picker.append(summary,options);
+  const origin=element('p',undefined,'rename-origin muted');
+  origin.setAttribute('aria-live','polite');
+  origin.hidden=true;
+  const label=element('label','New repository name'),name=element('input');
+  name.name='name';name.autocapitalize='none';name.spellcheck=false;
+  name.required=true;name.maxLength=100;name.disabled=true;
+  label.append(name);
+  const progress=element('div',undefined,'rename-progress');
+  progress.setAttribute('aria-live','polite');
+  const resumable=element('div',undefined,'rename-resume');
+  let selected=null,request=null,inFlight=false,finished=false;
+  function update(){
+    save.disabled=inFlight||finished||(!request&&(!selected||!name.value.trim()));
+    cancel.disabled=inFlight;
+    name.disabled=!!request||!selected;
+    picker.inert=!!request;
+    resumable.inert=inFlight||!!request;
+    cancel.textContent=finished||request&&!inFlight?'Close':'Cancel';
+  }
+  function select(group,project){
+    selected={machine:group.id,project:project.id,owner:project.owner,repo:project.repo,tier:project.tier};
+    summary.textContent=group.name+' / '+project.name;
+    summary.setAttribute('aria-label','Project, '+summary.textContent);
+    origin.textContent=project.owner+'/'+project.repo;origin.hidden=false;picker.open=false;
+    error.textContent='';update();
+  }
+  for(const group of choices.groups){
+    const section=element('section',undefined,'rename-group');
+    section.append(element('h3',group.name));
+    if(group.reason) section.append(element('p',group.reason,'muted'));
+    for(const project of group.projects){
+      const option=element('button',project.name,'rename-option');option.type='button';
+      if(project.reason){
+        option.disabled=true;
+        option.append(element('small',project.reason));
+      }else{
+        option.onclick=()=>{select(group,project);name.focus();};
+        if(group.id==='here'&&project.id===state.project)select(group,project);
+      }
+      section.append(option);
+    }
+    if(!group.reason&&!group.projects.length)section.append(element('p','No projects','muted'));
+    options.append(section);
+  }
+  for(const pending of choices.pending){
+    const resume=element('button',`Resume ${pending.owner}/${pending.repo} → ${pending.name}`);
+    resume.type='button';
+    resume.onclick=()=>{
+      request={id:pending.id};name.value=pending.name;
+      origin.textContent=pending.owner+'/'+pending.repo;origin.hidden=false;
+      summary.textContent=choices.groups.find(group=>group.id===pending.machine)?.name||'Hosting machine';
+      showReport(pending);update();save.focus();
+    };
+    resumable.append(resume);
+  }
+  fields.replaceChildren(caption,picker,origin,label,resumable,progress);
+  function showReport(result){
+    progress.replaceChildren(element('p',result.message),renameStepList(result.steps));
+    save.textContent=result.result==='pending'?'Retry':'Rename';
+  }
+  function close(event){event.preventDefault();if(!inFlight)dialog.close();}
+  cancel.onclick=dialog.oncancel=close;
+  // Return the shared editor to its normal labels on the next use.
+  cancel.textContent='Cancel';
+  name.oninput=update;
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(inFlight||finished)return;
+    if(!request){
+      const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
+      request={id,...selected,name:name.value.trim()};
+    }
+    inFlight=true;error.textContent='';update();save.textContent='Renaming…';
+    try{
+      const result=await api('/api/github/rename',{method:'POST',body:JSON.stringify(request),
+        signal:AbortSignal.timeout(125000)});
+      showReport(result);
+      request={id:result.id};
+      finished=result.result!=='pending';
+      if(result.result==='done'){
+        if(typeof invalidateMachineProjects==='function')invalidateMachineProjects();
+        await refresh(false).catch(()=>{error.textContent='Renamed. Refresh the page to update the project list.';});
+      }
+    }catch(problem){
+      error.textContent=problem.message;
+      if(problem.steps?.length)progress.replaceChildren(renameStepList(problem.steps));
+      if(problem.status===409&&request.machine){
+        request=null;save.textContent='Rename';
+      }else save.textContent='Retry';
+    }finally{inFlight=false;update();if(finished)cancel.focus();}
+  };
+  update();
+  (selected?name:summary).focus();
+}
+
 function openGithubSettings(){closeProjectMenu();showView('settings');$('github-panel').scrollIntoView({block:'start'});$('github-token').focus({preventScroll:true});loadGithubStatus();}
 const githubTokenForms={personal:{form:'github-token-form',input:'github-token',status:'github-status'},company:{form:'github-company-token-form',input:'github-company-token',status:'github-company-status'}};
 function renderGithubToken(tier,s){const ids=githubTokenForms[tier],form=$(ids.form);$(ids.status).textContent=`${s.login?`Connected as ${s.login}. `:''}Validation: ${s.validation}. ${s.org_permission||''}${s.configured?'':' Paste a token and Save.'}`;for(const button of form.querySelectorAll('button'))button.disabled=button.dataset.tokenAction==='save'?s.configured:!s.configured;}
 async function refreshVisibility(){try{const r=await api('/api/github/visibility/refresh',{method:'POST'});if(!r.refreshed)return;for(const p of r.projects){const known=state.portfolio.projects.find(q=>q.id===p.id);if(known)known.repo_visibility=p.repo_visibility;}refreshProjectMenu?.();}catch{}}
-async function loadGithubStatus(){if(state.restricted)return;try{const s=await api('/api/github');state.githubStatus=s;for(const tier of Object.keys(githubTokenForms))renderGithubToken(tier,s[tier]);$('github-company-org').value=s.company_org;}catch(error){$('github-status').textContent=error.message;}}
+async function loadGithubStatus(){if(state.restricted)return;try{const s=await api('/api/github');state.githubStatus=s;refreshProjectMenu();for(const tier of Object.keys(githubTokenForms))renderGithubToken(tier,s[tier]);$('github-company-org').value=s.company_org;}catch(error){$('github-status').textContent=error.message;}}
 $('github-org-form').onsubmit=action(async event=>{event.preventDefault();const s=await api('/api/github/organization',{method:'PUT',body:JSON.stringify({company_org:$('github-company-org').value})});$('github-company-org').value=s.company_org;renderGithubToken('company',s.company);$('github-org-status').textContent=s.company_org?'Company organization saved.':'Company disabled. Configure an organization here to enable it.';});
 for(const [tier,ids] of Object.entries(githubTokenForms)){
   const form=$(ids.form),input=$(ids.input);

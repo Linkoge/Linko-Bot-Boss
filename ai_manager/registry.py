@@ -103,6 +103,10 @@ class Registry:
         project_id, now = new_id(), time.time()
         with self.db.transaction() as conn:
             self.refuse_deleting(conn, path)
+            if conn.execute(
+                    "SELECT 1 FROM project_renames WHERE side='host' AND phase IN ('applying','undoing') "
+                    "AND json_extract(data,'$.new')=?", (str(path),)).fetchone():
+                raise BeingDeleted("This folder belongs to a rename in progress")
             conn.execute(
                 "INSERT INTO projects(id,name,path,repository,agent_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
                 (
