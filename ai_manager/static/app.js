@@ -176,6 +176,7 @@ async function refresh(loadChat=true,loaded=null){
   const portfolio=loaded||await api('/api/portfolio'+(project?'?project_id='+encodeURIComponent(project):''));
   if(version!==refreshVersion||selection!==state.selection||project!==state.project||$('app').hidden)return false;
   watchActivity();
+  renderTodoCount(portfolio.todo_count);
   preserveChatPosition(()=>{state.portfolio=portfolio;noteStops(portfolio);renderProjects();renderTasks();renderQuestions();renderHostAgent();});
   // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
   const current=portfolio.projects.find(p=>p.id===state.project);
@@ -520,7 +521,7 @@ async function selectProject(id,gone,listing=null){
   cacheCurrentChat();
   const selection=++state.selection;
   cancelInitialChat();initialChatPosition=true;
-  clearTodoSelection();state.todos=[];renderTodos(true);
+  clearTodoSelection();state.todos=[];renderTodoCount(0);renderTodos(true);
   state.olderLoading=false;
   if(id!==state.project&&(!gone||savedContext()===gone))rememberContext(id);
   state.project=id;if(typeof setUsageProvider==='function')setUsageProvider(null,true);state.detail=null;state.memoryPage=null;clearTimeout(state.memoryTimer);renderMemory();state.source?.close();state.source=null;
@@ -663,6 +664,7 @@ function updateTaskCard(row,t){
     if(t.waiting==='scheduled'&&!over)head.append(element('p',undefined,'task-start'));
     const reason=stop?stopReason(stop):taskReason(t);if(reason)head.append(element('p',reason,'task-reason'));
     if(t.harness)head.append(element('small',`Harness: ${t.harness}`,'task-harness'));
+    if(running&&t.model_line)head.append(element('small',t.model_line,'task-harness'));
     if(t.rounds&&!/repair round/i.test(t.phase_label||''))head.append(element('small',`Repair rounds ${t.rounds} of ${t.repair_limit}`));
     const history=element('button','History');history.onclick=action(()=>readHistory('task',t.id));
     controls.replaceChildren(timestamp('Created',t.created_at));if(!over)appendTaskControls(controls,t);controls.append(history);
@@ -1687,11 +1689,17 @@ function editProjectIdea(entry=null){
 }
 $('project-idea-add').onclick=()=>editProjectIdea();
 $('project-idea-back').onclick=()=>showView('chat');
+function renderTodoCount(count){
+  const number=$('todo-count');
+  setLine(number,count?String(count):'');number.hidden=!count;
+}
 async function loadTodos(selection=state.selection){
   const request=state.todoRequest=(state.todoRequest||0)+1,project=state.project;
   const data=await api('/api/todos'+(project?'?project_id='+encodeURIComponent(project):''));
   if(selection!==state.selection||project!==state.project||request!==state.todoRequest)return;
-  state.todos=data.entries;state.todoExtra={progress:data.in_progress||[],archived:data.archived||[]};
+  state.todos=data.entries;
+  renderTodoCount(todosOf('ready').length);
+  state.todoExtra={progress:data.in_progress||[],archived:data.archived||[]};
   for(const [kind,selected] of Object.entries(state.todoSelection))for(const id of selected)if(!todosOf(kind).some(t=>t.id===id))selected.delete(id);
   renderTodos();
 }
@@ -1761,7 +1769,7 @@ async function startTodo(entry,start_at=null){
     const result=await api('/api/todos/'+encodeURIComponent(entry.id)+'/start',{method:'POST',...(start_at?{body:JSON.stringify({start_at})}:{})});
     notice(start_at?`To-Do scheduled · Starts ${startMoment(result.start_at)}`:'To-Do started · Assignment '+result.task_id+' · '+result.status);
     if(selection===state.selection){
-      state.todos=state.todos.filter(todo=>todo.id!==entry.id);state.todoSelection.ready.delete(entry.id);renderTodos();
+      state.todos=state.todos.filter(todo=>todo.id!==entry.id);state.todoSelection.ready.delete(entry.id);renderTodoCount(todosOf('ready').length);renderTodos();
       await refresh().catch(error=>updatesUnavailable(error));
     }
     return result;

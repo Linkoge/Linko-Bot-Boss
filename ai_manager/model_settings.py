@@ -96,6 +96,13 @@ def _family(model):
         return (match[2] or match[3]).title(), (version, date if date.isdigit() else '')
 
 
+def model_display_name(model):
+    if model and (family := _family(model)):
+        name, (version, _) = family
+        return name + ' ' + '.'.join(map(str, version))
+    return model or ''
+
+
 def tier_id(model):
     if not isinstance(model, str):
         return model

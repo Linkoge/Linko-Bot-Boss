@@ -77,6 +77,13 @@ class Todos:
     def __init__(self, db):
         self.db = db
 
+    def ready_count(self, project_id=None):
+        return self.db.one(
+            "SELECT COUNT(*) AS n FROM todos WHERE kind='ready' AND archived_at IS NULL AND task_id IS NULL"
+            + (" AND project_id=?" if project_id else LIVE),
+            (project_id,) if project_id else (),
+        )["n"]
+
     def list(self, project_id=None):
         """The active list: not archived and not in progress."""
         return self.db.all(

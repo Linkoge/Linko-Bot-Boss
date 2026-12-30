@@ -1897,6 +1897,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             "projects": [{**p, "github_sync": synced[p["id"]]} for p in projects],
             "global_last_used_at": db.setting("global_last_used_at", 0),
             "tasks": cards,
+            "todo_count": Todos(db).ready_count(project_id),
             "executions": [],  # a page opened before the Agents tab was removed reads it until it is reloaded
             "activity": activity,
             "stoppable": core.stops.jobs(cards, activity, project_id, restricted),

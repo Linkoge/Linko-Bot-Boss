@@ -13,6 +13,7 @@ from ai_manager.core import Tasks
 from ai_manager.db import Database
 from ai_manager.history import maintain
 from ai_manager.registry import Registry
+from ai_manager.todos import Todos
 
 TABS = ['Conversation', 'To-Do', 'Ideas', 'Tasks', 'Memory', 'Settings', 'Search in chat']
 
@@ -248,3 +249,36 @@ def test_every_waiting_task_in_order_with_reasons_controls_badge_and_empty_state
     expect(page.locator('#task-list')).to_have_text('Nothing running or scheduled.')
     expect(badge).to_be_hidden()
     assert db.one('SELECT count(*) AS n FROM tasks WHERE project_id=?', (one,))['n'] == 26 + 4 + 15
+
+
+def test_ready_count_and_parallel_routes(page, browser_context, database):  # noqa: F811
+    db = database
+    project = project_of(db, browser_context[2], 'Garden')
+    todos = Todos(db)
+    entry = todos.save(project, 'Plan planting')
+    tasks = Tasks(db)
+    first = tasks.add(project, 'Repair the gate')
+    second = tasks.add(project, 'Paint the fence', parallel=True)
+    for task, model, effort in [(first, 'claude-opus-5-6', 'medium'), (second, 'gpt-6.1-terra', 'high')]:
+        run(db, task)
+        db.run('UPDATE executions SET model=?,effort=? WHERE task_id=?', (model, effort, task['id']))
+    open_tasks(page, project)
+    tab = page.locator('.tabs [data-view=todo]')
+    expect(tab).to_have_accessible_name('To-Do 1')
+    expect(page.locator(f'[data-task-id="{first["id"]}"] .task-harness').last).to_have_text('Opus 5.6 · medium')
+    expect(page.locator(f'[data-task-id="{second["id"]}"] .task-harness').last).to_have_text('Terra 6.1 · high')
+    for width, height in [(1200, 900), (393, 851), (320, 740)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        if width == 320:
+            page.evaluate("()=>{localStorage.setItem('linko-language','ka');setupInstanceUi(true);}")
+            expect(tab).to_contain_text('გასაკეთებელი')
+        tab.scroll_into_view_if_needed()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if folder := os.environ.get('LINKO_VISUAL_OUTPUT'):
+            page.screenshot(path=f'{folder}/tasks-{width}.png')
+    todos.archive([entry['id']])
+    refreshed(page)
+    expect(page.locator('#todo-count')).to_be_hidden()
+    todos.restore(entry['id'])
+    refreshed(page)
+    expect(page.locator('#todo-count')).to_have_text('1')

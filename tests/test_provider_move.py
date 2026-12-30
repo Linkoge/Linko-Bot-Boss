@@ -19,6 +19,7 @@ from ai_manager.core import Core
 from ai_manager.orchestration import Scheduler
 from ai_manager.project_messaging import TURN
 from ai_manager.providers import ProviderServer, provider_of
+from ai_manager.task_board import board
 from ai_manager.usage_cost import task_line
 
 BOTH = pytest.mark.parametrize('old,new', [('codex', 'claude'), ('claude', 'codex')])
@@ -324,7 +325,14 @@ async def test_a_running_task_finishes_its_turn_and_moves_at_the_next_round(lab,
         text = lab.default(turn)
         manager(lab, new)
         return text
-    lab.actions = [lab.default, switch]
+
+    def moved(turn):
+        card = next(row for row in board(lab.db) if row["id"] == task["id"])
+        assert pair(card["execution"]) == PAIR[new]
+        assert card["model_line"] == {"claude": "Sonnet 5.6 · high", "codex": "Terra 6.1 · high"}[new]
+        return lab.default(turn)
+
+    lab.actions = [lab.default, switch, moved]
     between = await run(lab, task)
     assert between['state'] == 'queued' and between['rounds'] == 2 and between['retry_at'] is None
     assert [turn.provider for turn in lab.ran] == [old, old]  # the turn in progress ended on its own provider

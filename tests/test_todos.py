@@ -486,3 +486,26 @@ def test_start_catalog_or_worker_failure_preserves_source(client, monkeypatch, f
     assert not app.state.db.all('SELECT * FROM tasks')
     assert not app.state.db.setting('todo_handoff:' + todo['id'])
     assert browser.post('/api/todos/' + todo['id'] + '/start').status_code == 200
+
+
+def test_portfolio_ready_count(client):
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    one, two = [app.state.registry.add(settings.project_roots[0] / name)["id"] for name in ("one", "two")]
+    todos = Todos(app.state.db)
+    todos.save(one, "Ready")
+    todos.save(one, "Brainstorm", kind="idea")
+    todos.archive([todos.save(one, "Old")["id"]])
+    started = todos.save(one, "Started")
+    task = app.state.scheduler.tasks.add(one, "Work")
+    app.state.db.run("UPDATE todos SET task_id=? WHERE id=?", (task["id"], started["id"]))
+    todos.save(two, "Another")
+    todos.save(two, "Last")
+
+    def count(project=None):
+        params = {"project_id": project} if project else {}
+        return browser.get("/api/portfolio", params=params).json()["todo_count"]
+
+    assert (count(one), count(two), count()) == (1, 2, 3)
+    app.state.db.run("UPDATE projects SET status='removed' WHERE id=?", (two,))
+    assert count() == 1

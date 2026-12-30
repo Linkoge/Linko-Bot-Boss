@@ -7,6 +7,7 @@ fails silently. Older tasks stay in the database and are read through the manage
 import time
 
 from .core import Tasks
+from .model_settings import model_display_name
 from .progress import REPORT_WINDOW, activity, task_phase
 
 UNREPORTED_DAYS = 14  # long enough to be noticed; also keeps failures from earlier releases out of the list
@@ -25,7 +26,7 @@ UNREPORTED = """state='failed' AND updated_at>? AND blocker NOT LIKE 'Cancelled%
 
 def live(db, execution_id):
     """The running worker's own state; its output is the bounded tail, never the whole report."""
-    return db.one("""SELECT e.id,e.turn_id,e.started_at,history_preview(e.output) AS output,history_preview(e.error) AS error,
+    return db.one("""SELECT e.id,e.model,e.effort,e.turn_id,e.started_at,history_preview(e.output) AS output,history_preview(e.error) AS error,
         (SELECT MIN(v.created_at) FROM events v WHERE v.execution_id=e.id AND v.kind IN ('worker.started','turn/started'))
         AS work_started_at FROM executions e WHERE e.id=?""", (execution_id,))
 
@@ -84,6 +85,8 @@ def board(db, project_id=None, now=None):
             lined_up.add(row['project_id'])
         run = live(db, row['lease_owner']) if row['state'] == 'running' and row['lease_owner'] else None
         row['execution'] = run
+        if run and run['model']:
+            row['model_line'] = ' · '.join(filter(None, (model_display_name(run['model']), run['effort'])))
         if row['state'] == 'running':
             row['phase'], row['phase_label'] = (
                 task_phase(db, {**row, 'turn_id': run['turn_id']}) if run else ('agent', 'Starting'))

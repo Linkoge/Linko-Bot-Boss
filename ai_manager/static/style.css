@@ -185,6 +185,8 @@ input,textarea,select{accent-color:var(--accent-solid)}
 ::selection{background:var(--accent-bg-hover);color:var(--accent-text)}
 .project-button.selected:hover,#project-menu button:hover,#chat-menu button:hover{background:var(--accent-bg-hover);color:var(--accent)}
 .tabs button:hover{color:var(--accent)}
+.tabs button:has(:is(#todo-count,#task-count):not([hidden])):is(.active,:hover){color:var(--text)}
+@media(max-width:420px){.tabs:has(#todo-count:not([hidden])){gap:7px}}
 
 /* Manual chat viewport: content changes must never anchor or follow the bottom. */
 .messages,.messages *{overflow-anchor:none;scroll-behavior:auto}

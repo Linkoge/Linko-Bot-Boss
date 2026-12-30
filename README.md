@@ -2676,6 +2676,9 @@ Permanent coverage: `tests/test_project_ideas.py` and `tests/test_project_ideas_
 
 ### To-Dos and Ideas
 
+The To-Do tab shows the number of unstarted, unarchived ready items in the selected project or across live projects
+in All. The number comes from the portfolio even before the list opens. Zero is hidden and Ideas have no count.
+
 Lists never execute by themselves. To-Do **Start** uses authenticated, CSRF-protected `POST /api/todos/{id}/start` to queue
 one task directly with its full title and details verbatim in the worker objective. The backend resolves the
 source project’s Automatic worker selection from its current catalog,
@@ -2866,7 +2869,8 @@ project or for every project in the All view. It has no page limit, so an unfini
 - **Running now**: a panel with one line per ongoing job, deploys and the host agent included (see "Progress indicator" in
   [How work runs](#how-work-runs)).
 - **Running tasks**: each card has the phase, Stop, and **What the agent is doing** with the worker's latest output (a tail of
-  at most 1,200 characters).
+  at most 1,200 characters). Once dispatched, each card shows its current execution’s model and effort beside the harness.
+  A move appears when the next run dispatches.
 - **Up next**: queued tasks in the queue's own start order (a fast task goes first, a parallel one ahead of its busy project's line,
   a deploy repair ahead of its project's other tasks), then
   tasks waiting for a retry, in a paused project, or held, each with the reason, and with Hold or Release, Schedule and Stop.
