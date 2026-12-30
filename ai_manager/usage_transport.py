@@ -4,6 +4,7 @@ import logging
 import time
 from contextvars import ContextVar
 
+from . import token_diagnostics
 from .usage_base import Totals, count, minute, model_key, model_name, obj
 from .usage_ledger import change_helper
 from .usage_summary import Turn
@@ -30,6 +31,8 @@ class Observation:
         self.started = {}
         self.saved = {}
         self.when = minute(time.time())
+        self.diagnostics = token_diagnostics.active.get()
+        self.ended = False
 
     def save(self, data_dir, attempt):
         """Record the attempt's current usage in the minutes of its reports, replacing what was saved before."""
@@ -81,8 +84,10 @@ class UsageTransport:
             self.finish(observation)
         except (OSError, ValueError, KeyError, TypeError):
             log.warning("Local usage counter could not be finalized")
+        if observation.diagnostics and observation.turn_id:
+            observation.diagnostics.finish(observation.turn_id, self.provider, observation.ended)
 
-    def observe(self, method, params):
+    def observe(self, method, params, diagnostics=None):
         thread = params.get("threadId")
         if not isinstance(thread, str) or not (observation := self.active.get(thread)):
             return
@@ -99,9 +104,14 @@ class UsageTransport:
             observation.started.setdefault(attempt, minute(time.time()))
         if method == "model/rerouted":
             observation.model = model_name(params.get("toModel") or params.get("to")) or observation.model
+        if observation.diagnostics and self.provider == "anthropic" and isinstance(diagnostics, dict):
+            attempt = params.get("usageAttempt") or obj(params.get("tokenUsage")).get("usageAttempt")
+            observation.diagnostics.claude(attempt, diagnostics)
         if method == "thread/tokenUsage/updated" and isinstance(usage := params.get("tokenUsage"), dict):
             reported = model_name(usage.get("model")) or observation.model
             usage.update(accountingProvider=self.provider, accountingModel=reported)
+            if observation.diagnostics and self.provider == "openai":
+                observation.diagnostics.codex(usage)
             if observation.project is not False:
                 attempt = count(usage.get("usageAttempt"))
                 meter = observation.attempts.setdefault(attempt, Turn())
@@ -110,6 +120,12 @@ class UsageTransport:
                     observation.save(self.data_dir, attempt)
         if method == "turn/completed":
             self.active.pop(thread, None)
+            observation.ended = True
             self.finalize(observation)
             if observation.project is not False:
                 self.routes.pop(thread, None)
+
+    def tool_diagnostics(self, params):
+        observation = self.active.get(params.get("threadId"))
+        if observation and observation.turn_id and observation.turn_id == params.get("turnId"):
+            return observation.diagnostics

@@ -13,7 +13,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
-from . import dependencies, lessons, office_work, resume, project_messaging, project_reads, taint, usage_cost
+from . import dependencies, lessons, office_work, resume, project_messaging, project_reads, taint, token_diagnostics, usage_cost
 from .usage_base import obj
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, locked, new_id, patiently
@@ -1225,8 +1225,8 @@ class Chat:
                                 self.db.setting('execution_attachments:' + execution_id, [])
                                 if native_image(item) and not browsing)
             started = time.time()
-            turn = await self.server.request(
-                "turn/start",
+            turn = await token_diagnostics.start(
+                self.server,
                 {
                     "threadId": thread_id,
                     "clientUserMessageId": launch_key,
@@ -1234,6 +1234,9 @@ class Chat:
                     **route,
                     "serviceTierForTurn": "default",
                 },
+                self.db, execution_id, "manager", prompt,
+                token_diagnostics.setup(instructions, [tool, *extra], bool(prior)),
+                choice if not (marker or browsing) else None,
             )
             turn_id = turn["turn"]["id"]
 

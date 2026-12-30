@@ -460,6 +460,7 @@ def test_fresh_schema_contains_only_current_storage(system):
         "project_messages",
         "tasks",
         "executions",
+        "token_diagnostics",
         "memory",
         "events",
         "settings",

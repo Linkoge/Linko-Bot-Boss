@@ -109,6 +109,10 @@ CREATE TABLE IF NOT EXISTS messages(
  content TEXT NOT NULL, status TEXT NOT NULL, execution_id TEXT, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS events_execution ON events(execution_id, seq);
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id,created_at);
+CREATE TABLE IF NOT EXISTS token_diagnostics(
+    execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL, role TEXT NOT NULL, counts TEXT NOT NULL,
+    PRIMARY KEY(execution_id,turn_id));
 CREATE TABLE IF NOT EXISTS chat_requests(
  owner_id INTEGER NOT NULL, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
  receipt TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(owner_id,request_id));

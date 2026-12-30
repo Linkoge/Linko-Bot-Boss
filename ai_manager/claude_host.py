@@ -82,6 +82,56 @@ TOKEN_FIELDS = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input
 MODEL_FIELDS = ('inputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'outputTokens')  # the same per model
 
 
+def diagnostic_counts(raw, fields=TOKEN_FIELDS):
+    return {key: value for key, field in zip(TOKEN_FIELDS, fields)
+            if isinstance(raw, dict) and type(value := raw.get(field)) is int and 0 <= value < 2**63}
+
+
+def diagnostic_sum(reports):
+    total, complete = {}, set(TOKEN_FIELDS)
+    for report in reports:
+        complete.intersection_update(report)
+        for key in complete:
+            total[key] = total.get(key, 0) + report[key]
+    return {key: total[key] for key in complete if key in total}
+
+
+class DiagnosticMessages:
+    """Retain field presence separately from the CLI's zero-filled accounting."""
+
+    def __init__(self):
+        self.messages = {}
+        self.overflow = False
+        self.unidentified = 0
+
+    def observe(self, message_id, raw, main):
+        if not isinstance(message_id, str) or not message_id or len(message_id) > 128:
+            if counts := diagnostic_counts(raw):
+                self.unidentified += 1
+                self.messages[self.unidentified] = (main, counts)
+        else:
+            _, counts = self.messages.setdefault(message_id, (main, {}))
+            for key, value in diagnostic_counts(raw).items():
+                counts[key] = max(value, counts.get(key, 0))
+        if len(self.messages) > 128:
+            self.overflow = True
+            del self.messages[next(iter(self.messages))]
+
+    def finish(self, result):
+        result = result or {}
+        models = result.get('modelUsage')
+        stable = [counts for identity, (_, counts) in self.messages.items() if isinstance(identity, str)]
+        return {
+            'latest': next((counts for main, counts in reversed(self.messages.values()) if main), {}),
+            'observed': diagnostic_sum(stable) if not self.overflow else {},
+            'observed_messages': len(stable) if not self.overflow else None,
+            'unidentified_reports': self.unidentified,
+            'run': diagnostic_counts(result.get('usage')),
+            'session': diagnostic_sum(diagnostic_counts(raw, MODEL_FIELDS) for raw in models.values())
+            if isinstance(models, dict) else {},
+        }
+
+
 def usage_counts(usage):
     cached = usage.get('cache_read_input_tokens', 0) or 0
     created = usage.get('cache_creation_input_tokens', 0) or 0
@@ -641,7 +691,8 @@ class Host:
         process.stdin.write(text.encode())
         process.stdin.close()
         self.running[thread_id] = {'turn': turn_id, 'process': process, 'interrupted': False}
-        await self.notify('turn/started', {'threadId': thread_id, 'usageAttempt': 2 if retried else 1,
+        details = {'_tokenDiagnostics': {'session_reused': bool(thread['session'])}} if params.get('_tokenDiagnostics') else {}
+        await self.notify('turn/started', {'threadId': thread_id, 'usageAttempt': 2 if retried else 1, **details,
                                            'turn': {'id': turn_id, 'status': 'inProgress'}})
         asyncio.create_task(self.pump(thread_id, turn_id, process, token or login, (text, params, retried), baseline))
 
@@ -679,6 +730,7 @@ class Host:
         per_message, rejected, reported = {}, None, {}
         open_messages = {}  # sub-agent or main thread -> the message its stream is writing, as it was started
         attempt = 2 if again and again[2] else 1
+        diagnostics = DiagnosticMessages() if again and again[1].get('_tokenDiagnostics') else None
         reported_model = ''
 
         def observed_models():
@@ -711,7 +763,8 @@ class Host:
             last = last or {key: value - reported.get(key, 0) for key, value in total.items()}
             if any(last.values()) or not reported:
                 models, reported = {name: part for name, part in observed_models().items() if name is not None}, total
-                await self.notify('thread/tokenUsage/updated', {**ids, 'tokenUsage': {
+                diagnostic_report = {'_tokenDiagnostics': diagnostics.finish(None)} if diagnostics else {}
+                await self.notify('thread/tokenUsage/updated', {**ids, **diagnostic_report, 'tokenUsage': {
                     'total': total, 'last': last, 'modelContextWindow': None, 'modelUsage': models, 'requests': details(),
                     'managerLast': per_message[manager_key][1] if manager_key else None,
                     'runCumulative': True, 'usageAttempt': attempt, 'noStableMessages': not models}})
@@ -735,8 +788,13 @@ class Host:
                     inner, parent = event.get('event') or {}, event.get('parent_tool_use_id')
                     if inner.get('type') == 'message_start':
                         open_messages[parent] = inner.get('message') or {}
+                        if diagnostics:
+                            message = open_messages[parent]
+                            diagnostics.observe(message.get('id'), message.get('usage'), not parent)
                     elif inner.get('type') == 'message_delta':
                         identity = open_messages.get(parent, {}).get('id')
+                        if diagnostics and identity:
+                            diagnostics.observe(identity, inner.get('usage'), not parent)
                         if (True, identity) in per_message and has_token_counts(inner.get('usage'), TOKEN_FIELDS):
                             observe(identity, inner['usage'])
                 if kind == 'stream_event' and not event.get('parent_tool_use_id'):
@@ -759,6 +817,8 @@ class Host:
                 elif kind == 'assistant':
                     message = event.get('message') or {}
                     child = event.get('parent_tool_use_id')
+                    if diagnostics:
+                        diagnostics.observe(message.get('id'), message.get('usage'), not child)
                     if not child:
                         texts += [c['text'] for c in message.get('content', []) if c.get('type') == 'text' and c.get('text')]
                     if has_token_counts(message.get('usage'), TOKEN_FIELDS):
@@ -808,7 +868,8 @@ class Host:
                 self.stop(process, signal.SIGKILL)
             if login:
                 login.unlink(missing_ok=True)
-        await self.notify('usage/attemptFinished', {**ids, 'usageAttempt': attempt})
+        details = {'_tokenDiagnostics': {**diagnostics.finish(result), 'attempt_finished': True}} if diagnostics else {}
+        await self.notify('usage/attemptFinished', {**ids, 'usageAttempt': attempt, **details})
         if state.get('interrupted'):
             status, error = 'interrupted', None
         elif result and not result.get('is_error'):

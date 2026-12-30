@@ -338,6 +338,8 @@ class AppServer:
         if method == "turn/start":
             try:
                 self.usage_requests[request_id] = self.usage_transport.start(params)
+                if self.provider == "claude" and self.usage_requests[request_id].diagnostics:
+                    params = {**params, "_tokenDiagnostics": True}
             except (OSError, ValueError, KeyError, TypeError):
                 logging.getLogger(__name__).warning("Local usage counter could not start a turn")
         try:
@@ -403,10 +405,11 @@ class AppServer:
                         self.catalog_at, self.catalog_retry_at = 0.0, 0.0
                         if invalidate := getattr(self, "usage_invalidate", None):
                             invalidate()
+                    diagnostics = params.pop("_tokenDiagnostics", None)
                     if message.get("method") in {"turn/started", "turn/completed", "model/rerouted",
-                                                  "thread/tokenUsage/updated"}:
+                                                  "thread/tokenUsage/updated", "usage/attemptFinished"}:
                         try:
-                            self.usage_transport.observe(message["method"], params)
+                            self.usage_transport.observe(message["method"], params, diagnostics)
                         except (OSError, ValueError, KeyError, TypeError):
                             logging.getLogger(__name__).warning("Local usage observation could not be recorded")
                     thread_id = params.get("threadId") or params.get("thread_id")
@@ -485,6 +488,7 @@ class AppServer:
 
     async def _tool_call(self, message):
         params = message.get("params", {})
+        diagnostics = self.usage_transport.tool_diagnostics(params)
         handler = self.tool_handlers.get(params.get("threadId"))
         # During startup/recovery the runner registers its handler just after the thread is loaded: wait briefly.
         for _ in range(0 if handler else TOOL_HANDLER_WAIT * 10):
@@ -500,6 +504,8 @@ class AppServer:
                         else [{"type": "inputText", "text": json.dumps(content)}])}
         except Exception as error:
             response = {"success": False, "contentItems": [{"type": "inputText", "text": str(error)[:2000]}]}
+        if diagnostics:
+            diagnostics.tool_reply(response["contentItems"])
         await self.send({"id": message["id"], "result": response})
 
     async def _interaction(self, message):
