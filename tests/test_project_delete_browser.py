@@ -299,7 +299,7 @@ def test_project_menu_button_opens_the_same_dialog(view):
     expect(button).to_have_text('Delete project…')
     expect(button).to_have_class('danger')
     assert group.locator('button').all_inner_texts()[-2] == 'Create offline project'
-    assert button.evaluate('node=>getComputedStyle(node).backgroundColor') == 'rgb(65, 43, 48)'
+    expect(button).to_have_css('background-color', 'rgb(65, 43, 48)')  # the menu may redraw once the machines load
     button.click()
     expect(page.locator('#project-menu')).to_be_hidden()
     expect(page.locator('#delete-project-dialog')).to_be_visible()

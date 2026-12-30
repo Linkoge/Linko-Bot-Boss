@@ -511,7 +511,8 @@ async def test_the_tool_is_offered_only_where_something_can_be_read(network):
     original = vm.server.thread
 
     async def thread(cwd, instructions, thread_id=None, model=None, dynamic_tools=None):
-        seen.append([tool["name"] for tool in dynamic_tools])
+        if not instructions.startswith("You name a chat."):  # the background title call is not a manager turn
+            seen.append([tool["name"] for tool in dynamic_tools])
         return await original(cwd, instructions, thread_id, model, dynamic_tools)
     vm.server.thread = thread
     await network.connect()

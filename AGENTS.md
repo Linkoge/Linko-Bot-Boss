@@ -37,10 +37,10 @@ When: a deploy repair round arrives and main's last commit is "Merge task; prese
 Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
 Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
 
-### Test fakes pin internal signatures outside the targeted files (last helped 2026-12-27)
-When: you change the parameters of a module function that tests monkeypatch (such as `suite` or `execute` in `ai_manager/core.py`).
-Symptom: turn checks pass, then the full suite fails with `positional arguments but`.
-Do: grep all of `tests/` for `setattr(<module>, '<name>'` (either quote style) and run those files too.
+### Test fakes pin internals outside the targeted files (last helped 2026-12-30)
+When: you change the parameters of a function that tests monkeypatch, or a turn makes one more model call (such as the chat title).
+Symptom: turn checks pass, then the full suite fails with `positional arguments but`, `KeyError: 'fixture-title-` or an extra thread.
+Do: grep all of `tests/` for `setattr(<module>, '<name>'` and `FakeServer`, run those files; let `tests/fake_codex.py` answer title calls.
 
 ### app.js also runs without its companion scripts (last helped 2026-12-26)
 When: `ai_manager/static/app.js` calls a function defined in another static script.

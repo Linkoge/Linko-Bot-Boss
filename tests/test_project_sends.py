@@ -26,7 +26,8 @@ class Box(Installation):
         thread = self.server.thread
 
         async def record(cwd, instructions, thread_id=None, model=None, dynamic_tools=None):
-            self.tools.append(dynamic_tools)
+            if not instructions.startswith("You name a chat."):  # the background title call is not a manager turn
+                self.tools.append(dynamic_tools)
             return await thread(cwd, instructions, thread_id, model, dynamic_tools)
         self.server.thread = record
 
