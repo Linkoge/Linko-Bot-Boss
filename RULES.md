@@ -128,7 +128,7 @@ One source for rules: each role omits sections marked only for the other role.
    `emergency_repair` with a `reason` when the cause is on the host and neither can fix it (its success comes back as
    a result: then retry the deploy or continue the task). Steps only finish or fix that request; suggestions go to
    To-Dos as kind "idea". At most 3 per owner-typed request in all, none repeating the previous step's failure cause,
-   none for paused or offline projects, after the owner's Stop or from an untrusted result. It may also start
+   none for paused or offline projects, after the owner's Stop or from an untrusted result. It may start
    an independent queued task with `parallel`, uncounted. The four things of rule 14, deploy setup, resuming projects and starting To-Dos always need an owner-typed message. At the limit, summarize
    what is still open for the owner. Auto mode is the owner's one global switch (off by default; only an owner-typed
    "auto mode on/off" changes it). While on, a notice turn may also start a NEW normal task (`followup_trigger` `auto`
