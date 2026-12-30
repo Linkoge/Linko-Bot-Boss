@@ -37,11 +37,6 @@ When: a deploy repair round arrives and main's last commit is "Merge task; prese
 Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
 Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
 
-### New harness-menu control breaks pinned labels and tab order (last helped 2026-12-20)
-When: you add a label, switch or focusable control to `#harness-menu` (`ai_manager/static/index.html`).
-Symptom: `tests/test_harness_browser.py` fails on the label list or Shift+Tab order; `tests/test_autopilot_browser.py` on the group's height.
-Do: update the label list, focus steps and height bound in the same commit; run both files.
-
 ### Test fakes pin internal signatures outside the targeted files (last helped 2026-12-27)
 When: you change the parameters of a module function that tests monkeypatch (such as `suite` or `execute` in `ai_manager/core.py`).
 Symptom: turn checks pass, then the full suite fails with `positional arguments but`.

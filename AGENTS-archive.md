@@ -134,3 +134,8 @@ Do: add the field in Chat.prompt in `ai_manager/chat.py` before computing update
 When: a test launches a runner and uses a fixed sleep before acting on mid-turn state.
 Symptom: `KeyError: None` reading fake native history, empty `native_thread` or missing `continuation`.
 Do: wait for the persisted thread and turn IDs to match the fake history, as in `running_turn` in `tests/test_chat_reliability.py`.
+
+### New harness-menu control breaks pinned labels and tab order (last helped 2026-12-20; archived 2026-12-30)
+When: you add a label, switch or focusable control to `#harness-menu` (`ai_manager/static/index.html`).
+Symptom: `tests/test_harness_browser.py` fails on the label list or Shift+Tab order; `tests/test_autopilot_browser.py` on the group's height.
+Do: update the label list, focus steps and height bound in the same commit; run both files.
