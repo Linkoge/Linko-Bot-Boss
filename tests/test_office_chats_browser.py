@@ -231,6 +231,10 @@ def test_main_chat_list_project_switching_and_two_tabs(tmp_path):
         first = page.evaluate('state.history.conversation.id')
         send(page, 'Plan the May offsite')
         page.locator('#message-input').fill('Draft for the May offsite')
+        page.locator('#attachment-input').set_input_files({
+            'name': 'planning.txt', 'mimeType': 'text/plain', 'buffer': b'Draft agenda',
+        })
+        expect(page.locator('#attachment-list')).to_contain_text('planning.txt')
         second_tab = context.new_page()
         second_tab.goto(url)
         second_tab.wait_for_function('id=>state.ready&&state.history?.conversation.id===id', arg=first)
@@ -238,6 +242,7 @@ def test_main_chat_list_project_switching_and_two_tabs(tmp_path):
         page.locator('#new-chat').click()
         page.wait_for_function('id=>state.history?.conversation.id&&state.history.conversation.id!==id', arg=first)
         expect(page.locator('#message-input')).to_have_value('')
+        expect(page.locator('#attachment-list')).to_be_hidden()
         second_tab.locator('#message-input').fill('Stale draft from a second tab')
         second_tab.locator('#send').click()
         expect(second_tab.locator('#notice')).to_contain_text('Chat changed')
@@ -256,6 +261,7 @@ def test_main_chat_list_project_switching_and_two_tabs(tmp_path):
         expect(page.locator('#chat-list .chat-item')).to_have_count(1)
         original.locator('.chat-open').click()
         expect(page.locator('#message-input')).to_have_value('Draft for the May offsite')
+        expect(page.locator('#attachment-list')).to_contain_text('planning.txt')
         page.locator('#chat-list-button').click()
         original.locator('.chat-delete').click()
         expect(original).to_have_count(0)
@@ -289,6 +295,8 @@ def test_main_chat_list_project_switching_and_two_tabs(tmp_path):
         expect(all_chat).to_have_count(0)
         page.evaluate("()=>showView('settings')")
         expect(page.locator('#chat-memory-leave')).to_be_visible()
+        for suffix, value in [('messages', '10'), ('min', '2'), ('minutes', '15')]:
+            expect(page.locator('#chat-memory-leave-' + suffix)).to_have_value(value)
         assert errors == []
 
 

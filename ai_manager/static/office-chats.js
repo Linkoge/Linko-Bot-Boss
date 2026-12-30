@@ -112,7 +112,7 @@ $('opus-button').onclick=()=>{
 $('chat-list-button').onclick=()=>{officeChats.started=true;setOfficeSidebar(!officeSidebarOpen());};
 $('chat-sidebar-backdrop').onclick=()=>setOfficeSidebar(false,false);
 $('new-chat').onclick=()=>newOfficeChat();
-$('office-settings').onclick=()=>{showView('settings');if(typeof loadChatMemorySettings==='function')loadChatMemorySettings().catch(error=>notice(error.message));if(!officeWide())setOfficeSidebar(false,false);};
+$('office-settings').onclick=()=>{showView('settings');if(!officeWide())setOfficeSidebar(false,false);};
 $('chat-search').oninput=()=>{clearTimeout(officeChats.timer);officeChats.timer=setTimeout(()=>{officeChats.search=$('chat-search').value.trim();loadOfficeChats().catch(error=>notice(error.message));},250);};
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&officeSidebarOpen()&&!officeWide()&&!document.querySelector('dialog[open]'))setOfficeSidebar(false,false);});
 // Start: wide screens keep the owner's last choice (open by default); narrow screens start closed.

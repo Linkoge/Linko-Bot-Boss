@@ -150,7 +150,7 @@ function renderChatMemorySettings(data){
   for(const model of new Set([...data.models,...(saved.model&&saved.model!=='latest-haiku'?[saved.model]:[])])){const option=document.createElement('option');option.value=model;option.textContent=model;select.append(option);}
   select.value=saved.model||'latest-haiku';$('chat-memory-effort').value=saved.effort||'low';
   $('chat-memory-threshold').value=saved.threshold_tokens;
-  // Office mode: memory on leaving a chat (hidden on Main, which has one chat per context).
+  // Memory thresholds used when leaving a chat.
   $('chat-memory-leave-messages').value=saved.leave_messages;$('chat-memory-leave-min').value=saved.leave_min_messages;$('chat-memory-leave-minutes').value=saved.leave_minutes;
   $('chat-memory-effective').textContent=data.effective?`Used: ${data.effective.model} · ${data.effective.effort}${saved.model==='latest-haiku'?' (fastest of the current provider)':''} · memory caps ${data.caps.long} long-term / ${data.caps.short} short-term (least recently used archived when over) · promoted to long-term after ${data.promote_after} reuses · timeout ${Math.round(data.timeout_seconds/60)} min`:`Compaction model unavailable: ${data.error}`;
 }
@@ -166,4 +166,3 @@ $('chat-memory-form').onsubmit=action(async event=>{
   const data=await api(`/api/chat-memory/settings?${compactionQuery(state.project)}`,{method:'PUT',body:JSON.stringify(body)});
   renderChatMemorySettings(data);$('chat-memory-status').textContent='Saved.';
 });
-document.querySelector('.tabs [data-view=settings]')?.addEventListener('click',()=>loadChatMemorySettings().catch(error=>{$('chat-memory-effective').textContent=error.message;}));

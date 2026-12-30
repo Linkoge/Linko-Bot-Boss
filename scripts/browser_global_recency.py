@@ -79,7 +79,10 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     return ids
                 project_order = page.evaluate('ownMenuProjects().map(p=>p.id)')
                 assert order() == [*project_order, '']
-                snapshot = page.evaluate('JSON.stringify([state.portfolio.global_last_used_at,state.portfolio.projects])')
+                def recencies():
+                    return page.evaluate('''[state.portfolio.global_last_used_at,
+                        Object.fromEntries(state.portfolio.projects.map(p=>[p.id,p.last_used_at]))]''')
+                snapshot = recencies()
                 # Opening, polling, and draft switches leave recency alone.
                 page.locator('#message-input').fill('Global draft')
                 page.locator('#machine-back-button').click()
@@ -89,7 +92,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.locator('#machine-all-projects').click()
                 assert page.locator('#message-input').input_value() == 'Global draft'
                 page.evaluate('refresh()')
-                assert snapshot == page.evaluate('JSON.stringify([state.portfolio.global_last_used_at,state.portfolio.projects])')
+                assert snapshot == recencies()
                 page.locator('#project-menu-button').click()
                 menu_ids = page.locator('#project-menu button[aria-pressed]').evaluate_all('(buttons)=>buttons.map(b=>b.dataset.project)')
                 assert menu_ids[:3] == [ids['Aardvark'], ids['Alpha'], ids['Beta']]
@@ -134,7 +137,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.locator('#send').click()
                 page.wait_for_function("() => state.history?.messages.some(m=>m.content==='Saved streamed answer') && !state.execution")
                 page.evaluate('refresh()')
-                assert order()[0] == ids['Alpha'] and order()[-1] == ''
+                assert order() == [*project_order, '']
+                assert page.evaluate('recentContext()') == ids['Alpha']
                 assert page.evaluate('state.portfolio.global_last_used_at') == global_recency
                 # Existing response guard must ignore delayed history from a prior selection.
                 page.evaluate("""window.originalApi=api;window.releaseHistory=null;
@@ -147,7 +151,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.evaluate('releaseHistory();oldHistory')
                 assert page.evaluate('state.history.conversation.id') == global_id
                 assert page.evaluate('state.project') is None
-                # All Projects may move off screen; the fixed menu remains accessible.
+                # All stays reachable in the project menu at every viewport.
                 for width, height in [(1440, 1000), (393, 851), (393, 420), (320, 700)]:
                     page.set_viewport_size({'width': width, 'height': height})
                     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -156,22 +160,22 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                     page.wait_for_function("() => $('chat-form').getBoundingClientRect().bottom <= innerHeight")
                     composer = page.locator('#chat-form').bounding_box()
                     assert composer['y'] + composer['height'] <= height
-                    page.evaluate("$('project-tabs').scrollLeft=10000")
                     page.locator('#project-menu-button').tap()
                     page.locator('#project-menu [data-project=""]').tap()
                     assert page.locator('#project-menu').is_hidden()
                     assert page.evaluate('state.project') is None
                     page.screenshot(path=f'/tmp/linko-global-recency-{width}x{height}.png')
-                before = page.evaluate('JSON.stringify([state.portfolio.global_last_used_at,state.portfolio.projects])')
+                before = recencies()
                 process.terminate()
                 process.wait(timeout=10)
                 process = start()
                 page.reload()
                 page.locator('#app').wait_for(state='visible')
-                page.wait_for_function('() => state.history')
-                assert order()[0] == ids['Alpha'] and order()[-1] == ''
-                assert before == page.evaluate('JSON.stringify([state.portfolio.global_last_used_at,state.portfolio.projects])')
-                assert page.evaluate('state.project') == ids['Alpha']
+                page.wait_for_function('() => state.ready && state.history && state.portfolio.scope_project_id === state.project')
+                assert order() == [*project_order, '']
+                assert page.evaluate('recentContext()') == ids['Alpha']
+                assert before == recencies()
+                assert page.evaluate('state.project') is None
                 page.evaluate('selectProject(null)')
                 page.wait_for_function('() => state.history?.conversation.project_id === null')
                 assert page.evaluate('state.history.conversation.id') == global_id

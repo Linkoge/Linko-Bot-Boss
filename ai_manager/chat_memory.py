@@ -45,7 +45,7 @@ NOTICE = "chat_compaction_notice:"  # + conversation id: the latest automatic-co
 AUTO_STATE = "chat_autocompact:"  # + conversation id: {"next_at": chars} after an automatic attempt
 MANAGER_DEFAULT = "latest-haiku"  # settings wire value for the default: the smallest tier of the provider in use
 DEFAULTS = {"model": MANAGER_DEFAULT, "effort": "low", "threshold_tokens": 150000,
-            # Office mode, memory on leaving a chat (ai_manager/office_chats.py): update when the chat has
+            # Memory on leaving a chat (ai_manager/office_chats.py): update when the chat has
             # leave_messages new messages, OR leave_min_messages and leave_minutes since its last memory update.
             "leave_messages": 10, "leave_min_messages": 2, "leave_minutes": 15}
 THRESHOLD_RANGE = (10000, 1000000)  # tokens, estimated as characters / CHARS_PER_TOKEN
@@ -691,7 +691,7 @@ class Compactor:
         if self.busy(conversation_id):
             raise ValueError("Wait for the response to finish or stop it before compacting this chat")
         with self.db.transaction() as conn:
-            # The chat's own row: open, or (office mode) parked as chat:<id> while another chat is open.
+            # The chat's own row: open, or parked as chat:<id> while another chat is open.
             conversation = conn.execute("SELECT * FROM conversations WHERE id=? AND context IN (?,?)",
                                         (conversation_id, context_name(project_id), "chat:" + conversation_id)).fetchone()
             if not conversation:
@@ -767,7 +767,7 @@ class Compactor:
         """Current chats past their threshold, idle, not yet attempted at this crossing, not already compacting."""
         threshold = load_settings(self.db)["threshold_tokens"] * CHARS_PER_TOKEN  # chars
         for conversation in self.db.all(
-                "SELECT * FROM conversations WHERE context IN (COALESCE(project_id,'global'),'chat:' || id) AND (project_id IS NULL "
+                "SELECT * FROM conversations WHERE context=COALESCE(project_id,'global') AND (project_id IS NULL "
                 "OR project_id IN (SELECT id FROM projects WHERE status!='removed'))"):
             if conversation["id"] in self.jobs:
                 continue

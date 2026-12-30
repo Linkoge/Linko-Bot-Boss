@@ -1601,8 +1601,8 @@ Every Main project and **All** has its own chat list. Office instances use the s
   merges the result into chat memory, then advances the mark. It never archives, compacts or otherwise changes the chat.
   Main queues overlapping memory updates for the same project and runs them in order. A new thread waits for its
   project’s pending memory. Office uses its single-project schedule. A failed update leaves the mark, so the same messages are read next time (event
-  `chat_memory.update_failed`). Automatic compaction past the token threshold keeps working per chat; a compaction that
-  finishes after you left its chat still applies to that chat.
+  `chat_memory.update_failed`). Automatic compaction checks the open chats against the token threshold. A compaction that finishes after you
+  leave still applies to the chat it started in.
 - **API** (owner): `GET /api/office/chats?search=`, `POST /api/office/chats` (+ New),
   `POST /api/office/chats/{id}/open`, `PATCH /api/office/chats/{id}` (`title` and/or `pinned`),
   `POST /api/office/chats/{id}/delete`. Opening and + New report the memory-on-leave decision as
