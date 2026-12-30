@@ -34,7 +34,7 @@ from .model_settings import (
     tier_id,
     tier_route,
 )
-from .providers import provider_of, route_provider, start_for
+from .providers import route_provider, start_for
 from .push_diagnosis import PEM_BLOCK, SECRET_PATTERNS, USERINFO
 from .usage_transport import start_helper
 
@@ -245,18 +245,6 @@ def reset_route(db, revision):
     current = load_settings(db)
     return write_settings(db, revision, {**current, "model": MANAGER_DEFAULT, "effort": DEFAULTS["effort"],
                                          "inherit_instance": True})
-
-
-def follow_default(conn, provider):
-    """Inside the caller's transaction: drop a compaction model of another provider and keep effort and thresholds."""
-    row = conn.execute("SELECT value FROM settings WHERE key=?", (SETTINGS_KEY,)).fetchone()
-    saved = migrate(json.loads(row["value"])) if row else {}
-    model = saved.get("model")
-    if not model or model == MANAGER_DEFAULT or provider_of(tier_id(model)) == provider:
-        return False
-    conn.execute("UPDATE settings SET value=? WHERE key=?", (encode(
-        {**saved, "model": MANAGER_DEFAULT, "inherit_instance": True, "revision": saved.get("revision", 0) + 1}), SETTINGS_KEY))
-    return True
 
 
 def write_settings(db, expected_revision, value):

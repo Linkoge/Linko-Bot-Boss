@@ -430,29 +430,8 @@ def manager_route(db, project_id=None):
     return manager
 
 
-def follow_default(choice, levels=()):
-    """Drop the global role choices that would keep a role off the default provider. Effort and Favor savings stay;
-    `levels` are the efforts of the default provider's own default model."""
-    provider, choice, cleared = choice['default_provider'], dict(choice), []
-    manager, worker = choice['manager'], choice['worker']
-    if inherits_role(choice, 'manager') or provider_of(manager['model']) != provider:
-        if manager.get('model'):
-            cleared.append('manager')
-        choice['manager'] = {'effort': nearest(manager['effort'], levels)}
-    if worker is None or worker_provider(choice) != provider:
-        cleared.append('worker')
-        choice['worker'] = {**DEFAULT['worker'], **({'favor_savings': True} if (worker or {}).get('favor_savings') else {})}
-        choice.pop('manual', None)
-    return choice, cleared
-
-
-def update_default(db, revision, provider=None, *, reset=(), project_id=None, everything=False, levels=()):
-    """Commit a previously validated default or reset the named roles to inheritance.
-
-    `everything` moves manager, workers and compaction to `provider` in this one transaction."""
-    from . import chat_memory
-    if everything and (project_id or reset or provider not in FAMILIES):
-        raise ValueError('Switching everything needs a provider and applies to the whole instance')
+def update_default(db, revision, provider=None, *, reset=(), project_id=None):
+    """Commit a previously validated default or reset the named roles to inheritance."""
     with db.transaction() as conn, tasks_follow(conn):
         scoped = scoped_choice(db, project_id)
         before = scoped if scoped is not None else global_choice(db.setting)
@@ -468,14 +447,9 @@ def update_default(db, revision, provider=None, *, reset=(), project_id=None, ev
             new.pop('default_provider', None)
         for role in reset:
             new[role] = {**DEFAULT[role], 'inherit': True} if key != KEY else DEFAULT[role]
-        cleared = list(reset)
-        if everything:
-            new, cleared = follow_default(new, levels)
-            if chat_memory.follow_default(conn, provider):
-                cleared.append('compaction')
         conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (key, json.dumps(new)))
-        db.event(conn, 'models.routing_saved', {'provider': provider, 'reset': cleared}, project_id)
+        db.event(conn, 'models.routing_saved', {'provider': provider, 'reset': list(reset)}, project_id)
     follow_worker_provider(db)
 
 

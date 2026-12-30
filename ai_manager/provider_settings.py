@@ -5,7 +5,6 @@ import time
 
 from . import isolation, model_settings
 from .db import new_id
-from .emergency_repair import Repair
 from .providers import AppServer, start_for
 
 
@@ -59,9 +58,9 @@ async def readiness(settings, manager_factory, worker_factory, provider):
     return {'manager': manager, 'worker': worker}
 
 
-# The parts of an instance that one provider switch moves. Admin (the emergency host agent) follows the workers.
+# The parts that must be ready before a default provider is saved.
 SWITCHED = ('manager', 'worker', 'compaction')
-# Our own fixed texts: AppServer.login_error, ClaudeServer.check_worker_login and emergency_repair.runtime_report.
+# Our own fixed texts: AppServer.login_error and ClaudeServer.check_worker_login.
 SIGN_IN = re.compile(r'login is required|is not signed in', re.I)
 USAGE_SECONDS = 10
 
@@ -92,29 +91,10 @@ async def usage_reading(usage):
         return usage.view()
 
 
-def has_agent(settings):
-    return not settings.restricted and (settings.data_dir / 'repair' / 'installed.json').is_file()
-
-
-def agent_check(settings, provider):
-    """Can the emergency host agent run on `provider`? None where this instance has no such agent."""
-    from .repair_agent import agent_status
-    if not has_agent(settings):
-        return None
-    try:
-        check = Repair(settings.data_dir).availability(provider)
-        if check['ready'] and not agent_status(settings.data_dir).get('launcher_live'):
-            return {'ready': False, 'reason': 'The host repair launcher has not reported recently; check its repair timer.'}
-    except (OSError, ValueError, AttributeError):
-        return {'ready': False, 'reason': 'The host agent files are unreadable; check the repair installation.'}
-    return {k: check[k] for k in ('ready', 'reason') if k in check}
-
-
-def parts(checks, limit=None, agent=None):
+def parts(checks, limit=None):
     """Readiness per part with a `state`: ready, sign_in, limit or unavailable. Compaction runs in the manager's runtime.
     An allowance belongs to the provider account, so a reached limit applies to every part."""
-    found = {'manager': checks['manager'], 'worker': checks['worker'], 'compaction': checks['manager'],
-             **({'admin': agent} if agent else {})}
+    found = {'manager': checks['manager'], 'worker': checks['worker'], 'compaction': checks['manager']}
     result = {}
     for part, check in found.items():
         if not check['ready']:

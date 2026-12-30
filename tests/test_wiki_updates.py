@@ -516,8 +516,8 @@ async def test_models_follow_the_compaction_provider_at_its_newest_tiers(world):
     # An explicit compaction model still wins, and the Wiki update stays on its provider.
     saved = await chat_memory.save_settings(db, world.chat.server, {"revision": 0, "model": "claude-sonnet-5-5", "effort": "high"})
     assert saved["model"] == "claude-sonnet" and await used() == (pair("claude-sonnet-5-5", "high"), pair("claude-opus-5-5"))
-    # The one switch for everything moves both.
-    model_settings.update_default(db, 2, "codex", everything=True)
+    # Choosing another compaction model in its setting moves both.
+    await chat_memory.save_settings(db, world.chat.server, {"revision": saved["revision"], "model": "gpt-6-luna", "effort": "high"})
     assert await used() == (pair("gpt-6-luna", "high"), pair("gpt-6.1-sol"))
     assert chat_memory.load_settings(db)["effort"] == "high"  # shown = saved = used
     # Without the usual top tier, the biggest one below it.

@@ -1671,7 +1671,7 @@ sudoers rule) in `installed.json`. Deploys of other projects never touch instanc
 plus every `instances` entry from its own `DATA/deploy/installed.json` (the same `GET /api/environments` list as the
 harness panel). Choosing an instance shows that instance's Manager model/effort and Automatic worker preferences
 and resolved tiers, and every pick saves to that instance (`GET`/`PUT
-/api/instance-model-settings?name=`). Favorites, the repository toggle and the provider switch belong to Main and are hidden there.
+/api/instance-model-settings?name=`). Favorites and the **Only for** toggle belong to Main and are hidden there.
 Restricted instances never show the selector or accept its API. Without the main
 deploy registry the selector is not shown.
 
@@ -1704,30 +1704,13 @@ worker and compaction. `GET /api/model-settings/provider-readiness?provider=clau
 HTTP 409 with a reason for each failing identity. A stale revision also returns HTTP 409. These checks use
 temporary provider processes and run outside the assignment queue.
 
-**One switch for everything.** The top of the model settings window (⚙) has **Use for everything** with ChatGPT and
-Claude. A tap sends `PUT /api/model-settings/default-provider` with `"everything": true`. After the checks pass, one
-transaction saves the default and clears the manager, worker and compaction choices that point to the other provider.
-Choices already on the chosen provider, effort (moved to the nearest level the new model has), Favor savings,
-compaction thresholds, favorites and logins stay. The manager then runs on the new provider's default model.
-Unfinished tasks [move along](#moving-a-task-to-the-other-provider), and messages sent during the check wait for its result.
+A saved default changes only the roles that inherit it. After it is saved, unfinished tasks
+[move along](#moving-a-task-to-the-other-provider) where their worker provider changes. The readiness response gives each
+of manager, worker and compaction (which shares the manager's runtime) a `state`: `ready`, `sign_in`, `limit` (with
+`resets_at`, from the cached account reading of the usage panel) or `unavailable`. The model picker uses the worker
+entry to say when the chosen worker provider is not ready.
 
-- The lines show the provider and readiness of Manager, Workers, Compaction and Admin (the emergency host agent, which
-  follows the workers): ready, sign-in needed, limit reached with its reset time, or unavailable. The readiness response
-  gives each part a `state` (`ready`, `sign_in`, `limit`, `unavailable`). Compaction shares the manager's runtime. The
-  limit comes from the cached account reading of the usage panel and applies to every part, also when a separate worker
-  or host login uses another account. The window opens first and shows "checking…" for at most 15 seconds.
-- A part of manager, workers or compaction that is not ready refuses the switch with HTTP 409, names the part and
-  changes nothing. Admin never blocks it. The Admin line exists only where the host agent is installed, and never on
-  restricted instances.
-- `routing.instance` in the settings response holds what the lines show. With different providers neither button is
-  ticked. A locked project keeps its settings and the section names them. An Opus-only manager harness keeps its
-  manager on Claude and is named too.
-- The section is hidden while the Environment selector shows another instance, because its logins can only be checked
-  from inside that instance.
-
-Permanent coverage: `tests/test_provider_switch.py` and `tests/test_provider_switch_browser.py`.
-
-Without `everything`, saved manager pairs and explicit worker providers remain overrides. Before a default is saved, it
+Saved manager pairs and explicit worker providers remain overrides. Before a default is saved, it
 comes from the global manager's provider. A project record that contains only a manager pair
 uses the global worker selection. Use `PATCH /api/model-settings` with the scope's settings revision and
 `{"reset":["manager","worker"],"revision":1}` to return those roles to inheritance. Omit `project_id` for the All view
@@ -2522,12 +2505,14 @@ read, never a project's file of the same name. A missing, empty, non-UTF-8 or ov
 
 ### Model settings
 
-There is one global manager/worker choice (`model_choice`) and an optional lock per repository. The repo name in the picker's
-header is a toggle: ON creates `model_choice:<project_id>` as a copy of the current global record, OFF deletes it completely.
+There is one global manager/worker choice (`model_choice`) and an optional lock per repository. **Only for [project]** at the
+top of the model picker (⚙) is a toggle: ON creates `model_choice:<project_id>` as a copy of the current global record, OFF
+deletes it completely, so the project uses the global default again.
 One resolution rule applies everywhere: use the repo record if it exists, otherwise global. Every manager model/effort,
 worker provider, and savings preference edit that scope. Unlocked repos share global changes; locked repos
 keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
-even when delivered to a conversation in the All view. The All view edits global and has no repo toggle.
+even when delivered to a conversation in the All view. The All view edits global and has no such toggle, and neither does another instance picked in the Environment selector.
+Compaction has its own setting under **Settings → Chat memory → Compaction model**.
 
 `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
 `PUT /api/model-settings?project_id=...&locked=true|false` saves the same effective record with optimistic `revision`
@@ -2540,7 +2525,7 @@ The Manager picker shows each provider's three
 family buttons and keeps saved or favorited catalog pairs visible, including older versions and other models.
 Missing catalog models cannot be selected.
 
-- **Provider show/hide.** The logo buttons under **Models shown** show or hide each provider's cards and favorites
+- **Provider show/hide.** The two logo buttons beside **Only for** show or hide each provider's cards and favorites
   and never switch providers. The preference is
   saved across devices and leaves model choices alone. Until saved, providers with no available model are hidden.
 - **Workers.** Automatic is the only mode: the record stores the provider, the mode and `favor_savings`, and the manager
@@ -2560,7 +2545,7 @@ Permanent coverage: `tests/test_model_settings.py`, `tests/test_model_picker_ui.
 
 #### Moving a task to the other provider
 
-When the effective worker provider of a project changes (picker, favorite, repository lock, **Use for everything**), its
+When the effective worker provider of a project changes (picker, favorite, repository lock, saved default provider), its
 unfinished tasks move with it: queued, held and limit-waiting tasks when they next start, failed ones when they are
 continued, and a running one after its current turn, at its next repair round or run. A turn is never interrupted. The
 owner can also ask in chat to move one task to a tier or model (`continue` with `model` and `effort`); held tasks stay

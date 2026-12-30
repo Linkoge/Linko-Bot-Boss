@@ -1460,24 +1460,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                           "worker": not inherits_role(raw, "worker"),
                           "compaction": compaction["model"] != chat_memory.MANAGER_DEFAULT},
         }
-        # What the instance-wide switch shows and moves. A locked project keeps its own `effective` values above.
-        shared_lock = manager_lock(db, chat.server) if panel["locked"] else lock
-        workers = worker_provider(global_settings) or active(db)
-        panel["routing"]["instance"] = {
-            "manager": route_provider(shared_lock["pair"]) if shared_lock else active(db), "worker": workers,
-            "compaction": route_provider(chat_memory.selection(db, compaction, None)),
-            **({"admin": workers} if provider_settings.has_agent(settings) else {}),
-        }
-        panel["routing"]["manager_harness"] = shared_lock["harness"] if shared_lock else None
         return panel
 
     async def probe_provider(provider):
         provider_settings.validate_provider(provider)
-        checks, usage, agent = await asyncio.gather(
+        checks, usage = await asyncio.gather(
             provider_settings.readiness(settings, provider_factory, worker_factory, provider),
-            provider_settings.usage_reading(account_usage.get(provider)),
-            asyncio.to_thread(provider_settings.agent_check, settings, provider))
-        return provider_settings.parts(checks, provider_settings.usage_limit(usage, provider), agent)
+            provider_settings.usage_reading(account_usage.get(provider)))
+        return provider_settings.parts(checks, provider_settings.usage_limit(usage, provider))
 
     @app.get("/api/model-settings/provider-readiness", dependencies=[Depends(require_owner)])
     async def provider_readiness(provider: str):
@@ -1485,32 +1475,19 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.put("/api/model-settings/default-provider", dependencies=[Depends(require_owner)])
     async def save_default_provider(body: dict):
-        from .model_settings import default_levels, global_choice, update_default
-        from .providers import start_for
-        everything = body.get("everything", False)
-        if set(body) - {"everything"} != {"provider", "revision"} or type(body["revision"]) is not int \
-                or type(everything) is not bool:
-            raise ValueError("Send provider, revision and optionally everything: true")
+        from .model_settings import global_choice, update_default
+        if set(body) != {"provider", "revision"} or type(body["revision"]) is not int:
+            raise ValueError("Send provider and revision")
         if global_choice(db.setting)["revision"] != body["revision"]:
             raise ValueError("Settings changed; reopen the panel before editing")
         readiness = await probe_provider(body["provider"])
-        levels = ()
-        if everything and readiness["manager"]["ready"]:
-            # The running manager server serves the next turn, so its own catalog must answer too.
-            try:
-                levels = default_levels(await asyncio.wait_for(start_for(chat.server, body["provider"]), 10))
-            except Exception as error:
-                failed = provider_settings.parts({"manager": {"ready": False, "reason": str(error)[:300] or
-                                                              "The manager runtime did not respond."},
-                                                  "worker": {"ready": True}})
-                readiness.update({part: failed[part] for part in ("manager", "compaction")})
         blocked = {part: readiness[part] for part in provider_settings.SWITCHED if not readiness[part]["ready"]}
         if blocked:
             return JSONResponse(status_code=409, content={
                 "detail": " ".join(f'{part.title()}: {check["reason"]}' for part, check in blocked.items()),
                 "readiness": readiness,
             })
-        update_default(db, body["revision"], body["provider"], everything=everything, levels=levels)
+        update_default(db, body["revision"], body["provider"])
         invalidate_usage()
         return {"default_provider": body["provider"], "revision": body["revision"] + 1, "readiness": readiness}
 

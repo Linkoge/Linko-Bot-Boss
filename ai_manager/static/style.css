@@ -198,22 +198,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 #model-environment{flex:1;min-width:0;min-height:36px}
 /* Without the environment selector, × shares the first section's heading line. */
 .model-top:has(#model-environment[hidden]){float:right;margin:0}
-#provider-switch{margin-bottom:12px;overflow-wrap:anywhere}
-#provider-switch h2{min-height:36px;display:flex;align-items:center}
-#provider-switch-choices{grid-template-columns:repeat(2,minmax(0,1fr))}
-#provider-switch-choices button{min-height:44px;font-size:14px}
-#provider-switch-choices button[aria-disabled=true]{opacity:.6}
-#provider-parts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:8px 0 0;font-size:13px}
-#provider-parts dt{color:var(--muted)}
-#provider-parts dd{margin:0}
-#provider-parts dd[data-state=problem]{color:#e9c27a}
-#provider-parts dd[data-state=checking]{color:var(--muted)}
-#provider-switch-notes p{margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.4}
-#provider-switch-error{color:#f2a7a7;font-size:12px;line-height:1.4;margin:6px 0}
-#provider-switch-error:empty{display:none}
-.provider-shown{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:5px;color:var(--muted);font-size:12px}
-.provider-shown:has(#provider-visibility:empty){display:none}
-#provider-visibility{display:flex;gap:5px}
+#provider-visibility{display:flex;flex:none;gap:5px;margin-left:auto}
 #model-close{margin-left:auto}
 #provider-visibility button{width:40px;min-width:0;min-height:36px;padding:6px;color:var(--muted);opacity:.45}
 #provider-visibility button[aria-pressed=true]{opacity:1;color:var(--accent)}
@@ -380,10 +365,12 @@ input,textarea,select{accent-color:var(--accent-solid)}
 #reader-controls{display:flex;gap:.5rem;flex-wrap:wrap;margin-block:1rem}
 .result-summary{white-space:pre-wrap;overflow-wrap:anywhere}
 
-#repo-lock-container{display:flex;flex:1;min-width:0;margin:0}
-#repo-lock-container button{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px}
-#manager-heading{flex-shrink:0}
-#model-dialog section[aria-labelledby=manager-heading] .model-section-head{gap:6px;justify-content:flex-start}
+/* "Only for [project]" and the show/hide logos share one line; a long name truncates and the logos never wrap. */
+#only-for{flex:none;color:var(--muted);font-size:13px;font-weight:600;user-select:none}
+#repo-lock-container{display:flex;flex:0 1 auto;min-width:0;margin:0}
+#repo-lock-container button{min-width:64px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 12px}
+.model-scope:not(:has(#repo-lock-container button)) #only-for,.model-scope:not(:has(button)){display:none}
+#model-dialog .model-scope{gap:6px;justify-content:flex-start}
 
 .restricted #machine-back-button,.restricted #project-menu-button,.restricted #deployment-panel,.restricted #model-settings-button,.restricted #models-panel,.restricted #model-dialog{display:none}
 .restricted #github-panel,.restricted #onboarding-dialog{display:none}

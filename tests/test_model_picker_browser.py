@@ -146,7 +146,8 @@ def test_menu_has_the_known_good_layout_at_desktop_and_narrow_widths(page, width
     assert box['width'] == dialog_width and box['height'] <= height - 16, box
     assert page.evaluate("()=>modelDialog.scrollWidth<=modelDialog.clientWidth")
     heads = page.locator('.model-section-head h2:visible, .model-favorites h2:visible').all_inner_texts()
-    assert heads == ['Manager', 'Worker', 'Favorites']
+    assert heads == ['Worker', 'Favorites']
+    assert page.locator('#manager-choices').bounding_box()['y'] > page.locator('.model-scope').bounding_box()['y']
     assert page.locator('#repair-settings, [data-choice^="repair-"]').count() == 0
     assert 'Privileged Administration' not in page.locator('#model-dialog').inner_text()
     assert page.locator('#manager-choices .model-choice-row button').all_inner_texts() == FAMILIES
@@ -376,7 +377,7 @@ def test_environment_selector_edits_that_instance_and_shows_unreachable(page, br
         select = page.locator('#model-environment')
         page.wait_for_function('()=>!document.getElementById("model-environment").hidden')
         assert select.locator('option').all_inner_texts() == ['Main', 'Kaxa', 'Missing']
-        assert select.bounding_box()['y'] < page.locator('#manager-heading').bounding_box()['y']  # on top
+        assert select.bounding_box()['y'] < page.locator('#provider-visibility').bounding_box()['y']  # on top
         assert page.locator('#instance-models').count() == 0  # the separate Users section is gone
         select_environment(page, 'Kaxa')
         # The same controls as Main, without Main-only favorites and the repository toggle.
@@ -557,7 +558,7 @@ def assert_picker_populated(page, favorites=True):
     assert page.locator('.worker-summary').inner_text() == WORKER_SUMMARY
     assert page.locator('#favorites-section').is_visible()
     assert page.locator('#manager-favorites .favorite-row').count() >= (1 if favorites else 0)
-    assert page.locator('[data-choice="repo-lock"]').count() == 1
+    assert page.locator('.model-scope #provider-visibility button').count() == 2  # the All view: no project button
 
 
 def unready_claude(route):
