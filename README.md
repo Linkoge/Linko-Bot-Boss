@@ -21,7 +21,7 @@ and report the generated initial owner password to them once, in chat.
 
 ## How work runs
 
-One queue per project: one running task per project, in strict queue order, unless the owner asks for parallel work (below),
+One queue per project: one running task per project, in strict queue order, unless work is independent (Parallel work, below),
 while tasks of different projects run in parallel (no global cap). A deploy repair (see **Repair rounds** below) is its
 project's next task, because every later deploy would fail on the same `main`. States: **queued → running → done | failed**. A
 **held** task is a queued task with the hold flag set; it is skipped until released. Order within a project is the only
@@ -59,11 +59,22 @@ that ran beside a parallel task is re-tested on the current main and merged fast
 brings the new main in and is tested again). A conflict with main goes back to its worker as a merge repair round to redo the
 change on top of main, never as "(AI version)" copies. Instances never render the button; their server rejects the flag (403)
 and their queue ignores it.
-The owner can also ask for it in the project's chat: the manager sets the same flag with `parallel` on `delegate`, or on `release`
-for a task that is already queued or held (`Tasks.run_beside`; a task with a future start time is refused). The application
-accepts it only in the owner's own typed turn on Main. For a running task `read_task` returns `changed_files`: up to 100 paths
-changed so far against its base, uncommitted ones included, or `status: unknown` when its workspace cannot be read. The manager
-compares the work first and warns the owner before starting something that is likely to collide; that is guidance, not a gate.
+
+**Parallel work (Main only).** The manager sets the same flag by its own judgement, without asking: `parallel` on `delegate`, or on
+`release` for a task that is already queued (`Tasks.run_beside`; a task with a future start time is refused). It compares the job
+with what is running and unfinished ahead. Independent work starts at once; a likely collision (same files or feature, database
+or schema changes, a need for unfinished work) or an unknown one queues normally, with one sentence why. The owner's explicit
+order wins either way. For a running task `read_task` returns `changed_files`: up to 100 paths changed so far against its base,
+uncommitted ones included, or `status: unknown` when its workspace cannot be read. The judgement is guidance; the limits are code:
+- It works in an owner-typed turn and in a turn started by a trusted worker result. The result turn may flag only a queued task
+  of its own project (`Followups.authorize_release`): never a held or scheduled one, in a paused or offline project, after the
+  owner's Stop, under autonomy Ask or from an untrusted result. A task is flagged once, repeated calls change nothing, and it does
+  not count as an automatic follow-up. An allowed follow-up `delegate` may carry the flag too.
+- A flagged task that had to wait (all slots full, a retry time, or continued work) does not start beside a task that joined the
+  queue after the flag was set, unless that one was flagged itself while this one was unfinished: nobody compared the two
+  (`Tasks.uncompared`). It then waits for that task to end, or until `release` with `parallel` confirms a new comparison.
+
+Coverage: `tests/test_parallel_send.py`, `tests/test_parallel_judgement.py`, `tests/test_manager_chat_control.py`.
 
 **Fast lane (Main only).** For small, low-stakes work where speed matters more than quality (`ai_manager/fast_lane.py`, the
 flag `tasks.fast`). There are two ways in:
@@ -246,7 +257,7 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    the previous follow-up's in the chain is refused, and so are paused, offline, archived or removed projects, tasks
    without an owner-typed root (for example Create deploy setup tasks) and stale results. From a notice turn the
    application rejects every other state-changing action (save_deploy_setup, hold, release, cancel, pause/resume project,
-   To-Do Start, saving `ready` To-Dos, parallel work); it may archive a `ready` To-Do only with the id of a done task of the same
+   To-Do Start, saving `ready` To-Dos), except the `release` with `parallel` under **Parallel work** above; it may archive a `ready` To-Do only with the id of a done task of the same
    project. Owner-typed messages are unaffected. A follow-up is a normal queued
    task (visible, cancellable, normal checks, 5 repair rounds, merge, deploy with rollback) and the originating chat gets one
    line, `Auto follow-up N/3: ...`, with the request it belongs to. When refused or at the limit the manager starts nothing

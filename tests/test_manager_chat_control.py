@@ -89,7 +89,7 @@ async def test_a_scheduled_task_keeps_the_owners_start_time(lab, act):  # noqa: 
 
 
 @pytest.mark.asyncio
-async def test_only_the_owners_own_project_turn_on_main_gets_parallel_work(lab, act, monkeypatch):  # noqa: F811
+async def test_only_owner_and_result_turns_on_main_get_parallel_work(lab, act, monkeypatch):  # noqa: F811
     task = lab.tasks.add(lab.project["id"], "waiting")
     lab.db.set_setting(TURN + "peer", {"kind": "receive"})
     lab.db.set_setting(confirm.TYPED + "page", False)
@@ -102,10 +102,8 @@ async def test_only_the_owners_own_project_turn_on_main_gets_parallel_work(lab, 
             with pytest.raises(ValueError, match=match):
                 await act(action, parallel=True, turn=turn, **arguments)
         for extra in ({}, {"followup_trigger": "auto", "reason": "worth it"}):
-            with pytest.raises(ValueError, match="typed message"):
+            with pytest.raises(ValueError, match="no worker result|auto mode is off"):  # no result behind this turn
                 await act(action, parallel=True, internal=True, turn="notice", **arguments, **extra)
-        with pytest.raises(ValueError, match="project's chat"):  # All Projects, where the button is refused too
-            await act(action, parallel=True, project=None, project_id=lab.project["id"], **arguments)
         with pytest.raises(ValueError, match="parallel is true or false"):
             await act(action, parallel="yes", **arguments)
     with pytest.raises(ValueError, match="only with delegate or release"):
