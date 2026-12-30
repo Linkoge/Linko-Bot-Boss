@@ -56,12 +56,9 @@ def add_message(chat, project, content):
     return identifier
 
 
-@pytest.mark.parametrize('context', ['project', 'all'])
-def test_start_loads_each_thing_once_and_side_by_side(page, browser_context, context):
+def test_start_loads_each_thing_once_and_side_by_side(page, browser_context):
     project, _ = make_project(browser_context, count=2)
     open_with_cache(page, project)
-    if context == 'all':
-        page.evaluate('()=>openProject(null)')
     seen = requests(page)
     held = [Hold(page, pattern) for pattern in ('**/api/settings', '**/api/portfolio*', '**/api/history*')]
     page.reload()
@@ -76,21 +73,22 @@ def test_start_loads_each_thing_once_and_side_by_side(page, browser_context, con
         routes.release()
     ready(page)
     started = [path for path in seen if path.startswith('portfolio')]
-    assert started == ['portfolio' + (f'?project_id={project}' if context == 'project' else '')]
+    assert started == [f'portfolio?project_id={project}']
     assert seen.count('auth-status') == 1
 
 
-def test_first_visit_to_all_projects_requests_one_portfolio(page, browser_context):
+def test_first_visit_prefers_visible_project_over_global_recency(page, browser_context):
     _, _, root = browser_context
     project, chat = make_project(browser_context, count=1)
-    chat.db.set_setting('global_last_used_at', time.time() + 5000)
+    chat.db.run('UPDATE projects SET last_used_at=? WHERE id=?', (time.time() + 10000, project))
+    chat.db.set_setting('global_last_used_at', time.time() + 20000)
     try:
         page.evaluate("()=>localStorage.removeItem('linko-open-project')")
         seen = requests(page)
         page.reload()
         ready(page)
-        assert page.evaluate('state.project') is None
-        assert [path for path in seen if path.startswith('portfolio')] == ['portfolio']
+        assert page.evaluate('state.project') == project
+        assert [path for path in seen if path.startswith('portfolio')] == ['portfolio', f'portfolio?project_id={project}']
     finally:
         chat.db.set_setting('global_last_used_at', 0)
 

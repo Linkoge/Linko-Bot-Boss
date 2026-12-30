@@ -143,7 +143,7 @@ async function enter(){
   state.ready=false;$('auth-screen').hidden=true;$('app').hidden=false;startUsage();
   loadSettings().catch(error=>notice(error.message));
   const saved=await takeMachineProject()||savedContext();if($('app').hidden)return;
-  const known=!!saved&&!(saved==='all'&&state.restricted),id=saved==='all'?null:saved;
+  const known=!!saved&&saved!=='all',id=saved;
   if(!known)await openRecent();
   else{
     const opening=selectProject(id),selection=state.selection;
@@ -159,7 +159,7 @@ async function enter(){
   state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere().then(()=>{if(typeof openLinkedConnections==='function')openLinkedConnections();});}
 }
 function recentContext(){
-  const contexts=[...(state.restricted?[]:[null]),...state.portfolio.projects.filter(p=>p.visible!==false)];
+  const contexts=state.portfolio.projects.filter(p=>p.visible!==false);
   return contexts.sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b))[0]?.id||null;
 }
 // Nothing usable is remembered on this device; `gone` is a remembered project the server no longer has.
@@ -180,7 +180,7 @@ async function refresh(loadChat=true,loaded=null){
   preserveChatPosition(()=>{state.portfolio=portfolio;noteStops(portfolio);renderProjects();renderTasks();renderQuestions();renderHostAgent();});
   // Hidden, removed or deleted meanwhile (also from another tab): its chat no longer answers.
   const current=portfolio.projects.find(p=>p.id===state.project);
-  if(state.project&&(!current||current.visible===false)){await selectProject(state.ready?null:recentContext(),state.project);return false;}
+  if(state.project&&(!current||current.visible===false)){await selectProject(recentContext(),state.project);return false;}
   if(portfolio.queue_error)notice(portfolio.queue_error);
   if(todoViews[state.view])await loadTodos(selection);
   if(loadChat&&!state.source&&!state.pending.has(project))await loadHistory(selection);
@@ -249,7 +249,7 @@ async function setProjectVisibility(p,visible){
     const updated=await api(`/api/projects/${p.id}/visibility`,{method:'PUT',body:JSON.stringify({visible})});
     ++refreshVersion;
     const current=state.portfolio.projects.find(p=>p.id===updated.id);if(current)current.visible=updated.visible;
-    if(!visible&&state.project===p.id)await selectProject(null);
+    if(!visible&&state.project===p.id)await selectProject(recentContext(),p.id);
     else renderProjects();
   }finally{visibilityPending.delete(p.id);renderProjectMenu();renderAudio();
     if(restoreFocus&&!$('project-menu').hidden&&document.activeElement===document.body){const target=$('project-menu').querySelector(`[data-visibility="${p.id}"]`);(target?.closest('details:not([open])')?.querySelector('summary')||target||$('project-menu-button')).focus({preventScroll:true});}
@@ -377,10 +377,6 @@ function renderProjectMenu(){
   const group=label=>{const section=element('div',undefined,'project-menu-group');section.setAttribute('role','group');section.setAttribute('aria-label',label);content.append(section);return section;};
   if(!state.restricted){const ideas=element('button','Project ideas');ideas.dataset.project='ideas';ideas.onclick=()=>{closeProjectMenu(true);showView('ideas');};group('Future projects').append(ideas);const addUser=element('button','Add user');addUser.dataset.project='add-user';addUser.onclick=action(openOnboarding);group('Users').append(addUser);renderMachines(group('Machines'));}
   const projects=group('Projects and stashed projects');
-  const global=element('button','◈ All',!state.project?'selected':'');
-  global.id='all-projects';global.setAttribute('aria-label','All projects');
-  global.dataset.project='';global.setAttribute('aria-pressed',String(!state.project));
-  global.onclick=action(async()=>{closeProjectMenu(true);await openProject(null);});
   const addRow=(p,parent,stashed)=>{
     const row=element('div',undefined,'project-menu-row'),checkbox=element('input');checkbox.type='checkbox';checkbox.checked=!stashed;
     checkbox.dataset.visibility=p.id;checkbox.setAttribute('aria-label',`Show ${projectLabel(p)} in navigation`);
@@ -405,7 +401,6 @@ function renderProjectMenu(){
   if(stashed.length){const details=element('details'),summary=element('summary',`Stashed projects (${stashed.length})`);details.open=stashedProjectsOpen;
     // The click records the new state at once: `toggle` fires later, after a background render may have rebuilt the menu.
     summary.onclick=()=>{stashedProjectsOpen=!details.open;};details.ontoggle=()=>{if(details.isConnected)stashedProjectsOpen=details.open;};details.append(summary);for(const p of stashed)addRow(p,details,true);projects.append(details);}
-  if(!state.restricted)projects.append(global);
   const actions=group('Project actions');
   if(state.project){const rename=element('button','Change display name');rename.dataset.project='rename';rename.onclick=()=>{closeProjectMenu();renameProject();};actions.append(rename);}
   if(!state.restricted){

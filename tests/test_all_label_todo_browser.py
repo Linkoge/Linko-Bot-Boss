@@ -35,10 +35,10 @@ def test_all_label_and_todo_screens_empty_and_filled(page, browser_context, size
     shot(page, f'{size}-tabs')
     page.locator('#project-menu-button').click()
     entry = page.locator('#project-menu button[data-project=""]')
-    expect(entry).to_have_text('◈ All')
-    expect(entry).to_have_attribute('aria-label', 'All projects')
+    expect(entry).to_have_count(0)
+    expect(page.locator(f'#project-menu [data-project="{project}"]')).to_be_visible()
     shot(page, f'{size}-menu')
-    page.keyboard.press('Escape')
+    page.locator('#project-menu-close').click()
 
     for view, title, add, _ in SCREENS:
         page.locator(f'.tabs [data-view={view}]').click()
@@ -76,11 +76,10 @@ def test_all_label_is_georgian_in_the_georgian_interface(page):
         expect(page.locator('#current-project')).to_have_text('ყველა')
         page.locator('#machine-back-button').click()
         expect(page.locator('#machine-menu-title')).to_have_text('პროექტები')
-        expect(page.locator('#machine-all-projects')).to_have_text('◈ ყველა')
-        expect(page.locator('#machine-all-projects')).to_have_attribute('aria-label', 'ყველა პროექტი')
+        expect(page.locator('#machine-all-projects')).to_have_count(0)
         page.locator('#machine-menu-close').click()
         expect(page.locator('#history-scope')).to_have_text('ყველა')
         page.locator('#project-menu-button').click()
-        expect(page.locator('#project-menu button[data-project=""]')).to_have_text('◈ ყველა')
+        expect(page.locator('#project-menu button[data-project=""]')).to_have_count(0)
     finally:
         page.evaluate('()=>localStorage.removeItem(LANGUAGE_KEY)')

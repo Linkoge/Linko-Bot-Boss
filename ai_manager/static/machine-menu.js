@@ -28,11 +28,10 @@ function machineSection(m){
   if(note)heading.append(element('span','· '+note,'machine-menu-note'));
   section.append(heading);
   const list=element('div',undefined,'machine-menu-projects');
-  const projects=here?[...m.projects,{id:null,name:'◈ All'}]:m.projects;
+  const projects=m.projects;
   for(const p of projects){
     const button=element('button',p.name,here&&state.project===p.id?'selected':'');button.type='button';
     button.dataset.key=`project:${m.id}:${p.id||''}`;button.dataset.project=p.id||'';button.disabled=offline;
-    if(!p.id){button.id='machine-all-projects';button.setAttribute('aria-label','All projects');}
     if(here&&state.project===p.id)button.setAttribute('aria-current','true');
     button.onclick=here?action(()=>{closeMachineMenu(false);return openProject(p.id);}):()=>switchMachine(m,p.id);
     list.append(button);

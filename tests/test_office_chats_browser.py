@@ -270,7 +270,7 @@ def test_main_chat_list_project_switching_and_two_tabs(tmp_path):
         page.locator('#chat-list-button').click()
         expect(page.locator('#chat-list')).not_to_contain_text('May planning')
         page.locator('#chat-list-button').click()
-        choose_project(page, 'All projects')
+        page.evaluate('()=>openProject(null)')  # Existing global history remains usable internally.
         send(page, 'A cross-project note')
         page.locator('#new-chat').click()
         page.wait_for_function('()=>state.history?.messages.length===0')

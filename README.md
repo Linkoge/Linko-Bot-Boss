@@ -1091,14 +1091,13 @@ calls per request, offline projects excluded). Rendering never calls GitHub. Tes
 ### Create and rename a project on GitHub
 
 Git projects under `AI_MANAGER_PROJECT_ROOTS` are discovered at startup. On Main, the machine button opens **Projects**,
-where you can choose a project on any machine or **All** on this machine. The selected project's name follows **☰**
-and **+ New** in the top row. **Manage projects** (▾ left of the model picker) holds project actions, **Machines** and
-another **All** entry. Choosing, creating or importing a project opens its **Conversation** view. Refreshes keep the
+where you can choose a project on any machine. The selected project's name follows **☰**
+and **+ New** in the top row. **Manage projects** (▾ left of the model picker) holds project actions and **Machines**. Choosing, creating or importing a project opens its **Conversation** view. Refreshes keep the
 current view.
 
-Each browser remembers the open project (All included) in `localStorage`, and reopening, reloading or signing in
+Each browser remembers the open project in `localStorage`, and reopening, reloading or signing in
 again opens it. Open windows keep their own project; a new window opens the one selected last. With nothing saved, or a
-project that is hidden or gone, the most recently used one opens.
+project that is hidden or gone, or a saved All selection, the most recently used visible project opens.
 
 **Change display name** only edits the label; its editor also offers copy buttons for the repository's SSH and HTTPS links.
 **Import from GitHub** opens a small sheet: a search box over your repositories
@@ -1461,8 +1460,8 @@ projects. Hold to go to <machine>". The machine being left travels in the URL fr
 only when it matches an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own
 entry's URL.
 
-**Projects.** A full screen with every listed machine and its visible projects. This machine also offers **◈ All**. The order is the same
-on every machine and never depends on use: machines as in the list (Main first), projects by when they were added. The current machine and project (or **All**) are highlighted. One tap opens a project, here or on its own machine; a machine's title switches to it. ×, Escape
+**Projects.** A full screen with every listed machine and its visible projects. The order is the same
+on every machine and never depends on use: machines as in the list (Main first), projects by when they were added. The current machine and project are highlighted. One tap opens a project, here or on its own machine; a machine's title switches to it. ×, Escape
 and Back close the menu. Its header also has **Connections**
 ([Project messaging and Connections](#project-messaging-and-connections)); on another machine that button opens Main's screen.
 
@@ -1605,7 +1604,7 @@ For the setup procedure, see [optional extra instances](docs/INSTALL.md#6-option
 
 ### Office chats
 
-Every Main project and **All** has its own chat list. Office instances use the same list inside their fixed project.
+Every Main project has its own chat list. The existing global chat and its history remain stored but are not offered in project menus. On startup the last selected visible project opens; if it is unavailable or was All, the most recently used visible project opens. With no visible projects the app uses the empty global context. Office instances use the same list inside their fixed project.
 
 - **List.** The ☰ button opens the chat list, and **+ New** starts a
   fresh empty chat. Office reuses an open chat that is still empty. Most recently active first
@@ -2540,7 +2539,7 @@ deletes it completely, so the project uses the global default again.
 One resolution rule applies everywhere: use the repo record if it exists, otherwise global. Every manager model/effort,
 worker provider, and savings preference edit that scope. Unlocked repos share global changes; locked repos
 keep independent settings for chats, tasks, reports and memory reviews. Task reports use the task repo settings
-even when delivered to a conversation in the All view. The All view edits global and has no such toggle, and neither does another instance picked in the Environment selector.
+even when delivered to a conversation in the All view. The empty global context edits global and has no such toggle, and neither does another instance picked in the Environment selector.
 Compaction has its own setting under **Settings → Chat memory → Compaction model**.
 
 `GET /api/model-settings?project_id=...` returns effective `settings`, `locked`, `repo_name`, favorites and catalog choices.
@@ -2847,7 +2846,7 @@ retry status and retry through polling. Late responses from another project are 
 its previews are cleared. The context this device had open then opens at once: its preview is drawn with the status
 "Syncing saved chat…" while its chat, its portfolio and the settings load side by side, each once. The preview stays at
 the bottom until its sync arrives unless the reader scrolls. When that project is hidden or deleted, or nothing is
-remembered, the most recently used context opens instead. Coverage: `tests/test_startup_browser.py`.
+remembered or the saved selection is All, the most recently used visible project opens instead. Coverage: `tests/test_startup_browser.py`.
 
 Complete HTML, JS, CSS and JSON answers of at least 1 KB are gzipped (`ai_manager/compress.py`). Event streams, audio and
 downloads are never compressed or held back. Coverage: `tests/test_compress.py`.

@@ -541,14 +541,14 @@ def test_project_menu_labels_groups_repository_and_global_order(page, browser_ap
 
 
 @pytest.mark.parametrize('width', [1200, 390])
-def test_menu_stash_restore_keeps_global_available_and_last(page, width):
+def test_menu_stash_restore_keeps_project_draft(page, width):
     page.set_viewport_size({'width': width, 'height': 800})
     project = page.evaluate('()=>state.project')
     page.locator('#message-input').fill('Retained draft')
     page.locator('#project-menu-button').click()
     page.locator(f'[data-visibility="{project}"]').uncheck()
     page.wait_for_function('()=>state.project===null&&state.history?.conversation.project_id===null')
-    expect(page.locator('#project-menu button[aria-pressed]').last).to_have_attribute('id', 'all-projects')
+    expect(page.locator('#all-projects')).to_have_count(0)
     expect(page.locator('#project-menu')).to_be_visible()
     summary = page.locator('#project-menu summary')
     if not summary.evaluate('e=>e.parentElement.open'):
@@ -559,7 +559,7 @@ def test_menu_stash_restore_keeps_global_available_and_last(page, width):
     page.locator(f'#project-menu [data-project="{project}"]').click()
     expect(page.locator('#message-input')).to_have_value('Retained draft')
     page.locator('#machine-back-button').click()
-    expect(page.locator('#machine-menu .current .machine-menu-projects button').last).to_have_attribute('id', 'machine-all-projects')
+    expect(page.locator('#machine-all-projects')).to_have_count(0)
 
 
 def test_pull_updates_button_calls_project_route_and_shows_result(page):

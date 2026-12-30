@@ -207,11 +207,8 @@ MAIN = ('Main', [('Zebra', True), ('Bot Boss', True), ('SYSadmin', True)])
 CODING = ('Coding', [('Project B', True), ('Project A', True), ('An unusually long project name that wraps', True)])
 REST = [('AdminX· offline', [('Project C', False)]), ('Old box· needs update', []),
         ('Lost· unknown', [('Project D', True)])]
-ALL = ('◈ All', True)  # only in the section of the machine the page is on
-
-
 def menu(here):
-    return [(name, [*projects, ALL] if name == here else projects) for name, projects in [MAIN, CODING, *REST]]
+    return [MAIN, CODING, *REST]
 
 
 def current(page):
@@ -273,17 +270,10 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     page.wait_for_function("()=>state.history&&projectName(state.project)==='SYSadmin'&&state.view==='chat'")
     assert page.evaluate('()=>window.sameDocument') and page.url == main + '/'
 
-    # ◈ All opens the same way and is the highlighted entry while it is selected.
+    # No global chat is offered in the quick switch.
     press(page, 50)
-    everything = page.locator('.machine-menu-section.current .machine-menu-projects button', has_text='◈ All')
-    expect(everything).not_to_have_attribute('aria-current', 'true')
-    everything.click()
-    page.wait_for_function("()=>state.history&&state.project===null&&state.view==='chat'")
-    expect(page.locator('#current-project')).to_have_text('All')
-    press(page, 50)
-    expect(everything).to_have_attribute('aria-current', 'true')
-    page.locator(f'{MENU} button', has_text='SYSadmin').click()
-    page.wait_for_function("()=>state.history&&projectName(state.project)==='SYSadmin'")
+    expect(page.locator('#machine-all-projects')).to_have_count(0)
+    page.keyboard.press('Escape')
 
     # A project on the other machine, honored after signing in there; the id leaves the address at once.
     press(page, 50)
@@ -388,7 +378,7 @@ def test_keyboard_right_click_and_an_untrusted_project_id(page, machines):
     page.locator(BUTTON).click(button='right')
     first = page.locator('.machine-menu-section').first
     expect(first).to_contain_text('This machine')
-    assert first.locator('.machine-menu-projects button').all_inner_texts() == ['Zebra', 'SYSadmin', '◈ All']
+    assert first.locator('.machine-menu-projects button').all_inner_texts() == ['Zebra', 'SYSadmin']
     expect(page.locator('.machine-menu-section').nth(1)).to_contain_text('unknown')
     page.keyboard.press('Escape')
     page.wait_for_function('()=>!history.state?.machineMenu')
