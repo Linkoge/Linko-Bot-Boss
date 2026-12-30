@@ -517,6 +517,16 @@ class Tasks:
                           task["project_id"], task_id)
         return self.get(task_id)
 
+    def set_one_by_one(self, project_id, enabled):
+        key = "one_by_one:" + project_id
+        with self.db.transaction() as conn:
+            if enabled:
+                self.available(conn, project_id)
+                conn.execute("INSERT OR IGNORE INTO settings VALUES(?, 'true')", (key,))
+            else:
+                conn.execute("DELETE FROM settings WHERE key=?", (key,))
+            self.db.event(conn, "settings.changed", {"key": key}, project_id)
+
     def claim(self, ready=None, parallel=True):
         """parallel=False (every instance but Main) ignores the parallel and fast flags: one running task per project."""
         try:
@@ -532,15 +542,16 @@ class Tasks:
                 "SELECT project_id,count(*) AS n FROM tasks WHERE state='running' GROUP BY project_id")}
             waiting = set()  # projects whose earlier queued task cannot start yet: later ones keep their place
             for task in conn.execute("""SELECT t.*,p.path,p.status AS project_status,
+                    EXISTS(SELECT 1 FROM settings WHERE key='one_by_one:'||p.id) AS one_by_one,
                     EXISTS(SELECT 1 FROM settings WHERE key=?||p.id) AS deleting FROM tasks t
                     JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.held=0
                     AND NOT EXISTS(SELECT 1 FROM project_requests r WHERE (r.origin_task=t.id
                         AND r.state NOT IN ('answer','success','failure','expired'))
                         OR (r.target_task=t.id AND r.state='question'))
-                    ORDER BY t.fast DESC,t.queued_at,t.rowid""", (DELETING,)).fetchall():
+                    ORDER BY (t.fast AND NOT one_by_one) DESC,t.queued_at,t.rowid""", (DELETING,)).fetchall():
                 busy = running.get(task["project_id"], 0)
                 # Flagged work never waits its turn, except for a running task it was never compared with.
-                beside = parallel and 0 < busy < MAX_PARALLEL and (
+                beside = parallel and not task["one_by_one"] and 0 < busy < MAX_PARALLEL and (
                     task["fast"] or task["parallel"] and not self.uncompared(conn, task["id"], "running"))
                 if busy and task["project_id"] in waiting and not beside:
                     continue

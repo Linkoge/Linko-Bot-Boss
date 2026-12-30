@@ -8,7 +8,7 @@ const KA={
   "Harness menu":"ჰარნესის მენიუ","Chat menu":"ჩატის მენიუ","Model picker":"მოდელის არჩევა","Manage projects":"პროექტების მართვა","Parked chat":"სხვა ჩატი","New activity":"ახალი აქტივობა","Projects":"პროექტები","Machines":"მანქანები","This chat:":"ეს ჩატი:","Unknown":"უცნობია","Screenshot viewer":"ეკრანის სურათი","Usage dashboard":"გამოყენების დაფა","about":"დაახლოებით","tokens":"ტოკენი",
   'Chats':'ჩატები','Search chats':'ჩატების ძიება','Search chats…':'ჩატების ძიება…','Settings':'პარამეტრები',
   'Start a new chat':'ახალი ჩატის დაწყება','+ New':'+ ახალი','Conversation':'საუბარი','Search in chat':'ძიება ჩატში',
-  'All':'ყველა','◈ All':'◈ ყველა','All projects':'ყველა პროექტი','To-Do':'გასაკეთებელი','Ideas':'იდეები','Tasks':'ამოცანები','Memory':'მეხსიერება',
+  'All':'ყველა','◈ All':'◈ ყველა','All projects':'ყველა პროექტი','To-Do':'გასაკეთებელი','Ideas':'იდეები','One by one':'რიგრიგობით','Tasks':'ამოცანები','Memory':'მეხსიერება',
   'Add To-Do':'გასაკეთებლის დამატება','Add idea':'იდეის დამატება','Delete selected':'მონიშნულის წაშლა','Start':'დაწყება',
   'Move to To-Do':'გასაკეთებელში გადატანა','Move to Ideas':'იდეებში გადატანა','Running now':'ახლა სრულდება','Up next':'შემდეგი რიგში',
   'Running tasks':'მიმდინარე ამოცანები','Working':'მუშაობს','Starting':'იწყება','Running checks':'მოწმდება','Merging':'ერთიანდება',

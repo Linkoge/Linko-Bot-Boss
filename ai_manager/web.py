@@ -1893,6 +1893,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         synced = pipeline.sync.statuses([p["id"] for p in projects])
         return {
             "scope_project_id": project_id,
+            "one_by_one": [] if restricted else db.one_by_one_projects(),
             "projects": [{**p, "github_sync": synced[p["id"]]} for p in projects],
             "global_last_used_at": db.setting("global_last_used_at", 0),
             "tasks": cards,
@@ -2013,6 +2014,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if browser_driver.BROWSER_ORIGIN_HEADER in request.headers:
             raise HTTPException(403, "Only the owner can delete a project")
         return deletion.delete(project_id, body.path, body.inside)
+
+    @app.put("/api/projects/{project_id}/one-by-one", dependencies=[Depends(require_owner), Depends(unrestricted)])
+    def one_by_one(project_id: str, enabled: bool = Body(embed=True)):
+        registry.get(project_id)
+        tasks.set_one_by_one(project_id, enabled)
+        return {"enabled": db.setting("one_by_one:" + project_id, False)}
 
     @app.put("/api/projects/{project_id}/visibility", dependencies=[Depends(require_owner)])
     def project_visibility(project_id: str, body: ProjectVisibility):

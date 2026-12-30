@@ -24,6 +24,10 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
    projects in parallel; on Main the manager starts independent work beside its project's running task by its own judgement, and so does the **parallel send** button
    (at most 3, merged one at a time, conflicts redone on main; README [How work runs](../README.md#how-work-runs)). Holding
    Send uses the **fast lane** (`fast_lane.py`): a plain order without a manager turn, suites or repair rounds, with Undo.
+   On Main, Tasks → One by one saves `one_by_one:<project_id>` in settings. The portfolio and manager context
+   expose the active projects. The board and `Tasks._claim` ignore fast priority and parallel starts for those projects
+   without changing saved flags or pairs. `Database.transaction` clears the setting at commit when no running or
+   unheld, due queued work remains. Retry delays count as queued work.
    On Main, `tasks.parallel_with` optionally narrows the parallel flag to a JSON list of approved IDs. `Tasks._claim` requires the first partner to be running and checks every other running ID before an early start. The queue keeps its original timestamps.
    The **worker** gets its own Git worktree and branch, edits, adds permanent tests and commits.
    Code: `ai_manager/core.py`, `orchestration.py`, `runner.py`, `pipeline.py`, `first_commit.py` (main without a commit).

@@ -56,6 +56,7 @@ def board(db, project_id=None, now=None):
             (r.target_task=tasks.id AND r.state='question')) AS waiting_on_project FROM tasks
         WHERE (state IN ('queued','running') OR ({UNREPORTED}))""" + (' AND project_id=?' if project_id else ''),
                   (now - UNREPORTED_DAYS * 86400, now - REPORT_WINDOW, *((project_id,) if project_id else ())))
+    serial = set(db.one_by_one_projects())
     busy = {row['project_id'] for row in rows if row['state'] == 'running'}
 
     def order(row):
@@ -67,6 +68,8 @@ def board(db, project_id=None, now=None):
         if row['waiting'] == 'scheduled':
             return (6, row['start_at'], *turn)
         if not row['waiting']:  # a fast task goes first; a parallel one starts beside its project's running one
+            if row['project_id'] in serial:
+                return (2, *turn)
             return (1 if row['fast'] or row['parallel'] and not row['partner_title'] and row['project_id'] in busy else 2, *turn)
         return ({'retry': 3, 'help': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)
 

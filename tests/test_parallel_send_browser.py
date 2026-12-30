@@ -145,3 +145,42 @@ def test_waiting_card_names_partner(page, browser_context):
         page.set_viewport_size({'width': width, 'height': 851})
         assert 'Runs beside Update product search' in card.inner_text()
         assert card.bounding_box()['width'] <= width
+
+
+def test_one_by_one(page, browser_context):
+    _, _, root = browser_context
+    db = Database(root / 'data/manager.sqlite3')
+    path = root / 'projects' / 'Atlas'
+    path.mkdir()
+    project = Registry(db, (root / 'projects',)).add(path)['id']
+    db.run("UPDATE projects SET status='paused' WHERE id=?", (project,))
+    tasks = Tasks(db)
+    tasks.add(project, 'Review the dashboard layout')
+    tasks.add(project, 'Update the export documentation', parallel=True)
+    page.reload()
+    page.wait_for_function('()=>state.ready&&!!state.history')
+    page.evaluate('id=>selectProject(id)', project)
+    page.wait_for_function('id=>state.project===id&&!!state.history', arg=project)
+    page.locator('[data-view=tasks]').click()
+    button = page.locator('#one-by-one')
+    button.wait_for()
+    assert button.get_attribute('aria-pressed') == 'false'
+    for pressed in ('true', 'false'):
+        button.click()
+        page.locator(f'#one-by-one[aria-pressed="{pressed}"]').wait_for()
+        assert (project in db.one_by_one_projects()) == (pressed == 'true')
+        assert page.locator('#task-list .parallel-badge').count() == int(pressed == 'false')
+        for width in (393, 1280, 320):
+            page.set_viewport_size(dict(width=width, height=851))
+            assert button.bounding_box()['y'] <= page.locator('#view-tasks h2').bounding_box()['y'] + 5
+            assert button.bounding_box()['x'] + button.bounding_box()['width'] <= width
+    tasks.set_one_by_one(project, True)
+    refreshed(page, 'refresh(false)')
+    assert button.get_attribute('aria-pressed') == 'true'
+    db.run("UPDATE tasks SET state='done' WHERE project_id=?", (project,))
+    refreshed(page, 'refresh(false)')
+    assert button.get_attribute('aria-pressed') == 'false'
+    assert button.is_disabled()
+    page.evaluate('()=>selectProject(null)')
+    page.wait_for_function('()=>state.project===null&&!!state.history')
+    button.wait_for(state='hidden')

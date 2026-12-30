@@ -60,9 +60,14 @@ brings the new main in and is tested again). A conflict with main goes back to i
 change on top of main, never as "(AI version)" copies. Instances never render the button; their server rejects the flag (403)
 and their queue ignores it.
 
+**One by one (Main only).** Select a project and open Tasks. Turn on **One by one** to let current workers finish
+and start remaining ready tasks in queue order, one at a time, including fast and paired work. Turn it off to restore
+the saved parallel choices and fast priority. The setting follows the project across devices and restarts. It turns
+off automatically when no work is running or waiting. A delayed retry counts as waiting. Held and future tasks do not.
+
 **Parallel work (Main only).** The manager sets the same flag by its own judgement, without asking: `parallel` on `delegate`, or on
 `release` for a task that is already queued (`Tasks.run_beside`; a task with a future start time is refused). It compares the job
-with every running and waiting task. If only some fit, pass `parallel_with` with their IDs, partner first. Choose a running partner when all running work fits, otherwise the earliest compatible waiting one. The job keeps its queue position but can start early once that partner runs and every running ID is approved. A held, cancelled, failed or finished partner leaves the job in normal order. Independent work starts at once; a likely collision (same files or feature, database
+with every running and waiting task. If only some fit, pass `parallel_with` with their IDs, partner first. Choose a running partner when all running work fits, otherwise the earliest compatible waiting one. The job keeps its queue position but can start early once that partner runs and every running ID is approved. A held, cancelled, failed or finished partner leaves the job in normal order. Unless One by one is on, independent work starts at once; a likely collision (same files or feature, database
 or schema changes, a need for unfinished work) or an unknown one queues normally, with one sentence why. The owner's explicit
 order wins either way. For a running task `read_task` returns `changed_files`: up to 100 paths changed so far against its base,
 uncommitted ones included, or `status: unknown` when its workspace cannot be read. The judgement is guidance; the limits are code:

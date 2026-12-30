@@ -420,6 +420,13 @@ class Database:
         try:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
+            # Drain in the same commit as completion, cancellation, hold or reschedule.
+            # A later enqueue must never inherit the previous batch's setting.
+            if conn.execute("SELECT 1 FROM settings WHERE key GLOB 'one_by_one:*' LIMIT 1").fetchone():
+                conn.execute("""DELETE FROM settings WHERE key GLOB 'one_by_one:*' AND NOT EXISTS(
+                    SELECT 1 FROM tasks WHERE project_id=substr(settings.key,length('one_by_one:')+1)
+                    AND (state='running' OR (state='queued' AND held=0 AND (start_at IS NULL OR start_at<=?))))""",
+                             (time.time(),))
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -457,6 +464,10 @@ class Database:
             "INSERT INTO events(kind,project_id,task_id,execution_id,payload,created_at) VALUES(?,?,?,?,?,?)",
             (kind, project_id, task_id, execution_id, json.dumps(payload), time.time()),
         )
+
+    def one_by_one_projects(self):
+        return [row["key"].removeprefix("one_by_one:") for row in
+                self.all("SELECT key FROM settings WHERE key GLOB 'one_by_one:*' ORDER BY key")]
 
     def setting(self, key: str, default=None):
         row = self.one("SELECT value FROM settings WHERE key=?", (key,))

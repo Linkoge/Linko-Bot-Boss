@@ -646,18 +646,19 @@ function updateTaskCard(row,t){
   const running=t.status==='running'&&!over,run=t.execution,started=run&&(run.work_started_at??run.started_at);
   row.dataset.section=over?'stopped':taskSection(t);
   // Buttons, focus and selected text stay put unless something shown here changed. Live values (time, tokens, output) update below.
-  const signature=JSON.stringify({...t,execution:started,result_summary:null,usage_line:null,cost_line:null,project:projectName(t.project_id),stop:stop&&[stopLabel(stop),stopReason(stop)]});
+  const serial=t.state==='queued'&&state.portfolio.one_by_one?.includes(t.project_id);
+  const signature=JSON.stringify({...t,serial,execution:started,result_summary:null,usage_line:null,cost_line:null,project:projectName(t.project_id),stop:stop&&[stopLabel(stop),stopReason(stop)]});
   if(row.dataset.signature!==signature){
     row.dataset.signature=signature;
     const head=row.querySelector('.task-head'),controls=row.querySelector('.task-controls'),title=element('h3',t.title),line=element('div',undefined,'task-state');
     if(t.fast){const badge=element('span','fast','parallel-badge');badge.title='Fast lane: one light worker, no tests before the merge';title.append(' ',badge);}
-    if(t.parallel){const badge=element('span','parallel','parallel-badge');badge.title='May run in parallel with the project\'s other tasks';title.append(' ',badge);}
+    if(t.parallel&&!serial){const badge=element('span','parallel','parallel-badge');badge.title='May run in parallel with the project\'s other tasks';title.append(' ',badge);}
     line.append(element('span',over?stopLabel(stop):taskChip(t),'task-chip'));
     if(stop&&!over)line.append(element('span',stopLabel(stop),'task-phase'));
     else if(running)line.append(element('span',t.phase_label,'task-phase'));
     line.append(element('small',projectName(t.project_id)));
     head.replaceChildren(line,title);
-    if(t.partner_title)head.append(element('small','Runs beside '+t.partner_title.split('\n')[0],'task-harness'));
+    if(t.partner_title&&!serial)head.append(element('small','Runs beside '+t.partner_title.split('\n')[0],'task-harness'));
     if(running&&started){const time=element('p',undefined,'task-time');time.append(timestamp('Started',started),element('span',undefined,'task-elapsed'));head.append(time);}
     if(t.waiting==='scheduled'&&!over)head.append(element('p',undefined,'task-start'));
     const reason=stop?stopReason(stop):taskReason(t);if(reason)head.append(element('p',reason,'task-reason'));
@@ -675,6 +676,19 @@ function updateTaskCard(row,t){
   if(running)setAgentOutput(row.querySelector('pre'),[run?.output,run?.error].filter(Boolean).join('\n')||'No output yet.');
 }
 function renderTasks(){
+  const serial=$('one-by-one');
+  if(serial){
+    const project=state.project,pressed=!!state.portfolio.one_by_one?.includes(project);
+    serial.hidden=!!state.restricted||!project;
+    serial.disabled=!pressed&&!state.portfolio.tasks.some(t=>t.project_id===project&&
+      (t.state==='running'||t.state==='queued'&&!['held','scheduled'].includes(t.waiting)));
+    serial.setAttribute('aria-pressed',String(pressed));
+    serial.classList.toggle('primary',pressed);
+    serial.onclick=action(async()=>{
+      await api(`/api/projects/${project}/one-by-one`,{method:'PUT',body:JSON.stringify({enabled:!pressed})});
+      await refresh(false);
+    });
+  }
   const listed=state.portfolio.tasks.filter(t=>!state.project||t.project_id===state.project),tasks=withStoppedTasks(listed);
   const list=$('task-list'),top=window.scrollY,focused=document.activeElement;
   const selection=window.getSelection(),selected=selection?.rangeCount&&list.contains(selection.anchorNode)&&list.contains(selection.focusNode)?{anchor:selection.anchorNode,start:selection.anchorOffset,focus:selection.focusNode,end:selection.focusOffset}:null;

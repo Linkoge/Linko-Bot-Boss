@@ -560,6 +560,11 @@ class Chat:
         }
 
     def context(self, project_id):
+        serial = [pid for pid in self.db.one_by_one_projects() if not project_id or pid == project_id]
+        queue = {"one_by_one": {
+            "projects": serial,
+            "rule": "Queue order until drained, even for parallel or fast tasks. Do not promise a parallel start.",
+        }} if serial else {}
         if not project_id:
             return {
                 "projects": [
@@ -567,13 +572,13 @@ class Chat:
                     for p in sorted(self.registry.list(), key=lambda p: p["id"])
                 ],
                 "instructions": self.db.setting("global_instructions", ""),
-                **shared_instructions(), **self.chat_memory(None), **self.remote_note(),
+                **queue, **shared_instructions(), **self.chat_memory(None), **self.remote_note(),
             }
         p = self.registry.get(project_id)
         context = {"project": {k: p[k] for k in ("id", "name", "path")}}
         if about := lessons.about(p["path"]):  # the repo's own `## About this project` (at most 5 short lines)
             context["about"] = about
-        return {**context, **self.chat_memory(project_id), **self.remote_note(), **shared_instructions(),
+        return {**context, **queue, **self.chat_memory(project_id), **self.remote_note(), **shared_instructions(),
                 "instructions": self.db.setting("global_instructions", "")}
 
     def chat_memory(self, project_id):

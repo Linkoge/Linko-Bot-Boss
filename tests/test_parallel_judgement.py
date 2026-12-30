@@ -248,3 +248,70 @@ async def test_release_pairs_once_and_owner_can_override(lab, act):
     assert tasks.claim() is None
     await act("release", task_id=last, parallel=True)
     assert tasks.claim()["id"] == last
+
+
+@pytest.mark.asyncio
+async def test_one_by_one_drains_in_order(lab):
+    from ai_manager.task_board import board
+
+    tasks, pid = lab.tasks, lab.project["id"]
+    first = tasks.add(pid, "First")
+    second = tasks.add(pid, "Second", parallel=True)
+    await lab.core.runner.tick()
+    tasks.set_one_by_one(pid, True)
+    assert states(lab, first, second) == ["running", "running"]
+    normal = tasks.add(pid, "Normal")
+    parallel = tasks.add(pid, "Parallel", parallel=True)
+    fast = tasks.add(pid, "Fast", fast=True)
+    assert tasks.claim() is None
+    await finish(lab)
+    assert states(lab, first, second) == ["done", "done"]
+    order = [normal["id"], parallel["id"], fast["id"]]
+    assert [row["id"] for row in board(lab.db, pid)] == order
+    for tid in order:
+        assert lab.db.one_by_one_projects() == [pid]
+        assert tasks.claim()["id"] == tid
+        assert tasks.claim() is None
+        lab.db.run("UPDATE tasks SET state='done' WHERE id=?", (tid,))
+    assert not lab.db.one_by_one_projects()
+
+
+def test_one_by_one_restart_and_manual_off(lab):
+    from ai_manager.chat import Chat
+    from ai_manager.core import Tasks
+    from ai_manager.db import Database
+
+    tasks, pid = lab.tasks, lab.project["id"]
+    partner = tasks.add(pid, "Partner")["id"]
+    paired = tasks.add(pid, "Paired", parallel=True, parallel_with=[partner])
+    tasks.add(pid, "Independent", parallel=True)
+    assert tasks.claim()["id"] == partner
+    tasks.set_one_by_one(pid, True)
+    tasks = Tasks(Database(lab.db.path))
+    chat = Chat(tasks.db, lab.registry, None)
+    assert chat.context(pid)["one_by_one"]["projects"] == [pid]
+    other = lab.app.parent / "other"
+    other.mkdir()
+    oid = lab.registry.add(other)["id"]
+    tasks.add(oid, "Other")
+    tasks.add(oid, "Other parallel", parallel=True)
+    assert [tasks.claim()["project_id"] for _ in range(2)] == [oid, oid]
+    assert tasks.claim() is None
+    tasks.set_one_by_one(pid, False)
+    assert tasks.claim()["parallel_with"] == paired["parallel_with"]
+    assert tasks.claim()["description"] == "Independent"
+
+
+def test_one_by_one_waits_for_retry_only(lab):
+    tasks, pid = lab.tasks, lab.project["id"]
+    later = time.time() + 3600
+    tasks.add(pid, "Scheduled", start_at=later)
+    held = tasks.add(pid, "Held")
+    tasks.control(held["id"], "hold")
+    retry = tasks.add(pid, "Retry")
+    lab.db.run("UPDATE tasks SET retry_at=? WHERE id=?", (later, retry["id"]))
+    tasks.set_one_by_one(pid, True)
+    assert tasks.claim() is None
+    assert lab.db.one_by_one_projects() == [pid]
+    tasks.control(retry["id"], "cancel")
+    assert not lab.db.one_by_one_projects()
