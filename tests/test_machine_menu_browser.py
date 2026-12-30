@@ -207,6 +207,11 @@ MAIN = ('Main', [('Zebra', True), ('Bot Boss', True), ('SYSadmin', True)])
 CODING = ('Coding', [('Project B', True), ('Project A', True), ('An unusually long project name that wraps', True)])
 REST = [('AdminX· offline', [('Project C', False)]), ('Old box· needs update', []),
         ('Lost· unknown', [('Project D', True)])]
+ALL = ('◈ All', True)  # only in the section of the machine the page is on
+
+
+def menu(here):
+    return [(name, [*projects, ALL] if name == here else projects) for name, projects in [MAIN, CODING, *REST]]
 
 
 def current(page):
@@ -234,7 +239,7 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     page.keyboard.press('Escape')
     page.wait_for_function('()=>!history.state?.machineMenu')
     press(page, 50)
-    assert shown(page) == [MAIN, CODING, *REST]
+    assert shown(page) == menu('Main')
     assert current(page) == 'Main'
     shot(page, 'menu')
     box = page.locator(MENU).bounding_box()
@@ -268,6 +273,18 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     page.wait_for_function("()=>state.history&&projectName(state.project)==='SYSadmin'&&state.view==='chat'")
     assert page.evaluate('()=>window.sameDocument') and page.url == main + '/'
 
+    # ◈ All opens the same way and is the highlighted entry while it is selected.
+    press(page, 50)
+    everything = page.locator('.machine-menu-section.current .machine-menu-projects button', has_text='◈ All')
+    expect(everything).not_to_have_attribute('aria-current', 'true')
+    everything.click()
+    page.wait_for_function("()=>state.history&&state.project===null&&state.view==='chat'")
+    expect(page.locator('#current-project')).to_have_text('All')
+    press(page, 50)
+    expect(everything).to_have_attribute('aria-current', 'true')
+    page.locator(f'{MENU} button', has_text='SYSadmin').click()
+    page.wait_for_function("()=>state.history&&projectName(state.project)==='SYSadmin'")
+
     # A project on the other machine, honored after signing in there; the id leaves the address at once.
     press(page, 50)
     shown(page)
@@ -283,7 +300,7 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
     expect(button).to_have_attribute('title', 'All machines and projects. Hold to go to Main')
     expect(button).to_have_attribute('aria-haspopup', 'dialog')
     press(page, 50)
-    assert shown(page) == [MAIN, CODING, *REST]
+    assert shown(page) == menu('Coding')
     assert current(page) == 'Coding' and page.url == coding + '/'
     page.keyboard.press('Escape')
     expect(page.locator(MENU)).to_be_hidden()
@@ -319,7 +336,7 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
 
     # From the isolated VM a syndicated project also opens on Main.
     press(page, 50)
-    assert shown(page) == [MAIN, CODING, *REST]
+    assert shown(page) == menu('Coding')
     shot(page, 'isolated-vm-menu')
     page.locator(f'{MENU} button', has_text='Zebra').click()
     page.wait_for_url(main + '/')
@@ -371,7 +388,7 @@ def test_keyboard_right_click_and_an_untrusted_project_id(page, machines):
     page.locator(BUTTON).click(button='right')
     first = page.locator('.machine-menu-section').first
     expect(first).to_contain_text('This machine')
-    assert first.locator('.machine-menu-projects button').all_inner_texts() == ['Zebra', 'SYSadmin']
+    assert first.locator('.machine-menu-projects button').all_inner_texts() == ['Zebra', 'SYSadmin', '◈ All']
     expect(page.locator('.machine-menu-section').nth(1)).to_contain_text('unknown')
     page.keyboard.press('Escape')
     page.wait_for_function('()=>!history.state?.machineMenu')
@@ -388,7 +405,7 @@ def test_an_unknown_machine_still_opens_and_an_offline_title_still_switches(page
         page.context.route(f'http://{host}:8787/**', lambda route: route.fulfill(content_type='text/html', body='there'))
     for target, host, project in (('name', 'lostbox', None), ('project', 'lostbox', 'd1'), ('name', 'adminx', None)):
         press(page, 50)
-        assert shown(page) == [MAIN, CODING, *REST]
+        assert shown(page) == menu('Main')
         lost = page.locator('.machine-menu-section', has_text='Lost')
         expect(lost).not_to_have_class(re.compile('offline'))
         expect(lost).not_to_contain_text('No projects')
