@@ -201,7 +201,7 @@ def test_create_fixed_destinations_and_public_confirmation(page, browser_app, ti
     page.locator('#project-menu-button').click()
     expect(page.locator('#project-menu .github-tier')).to_have_text(tier.title())
     expect(page.locator('#project-menu')).to_contain_text(('octo' if tier == 'personal' else 'acme') + '/' + name)
-    assert page.locator('#projects .github-tier').count() == 0
+    assert page.locator('#current-project .github-tier').count() == 0
     page.locator('#project-menu-button').click()
     page.locator('[data-view=settings]').click()
     expect(page.locator('#github-project-repository .github-tier')).to_have_text(tier.title())
@@ -341,7 +341,7 @@ def test_settings_menu_entry_opens_the_existing_github_token_forms(page, browser
     for selector in ['#github-panel', '#github-token', '#github-company-token']:
         assert page.locator(selector).evaluate('e=>getComputedStyle(e).display') != 'none'
     assert page.locator('input[type=password]').filter(visible=True).count() == 2
-    assert page.locator('#projects [data-project=github-settings], #projects input[type=password]').count() == 0
+    assert page.locator('.project-row [data-project=github-settings], .project-row input[type=password]').count() == 0
     page.screenshot(path=str(browser_app[2] / f'github-settings-{width}.png'), full_page=True)
     page.locator('[data-view=chat]').click()
     page.locator('[data-view=settings]').click()
@@ -496,9 +496,12 @@ def test_project_menu_labels_groups_repository_and_global_order(page, browser_ap
       ]);
       renderProjects();
     }""")
-    tabs = page.locator('#projects button').evaluate_all('(buttons)=>buttons.map(b=>b.dataset.project)')
-    assert tabs[-1] == '' and tabs[:2] == ['menu-a', 'menu-z']
+    page.locator('#machine-back-button').click()
+    tabs = page.locator('#machine-menu .current .machine-menu-projects button').evaluate_all(
+        '(buttons)=>buttons.map(b=>b.dataset.project)')
+    assert tabs[-1] == '' and tabs.index('menu-a') < tabs.index('menu-z')
     assert 'menu-stashed' not in tabs
+    page.locator('#machine-menu-close').click()
     page.screenshot(path=str(browser_app[2] / f'project-overview-{width}.png'))
     page.locator('#project-menu-button').click()
     menu = page.locator('#project-menu')
@@ -545,7 +548,7 @@ def test_menu_stash_restore_keeps_global_available_and_last(page, width):
     page.locator('#project-menu-button').click()
     page.locator(f'[data-visibility="{project}"]').uncheck()
     page.wait_for_function('()=>state.project===null&&state.history?.conversation.project_id===null')
-    expect(page.locator('#projects button').last).to_have_attribute('id', 'all-projects')
+    expect(page.locator('#project-menu button[aria-pressed]').last).to_have_attribute('id', 'all-projects')
     expect(page.locator('#project-menu')).to_be_visible()
     summary = page.locator('#project-menu summary')
     if not summary.evaluate('e=>e.parentElement.open'):
@@ -555,7 +558,8 @@ def test_menu_stash_restore_keeps_global_available_and_last(page, width):
     assert page.evaluate('()=>state.project') is None
     page.locator(f'#project-menu [data-project="{project}"]').click()
     expect(page.locator('#message-input')).to_have_value('Retained draft')
-    expect(page.locator('#projects button').last).to_have_attribute('id', 'all-projects')
+    page.locator('#machine-back-button').click()
+    expect(page.locator('#machine-menu .current .machine-menu-projects button').last).to_have_attribute('id', 'machine-all-projects')
 
 
 def test_pull_updates_button_calls_project_route_and_shows_result(page):
@@ -732,7 +736,8 @@ def test_tapping_any_project_shows_the_conversation(page, width):
                 page.locator('#project-menu-button').click()
                 page.locator(f'#project-menu button[data-project="{target or ""}"]').click()
             else:
-                page.locator(f'#projects button[data-project="{target or ""}"]').click()
+                page.locator('#machine-back-button').click()
+                page.locator(f'#machine-menu .current button[data-project="{target or ""}"]').click()
             expect_view(page, 'chat')
             page.wait_for_function('id=>state.project===id&&state.history?.conversation.project_id===id', arg=target)
         expect(page.locator('#message-input')).to_have_value('A draft for alpha')
@@ -778,5 +783,6 @@ def test_created_and_imported_projects_open_their_conversation(page, operation):
     expect_view(page, 'chat')
     page.wait_for_function('id=>state.project!==id&&state.history?.conversation.project_id===state.project', arg=alpha)
     expect(page.locator('#message-input')).to_have_value('')  # the other project's draft does not follow
-    page.locator(f'#projects button[data-project="{alpha}"]').click()
+    page.locator('#machine-back-button').click()
+    page.locator(f'#machine-menu .current button[data-project="{alpha}"]').click()
     expect(page.locator('#message-input')).to_have_value('Stays with alpha')

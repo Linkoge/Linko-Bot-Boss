@@ -205,16 +205,19 @@ def test_machine_form_survives_background_refresh(browser_app):
     ('github_sync', {'state': 'diverged', 'reason': 'Both main branches have moved.'}, True),
     ('github_sync', {'state': 'busy', 'reason': 'Checkout is busy; update deferred.'}, True),
 ])
-def test_top_row_button_shows_only_the_name(browser_app, field, status, in_menu):
+def test_top_row_project_label_shows_only_the_name(browser_app, field, status, in_menu):
     context, url = browser_app
     page = context.new_page()
     page.set_default_timeout(10000)
     try:
         page.goto(url)
         page.wait_for_function('()=>state.ready&&!!state.history&&!pollRunning')
+        page.locator('#machine-back-button').click()
+        page.locator('#machine-menu').get_by_role('button', name='Plain', exact=True).click()
+        page.wait_for_function("()=>state.history?.conversation.project_id===state.project&&state.portfolio.scope_project_id===state.project&&!pollRunning")
         page.evaluate('()=>clearTimeout(pollTimer)')
         read = """()=>{renderProjects();
-          const p=state.portfolio.projects.find(p=>p.name==='Plain'),b=document.querySelector(`#projects [data-project="${p.id}"]`);
+          const b=document.querySelector('#current-project');
           return {text:b.innerText,width:b.getBoundingClientRect().width,title:b.title,children:b.childElementCount};}"""
         plain = page.evaluate(read)
         page.evaluate("""([field,status])=>{state.portfolio.projects.find(p=>p.name==='Plain')[field]=status;}""",

@@ -201,7 +201,8 @@ async def test_a_chat_cleared_during_compaction_is_left_alone(system):
     chat.reset(None, conversation["id"], last, True, archive=True, title="Owner archive")
     chat.server.gate.set()
     await settle(chat.compactor)
-    notice = chat.history(None)["compaction_notice"]
+    assert chat.history(None)["compaction_notice"] is None
+    notice = chat.compactor.current_notice(None, conversation["id"])
     assert notice["state"] == "failed" and "the chat is unchanged" in notice["text"]
     assert items(db, None) == [] and chat.history(None)["messages"] == []
     archives = [c["title"] for c in chat.search_history(None)["conversations"] if c["archived_at"]]

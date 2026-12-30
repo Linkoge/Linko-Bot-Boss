@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from . import fence, permissions
+from .db import new_id
 from .deploy_auto import SETUP_FILE, read_proposal
 from .deploy_setup import validate_setup
 from .fence import Busy, main_branch, unborn_branch
@@ -586,7 +587,7 @@ class Pipeline:
             key = 'deploy_reported:' + result['id']
             if conn.execute('SELECT 1 FROM settings WHERE key=?', (key,)).fetchone():
                 return None
-            task = conn.execute('SELECT fast FROM tasks WHERE id=?', (result.get('task_id'),)).fetchone()
+            task = conn.execute('SELECT fast,origin_conversation FROM tasks WHERE id=?', (result.get('task_id'),)).fetchone()
             payload = {k: result.get(k) for k in ('id', 'status', 'reason', 'commit', 'previous', 'repairable', 'source')}
             self.db.event(conn, 'deployment.result', payload, result.get('project_id'), result.get('task_id'))
             text = {'success': 'Deploy succeeded', 'failed': 'Deploy failed; nothing changed',
@@ -598,7 +599,13 @@ class Pipeline:
                     'SELECT 1 FROM settings WHERE key=?', ('stop:deploy:' + result['id'],)).fetchone():
                 text = self.STOPPED_TEXT
             if not (task and task['fast']):  # a fast task's one result message says it (fast_lane.py)
-                self.post(conn, result.get('conversation_id'), key, text)
+                conversation_id = result.get('conversation_id') or (task and task['origin_conversation'])
+                if not conversation_id:
+                    context = result.get('project_id') or 'global'
+                    conn.execute('INSERT OR IGNORE INTO conversations(id,context,project_id,created_at) VALUES(?,?,?,?)',
+                                 (new_id(), context, result.get('project_id'), time.time()))
+                    conversation_id = conn.execute('SELECT id FROM conversations WHERE context=?', (context,)).fetchone()['id']
+                self.post(conn, conversation_id, key, text)
             if result['status'] == 'success' and result.get('commit') and result.get('project_id'):
                 self.backups.request(result['project_id'], result['commit'], conn=conn)
             conn.execute('INSERT INTO settings VALUES(?,?)', (key, json.dumps(payload)))

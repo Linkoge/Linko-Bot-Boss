@@ -72,15 +72,21 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 page.wait_for_function('() => state.history?.conversation.project_id === null')
                 ids = page.evaluate("Object.fromEntries(state.portfolio.projects.map(p=>[p.name,p.id]))")
                 def order():
-                    return page.locator('#projects button').evaluate_all('(buttons)=>buttons.map(b=>b.dataset.project)')
-                assert order()[:2] == [ids['Alpha'], ids['Aardvark']]
-                assert order()[-1] == ''
+                    page.locator('#machine-back-button').click()
+                    ids = page.locator('#machine-menu .current .machine-menu-projects button').evaluate_all(
+                        '(buttons)=>buttons.map(b=>b.dataset.project)')
+                    page.locator('#machine-menu-close').click()
+                    return ids
+                project_order = page.evaluate('ownMenuProjects().map(p=>p.id)')
+                assert order() == [*project_order, '']
                 snapshot = page.evaluate('JSON.stringify([state.portfolio.global_last_used_at,state.portfolio.projects])')
                 # Opening, polling, and draft switches leave recency alone.
                 page.locator('#message-input').fill('Global draft')
-                page.locator('#projects').get_by_role('button', name='Alpha', exact=True).click()
+                page.locator('#machine-back-button').click()
+                page.locator('#machine-menu .machine-menu-section.current').get_by_role('button', name='Alpha', exact=True).click()
                 page.locator('#message-input').fill('Project draft')
-                page.locator('#all-projects').click()
+                page.locator('#machine-back-button').click()
+                page.locator('#machine-all-projects').click()
                 assert page.locator('#message-input').input_value() == 'Global draft'
                 page.evaluate('refresh()')
                 assert snapshot == page.evaluate('JSON.stringify([state.portfolio.global_last_used_at,state.portfolio.projects])')
@@ -90,7 +96,11 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 assert menu_ids[-1] == ''
                 page.keyboard.press('Home')
                 assert page.evaluate('document.activeElement.id') == 'project-menu-close'
-                page.keyboard.press('ArrowDown')
+                # The machine-management group precedes the project rows.
+                for _ in range(page.locator('#project-menu button, #project-menu input').count()):
+                    page.keyboard.press('ArrowDown')
+                    if page.evaluate('document.activeElement.dataset.visibility'):
+                        break
                 assert page.evaluate('document.activeElement.dataset.visibility') == ids['Aardvark']
                 page.keyboard.press('ArrowDown')
                 assert page.evaluate('document.activeElement.dataset.project') == ids['Aardvark']
@@ -100,19 +110,22 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 assert page.evaluate('document.activeElement.dataset.visibility') == ids['Alpha']
                 page.keyboard.press('Escape')
                 assert page.locator('#project-menu').is_hidden()
-                page.locator('#all-projects').focus()
-                page.evaluate('refresh()')
-                assert page.evaluate('document.activeElement.id') == 'all-projects'
+                page.locator('#machine-back-button').click()
+                page.locator('#machine-all-projects').focus()
+                page.evaluate('refresh().then(()=>renderMachineMenu())')
+                assert page.evaluate('document.activeElement.id') == 'machine-all-projects'
+                page.locator('#machine-menu-close').click()
                 page.locator('#message-input').fill('Global meaningful submission')
                 page.locator('#message-input').focus()
                 page.locator('#send').click()
                 page.wait_for_function("() => state.history?.messages.some(m=>m.content==='Saved streamed answer') && !state.execution")
                 page.evaluate('refresh()')
-                assert order()[-1] == ''
+                assert order() == [*project_order, '']
                 assert page.evaluate('state.history.conversation.project_id') is None
                 global_id = page.evaluate('state.history.conversation.id')
                 global_recency = page.evaluate('state.portfolio.global_last_used_at')
-                page.locator('#projects').get_by_role('button', name='Alpha', exact=True).click()
+                page.locator('#machine-back-button').click()
+                page.locator('#machine-menu .machine-menu-section.current').get_by_role('button', name='Alpha', exact=True).click()
                 assert page.locator('#message-input').input_value() == 'Project draft'
                 page.wait_for_function('() => state.history?.conversation.project_id === state.project')
                 assert page.evaluate('state.history.conversation.id') != global_id

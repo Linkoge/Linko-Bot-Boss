@@ -88,8 +88,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')'''
                 open_menu()
                 checkbox(alpha).uncheck()
                 page.wait_for_function('(id)=>state.project===null&&state.history&&state.portfolio.projects.find(p=>p.id===id).visible===false', arg=alpha)
-                assert page.locator(f'#projects [data-project="{alpha}"]').count() == 0
-                assert page.evaluate('(id)=>state.drafts.get(id)', alpha) == 'Alpha retained draft'
+                assert alpha not in page.evaluate('ownMenuProjects().map(p=>p.id)')
+                assert page.evaluate('(id)=>state.drafts.get(chatDraftKey(id))', origin) == 'Alpha retained draft'
                 page.locator('#message-input').fill('Global retained draft')
                 open_menu()
                 page.locator('#project-menu summary').click()
@@ -112,7 +112,9 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')'''
                 page.wait_for_function('()=>state.ready&&state.history')
                 assert page.evaluate('state.project') is None
                 assert page.locator('#message-input').input_value() == 'Global retained draft'
-                assert page.locator('#projects button').count() == 1
+                page.locator('#machine-back-button').click()
+                assert page.locator('#machine-menu .current .machine-menu-projects button').count() == 1
+                page.locator('#machine-menu-close').click()
                 assert page.evaluate('state.portfolio.tasks.length') == 2  # stashed tasks still global
                 assert page.evaluate('(id)=>state.portfolio.projects.find(p=>p.id===id).status', beta) == 'paused'
                 # Empty Git discovery and explicit Add operate only on the disposable root.

@@ -127,13 +127,13 @@ function finishAudio(send){
   if(session.recorder.state!=='inactive')session.recorder.stop();releaseMicrophone(session);
 }
 function appendTranscript(session,text){
-  const visible=state.project===session.project;
-  const draft=visible?$('message-input').value:state.drafts.get(session.project)||'';
+  const visible=state.project===session.project&&state.history?.conversation.id===session.conversation;
+  const key=chatDraftKey(session.conversation);
+  const draft=visible?$('message-input').value:state.drafts.get(key)||'';
   if(session.appended||appliedTranscripts.has(session.id))return draft;
-  if(visible&&state.history?.conversation.id!==session.conversation)throw new Error('Chat changed. Download the recording or discard it; transcript will not enter a new chat.');
   const merged=draft+(draft&&!/\n$/.test(draft)?'\n\n':'')+text;
   if(merged.length>$('message-input').maxLength)throw new Error('Draft plus transcript exceeds the text limit. Shorten the original draft and retry.');
-  state.drafts.set(session.project,merged);appliedTranscripts.add(session.id);saveDrafts();if(visible)$('message-input').value=merged;
+  state.drafts.set(key,merged);appliedTranscripts.add(session.id);saveDrafts();if(visible)$('message-input').value=merged;
   session.appended=true;session.content=merged;return merged;
 }
 async function transcribeAudio(session){

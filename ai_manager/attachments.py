@@ -255,7 +255,7 @@ class Attachments:
                         text_path = None
             self.db.set_setting('attachment:' + identifier, item)
             path = text_path = None
-            return {**{k: item[k] for k in ('id', 'name', 'mime', 'size')},
+            return {**{k: item[k] for k in ('id', 'name', 'mime', 'size', 'conversation_id')},
                     'handling': self.reference(item)['handling']}
         except (TimeoutError, OSError, ValueError):
             raise HTTPException(422, 'Upload validation failed. File was not accepted; retry.') from None

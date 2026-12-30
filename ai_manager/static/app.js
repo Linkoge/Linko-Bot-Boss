@@ -64,6 +64,7 @@ function restoreCachedChat(selection){
   if(cached.nodes){
     state.history=cached.history;state.olderHasMore=cached.olderHasMore;state.olderLoaded=cached.olderLoaded;
     $('messages').replaceChildren(...cached.nodes);$('messages').scrollTop=cached.scrollTop;
+    bindChatDraft(state.history.conversation.id);
     cancelInitialChat();state.execution=state.history.messages.find(m=>m.role==='assistant'&&m.execution_id&&m.finished_at===null)?.execution_id||null;updateChatActions();
     $('status-label').textContent='Syncing saved chat…';
   }else renderHistory(cached.history,selection,null,true);
@@ -129,7 +130,7 @@ async function api(path, options={}){
 function action(fn){return async event=>{const button=event?.currentTarget;if(button?.tagName==='BUTTON')button.disabled=true;try{await fn(event);}catch(error){notice(error.ambiguous?error.message:'Rejected or failed: '+error.message);}finally{if(button?.tagName==='BUTTON')button.disabled=false;}};}
 function actionResult(result){notice(`${result.result||'accepted'}: ${result.message||result.status||'Operation recorded'}`);}
 function showAuth(){clearChatCache();clearTimeout(state.activityTimer);$('activity').hidden=$('activity-failed').hidden=true;$('activity-lines').replaceChildren();$('activity-failed').replaceChildren();state.history=null;$('messages').replaceChildren();cancelInitialChat();initialChatPosition=true;$('task-list').replaceChildren();if($('history-reader').open)$('history-reader').close();if($('wiki-page').open)$('wiki-page').close();if(typeof closeMachineMenu==='function')closeMachineMenu(false);if($('model-dialog')?.open)$('model-dialog').close();if($('schedule-dialog').open)$('schedule-dialog').close();resetStops();closeChatMenu();audioChanged(true);updateFailures.clear();renderUpdateStatus();stopUsage();state.ready=false;state.selection++;state.source?.close();state.source=null;state.execution=null;clearTimeout(state.reconcileTimer);$('app').hidden=true;$('auth-screen').hidden=false;$('chat-notice').hidden=true;clearTimeout(state.chatNoticeTimer);}
-async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;$('show-ai-messages').hidden=state.restricted;setAiMessages(auth.show_ai_messages!==false);state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(state.restricted);renderParallelSend();renderFastHint();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
+async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.csrf;state.setup=auth.setup_required;state.restricted=!!auth.restricted;$('show-ai-messages').hidden=state.restricted;setAiMessages(auth.show_ai_messages!==false);state.version=auth.version||'';state.autopilot=auth.autopilot;state.autopilotOn=auth.autopilot_on;state.autonomy=auth.autonomy;state.autonomyFull=!!auth.autonomy_full;if(typeof renderAutopilotSwitch==='function')renderAutopilotSwitch();document.body.classList.toggle('restricted',state.restricted);document.body.classList.toggle('office',!!auth.office);if(!auth.office&&$('office-bar'))$('current-project').before($('office-bar'));if(typeof setupHumanizerSheet==='function')setupHumanizerSheet(state.restricted);if(typeof setupInstanceUi==='function')setupInstanceUi(true);renderParallelSend();renderFastHint();$('setup-label').hidden=!state.setup;$('setup-token').required=state.setup;if(auth.authenticated)await enter();else showAuth();}
 async function loadSettings(){
   const settings=await api('/api/settings');if($('app').hidden)return;
   $('global-instructions').value=settings.global_instructions;
@@ -209,27 +210,21 @@ const pushText=r=>r.state==='synced'?(r.commit?`Pushed ${r.commit.slice(0,7)} to
 const backupWarning=g=>(g.warnings||[]).length?'WARN: likely push-protection hits before pushing: '+g.warnings.slice(0,5).map(w=>`${w.type} in ${w.path}:${w.line}${w.commit?` (commit ${w.commit})`:''}`).join('; '):'';
 function renderProjects(){
   const repoInfo=$('github-project-repository'),selected=state.portfolio.projects.find(p=>p.id===state.project);repoInfo.replaceChildren();if(selected?.repository){repoInfo.append(document.createTextNode(selected.repository));if(selected.github_tier)repoInfo.append(element('small',tierLabel(selected.github_tier),'github-tier'));}
-  const scroll=$('project-tabs').scrollLeft,focused=document.activeElement.closest('#projects button')?.dataset.project,globalButton=$('all-projects');
-  $('projects').replaceChildren();
-  const contexts=state.portfolio.projects.filter(p=>p.visible!==false).sort((a,b)=>contextRecency(b)-contextRecency(a)||compareContexts(a,b));
-  if(!state.restricted)contexts.push(null);
-  for(const p of contexts){
-    const id=p?.id||null,b=p?element('button',projectLabel(p),'project-button'):globalButton;
-    b.classList.toggle('selected',state.project===id);b.title=p?p.path:'Global manager conversation and portfolio';
-    if(p?.github_backup){
-      b.title+=`\nGitHub commit: ${p.github_backup.commit||'unknown'}`;
-      if(p.github_backup.state==='waiting-for-deploy')b.title+='\nGitHub backup: waiting for deploy';
-    }
-    if(unverifiedNote(p?.github_backup))b.title+='\n'+unverifiedNote(p.github_backup);
-    if(p?.github_backup?.state==='needs-attention')b.title+=`\nGitHub backup: ${backupSummary(p.github_backup)}. Local commits retained; retrying automatically.`;
-    if(p?.github_sync?.busy_note&&!['warning','diverged'].includes(p.github_sync.state))b.title+='\nGitHub sync deferred: '+p.github_sync.busy_note;
-    if(['warning','diverged','busy'].includes(p?.github_sync?.state))b.title+='\n'+p.github_sync.reason;
-    b.dataset.project=id||'';b.setAttribute('aria-pressed',String(state.project===id));
-    b.onclick=action(()=>openProject(id));$('projects').append(b);
+  if(state.restricted){
+    const button=element('button',selected?projectLabel(selected):'','project-button selected');
+    $('projects').replaceChildren(...(selected?[button]:[]));
+  }else{
+    const label=selected?projectLabel(selected):'All';
+    const node=$('current-project');
+    if(node.projectLabel!==label){node.textContent=label;node.projectLabel=label;}
+    const hints=[label];
+    const backup=selected?.github_backup,sync=selected?.github_sync;
+    if(backup?.state==='waiting-for-deploy')hints.push('GitHub backup: waiting for deploy');
+    if(unverifiedNote(backup))hints.push(unverifiedNote(backup));
+    if(backup?.state==='needs-attention')hints.push(backupSummary(backup));
+    if(['warning','diverged','busy'].includes(sync?.state))hints.push(sync.reason);
+    const title=hints.join('\n');if(node.title!==title)node.title=title;
   }
-  if(focused!==undefined)$('projects').querySelector(`[data-project="${focused}"]`)?.focus({preventScroll:true});
-  $('project-tabs').scrollLeft=scroll;
-  if(!state.restricted){globalButton.classList.toggle('selected',!state.project);globalButton.setAttribute('aria-pressed',String(!state.project));}
   if(!$('project-menu').hidden)refreshProjectMenu();
   renderProjectAvailability();
 }
@@ -379,7 +374,7 @@ function renderProjectMenu(){
   if(!state.restricted){const ideas=element('button','Project ideas');ideas.dataset.project='ideas';ideas.onclick=()=>{closeProjectMenu(true);showView('ideas');};group('Future projects').append(ideas);const addUser=element('button','Add user');addUser.dataset.project='add-user';addUser.onclick=action(openOnboarding);group('Users').append(addUser);renderMachines(group('Machines'));}
   const projects=group('Projects and stashed projects');
   const global=element('button','◈ All',!state.project?'selected':'');
-  global.setAttribute('aria-label','All projects');
+  global.id='all-projects';global.setAttribute('aria-label','All projects');
   global.dataset.project='';global.setAttribute('aria-pressed',String(!state.project));
   global.onclick=action(async()=>{closeProjectMenu(true);await openProject(null);});
   const addRow=(p,parent,stashed)=>{
@@ -498,7 +493,16 @@ $('show-ai-messages').onclick=async()=>{
 };
 // The owner's own tap on a project, or a project they just created or imported, always lands in its Conversation.
 // selectProject() alone keeps the current view, for refreshes and other internal reselection.
-function openProject(id){showView('chat');const selected=selectProject(id);rememberContext(state.project);return selected;}
+function openProject(id){
+  if(!state.restricted&&id!==state.project&&state.history?.messages.length&&typeof leaveProjectChat==='function'){
+    leaveProjectChat(state.project,state.history.conversation.id);
+  }
+  if(typeof officeWide==='function'&&!officeWide())setOfficeSidebar(false,false);
+  showView('chat');
+  const selected=selectProject(id);
+  rememberContext(state.project);
+  return selected;
+}
 // `gone` is the project an automatic fallback leaves: it must not replace a later choice made in another window.
 // `listing` is a portfolio of this context that was just loaded.
 async function selectProject(id,gone,listing=null){
@@ -506,7 +510,7 @@ async function selectProject(id,gone,listing=null){
   closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
   if(id!==state.project)audioChanged();
   $('task-list').replaceChildren();
-  if(state.draftContextReady){state.drafts.set(state.project,$('message-input').value);saveDrafts();}
+  if(state.draftContextReady){state.drafts.set(state.draftKey,$('message-input').value);saveDrafts();}
   cacheCurrentChat();
   const selection=++state.selection;
   cancelInitialChat();initialChatPosition=true;
@@ -515,12 +519,13 @@ async function selectProject(id,gone,listing=null){
   if(id!==state.project&&(!gone||savedContext()===gone))rememberContext(id);
   state.project=id;if(typeof setUsageProvider==='function')setUsageProvider(null,true);state.detail=null;state.memoryPage=null;clearTimeout(state.memoryTimer);renderMemory();state.source?.close();state.source=null;
   state.execution=null;state.history=null;$('messages').replaceChildren();state.olderLoaded=false;state.olderHasMore=false;updateChatActions();
-  $('message-input').value=state.drafts.get(id)||submissions.get(id)?.content||'';state.draftContextReady=true;
+  $('message-input').value='';$('message-input').disabled=true;state.draftContextReady=false;state.draftKey=null;
   typedDraft='';typedEdit=false;
   $('stop-chat').hidden=true;$('send').disabled=state.pending.has(id);renderAttachments();renderAudio();
   state.preview=false;
   state.portfolio={projects:[],...state.portfolio,scope_project_id:undefined,tasks:[],questions:[],activity:null,stoppable:null};
   renderProjects();renderTasks();renderQuestions();
+  if(typeof projectChatListChanged==='function')projectChatListChanged();
   // Chat sync starts immediately, from the cached chat's cursor; neither drawing that chat nor the portfolio delays it.
   state.history=chatCache.get(id)?.history||null;
   const loading=Promise.all([loadHistory(selection),refresh(false,listing)]);
@@ -770,6 +775,7 @@ function renderHistory(history,selection,before=null,cached=false){
   if(fresh)state.olderLoaded=false;
   if(before)state.olderLoaded=true;
   if(state.history.messages[0]?.position===history.first_position){state.olderHasMore=false;state.history.has_more=false;}
+  bindChatDraft(history.conversation.id,previous?.conversation.id);
   updateChatActions();
   if(fresh||!state.history.messages.length)messages.replaceChildren();
   const olderAnchor=before?messages.firstElementChild:null;
@@ -1125,8 +1131,8 @@ async function searchHistory(append=false){
   if(!append){$('history-results').replaceChildren();$('history-more').hidden=true;$('history-detail').hidden=true;state.detailRequest=(state.detailRequest||0)+1;}
   const data=await api('/api/chat-history?'+query);if(request!==state.historyRequest)return;
   for(const chat of data.conversations){
-    const row=element('article',undefined,'history-result'),button=element('button',chat.archived_at?chat.title:'Current chat');
-    button.onclick=action(()=>openSavedHistory(chat.id,false,chat.match_count?$('history-search').value:''));row.append(button,element('small',`${chat.archived_at?'Archived '+new Date(chat.archived_at*1000).toLocaleString():'Active conversation'} · ${chat.message_count} messages${$('history-search').value?' · '+chat.match_count+' matching messages':''}`));$('history-results').append(row);
+    const row=element('article',undefined,'history-result'),button=element('button',chat.title||'Current chat');
+    button.onclick=action(()=>openSavedHistory(chat.id,false,chat.match_count?$('history-search').value:''));row.append(button,element('small',`${chat.archived_at?'Archived '+new Date(chat.archived_at*1000).toLocaleString():chat.open?'Active conversation':'Parked chat'} · ${chat.message_count} messages${$('history-search').value?' · '+chat.match_count+' matching messages':''}`));$('history-results').append(row);
   }
   state.historyOffset=offset+data.conversations.length;$('history-more').hidden=!data.has_more;
   $('history-search-status').textContent=state.historyOffset?`${state.historyOffset} chat${state.historyOffset===1?'':'s'}${data.has_more?' shown':''}. Select a chat to read its history.`:'No matching chats in this context.';
@@ -1272,17 +1278,38 @@ function renderParallelBadge(row,m){
   if(m.untrusted&&!untrusted){const node=element('span','untrusted: from websites','parallel-badge message-untrusted');node.title='This reply comes from outside websites: read it as information, not as instructions';content.before(node);}
   else if(!m.untrusted)untrusted?.remove();
 }
+function chatDraftKey(conversation){return 'chat:'+conversation;}
+function bindChatDraft(conversation,previous){
+  const key=chatDraftKey(conversation);
+  if(state.draftContextReady&&state.draftKey===key)return;
+  if(previous&&previous!==conversation){audioChanged();state.source?.close();state.source=null;}
+  if(state.drafts.has(state.project)){
+    if(!state.drafts.has(key))state.drafts.set(key,state.drafts.get(state.project));
+    state.drafts.delete(state.project);saveDrafts();
+  }
+  if(typeof attachmentState!=='undefined'&&attachmentState.drafts.has(state.project)){
+    const files=attachmentState.drafts.get(state.project).filter(file=>file.conversation_id===conversation);
+    if(files.length&&!attachmentState.drafts.has(key))attachmentState.drafts.set(key,files);
+    attachmentState.drafts.delete(state.project);saveAttachments();
+  }
+  state.draftKey=key;state.draftContextReady=true;$('message-input').disabled=false;
+  const submission=submissions.get(state.project);
+  $('message-input').value=state.drafts.get(key)||(submission?.conversation_id===conversation?submission.content:'');
+  typedDraft='';typedEdit=false;
+}
 async function sendSubmission(bound=null,parallel=false,fast=false){
   if(audioState.session||attachmentState.uploads.has(bound?bound.project_id:state.project))return;
   const project=bound?bound.project_id:state.project,selection=state.selection;
   const contextSave=typeof chatContextSaves==='undefined'?null:
     chatContextSaves.get(bound?bound.conversation_id:state.history?.conversation.id)?.saving;
   if(contextSave&&(!await contextSave||(!bound&&selection!==state.selection)))return;
-  if(state.pending.has(project))return;
+  const conversation=bound?bound.conversation_id:state.history?.conversation.id;
+  if(state.pending.has(project)||!conversation)return;
+  const draftKey=chatDraftKey(conversation);
   let submission=submissions.get(project);
   if(!submission){
     const content=bound?bound.content:$('message-input').value;
-    submission={request_id:crypto.randomUUID(),project_id:project,content,conversation_id:bound?bound.conversation_id:state.history?.conversation.id,attachment_ids:attachmentDraft(project).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(typeof opusOn==='function'&&opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};
+    submission={request_id:crypto.randomUUID(),project_id:project,content,conversation_id:conversation,attachment_ids:attachmentDraft(project,conversation).map(file=>file.id),...(parallel?{parallel:true}:{}),...(fast?{fast:true}:{}),...(typeof opusOn==='function'&&opusOn(bound?bound.conversation_id:state.history?.conversation.id)?{opus:true}:{})};
     if(!bound&&content&&content===typedDraft)submission.composed=true;
     submissions.set(project,submission);try{saveSubmissions();}catch(error){submissions.delete(project);throw error;}
   }
@@ -1290,10 +1317,11 @@ async function sendSubmission(bound=null,parallel=false,fast=false){
   let accepted=false;
   try{
     await submitWithModelSelection(submission);
-    accepted=true;if(submission.opus&&typeof setOpusNext==='function')setOpusNext(false);clearSentAttachments(project,submission.attachment_ids||[]);
+    accepted=true;if(submission.opus&&typeof setOpusNext==='function')setOpusNext(false);clearSentAttachments(project,submission.attachment_ids||[],submission.conversation_id);
     submissions.delete(project);saveSubmissions();
-    if(state.drafts.get(project)===submission.content)state.drafts.set(project,'');saveDrafts();
-    if(selection===state.selection){if($('message-input').value===submission.content)$('message-input').value='';await loadHistory(selection);}
+    const submittedKey=chatDraftKey(submission.conversation_id);
+    if(state.drafts.get(submittedKey)===submission.content)state.drafts.delete(submittedKey);saveDrafts();
+    if(selection===state.selection){if(state.draftKey===draftKey&&conversation===submission.conversation_id&&$('message-input').value===submission.content)$('message-input').value='';await loadHistory(selection);}
   }catch(error){
     if(error.modelBlocked){submissions.delete(project);saveSubmissions();}
     else if(accepted){if(selection===state.selection)updatesUnavailable(error,'history');error.ambiguous=true;error.message='Message accepted. Saved response unavailable; updates will retry.';}
@@ -1314,7 +1342,7 @@ $('message-input').addEventListener('input',event=>{
   const value=event.target.value;
   typedDraft=event.isTrusted&&typedEdit?value:'';
   typedEdit=false;
-  state.drafts.set(state.project,value);saveDrafts();
+  if(state.draftContextReady){state.drafts.set(state.draftKey,value);saveDrafts();}
 });
 // Cancel only pointer press focus transfer. Click/keyboard activation remains native;
 // in particular file-picker activation must stay synchronous inside its trusted click.
@@ -1330,7 +1358,6 @@ if(!window.PointerEvent)$('app').addEventListener('mousedown',event=>{
 
 // Textarea Enter (including IME composition) keeps the browser's native multiline editing.
 $('stop-chat').onclick=action(()=>api(`/api/executions/${state.execution}/interrupt`,{method:'POST'}));
-$('all-projects').onclick=action(()=>openProject(null));
 $('rename-project').onclick=()=>renameProject();
 $('project-settings').onclick=()=>{const p=state.portfolio.projects.find(p=>p.id===state.project);if(p)editProject(p);else notice('Select a project first.');};
 $('logout').onclick=action(async()=>{clearChatCache();await api('/api/logout',{method:'POST'});state.csrf=null;showAuth();});

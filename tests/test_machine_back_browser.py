@@ -100,7 +100,7 @@ def visit(page, url, fragment=''):
     arrive(page, url)
 
 
-def test_machine_button_is_as_quiet_as_the_project_buttons(tmp_path):
+def test_machine_button_is_as_quiet_as_the_project_label(tmp_path):
     with server(tmp_path, '127.0.0.1') as url, sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={'width': 1200, 'height': 900})
@@ -110,7 +110,7 @@ def test_machine_button_is_as_quiet_as_the_project_buttons(tmp_path):
             page.set_viewport_size({'width': width, 'height': 800})
             button = page.locator(BACK)
             size, weight, *frame = button.evaluate(look)
-            assert [size, weight] == page.locator('#all-projects').evaluate(look)[:2] == ['12px', '400']
+            assert [size, weight] == page.locator('#current-project').evaluate(look)[:2] == ['12px', '400']
             assert frame == page.locator('#project-menu-button').evaluate(look)[2:]
             assert button.evaluate('n=>getComputedStyle(n).color') == 'rgb(142, 155, 178)'  # --muted
             box = button.bounding_box()

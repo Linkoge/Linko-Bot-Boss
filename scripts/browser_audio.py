@@ -170,7 +170,9 @@ def main():
                 switch(beta)
                 assert page.evaluate('state.project') == beta
                 assert page.evaluate('audioState.session.phase') == 'recording'
-                assert page.locator('#all-projects').is_enabled()
+                page.locator('#machine-back-button').click()
+                assert page.locator('#machine-all-projects').is_enabled()
+                page.locator('#machine-menu-close').click()
                 finish_stop()
                 switch(beta)
                 page.wait_for_function('()=>!audioState.session')

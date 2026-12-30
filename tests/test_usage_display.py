@@ -24,7 +24,7 @@ const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new Node());return n
 const context={$,typedDraft:'',PROVIDER_LOGOS:{codex:'<svg></svg>'},element:(tag,text,className)=>Object.assign(new Node(text),{tag,className}),document:{hidden:false,addEventListener(){}},
   Date,Number,Math,setInterval,clearInterval,setTimeout,clearTimeout,localTime:t=>'date:'+t,
   api:async()=>{throw Error('offline');},closeChatMenu(){},closeProjectMenu(){},
-  state:{project:null,selection:1,pending:new Set(),drafts:new Map()},
+  state:{project:null,selection:1,history:{conversation:{id:"fixture-chat"}},pending:new Set(),drafts:new Map()},
   audioState:{session:null},attachmentState:{uploads:new Map()},submissions:new Map(),
   crypto:{randomUUID:()=> 'request'},attachmentDraft:()=>[],saveSubmissions(){},renderAttachments(){},
   clearSentAttachments(){},saveDrafts(){},loadHistory:async()=>{},updateChatActions(){},
@@ -32,7 +32,7 @@ const context={$,typedDraft:'',PROVIDER_LOGOS:{codex:'<svg></svg>'},element:(tag
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[1]+'/usage.js','utf8'),context);
 const app=fs.readFileSync(process.argv[1]+'/app.js','utf8');
-vm.runInContext(app.slice(app.indexOf('async function sendSubmission('),app.indexOf("$('chat-form').onsubmit=")),context);
+vm.runInContext(app.slice(app.indexOf('function chatDraftKey('),app.indexOf("$('chat-form').onsubmit=")),context);
 (async()=>{
   for(const provider of ['codex','claude']){
     const data={provider,observed_at:Date.now()/1000,metadata_stale:false,buckets:[{id:provider,credits:{balance:'12.5'},

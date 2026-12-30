@@ -153,7 +153,7 @@ def test_navigation_background_single_whole_upload(audio_page, audio_server):
     assert len(uploads) == 1
     received = json.loads((audio_server[1] / 'data/audio-provider-last.json').read_text())
     assert len(bytes.fromhex(received['data'])) > 0 and received['mime'].startswith('audio/')
-    assert page.evaluate('(id)=>state.drafts.get(id)', origin['project']) == 'spoken transcript'
+    assert page.evaluate('(id)=>state.drafts.get(chatDraftKey(id))', origin['conversation']) == 'spoken transcript'
     assert page.evaluate("$('message-input').value") == ''
     assert page.evaluate("originalStream.getTracks().every(t=>t.readyState==='ended') && wakeReleases===2")
     assert page.locator('#audio-panel').is_hidden()

@@ -20,6 +20,8 @@ from ai_manager.config import Settings
 from ai_manager.web import create_app
 class Server(FakeServer):
     async def request(self, method, params, timeout=30):
+        if params.get('threadId','').startswith('fixture-title-'):
+            return await super().request(method, params, timeout)
         if method != 'turn/start': return {}
         self.prompts.append(params['input'][0]['text'])
         text=json.loads(params['input'][0]['text'])['message']
@@ -146,7 +148,8 @@ def main():
                 page.locator("#send").click()
                 page.wait_for_function("() => !!state.source")
                 page.evaluate("window.oldSource=state.source")
-                page.locator("#projects button").filter(has_text="Beta").click()
+                page.locator('#machine-back-button').click()
+                page.locator("#machine-menu .machine-menu-section.current button").filter(has_text="Beta").click()
                 page.wait_for_function("() => !state.history?.messages.length && !state.execution")
                 page.evaluate("""() => {
                     for(const name of ['chat.delta','chat.finished','recovery.scheduled','stream.end','stream.auth_expired'])
@@ -206,7 +209,7 @@ def main():
                 page.wait_for_function(
                     "() => state.history.messages.at(-1).status==='completed' && state.history.messages.length===4"
                 )
-                assert page.locator("#messages .message-content").last.inner_text() == "No text response."
+                assert page.locator("#messages .message-content").last.inner_text() == "I received your message. The model returned an empty reply."
                 page.locator("#message-input").fill("Empty")
                 page.locator('#message-input').focus()
                 page.locator("#send").click()

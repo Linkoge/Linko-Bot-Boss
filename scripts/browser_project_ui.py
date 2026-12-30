@@ -88,7 +88,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 baseline.close()
                 page.locator('[data-view=tasks]').click()
                 assert page.locator('#task-list .panel').count() == 2
-                page.locator('#projects').get_by_role('button', name='Alpha', exact=True).click()
+                page.locator('#machine-back-button').click()
+                page.locator('#machine-menu .machine-menu-section.current').get_by_role('button', name='Alpha', exact=True).click()
                 page.wait_for_function('() => state.portfolio.scope_project_id===state.project && state.portfolio.tasks.length===1')
                 assert page.locator('#task-list').inner_text().find('Beta scoped objective') == -1
                 assert page.locator('#task-list time').inner_text() == 'Created 15/11/2023, 02:13 · Tbilisi'
@@ -106,7 +107,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                   window.oldRefresh=refresh();
                 }''')
                 page.wait_for_function('() => delayed.length>0')
-                page.locator('#projects').get_by_role('button',name='Beta',exact=True).click()
+                page.locator('#machine-back-button').click()
+                page.locator('#machine-menu .machine-menu-section.current').get_by_role('button',name='Beta',exact=True).click()
                 page.wait_for_function('() => state.portfolio.scope_project_id===state.project && state.portfolio.tasks[0]?.description.startsWith("Beta")')
                 page.evaluate('async()=>{delayed.forEach(resolve=>resolve());await oldRefresh;window.fetch=originalFetch;}')
                 assert page.locator('#task-list .panel').count() == 1
@@ -131,7 +133,8 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')
                 assert 'Beta' in page.locator('#task-count').get_attribute('title')
                 page.evaluate('refresh()')
                 assert page.locator('#task-count').is_hidden()
-                page.locator('#all-projects').click()
+                page.locator('#machine-back-button').click()
+                page.locator('#machine-all-projects').click()
                 page.wait_for_function('() => state.portfolio.tasks.length===2')
                 assert page.locator('#task-list .panel').count() == 2
                 receipts.append({'scope':'Alpha/Beta/All Projects, delayed switch and reversed polls passed',

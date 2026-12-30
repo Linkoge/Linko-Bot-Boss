@@ -1,5 +1,5 @@
 """Real Chromium: the office-mode chat list (menu button, + New, sidebar, pin, rename, delete, search) on desktop and
-mobile, and Main without any of it."""
+mobile, and on Main."""
 import os
 import secrets
 import socket
@@ -10,19 +10,35 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
+from playwright.sync_api import expect
 import pytest
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = '''
 import sys
+import asyncio
 sys.path.insert(0, 'tests')
 import uvicorn
 from test_office_chats import OfficeServer
 from ai_manager.config import Settings
+from ai_manager.db import Database
+from ai_manager.registry import Registry
 from ai_manager.web import create_app
 s = Settings()
-server = OfficeServer(s)
+if not s.restricted:
+    s.prepare()
+    registry = Registry(Database(s.db_path), s.project_roots)
+    for name in ('Bot Boss', 'SYSadmin', 'ძალიან გრძელი ქართული პროექტის სახელი'):
+        path = s.project_roots[0] / name
+        path.mkdir()
+        registry.add(path)
+class Server(OfficeServer):
+    async def request(self, method, params, timeout=30):
+        if method == 'turn/start' and 'Leave while replying' in params['input'][0]['text']:
+            await asyncio.sleep(2)
+        return await super().request(method, params, timeout)
+server = Server(s)
 server.title = lambda text: 'May offsite plan' if 'offsite' in text else 'ACME invoice draft'
 uvicorn.run(create_app(s, server), host='127.0.0.1', port=s.port, log_level='error')
 '''
@@ -31,11 +47,18 @@ uvicorn.run(create_app(s, server), host='127.0.0.1', port=s.port, log_level='err
 @contextmanager
 def served(tmp_path, office=True, extra_env=None):
     (tmp_path / 'work').mkdir()
+    fake = tmp_path / 'tailscale'
+    fake.write_text("""#!/bin/sh
+echo '{"Self": {}, "Peer": {}}'
+""")
+    fake.chmod(0o755)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     env = {**os.environ, 'AI_MANAGER_DATA': str(tmp_path / 'data'), 'AI_MANAGER_PORT': str(port),
-           'AI_MANAGER_SECURE_COOKIE': '0', 'PYTHONPATH': str(ROOT)}
+           'AI_MANAGER_SECURE_COOKIE': '0', 'PYTHONPATH': str(ROOT),
+           'AI_MANAGER_MACHINE_ROLE': '' if office else 'main', 'AI_MANAGER_RESTRICTED': '0', 'AI_MANAGER_PROJECT': '',
+           'AI_MANAGER_MACHINES_FILE': str(tmp_path / 'machines.json'), 'PATH': f'{tmp_path}:' + os.environ['PATH']}
     if office:
         env.update(AI_MANAGER_RESTRICTED='1', AI_MANAGER_PROJECT=str(tmp_path / 'work'))
     else:
@@ -188,26 +211,115 @@ def test_office_chat_list_desktop_and_mobile(tmp_path, width):
         assert errors == []
 
 
-def test_main_shows_no_office_chat_controls(tmp_path):
+def choose_project(page, name):
+    page.locator('#machine-back-button').click()
+    expect(page.locator('#machine-menu-title')).to_have_text('Projects')
+    page.locator('#machine-menu').get_by_role('button', name=name, exact=True).click()
+    expect(page.locator('#current-project')).to_have_text('All' if name == 'All projects' else name)
+    page.wait_for_function('()=>state.history?.conversation.project_id===state.project')
+
+
+def test_main_chat_list_project_switching_and_two_tabs(tmp_path):
     with served(tmp_path, office=False) as (browser, url):
-        page = browser.new_page(viewport={'width': 1200, 'height': 800})
+        context = browser.new_context(viewport={'width': 393, 'height': 800})
+        page = context.new_page()
         page.set_default_timeout(10000)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         sign_in(page, url, tmp_path)
-        for width in (1200, 390):
-            page.set_viewport_size({'width': width, 'height': 800})
-            page.evaluate("()=>showView('chat')")
-            assert page.evaluate("()=>document.body.classList.contains('office')") is False
-            for hidden in ('#chat-sidebar', '#office-bar', '#chat-list-button', '#new-chat', '#chat-sidebar-backdrop'):
-                assert not page.locator(hidden).is_visible(), hidden
-            # Main's own controls are where they were: the tabs and project row first, nothing pushed aside.
-            for visible in ('.project-row', '.tabs', '#chat-menu-button', '#message-input'):
-                assert page.locator(visible).is_visible(), visible
-            row, tabs = page.locator('.workspace-row').bounding_box(), page.locator('.tabs').bounding_box()
-            assert tabs['x'] - row['x'] < 20
-            assert page.evaluate("()=>getComputedStyle(document.querySelector('main')).marginLeft") != '280px'
-            page.evaluate("()=>showView('settings')")
-            assert not page.locator('#chat-memory-leave').is_visible()
-            assert page.locator('#chat-memory-threshold').is_visible()
-            assert errors == []
+        choose_project(page, 'Bot Boss')
+        first = page.evaluate('state.history.conversation.id')
+        send(page, 'Plan the May offsite')
+        page.locator('#message-input').fill('Draft for the May offsite')
+        second_tab = context.new_page()
+        second_tab.goto(url)
+        second_tab.wait_for_function('id=>state.ready&&state.history?.conversation.id===id', arg=first)
+        second_tab.evaluate('clearTimeout(pollTimer)')
+        page.locator('#new-chat').click()
+        page.wait_for_function('id=>state.history?.conversation.id&&state.history.conversation.id!==id', arg=first)
+        expect(page.locator('#message-input')).to_have_value('')
+        second_tab.locator('#message-input').fill('Stale draft from a second tab')
+        second_tab.locator('#send').click()
+        expect(second_tab.locator('#notice')).to_contain_text('Chat changed')
+        expect(page.locator('#messages')).not_to_contain_text('Stale draft')
+        page.locator('#chat-list-button').click()
+        original = page.locator(f'#chat-list [data-chat="{first}"]')
+        expect(original).to_be_visible()
+        expect(page.locator('#office-settings')).to_be_hidden()
+        original.locator('.chat-pin').click()
+        expect(original.locator('.chat-pin-mark')).to_be_visible()
+        original.locator('.chat-rename').click()
+        page.locator('#editor-fields [name=title]').fill('May planning')
+        page.locator('#editor .primary').click()
+        expect(original).to_contain_text('May planning')
+        page.locator('#chat-search').fill('May planning')
+        expect(page.locator('#chat-list .chat-item')).to_have_count(1)
+        original.locator('.chat-open').click()
+        expect(page.locator('#message-input')).to_have_value('Draft for the May offsite')
+        page.locator('#chat-list-button').click()
+        original.locator('.chat-delete').click()
+        expect(original).to_have_count(0)
+        expect(page.locator('#chat-sidebar')).to_be_hidden()
+        choose_project(page, 'SYSadmin')
+        page.locator('#chat-list-button').click()
+        expect(page.locator('#chat-list')).not_to_contain_text('May planning')
+        page.locator('#chat-list-button').click()
+        choose_project(page, 'All projects')
+        send(page, 'A cross-project note')
+        page.locator('#new-chat').click()
+        page.wait_for_function('()=>state.history?.messages.length===0')
+        page.evaluate("()=>showView('search')")
+        page.locator('#history-search').fill('cross-project')
+        expect(page.locator('#history-results button')).to_have_count(1)
+        page.locator('#history-results button').click()
+        expect(page.locator('#history-detail-messages')).to_contain_text('A cross-project note')
+        page.evaluate("()=>showView('chat')")
+        page.locator('#chat-list-button').click()
+        all_chat = page.locator('#chat-list .chat-item').filter(has_text='ACME invoice draft')
+        all_chat.locator('.chat-rename').click()
+        page.locator('#editor-fields [name=title]').fill('Cross-project work')
+        page.locator('#editor .primary').click()
+        all_chat = page.locator('#chat-list .chat-item').filter(has_text='Cross-project work')
+        all_chat.locator('.chat-pin').click()
+        expect(all_chat.locator('.chat-pin-mark')).to_be_visible()
+        all_chat.locator('.chat-open').click()
+        expect(page.locator('#messages')).to_contain_text('A cross-project note')
+        page.locator('#chat-list-button').click()
+        all_chat.locator('.chat-delete').click()
+        expect(all_chat).to_have_count(0)
+        page.evaluate("()=>showView('settings')")
+        expect(page.locator('#chat-memory-leave')).to_be_visible()
+        assert errors == []
+
+
+def test_main_georgian_header_fits_at_320_px(tmp_path):
+    with served(tmp_path, office=False) as (browser, url):
+        page = browser.new_page(viewport={'width': 320, 'height': 800})
+        sign_in(page, url, tmp_path)
+        choose_project(page, 'ძალიან გრძელი ქართული პროექტის სახელი')
+        page.evaluate("()=>{showView('settings');localStorage.setItem(LANGUAGE_KEY,'ka');applyLanguage();showView('chat');}")
+        expect(page.locator('#new-chat')).to_have_text('+ ახალი')
+        buttons = ['#chat-list-button', '#new-chat', '#machine-back-button', '#project-menu-button', '#model-settings-button']
+        assert all(on_top(page, selector) for selector in buttons)
+        assert page.locator('#current-project').evaluate('n=>n.scrollWidth>n.clientWidth&&n.clientWidth>0')
+        assert page.locator('.project-row').evaluate('n=>n.scrollWidth===n.clientWidth')
+
+
+def test_main_running_reply_marks_a_parked_chat_unread(tmp_path):
+    with served(tmp_path, office=False) as (browser, url):
+        page = browser.new_page(viewport={'width': 1200, 'height': 800})
+        sign_in(page, url, tmp_path)
+        choose_project(page, 'Bot Boss')
+        first = page.evaluate('state.history.conversation.id')
+        page.locator('#message-input').fill('Leave while replying')
+        page.locator('#send').click()
+        page.wait_for_function('()=>!!state.execution&&!state.pending.has(state.project)')
+        page.locator('#new-chat').click()
+        page.wait_for_function('id=>state.history?.conversation.id&&state.history.conversation.id!==id', arg=first)
+        page.locator('#chat-list-button').click()
+        chat = page.locator(f'#chat-list [data-chat="{first}"]')
+        expect(chat.locator('.chat-unread')).to_be_visible(timeout=20000)
+        expect(page.locator('#messages .message')).to_have_count(0)
+        chat.locator('.chat-open').click()
+        expect(chat.locator('.chat-unread')).to_have_count(0)
+        expect(page.locator('#messages')).to_contain_text('Saved streamed answer')

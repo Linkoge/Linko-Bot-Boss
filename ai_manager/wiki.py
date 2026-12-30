@@ -165,12 +165,12 @@ class Wiki:
         return harness.manager_turn(self.db, project_id)[0].id != browser_agent.HARNESS
 
     @contextmanager
-    def scope(self, conn, project_id, conversation_id, *, prepare=True, deadline=None):
+    def scope(self, conn, project_id, conversation_id, *, prepare=True, deadline=None, parked=True):
         background = conversation_id is UPDATE
         record = conn.execute(
             """SELECT p.path FROM projects p WHERE p.id=? AND p.status IN ('active','paused') AND (? OR EXISTS(
-               SELECT 1 FROM conversations c WHERE c.project_id=p.id AND c.id=? AND c.context=p.id))""",
-            (project_id, background, None if background else conversation_id),
+               SELECT 1 FROM conversations c WHERE c.project_id=p.id AND c.id=? AND (c.context=p.id OR (? AND c.context='chat:' || c.id))))""",
+            (project_id, background, None if background else conversation_id, parked),
         ).fetchone()
         if not record:
             raise ValueError("Wiki needs an active or paused project" if background else
@@ -266,7 +266,7 @@ class Wiki:
             if request_id and (receipt := self.chat.request_receipt(conn, request_id, payload_hash)):
                 return receipt
             operation, args, body = parse(command)
-            with self.scope(conn, project_id, conversation_id) as (project, root, seed, protected):
+            with self.scope(conn, project_id, conversation_id, parked=False) as (project, root, seed, protected):
                 result = self.perform(conn, (project_id, root), seed, conversation_id, operation, args, body,
                                       project=project, protected=protected)
             now = time.time()

@@ -71,7 +71,8 @@ def test_fresh_chat_brief_retains_goals_state_global_preference_without_bulk_not
 
 
 @pytest.mark.asyncio
-async def test_archive_excluded_from_fresh_prompt_and_explicitly_retrievable(system):
+@pytest.mark.parametrize("parked", [False, True])
+async def test_saved_chat_excluded_from_fresh_prompt_and_explicitly_retrievable(system, parked):
     project, _, before = ready(system)
     db, registry, chat, settings = system
     old = chat.conversation(project)
@@ -80,7 +81,11 @@ async def test_archive_excluded_from_fresh_prompt_and_explicitly_retrievable(sys
             "INSERT INTO messages VALUES('old',?,'user','archived project evidence','completed',NULL,?)",
             (old["id"], time.time()),
         )
-    chat.reset(project, old["id"], "old", True, archive=True)
+    if parked:
+        chat.office.rename(project, old["id"], "Earlier decisions")
+        chat.office.new(project)
+    else:
+        chat.reset(project, old["id"], "old", True, archive=True)
     fresh = chat.conversation(project)
     prompt, _ = chat.prompt(fresh, "new question", "new", "new-thread", None)
     assert "archived project evidence" not in encode(prompt)
@@ -99,6 +104,9 @@ async def test_archive_excluded_from_fresh_prompt_and_explicitly_retrievable(sys
 
     listing = await read("list_history", query="archived")
     assert listing["conversations"][0]["id"] == old["id"]
+    if parked:
+        assert listing["conversations"][0]["title"] == "Earlier decisions"
+        assert (await read("read_history", conversation_id=old["id"], query="project evidence"))["messages"][0]["id"] == "old"
     assert (await read("read_history", conversation_id=old["id"], message_id="old"))[
         "content"
     ] == "archived project evidence"

@@ -440,7 +440,7 @@ class Messaging:
             c.context FROM executions e JOIN messages m ON m.execution_id=e.id
             JOIN conversations c ON c.id=m.conversation_id WHERE e.id=? AND e.agent_id='manager'
             AND m.role='user' AND m.status='completed'""", (execution,))
-        if (not row or row["project_id"] != project or row["context"] != project
+        if (not row or row["project_id"] != project or row["context"] not in {project, "chat:" + row["conversation_id"]}
                 or row["stop_requested"] or (not task_id and row["finished_at"] is not None)
                 or not self.offered(execution)):
             raise ValueError("Only a running turn that the owner started in this project chat can contact a project")
@@ -663,7 +663,7 @@ class Messaging:
 
     def line(self, conn, chat, key, content):
         conn.execute("""INSERT OR IGNORE INTO messages(id,conversation_id,role,content,status,created_at)
-                        SELECT ?,id,'assistant',?,'completed',? FROM conversations WHERE id=? AND context=project_id""",
+                        SELECT ?,id,'assistant',?,'completed',? FROM conversations WHERE id=? AND context IN (COALESCE(project_id,'global'),'chat:' || id)""",
                      (CHAT_LINE + key, content, self.clock(), chat))
 
     def decorate_history(self, rows):
@@ -1187,7 +1187,7 @@ class Messaging:
         for row in self.db.all("""SELECT DISTINCT r.origin_chat AS id,c.project_id FROM project_messages m
             JOIN project_requests r ON r.id=m.request_id JOIN conversations c ON c.id=r.origin_chat
             WHERE m.kind IN ('question','failure','expired') AND m.seen=0 AND m.wake_id IS NULL AND r.thread IS NULL
-            AND c.context=c.project_id AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.conversation_id=c.id
+            AND c.context IN (c.project_id,'chat:' || c.id) AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.conversation_id=c.id
                 AND e.agent_id='manager' AND e.finished_at IS NULL)"""):
             try:
                 await self.chat.submit(row["project_id"], "Project request needs attention", row["id"],
@@ -1196,7 +1196,7 @@ class Messaging:
                 continue
         for row in self.db.all("""SELECT m.id,m.request_id,r.origin_chat,c.project_id FROM project_messages m
             JOIN project_requests r ON r.id=m.request_id JOIN conversations c ON c.id=r.origin_chat
-            WHERE m.kind='reply' AND m.wake_id IS NULL AND c.context=c.project_id AND NOT EXISTS (SELECT 1 FROM executions e
+            WHERE m.kind='reply' AND m.wake_id IS NULL AND c.context IN (c.project_id,'chat:' || c.id) AND NOT EXISTS (SELECT 1 FROM executions e
                 WHERE e.conversation_id=c.id AND e.agent_id='manager' AND e.finished_at IS NULL) ORDER BY m.seq LIMIT 16"""):
             try:
                 await self.chat.submit(row["project_id"], "A connected project replied", row["origin_chat"],

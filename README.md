@@ -444,14 +444,15 @@ Look immediately left of × for the name. When a title includes a page, project 
 | --- | --- |
 | Chat menu | ▾ beside ☼. Includes Clear, Archive, Compact, Context, Add to Wiki and AI messages |
 | Harness menu | ☼ beside the workspace tabs |
-| Projects | Project row ▾ |
-| Machines | ▦ in the project row |
-| Connections, Connect projects, Choose access, Change access, Delete connection? | Machines → Connections, then + Connect or an existing connection |
+| Manage projects | Project row ▾ |
+| Projects | Machine button in the project row |
+| Chats, + New | Top left of the project row |
+| Connections, Connect projects, Choose access, Change access, Delete connection? | Projects → Connections, then + Connect or an existing connection |
 | Model picker | ⚙ in the project row |
 | Account usage, Usage dashboard | Usage indicator, then Usage dashboard |
 | Humanizer | H on an instance |
 | Chats | Chat list button on an instance |
-| Add user, Import from GitHub | Projects |
+| Add user, Import from GitHub | Manage projects |
 | Create project, Create offline project, Project settings, Rename project, Delete project | Project actions |
 | Rename chat | Chats |
 | Clear this chat?, Archive all?, Archive earlier messages?, Empty Trash?, Delete this message? | Chat confirmations |
@@ -1058,11 +1059,11 @@ calls per request, offline projects excluded). Rendering never calls GitHub. Tes
 
 ### Create and rename a project on GitHub
 
-Git projects under `AI_MANAGER_PROJECT_ROOTS` are discovered at startup. The project menu (▾ left of the model picker, main
-instance only) holds the project list, the project actions and
-**Settings**. **All** (the view across all projects) is always at the end of both the project tab strip and the menu's list. Tapping a project,
-creating one or importing one always opens its **Conversation** view; refreshes and other internal reselection keep the view
-you are on.
+Git projects under `AI_MANAGER_PROJECT_ROOTS` are discovered at startup. On Main, the machine button opens **Projects**,
+where you can choose a project on any machine or **All** on this machine. The selected project's name follows **☰**
+and **+ New** in the top row. **Manage projects** (▾ left of the model picker) holds project actions, **Machines** and
+another **All** entry. Choosing, creating or importing a project opens its **Conversation** view. Refreshes keep the
+current view.
 
 Each browser remembers the open project (All included) in `localStorage`, and reopening, reloading or signing in
 again opens it. Open windows keep their own project; a new window opens the one selected last. With nothing saved, or a
@@ -1383,9 +1384,9 @@ mounts single paths instead must list every top-level runtime path (`RUNTIME_PAT
 [INSTALL.md](docs/INSTALL.md#6-optional-extra-instances), “Instances as other users”. Permanent coverage:
 `tests/test_code_view.py`, `tests/test_instance_adapter.py`.
 
-### Machines switcher
+### Projects switcher
 
-Project menu → **Machines** (owner only; hidden on a restricted instance) lists saved machines (name + URL) of
+Manage projects → **Machines** (owner only; hidden on a restricted instance) lists saved machines (name + URL) of
 your other Bot Boss instances. Clicking one navigates the same window/PWA to that URL. **Add machine** takes a name and an
 http/https URL (a bare `100.x.y.z:8787` or MagicDNS name gets `http://`).
 The list is the union of two sources, served by the owner-only `GET`/`PUT /api/machines` (`ai_manager/machines.py`; local
@@ -1423,15 +1424,14 @@ projects. Hold to go to <machine>". The machine being left travels in the URL fr
 only when it matches an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own
 entry's URL.
 
-**All machines and projects.** A full screen with every listed machine and the projects in its top row. The order is the same
-on every machine and never depends on use: machines as in the list (Main first), projects by when they were added. This
-machine is only highlighted. One tap opens a project, here or on its own machine; a machine's title switches to it. ×, Escape
+**Projects.** A full screen with every listed machine and its visible projects. This machine also offers **◈ All**. The order is the same
+on every machine and never depends on use: machines as in the list (Main first), projects by when they were added. The current machine and project (or **All**) are highlighted. One tap opens a project, here or on its own machine; a machine's title switches to it. ×, Escape
 and Back close the menu. Its header also has **Connections**
 ([Project messaging and Connections](#project-messaging-and-connections)); on another machine that button opens Main's screen.
 
 - For another machine the project id travels in the same fragment. The destination uses it only to select one of its own
   shown projects, also when you must sign in there first, and ignores anything else.
-- Main collects top-row projects during its regular project messaging polls, including from machines that answer the
+- Main collects visible projects during its regular project messaging polls, including from machines that answer the
   project list but do not support messaging. The list carries project id, display name and order. Hidden, archived and
   removed projects are excluded. Main includes its own projects and sends the directory to compatible VMs in the same
   exchange. VMs match rows by exact URL against their own list and use their local names and destinations. The directory
@@ -1568,45 +1568,45 @@ For the setup procedure, see [optional extra instances](docs/INSTALL.md#6-option
 
 ### Office chats
 
-Office mode only; Main has one chat per context and no chat list (`/api/office/chats` answers 403 there).
+Every Main project and **All** has its own chat list. Office instances use the same list inside their fixed project.
 
-- **List.** The ☰ button opens the chat list (its **Settings** button opens the settings view), and **+ New** starts a
-  fresh empty chat (an open chat that is still empty is kept instead of making another). Most recently active first
+- **List.** The ☰ button opens the chat list, and **+ New** starts a
+  fresh empty chat. Office reuses an open chat that is still empty. Most recently active first
   (newest owner/assistant message), pinned chats at the top; per chat pin, rename and delete. Delete moves the
   chat to the chat archive
   (`archive:<id>` + `chat_archives`, titled with the chat's name), never a hard delete; deleting the open chat opens the
   most recently active other chat, or a fresh one. The search box filters by title and message text on the server.
-  Empty chats other than the open one are not listed.
-- **Storage.** No new table. Exactly one chat is *open*: its conversation keeps the usual context (the project id), so
-  sending, history, attachments, Clear/Trash and compaction work on it unchanged. Other chats are *parked* with
-  context `chat:<id>`; opening one swaps the two in one transaction. A reply still running in a chat you left keeps
-  writing to that chat, and worker results go to their originating chat by id. The owner can only send into the open
-  chat. Per-chat metadata is the settings record `office_chat:<conversation id>`: `title`, `title_state`
-  (`pending` → `running` → `done`/`failed`; `owner` after a rename), `pinned_at`, `memory_mark`, `memory_at`.
+  Office omits empty parked chats and includes a **Settings** button in the sidebar.
+- **Storage.** Each context has one open chat. Its conversation keeps the project id as its context, or `global` for
+  **All**. The first chat is the original conversation with its messages and thread. Other chats are parked as
+  `chat:<id>`. Opening one swaps the two contexts in one transaction. Drafts, uploads, context choice, compaction
+  and Trash follow the chat. **Search in chat** and the manager's history tools can find parked chats and archives.
+- **Replies and notices.** A running reply stays with its original chat. Worker results start their manager turn there,
+  and background notices with a chat of origin follow it. On Main, a dot marks new activity in a parked chat until
+  you open it.
 - **Titles.** After the first owner message of a chat, one background call with the project's saved manager model and effort
   writes a short title (about 6 words) from that message. It is
   set once: a later message never retitles, a failed call is not retried, and an owner rename made while the call runs
   wins. Until then (and after a failure) the list shows the first words of the message. The call never blocks the chat.
-- **Files.** Uploads stay bound to their chat (an attachment of another chat is refused). The history shows a small
-  card (name and type), not the content. The model gets the usual one-time reference with the message and, in the chat
-  context, `chat_files`: name, type, path (`text_path` for DOCX) and measured size of every file sent in this chat, with a note to
+- **Files.** Uploads stay bound to their chat. The history shows a card with the name and type. The model gets a
+  reference with the message. Office managers also get `chat_files`: name, type, path (`text_path` for DOCX) and measured size of every file sent in this chat, with a note to
   open one only when a question needs it. The context is sent in full on a new thread and as changes after that, so the
   list is not repeated every turn, and reopening the chat later keeps the files available.
-- **Memory on leaving a chat.** Memory is per environment (the instance's own database) and shared across its chats;
+- **Memory on leaving a chat.** Memory is shared by the chats in each project or All, alongside the project’s Wiki, instructions, tasks, To-Dos, models and harnesses.
   every chat, including a new one, gets the active chat memory as context. When the owner leaves a chat
-  (opens another one or presses + New), one background memory update runs for it if it has at least `leave_messages`
+  (opens another one, presses + New or switches projects), one background memory update runs for it if it has at least `leave_messages`
   (10) new owner/assistant messages since its `memory_mark`, **or** at least `leave_min_messages` (2) new messages and
   `leave_minutes` (15) have passed since its last memory update (since the chat was created, if never). It uses the
   compaction model/effort and the existing new/update/keep/drop pipeline on **only** the messages after the mark,
   merges the result into chat memory, then advances the mark. It never archives, compacts or otherwise changes the chat.
-  At most one memory job runs per instance (also not while a compaction runs); a leave meanwhile is skipped and counted
-  again next time. A failed update leaves the mark, so the same messages are read next time (event
+  Main queues overlapping memory updates for the same project and runs them in order. A new thread waits for its
+  project’s pending memory. Office uses its single-project schedule. A failed update leaves the mark, so the same messages are read next time (event
   `chat_memory.update_failed`). Automatic compaction past the token threshold keeps working per chat; a compaction that
   finishes after you left its chat still applies to that chat.
-- **API** (owner, office only): `GET /api/office/chats?search=`, `POST /api/office/chats` (+ New),
+- **API** (owner): `GET /api/office/chats?search=`, `POST /api/office/chats` (+ New),
   `POST /api/office/chats/{id}/open`, `PATCH /api/office/chats/{id}` (`title` and/or `pinned`),
   `POST /api/office/chats/{id}/delete`. Opening and + New report the memory-on-leave decision as
-  `memory_update`.
+  `memory_update`. Main sends `project_id` as a query parameter and omits it for All. Office defaults to its fixed project.
 
 Permanent coverage: `tests/test_office_chats.py` and `tests/test_office_chats_browser.py`.
 
@@ -2474,7 +2474,7 @@ bridge status. At most 4000 pairs are stored. Tests: `tests/test_connections.py`
 `tests/test_project_reads.py`.
 The existing machine list provides the outbound Tailnet transport. Main sends and receives project messages through
 `POST /api/peer/projects` on the already listed VMs. VMs authenticate Main by the Tailnet address of the
-one shared entry marked `main` ([Machines switcher](#machines-switcher)). The same poll carries the bounded quick-switch
+one shared entry marked `main` ([Projects switcher](#projects-switcher)). The same poll carries the bounded quick-switch
 directory after the peer advertises support in its capability answer. The directory has its own size limit within the same
 request, and message batching keeps its existing limit. Reads use the same address and check, each in a request of its own of at most 12 MB and 30 seconds, so a large file never
 delays messages. VMs make no outbound calls for project messaging, reads or the quick-switch menu.
@@ -2630,7 +2630,7 @@ tier of the provider in use, at the saved effort (default `low`). That provider 
 is saved or the compaction route is reset, the scoped manager's. The option is **Fastest model of the current
 provider**; its stored value is `latest-haiku` on both providers. The panel's **Used** line shows the resolved pair. Choosing a
 model saves its tier; compaction uses the newest installed release and nearest supported effort. Only the resolved provider starts.
-Settings also keep the automatic threshold and, in office mode, the three
+Settings also keep the automatic threshold and the three
 memory-on-leave numbers `leave_messages` (10), `leave_min_messages` (2) and `leave_minutes` (15) (see
 [Office chats](#office-chats)). A client that omits them keeps the saved values.
 

@@ -186,9 +186,11 @@ class WikiUpdates:
             (json.dumps(ids), json.dumps(BROWSER)))}
         return [i for i in ids if i not in left_out]
 
-    def add(self, project_id):
+    def add(self, project_id, conversation_id=None):
         """Add to Wiki click: the whole current chat, which stays as it is."""
         conversation = self.chat.conversation(project_id)
+        if conversation_id and conversation_id != conversation["id"]:
+            raise ValueError("Chat changed. Refresh before adding to Wiki")
         return self.start(project_id, conversation["id"], self.chat.compactor.transcript(conversation["id"]))
 
     def with_compaction(self, project_id, conversation_id, messages):
@@ -479,7 +481,7 @@ class WikiUpdates:
         with self.db.transaction() as conn:
             row = conn.execute("SELECT conversation_id FROM messages WHERE id=?", (job["id"],)).fetchone()
             place = row["conversation_id"] if row else job["conversation_id"]
-            if not conn.execute("SELECT 1 FROM conversations WHERE id=? AND context IN (project_id,?)",
+            if not conn.execute("SELECT 1 FROM conversations WHERE id=? AND context IN (COALESCE(project_id,'global'),?)",
                                 (place, "chat:" + place)).fetchone():
                 place = current
             if not row:
@@ -492,6 +494,7 @@ class WikiUpdates:
                          (job["id"], text))
             self.save(job, conn)
             if job["state"] != "running":
+                self.chat.office.save_meta(conn, place, notice_at=time.time())
                 self.db.event(conn, "wiki.update_" + job["state"], {"id": job["id"], "error": job["error"],
                               "pages": {path: page["undo"] or "saved" for path, page in job["pages"].items()}},
                               job["project_id"])

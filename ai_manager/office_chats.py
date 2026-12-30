@@ -1,7 +1,7 @@
-"""Office mode (every instance but Main): several chats inside the instance's one fixed project.
+"""Several chats per project, including All on Main.
 
 Storage is the existing tables only. Exactly one chat of the project is *open*: its conversation has the usual context
-(the project id), so sending, history, attachments, compaction and Clear work on it unchanged. Every other chat is
+(the project id or 'global'), so sending, history, attachments, compaction and Clear work on it unchanged. Every other chat is
 *parked* with context `chat:<id>`; opening one swaps the two contexts in one transaction. A running reply or a worker
 result keeps writing to its chat by id. Deleting a chat turns it into a normal named chat archive (`archive:<id>` +
 `chat_archives`), nothing is hard-deleted.
@@ -16,7 +16,7 @@ memory_mark (the last message rowid a memory update read) and memory_at (when it
   `leave_messages` new owner/assistant messages since its mark, OR at least `leave_min_messages` and
   `leave_minutes` have passed since its last memory update (its creation if never), one background job runs the
   existing new/update/keep/drop pipeline on ONLY those new messages, merges the result into the instance's chat memory
-  and advances the mark. It never archives, compacts or otherwise changes the chat. One memory job per instance.
+  and advances the mark. It never archives, compacts or otherwise changes the chat. Memory jobs are serialized per project.
 """
 
 import asyncio
@@ -113,8 +113,13 @@ class OfficeChats:
     def __init__(self, chat):
         self.chat, self.db = chat, chat.db
         self.title_jobs = {}  # conversation id -> running title task
-        self.memory_job = None  # the one running memory-on-leave task of this instance
+        self.memory_jobs = {}
+        self.memory_pending = {}
         self.title_timeout = TITLE_TIMEOUT
+
+    @property
+    def memory_job(self):
+        return next(iter(self.memory_jobs.values()), None)
 
     # Metadata
 
@@ -131,7 +136,7 @@ class OfficeChats:
     def chat_row(self, conn, project_id, conversation_id):
         """An office chat of this project: the open one or a parked one."""
         row = conn.execute("SELECT * FROM conversations WHERE id=? AND project_id IS ? AND (context=? OR context=?)",
-                           (conversation_id, project_id, project_id, PARKED + conversation_id)).fetchone()
+                           (conversation_id, project_id, project_id or "global", PARKED + conversation_id)).fetchone()
         if not row:
             raise ValueError("Chat was not found")
         return row
@@ -142,64 +147,90 @@ class OfficeChats:
         from .chat import hidden_message
         search = (search or "").strip()[:500]
         current = self.chat.conversation(project_id)
+        context = project_id or "global"
         visible = "m.conversation_id=c.id AND m.role IN ('user','assistant') AND NOT " + hidden_message("m")
         rows = self.db.all(
             f"""SELECT c.id,c.created_at,c.context=? AS open,s.value AS meta,
             COALESCE((SELECT max(m.created_at) FROM messages m WHERE {visible}),c.created_at) AS active_at,
+            (json_extract(s.value,'$.notice_at') > json_extract(s.value,'$.left_at') OR
+            EXISTS(SELECT 1 FROM messages m LEFT JOIN executions e ON e.id=m.execution_id
+                   WHERE m.conversation_id=c.id AND m.role IN ('assistant','wiki','system')
+                   AND NOT {hidden_message("m")} AND max(m.created_at,COALESCE(e.finished_at,0)) >
+                       COALESCE(json_extract(s.value,'$.left_at'),c.created_at))) AS has_updates,
             (SELECT m.content FROM messages m WHERE {visible} AND m.role='user' ORDER BY m.rowid LIMIT 1) AS first,
             (SELECT count(*) FROM messages m WHERE {visible}) AS message_count
             FROM conversations c LEFT JOIN settings s ON s.key='{META}' || c.id
             WHERE c.project_id IS ? AND (c.context=? OR c.context='{PARKED}' || c.id)
-            AND (c.context=? OR EXISTS(SELECT 1 FROM messages m WHERE {visible}))
+            AND (NOT ? OR c.context=? OR EXISTS(SELECT 1 FROM messages m WHERE {visible}))
             AND (?='' OR instr(lower(COALESCE(json_extract(s.value,'$.title'),'')),lower(?))>0
                  OR EXISTS(SELECT 1 FROM messages m WHERE {visible} AND instr(lower(history_text(m.content)),lower(?))>0))
             ORDER BY json_extract(s.value,'$.pinned_at') IS NULL, active_at DESC, c.id LIMIT ?""",
-            (project_id, project_id, project_id, project_id, search, search, search, LIST_LIMIT))
+            (context, project_id, context, self.chat.restricted, context, search, search, search, LIST_LIMIT))
         chats = []
         for row in rows:
             meta = json.loads(row["meta"]) if row["meta"] else {}
             title = meta.get("title") or ""
             chats.append({"id": row["id"], "title": title or placeholder(row["first"]), "titled": bool(title),
                           "title_state": meta.get("title_state", "pending"), "pinned": bool(meta.get("pinned_at")),
-                          "open": bool(row["open"]), "active_at": row["active_at"], "created_at": row["created_at"],
+                          "open": bool(row["open"]), "unread": not row["open"] and bool(row["has_updates"]),
+                          "active_at": row["active_at"], "created_at": row["created_at"],
                           "message_count": row["message_count"]})
         return {"chats": chats, "open_id": current["id"], "search": search,
-                "memory_running": bool(self.memory_job)}
+                "memory_running": project_id in self.memory_jobs}
 
     # Switching
 
     def open(self, project_id, conversation_id):
         """Make a parked chat the open one; the chat being left gets the memory-on-leave check."""
         with self.db.transaction() as conn:
-            current = conn.execute("SELECT * FROM conversations WHERE context=?", (project_id,)).fetchone()
+            current = conn.execute("SELECT * FROM conversations WHERE context=?", (project_id or "global",)).fetchone()
             target = self.chat_row(conn, project_id, conversation_id)
             if current and current["id"] == target["id"]:
                 return {"result": "accepted", "conversation_id": target["id"], "memory_update": None}
             if current:
-                conn.execute("UPDATE conversations SET context=? WHERE id=?", (PARKED + current["id"], current["id"]))
-            conn.execute("UPDATE conversations SET context=? WHERE id=?", (project_id, target["id"]))
+                self.park(conn, project_id, current["id"])
+            conn.execute("UPDATE conversations SET context=? WHERE id=?", (project_id or "global", target["id"]))
+            self.restore_trash(conn, project_id, target["id"])
             self.db.event(conn, "chat.opened", {"conversation_id": target["id"],
                           "left_conversation_id": current["id"] if current else None}, project_id)
         update = self.left(project_id, current["id"]) if current else None
         return {"result": "accepted", "conversation_id": target["id"], "memory_update": update}
 
-    def new(self, project_id):
-        """+ New: a fresh empty chat becomes the open one. An open chat that is still empty is simply kept."""
+    def new(self, project_id, expected=None):
+        """+ New opens a blank chat. Office reuses an open chat that is still empty."""
         current = self.chat.conversation(project_id)
-        if not self.has_messages(current["id"]):
+        if expected and expected != current["id"]:
+            raise ValueError("Chat changed. Refresh before starting another chat")
+        if self.chat.restricted and not self.has_messages(current["id"]):
             return {"result": "accepted", "conversation_id": current["id"], "memory_update": None}
         fresh = new_id()
         with self.db.transaction() as conn:
-            row = conn.execute("SELECT id FROM conversations WHERE context=?", (project_id,)).fetchone()
-            if row:
-                conn.execute("UPDATE conversations SET context=? WHERE id=?", (PARKED + row["id"], row["id"]))
+            row = conn.execute("SELECT id FROM conversations WHERE context=?", (project_id or "global",)).fetchone()
+            if not row or row["id"] != current["id"]:
+                raise ValueError("Chat changed. Refresh before starting another chat")
+            self.park(conn, project_id, row["id"])
             conn.execute("INSERT INTO conversations(id,context,project_id,created_at) VALUES(?,?,?,?)",
-                         (fresh, project_id, project_id, time.time()))
+                         (fresh, project_id or "global", project_id, time.time()))
             self.save_meta(conn, fresh, title="", title_state="pending", memory_mark=0)
             self.db.event(conn, "chat.created", {"conversation_id": fresh,
-                          "left_conversation_id": row["id"] if row else None}, project_id)
-        update = self.left(project_id, row["id"]) if row else None
+                          "left_conversation_id": row["id"]}, project_id)
+        update = self.left(project_id, row["id"])
         return {"result": "accepted", "conversation_id": fresh, "memory_update": update}
+
+    def restore_trash(self, conn, project_id, conversation_id):
+        if not self.chat.restricted:
+            conn.execute("UPDATE settings SET key=? WHERE key=?",
+                         ("chat_trash:" + (project_id or "global"), "chat_trash_parked:" + conversation_id))
+
+    def stash_trash(self, conn, project_id, conversation_id):
+        if not self.chat.restricted:
+            conn.execute("UPDATE settings SET key=? WHERE key=?",
+                         ("chat_trash_parked:" + conversation_id, "chat_trash:" + (project_id or "global")))
+
+    def park(self, conn, project_id, conversation_id):
+        self.stash_trash(conn, project_id, conversation_id)
+        self.save_meta(conn, conversation_id, left_at=time.time())
+        conn.execute("UPDATE conversations SET context=? WHERE id=?", (PARKED + conversation_id, conversation_id))
 
     def has_messages(self, conversation_id):
         from .chat import hidden_message
@@ -237,7 +268,8 @@ class OfficeChats:
             conn.execute("INSERT INTO chat_archives VALUES(?,?,?)", (conversation_id, title[:120], now))
             self.save_meta(conn, conversation_id, pinned_at=None)
             opened = None
-            if row["context"] == project_id:
+            if row["context"] == (project_id or "global"):
+                self.stash_trash(conn, project_id, conversation_id)
                 other = next((c["id"] for c in sorted(listed.values(), key=lambda c: -c["active_at"])
                               if c["id"] != conversation_id), None)
                 if not other:  # an empty parked chat (left right after + New) is reused before making another
@@ -245,12 +277,13 @@ class OfficeChats:
                                          "ORDER BY created_at DESC LIMIT 1", (project_id,)).fetchone()
                     other = empty["id"] if empty else None
                 if other:
-                    conn.execute("UPDATE conversations SET context=? WHERE id=?", (project_id, other))
+                    conn.execute("UPDATE conversations SET context=? WHERE id=?", (project_id or "global", other))
+                    self.restore_trash(conn, project_id, other)
                     opened = other
                 else:
                     opened = new_id()
                     conn.execute("INSERT INTO conversations(id,context,project_id,created_at) VALUES(?,?,?,?)",
-                                 (opened, project_id, project_id, now))
+                                 (opened, project_id or "global", project_id, now))
                     self.save_meta(conn, opened, title="", title_state="pending", memory_mark=0)
             self.db.event(conn, "chat.deleted", {"conversation_id": conversation_id, "archived_as": title[:120],
                           "opened_conversation_id": opened, "evidence_retained": True}, project_id)
@@ -281,7 +314,8 @@ class OfficeChats:
             server = self.chat.server
             route = await resolve_route(server, manager_route(self.db, project_id))
             reply = await ask(server, self.chat.compactor.workspace, TITLE_INSTRUCTIONS,
-                              "First message:\n" + message[:4000], route, self.title_timeout, project_id=project_id)
+                              "First message:\n" + message[:4000], route, self.title_timeout, no_tools=True,
+                              project_id=project_id)
             title = clean_title(chat_memory.scrub(reply))
             if not title:
                 raise ValueError("empty title")
@@ -317,12 +351,51 @@ class OfficeChats:
         result = {"conversation_id": conversation_id, "new_messages": count, "started": False}
         if not due:
             return {**result, "reason": "not due"}
-        if self.memory_job or self.chat.compactor.jobs:
+        if self.chat.restricted and (self.memory_job or self.chat.compactor.jobs):
             return {**result, "reason": "a memory job is already running"}
-        task = asyncio.create_task(self.update_memory(project_id, conversation_id, rows))
-        self.memory_job = task
-        task.add_done_callback(lambda _: setattr(self, "memory_job", None))
+        if not self.chat.restricted:
+            with self.db.transaction() as conn:
+                self.save_meta(conn, conversation_id, memory_due=True)
+        if project_id in self.memory_jobs:
+            self.memory_pending.setdefault(project_id, {})[conversation_id] = None
+            return {**result, "queued": True}
+        self.memory_jobs[project_id] = asyncio.create_task(self.run_memory(project_id, conversation_id, rows))
         return {**result, "started": True}
+
+    async def run_memory(self, project_id, conversation_id, rows):
+        try:
+            while True:
+                if rows:
+                    await self.update_memory(project_id, conversation_id, rows)
+                pending = self.memory_pending.get(project_id)
+                if not self.chat.restricted and conversation_id not in (pending or {}):
+                    with self.db.transaction() as conn:
+                        self.save_meta(conn, conversation_id, memory_due=False)
+                if not pending:
+                    break
+                conversation_id = next(iter(pending))
+                pending.pop(conversation_id)
+                rows = self.new_messages(conversation_id, self.meta(conversation_id).get("memory_mark", 0))
+        finally:
+            self.memory_jobs.pop(project_id, None)
+            self.memory_pending.pop(project_id, None)
+
+    def recover_memory(self):
+        """Resume queued leaves after startup, before a new turn reads project memory."""
+        if self.chat.restricted:
+            return
+        for row in self.db.all(
+            "SELECT c.id,c.project_id FROM settings s JOIN conversations c ON s.key=? || c.id "
+            "WHERE json_extract(s.value,'$.memory_due')=1 AND (c.project_id IS NULL OR "
+            "EXISTS (SELECT 1 FROM projects p WHERE p.id=c.project_id AND p.status!='removed'))",
+            (META,),
+        ):
+            project_id, conversation_id = row["project_id"], row["id"]
+            if project_id in self.memory_jobs:
+                self.memory_pending.setdefault(project_id, {})[conversation_id] = None
+            else:
+                rows = self.new_messages(conversation_id, self.meta(conversation_id).get("memory_mark", 0))
+                self.memory_jobs[project_id] = asyncio.create_task(self.run_memory(project_id, conversation_id, rows))
 
     async def update_memory(self, project_id, conversation_id, rows):
         """The existing pipeline on the new messages only; applies to memory and the mark, never to the chat."""
@@ -382,7 +455,7 @@ class OfficeChats:
                                         self.db.setting("execution_attachments:" + execution_id, []))
 
     async def close(self):
-        jobs = [*self.title_jobs.values(), *([self.memory_job] if self.memory_job else [])]
+        jobs = [*self.title_jobs.values(), *self.memory_jobs.values()]
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)

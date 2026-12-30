@@ -85,8 +85,8 @@ for(const tick of contextTicks){
 }
 
 function compactionQuery(project){const query=new URLSearchParams();if(project)query.set('project_id',project);return query;}
-function showCompactionNotice(project,notice){
-  if(project!==state.project)return;
+function showCompactionNotice(project,notice,conversation){
+  if(project!==state.project||conversation!==state.history?.conversation.id)return;
   if(state.history)state.history.compaction_notice=notice;
   $('compaction-notice').hidden=!notice;$('compaction-notice-text').textContent=notice?.text||'';
   scheduleCompactionHide(project,notice);
@@ -95,50 +95,52 @@ function showCompactionNotice(project,notice){
 function scheduleCompactionHide(project,notice){
   clearTimeout(compaction.hideTimer);compaction.hideKey=null;
   if(!notice)return;
-  compaction.hideKey=`${project}|${notice.state}|${notice.text}`;
+  const conversation=state.history?.conversation.id;
+  compaction.hideKey=`${conversation}|${notice.state}|${notice.text}`;
   compaction.hideTimer=setTimeout(()=>{
-    if(project!==state.project)return;
+    if(conversation!==state.history?.conversation.id)return;
     $('compaction-notice').hidden=true;
     if(notice.state==='running'){if(state.history?.compaction_notice)state.history.compaction_notice.autoHidden=true;return;}
     if(state.history)state.history.compaction_notice=null;
-    api('/api/chat/compact/notice/dismiss',{method:'POST',body:JSON.stringify({project_id:project})}).catch(()=>{});
+    api('/api/chat/compact/notice/dismiss',{method:'POST',body:JSON.stringify({project_id:project,conversation_id:conversation})}).catch(()=>{});
   },NOTICE_MS);
 }
-function watchCompaction(project,selection){
-  const key=project||'global';clearTimeout(compaction.timers[key]);
+function watchCompaction(project,selection,conversation=state.history?.conversation.id){
+  const key=conversation;clearTimeout(compaction.timers[key]);
   compaction.timers[key]=setTimeout(async()=>{
+    if(selection!==state.selection||conversation!==state.history?.conversation.id){delete compaction.timers[key];return;}
     let status;
     try{status=await api(`/api/chat/compact/status?${compactionQuery(project)}`);}
-    catch{watchCompaction(project,selection);return;}
-    if(status.running){watchCompaction(project,selection);return;}
+    catch{watchCompaction(project,selection,conversation);return;}
+    if(status.running){watchCompaction(project,selection,conversation);return;}
     delete compaction.timers[key];
     if(selection===state.selection)await loadHistory(selection).catch(()=>{});
-    showCompactionNotice(project,status.notice);
+    showCompactionNotice(project,status.notice,conversation);
   },1500);
 }
 async function startCompaction(){
   closeChatMenu(true);
   if(!state.history?.messages.length)return;
-  const project=state.project,selection=state.selection;
+  const project=state.project,selection=state.selection,conversation=state.history.conversation.id;
   try{
     await wikiUpdates.saving;await keepTicks.saving;  // a tick changed just before this click counts
-    const started=await api('/api/chat/compact',{method:'POST',body:JSON.stringify({project_id:project})});
-    showCompactionNotice(project,{text:started.message,state:'running'});
+    const started=await api('/api/chat/compact',{method:'POST',body:JSON.stringify({project_id:project,conversation_id:conversation})});
+    showCompactionNotice(project,{text:started.message,state:'running'},conversation);
     if(started.wiki&&started.wiki.status!=='running')wikiNotice(started.wiki.message);
-    watchCompaction(project,selection);
-  }catch(error){showCompactionNotice(project,{text:`Chat compaction did not start: ${error.message}`,state:'failed'});}
+    watchCompaction(project,selection,conversation);
+  }catch(error){showCompactionNotice(project,{text:`Chat compaction did not start: ${error.message}`,state:'failed'},conversation);}
 }
 $('compact-chat').onclick=()=>startCompaction();
 function renderCompactionNotice(){
   const notice=state.history?.compaction_notice;
   $('compaction-notice').hidden=!notice||!!notice.autoHidden;$('compaction-notice-text').textContent=notice?.text||'';
-  if(notice&&!notice.autoHidden&&compaction.hideKey!==`${state.project}|${notice.state}|${notice.text}`)scheduleCompactionHide(state.project,notice);
-  if(notice?.state==='running'&&!compaction.timers[state.project||'global'])watchCompaction(state.project,state.selection);
+  if(notice&&!notice.autoHidden&&compaction.hideKey!==`${state.history?.conversation.id}|${notice.state}|${notice.text}`)scheduleCompactionHide(state.project,notice);
+  if(notice?.state==='running'&&!compaction.timers[state.history?.conversation.id])watchCompaction(state.project,state.selection);
 }
 $('compaction-notice-dismiss').onclick=action(async()=>{
-  const project=state.project;$('compaction-notice').hidden=true;
+  const project=state.project,conversation=state.history?.conversation.id;$('compaction-notice').hidden=true;
   if(state.history&&project===state.project)state.history.compaction_notice=null;
-  await api('/api/chat/compact/notice/dismiss',{method:'POST',body:JSON.stringify({project_id:project})});
+  await api('/api/chat/compact/notice/dismiss',{method:'POST',body:JSON.stringify({project_id:project,conversation_id:conversation})});
 });
 // Settings panel: the select and the "Used:" line come from the same server record and route.
 let chatMemorySettings=null;

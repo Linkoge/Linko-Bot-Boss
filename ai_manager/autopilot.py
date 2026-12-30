@@ -386,7 +386,7 @@ class Goals:
             raise ValueError("The deadline is a date: YYYY-MM-DD")
         return title, description, items, daily_budget, deadline
 
-    def create(self, project_id, title, description="", checklist=(), daily_budget=None, deadline=None, source="panel"):
+    def create(self, project_id, title, description="", checklist=(), daily_budget=None, deadline=None, source="panel", conversation_id=None):
         title, description, items, daily_budget, deadline = self.clean(title, description, checklist, daily_budget,
                                                                         deadline)
         if not project_id or not self.db.one("SELECT 1 FROM projects WHERE id=? AND status!='removed'", (project_id,)):
@@ -397,6 +397,9 @@ class Goals:
                 status,loop,next_wake,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'active',?,?,?,?)""",
                          (goal_id, project_id, title, description, json.dumps(items), daily_budget, deadline,
                           Loop().dump(), now, now, now))
+            if conversation_id:
+                conn.execute("INSERT INTO settings VALUES(?,?)",
+                             ("autopilot_chat:" + goal_id, json.dumps(conversation_id)))
             self.note(conn, goal_id, 0, "created", f"Goal created from the {source}", "", None, None)
             self.db.event(conn, "autopilot.goal_created", {"goal_id": goal_id, "source": source}, project_id)
         return self.view(goal_id)
@@ -510,7 +513,7 @@ def extend_tool(tool):
     return tool
 
 
-def chat_action(goals, locks, args, selected_project, internal, attachments=()):
+def chat_action(goals, locks, args, selected_project, internal, attachments=(), *, conversation_id=None):
     """The manager's autopilot_goal action: the owner's own message only, never a result notice."""
     if internal:
         raise ValueError("autopilot_goal needs the owner's own message; report and wait")
@@ -531,7 +534,7 @@ def chat_action(goals, locks, args, selected_project, internal, attachments=()):
     if selected_project and project_id != selected_project:
         raise ValueError("Goal belongs to another project")
     created = goals.create(project_id, goal.get("title", ""), goal.get("description", ""), goal.get("done_when", []),
-                           goal.get("daily_budget"), goal.get("deadline"), source="chat")
+                           goal.get("daily_budget"), goal.get("deadline"), source="chat", conversation_id=conversation_id)
     for item in attachments:
         if item.get("native_image", item.get("mime", "").startswith("image/")) and item.get("path"):
             try:
@@ -714,7 +717,11 @@ class Engine:
     @staticmethod
     def tell_owner(conn, goal, status, reason, score):
         """One plain line in the project's chat when a goal finishes or needs the owner (like auto mode's pause)."""
-        conversation = conn.execute("SELECT id FROM conversations WHERE context=?", (goal["project_id"],)).fetchone()
+        conversation = conn.execute(
+            "SELECT id FROM conversations WHERE id=(SELECT json_extract(value,'$') FROM settings WHERE key=?) "
+            "AND context IN (COALESCE(project_id,'global'),'chat:' || id)",
+            ("autopilot_chat:" + goal["id"],),
+        ).fetchone() or conn.execute("SELECT id FROM conversations WHERE context=?", (goal["project_id"],)).fetchone()
         if not conversation:
             return
         if status == "done":

@@ -41,7 +41,7 @@ from .usage_transport import start_helper
 ACTIVE, ARCHIVE = "chat_memory", "chat_memory_archive"
 NAMES = (ACTIVE, ARCHIVE)
 SETTINGS_KEY = "chat_compaction"
-NOTICE = "chat_compaction_notice:"  # + chat context: the latest automatic-compaction notice for that chat
+NOTICE = "chat_compaction_notice:"  # + conversation id: the latest automatic-compaction notice for that chat
 AUTO_STATE = "chat_autocompact:"  # + conversation id: {"next_at": chars} after an automatic attempt
 MANAGER_DEFAULT = "latest-haiku"  # settings wire value for the default: the smallest tier of the provider in use
 DEFAULTS = {"model": MANAGER_DEFAULT, "effort": "low", "threshold_tokens": 150000,
@@ -435,7 +435,7 @@ class Compactor:
 
     def __init__(self, chat):
         self.chat, self.db = chat, chat.db
-        self.jobs = {}  # "compact:" + chat context -> the running background job; one per chat
+        self.jobs = {}  # conversation id -> the running background job; one per chat
         self.sizes = {}  # conversation id -> (last rowid, characters)
         self.checked = 0.0
         self.timeout, self.wait, self.poll = TIMEOUT_SECONDS, WAIT_SECONDS, POLL_SECONDS
@@ -571,23 +571,23 @@ class Compactor:
 
     # Starting (manual Compact click and automatic threshold share one background path)
 
-    def key(self, project_id):
-        return "compact:" + context_name(project_id)
-
-    def notice(self, project_id, text, state, conn=None):
+    def notice(self, project_id, text, state, conn=None, *, conversation_id=None):
+        conversation_id = conversation_id or self.chat.conversation(project_id)["id"]
         value = json.dumps({"text": text, "state": state, "at": time.time()})
         sql = "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
         if conn is not None:
-            conn.execute(sql, (NOTICE + context_name(project_id), value))
+            conn.execute(sql, (NOTICE + conversation_id, value))
         else:
             with self.db.transaction() as own:
-                own.execute(sql, (NOTICE + context_name(project_id), value))
+                own.execute(sql, (NOTICE + conversation_id, value))
 
-    def start(self, project_id, *, wiki=True):
+    def start(self, project_id, *, wiki=True, conversation_id=None):
         """Compact click: start the background job and return at once. The result is applied automatically. Raises
         with the owner's message when there is nothing to compact."""
         conversation = self.chat.conversation(project_id)
-        if self.key(project_id) in self.jobs:
+        if conversation_id and conversation_id != conversation["id"]:
+            raise ValueError("Chat changed. Refresh before compacting")
+        if conversation["id"] in self.jobs:
             return {"status": "running", "already_running": True,
                     "message": "A compaction is already running for this chat"}
         started = self.launch(project_id, conversation["id"], automatic=False, wiki=wiki)
@@ -637,24 +637,26 @@ class Compactor:
             if automatic:
                 return None
             raise
-        key = self.key(project_id)
-        self.notice(project_id, RUNNING_TEXT, "running")
+        key = conversation_id
+        self.notice(project_id, RUNNING_TEXT, "running", conversation_id=conversation_id)
         task = asyncio.create_task(self.run(project_id, conversation_id, messages, automatic, stays))
         self.jobs[key] = task
         task.add_done_callback(lambda _: self.jobs.pop(key, None))
         updates = self.chat.wiki_updates if wiki else None
         return {"wiki": updates.with_compaction(project_id, conversation_id, messages) if updates else None}
 
-    def current_notice(self, project_id):
+    def current_notice(self, project_id, conversation_id=None):
         """The chat's compaction notice; a "running" one left by a restart (no live job) reads as interrupted."""
-        notice = self.db.setting(NOTICE + context_name(project_id))
-        if notice and notice.get("state") == "running" and self.key(project_id) not in self.jobs:
+        conversation_id = conversation_id or self.chat.conversation(project_id)["id"]
+        notice = self.db.setting(NOTICE + conversation_id)
+        if notice and notice.get("state") == "running" and conversation_id not in self.jobs:
             notice = {**notice, "state": "failed",
                       "text": "Chat compaction was interrupted by a restart; the chat is unchanged. Use Compact to retry."}
         return notice
 
     def status(self, project_id):
-        return {"running": self.key(project_id) in self.jobs, "notice": self.current_notice(project_id)}
+        conversation_id = self.chat.conversation(project_id)["id"]
+        return {"running": conversation_id in self.jobs, "notice": self.current_notice(project_id, conversation_id)}
 
     async def run(self, project_id, conversation_id, messages, automatic, stays=None):
         """One model call, then apply once the chat is between turns. Any failure leaves the chat unchanged."""
@@ -671,8 +673,9 @@ class Compactor:
         except Exception as error:
             label = "Automatic chat compaction" if automatic else "Chat compaction"
             text = f"{label} failed; the chat is unchanged ({str(error)[:200]}). Use Compact to retry."
-            self.notice(project_id, text, "failed")
+            self.notice(project_id, text, "failed", conversation_id=conversation_id)
             with self.db.transaction() as conn:
+                self.chat.office.save_meta(conn, conversation_id, notice_at=time.time())
                 self.db.event(conn, "chat.compaction_failed", {"conversation_id": conversation_id,
                               "automatic": automatic, "error": str(error)[:500]}, project_id)
 
@@ -717,8 +720,8 @@ class Compactor:
                 conn.executemany("INSERT INTO messages VALUES(?,?,?,?,?,?,?)", [tuple(r) for r in moved])
             active, archive = read_row(conn, project_id, ACTIVE), read_row(conn, project_id, ARCHIVE)
             items, archived, report = merge(active["items"], archive["items"], result, now)
-            write_row(conn, project_id, ACTIVE, {"items": items, "compactions": active.get("compactions", 0) + 1})
-            write_row(conn, project_id, ARCHIVE, {"items": archived})
+            write_row(conn, project_id, ACTIVE, {**active, "items": items, "compactions": active.get("compactions", 0) + 1})
+            write_row(conn, project_id, ARCHIVE, {**archive, "items": archived})
             long_count = sum(1 for i in items if i["tier"] == "long")
             archived_what = f"{'Earlier messages' if first else 'The full previous chat'} ({plural(count)})"
             notice = (f"Chat compacted: {len(items)} items kept ({long_count} long-term, {len(items) - long_count} "
@@ -748,7 +751,8 @@ class Compactor:
                          "VALUES(?,?,?,?,?,?,?,?)", (cut["position"] if kept else None, message_id, conversation_id,
                                                      "assistant", summary, "completed", None, min(now, oldest or now)))
             conn.execute("DELETE FROM settings WHERE key=?", (AUTO_STATE + conversation_id,))
-            self.notice(project_id, notice, "done", conn)
+            self.notice(project_id, notice, "done", conn, conversation_id=conversation_id)
+            self.chat.office.save_meta(conn, conversation_id, notice_at=now)
             self.db.event(conn, "chat.compacted", {"conversation_id": conversation_id, "automatic": automatic,
                           "archive_conversation_id": archive_id, "title": title, "message_count": count,
                           "kept_messages": kept, "kept": len(items),
@@ -763,9 +767,9 @@ class Compactor:
         """Current chats past their threshold, idle, not yet attempted at this crossing, not already compacting."""
         threshold = load_settings(self.db)["threshold_tokens"] * CHARS_PER_TOKEN  # chars
         for conversation in self.db.all(
-                "SELECT * FROM conversations WHERE context=COALESCE(project_id,'global') AND (project_id IS NULL "
+                "SELECT * FROM conversations WHERE context IN (COALESCE(project_id,'global'),'chat:' || id) AND (project_id IS NULL "
                 "OR project_id IN (SELECT id FROM projects WHERE status!='removed'))"):
-            if ("compact:" + conversation["context"]) in self.jobs:
+            if conversation["id"] in self.jobs:
                 continue
             chars = self.size(conversation["id"])
             state = self.db.setting(AUTO_STATE + conversation["id"]) or {}

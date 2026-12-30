@@ -77,7 +77,7 @@ def test_main_menu_is_unchanged_and_has_no_language(tmp_path):
         assert not page.locator('#humanizer-button').is_visible()
         page.keyboard.press('Escape')
         page.locator('.tabs [data-view=settings]').click()
-        assert not page.locator('#language-panel').is_visible()
+        assert page.locator('#language-panel').is_visible()
         assert page.locator('#writing-panel').is_visible()
         assert page.locator('#writing-heading').inner_text() == 'Writing'
         assert not page.locator('#humanizer-x').is_visible()

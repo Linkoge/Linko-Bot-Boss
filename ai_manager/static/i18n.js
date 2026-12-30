@@ -1,11 +1,11 @@
 'use strict';
-// Instance UI language (English / Georgian). Main never calls setupInstanceUi(true) and stays English.
+// Instance UI language (English / Georgian).
 // All Georgian text lives in KA below: exact English string -> Georgian. The walker translates text nodes and the
 // title/aria-label/placeholder attributes of the whole page (not chat messages) and keeps the English original so
 // switching back restores it. Per profile: the choice is kept in this browser's localStorage.
 const LANGUAGE_KEY='linko-language';
 const KA={
-  "Harness menu":"ჰარნესის მენიუ","Chat menu":"ჩატის მენიუ","Model picker":"მოდელის არჩევა","Machines":"მანქანები","This chat:":"ეს ჩატი:","Unknown":"უცნობია","Screenshot viewer":"ეკრანის სურათი","Usage dashboard":"გამოყენების დაფა","about":"დაახლოებით","tokens":"ტოკენი",
+  "Harness menu":"ჰარნესის მენიუ","Chat menu":"ჩატის მენიუ","Model picker":"მოდელის არჩევა","Manage projects":"პროექტების მართვა","Parked chat":"სხვა ჩატი","New activity":"ახალი აქტივობა","Projects":"პროექტები","Machines":"მანქანები","This chat:":"ეს ჩატი:","Unknown":"უცნობია","Screenshot viewer":"ეკრანის სურათი","Usage dashboard":"გამოყენების დაფა","about":"დაახლოებით","tokens":"ტოკენი",
   'Chats':'ჩატები','Search chats':'ჩატების ძიება','Search chats…':'ჩატების ძიება…','Settings':'პარამეტრები',
   'Start a new chat':'ახალი ჩატის დაწყება','+ New':'+ ახალი','Conversation':'საუბარი','Search in chat':'ძიება ჩატში',
   'All':'ყველა','◈ All':'◈ ყველა','All projects':'ყველა პროექტი','To-Do':'გასაკეთებელი','Ideas':'იდეები','Tasks':'ამოცანები','Memory':'მეხსიერება',

@@ -188,7 +188,8 @@ class ProjectDeletion:
         for project, where in places:
             if one("SELECT 1 FROM tasks WHERE project_id=? AND state='running'", project['id']):
                 return f"A worker is running in {where or 'this project'}. Wait until it finishes or cancel it first."
-            if (one('SELECT 1 FROM executions WHERE project_id=? AND finished_at IS NULL', project['id'])
+            if (project['id'] in self.chat.office.memory_jobs
+                    or one('SELECT 1 FROM executions WHERE project_id=? AND finished_at IS NULL', project['id'])
                     or one("SELECT 1 FROM settings WHERE key LIKE ? AND json_extract(value,'$.project_id')=?",
                            HELD + '%', project['id'])):
                 chat = f'the chat of {where}' if where else "this project's chat"

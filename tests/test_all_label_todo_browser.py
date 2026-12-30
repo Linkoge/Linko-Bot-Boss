@@ -27,9 +27,8 @@ def test_all_label_and_todo_screens_empty_and_filled(page, browser_context, size
     page.evaluate('()=>refresh(false)')
     page.evaluate('()=>openProject(null)')
 
-    tab = page.locator('#all-projects')
-    expect(tab).to_have_text('◈ All')
-    expect(tab).to_have_attribute('aria-label', 'All projects')
+    tab = page.locator('#current-project')
+    expect(tab).to_have_text('All')
     assert page.evaluate("projectName(null)") == 'All'
     expect(page.locator('#history-scope')).to_have_text('All')
     tab.scroll_into_view_if_needed()
@@ -74,8 +73,12 @@ def test_all_label_is_georgian_in_the_georgian_interface(page):
     page.evaluate('()=>openProject(null)')
     page.evaluate("()=>{localStorage.setItem(LANGUAGE_KEY,'ka');setupInstanceUi(true);}")
     try:
-        expect(page.locator('#all-projects')).to_have_text('◈ ყველა')
-        expect(page.locator('#all-projects')).to_have_attribute('aria-label', 'ყველა პროექტი')
+        expect(page.locator('#current-project')).to_have_text('ყველა')
+        page.locator('#machine-back-button').click()
+        expect(page.locator('#machine-menu-title')).to_have_text('პროექტები')
+        expect(page.locator('#machine-all-projects')).to_have_text('◈ ყველა')
+        expect(page.locator('#machine-all-projects')).to_have_attribute('aria-label', 'ყველა პროექტი')
+        page.locator('#machine-menu-close').click()
         expect(page.locator('#history-scope')).to_have_text('ყველა')
         page.locator('#project-menu-button').click()
         expect(page.locator('#project-menu button[data-project=""]')).to_have_text('◈ ყველა')

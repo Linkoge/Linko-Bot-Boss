@@ -152,7 +152,8 @@ class Scheduler:
             if self.restricted or not self.autopilot:
                 raise ValueError("Autopilot is off on this machine")
             return chat_action(self.autopilot.goals, self.autopilot.locks, args, selected_project, internal,
-                               self.db.setting('execution_attachments:' + str(params.get('manager_execution_id')), []))
+                               self.db.setting('execution_attachments:' + str(params.get('manager_execution_id')), []),
+                               conversation_id=params.get('conversation_id'))
         # A change that runs at once needs the owner's own page: one the Browser harness opened is not the owner.
         automatic = internal or confirm.not_owner_page(self.db, params.get("manager_execution_id"))
         if action == admin_api.ACTION:  # offered only under the Admin harness on Main (admin_api.extend_tool)

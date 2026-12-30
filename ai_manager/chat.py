@@ -20,7 +20,7 @@ from .db import Database, locked, new_id, patiently
 from .history import CHAT_WINDOW
 from .model_settings import (
     manager_route, opus_route, pinned_assignment, repair_context, saved, worker_context, worker_provider)
-from .office_chats import OfficeChats
+from .office_chats import OfficeChats, placeholder
 from .providers import (
     INACTIVE_RETRY_SECONDS, ProviderServer, owns_pid, provider_of, resolve_route, start_for, thread_process)
 from .recovery import (
@@ -147,7 +147,7 @@ class Chat:
         self.workspace = db.path.parent / "chat-workspace"
         self.workspace.mkdir(exist_ok=True, mode=0o700)
         self.compactor = Compactor(self)
-        self.office = OfficeChats(self)  # used only on a restricted (office mode) instance
+        self.office = OfficeChats(self)
         self.browser = browser_agent.Browser(db)  # starts its process only when a Browser turn first browses
 
     def conversation(self, project_id=None):
@@ -263,8 +263,8 @@ class Chat:
                 'deleted_message_ids': [r['id'] for r in self.db.all(
                     "SELECT id FROM messages WHERE conversation_id=? AND EXISTS(SELECT 1 FROM settings "
                     "WHERE key='chat_deleted_message:' || messages.id)", (conversation['id'],))],
-                'trash': self.db.setting('chat_trash:' + (project_id or 'global')),
-                'compaction_notice': self.compactor.current_notice(project_id),
+                'trash': self.trash_for(conversation['id']),
+                'compaction_notice': self.compactor.current_notice(project_id, conversation['id']),
                 'keep_ticks': keep_ticks(self.db),
                 'wiki_controls': self.wiki_updates.controls(project_id) if self.wiki_updates else None}
 
@@ -287,7 +287,7 @@ class Chat:
         with self.db.transaction() as conn:
             conversation = conn.execute(
                 "SELECT c.* FROM conversations c LEFT JOIN chat_archives a ON a.conversation_id=c.id "
-                "WHERE c.id=? AND c.project_id IS ? AND (c.context=? OR a.conversation_id IS NOT NULL)",
+                "WHERE c.id=? AND c.project_id IS ? AND (c.context=? OR c.context='chat:' || c.id OR a.conversation_id IS NOT NULL)",
                 (conversation_id, project_id, project_id or "global"),
             ).fetchone()
             if not conversation:
@@ -422,6 +422,16 @@ class Chat:
         conn.execute("INSERT INTO chat_archives VALUES(?,?,?)", (archive_id, title, now))
         return archive_id, count
 
+    def trash_for(self, conversation_id):
+        """Read a chat's own slot even if it was parked while history was being loaded."""
+        row = self.db.one(
+            "SELECT s.value FROM conversations c JOIN settings s ON s.key="
+            "CASE WHEN c.context=COALESCE(c.project_id,'global') THEN 'chat_trash:' || c.context "
+            "WHEN c.context='chat:' || c.id THEN 'chat_trash_parked:' || c.id END WHERE c.id=?",
+            (conversation_id,),
+        )
+        return json.loads(row["value"]) if row else None
+
     def change_trash(self, project_id, conversation_id, last_message_id, trash_id, confirmed, restore=False):
         if not confirmed:
             raise ValueError("Confirm before changing trash")
@@ -472,29 +482,52 @@ class Chat:
             self.registry.get(project_id)
         def hidden(alias):  # Admin: Browser turns neither count nor match
             return hidden_message(alias) + (" OR " + taint.browser_sql(alias) if hide_browser else "")
+        chat_title = "NULLIF(json_extract(s.value,'$.title'),'')"
+        if hide_browser:
+            chat_title = (
+                f"CASE WHEN (SELECT {taint.browser_sql('source')} FROM messages source "
+                "WHERE source.conversation_id=c.id AND source.role='user' ORDER BY source.rowid LIMIT 1) "
+                f"AND json_extract(s.value,'$.title_state')!='owner' THEN NULL ELSE {chat_title} END"
+            )
+        title = f"COALESCE(a.title,{chat_title})"
         rows = self.db.all(
-            """SELECT c.id, c.project_id, c.created_at, a.title, a.archived_at,
-            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT (""" + hidden("m") + """) ) AS message_count,
-            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT (""" + hidden("m") + """)
+            f"""SELECT c.id,c.project_id,c.created_at,a.archived_at,c.context=COALESCE(c.project_id,'global') AS open,
+            {title} AS title,
+            (SELECT m.content FROM messages m WHERE m.conversation_id=c.id AND m.role='user' AND NOT ({hidden("m")})
+             ORDER BY m.rowid LIMIT 1) AS first,
+            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT ({hidden("m")})) AS message_count,
+            (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT ({hidden("m")})
              AND (?='' OR instr(lower(history_text(m.content)),lower(?))>0)) AS match_count
             FROM conversations c LEFT JOIN chat_archives a ON a.conversation_id=c.id
-            WHERE c.project_id IS ? AND (c.context=? OR a.conversation_id IS NOT NULL)
-            AND (instr(lower(COALESCE(a.title,'Current chat')),lower(?))>0 OR EXISTS
-              (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND NOT (""" + hidden("m") + """) AND (?='' OR instr(lower(history_text(m.content)),lower(?))>0)))
+            LEFT JOIN settings s ON s.key='office_chat:' || c.id
+            WHERE c.project_id IS ? AND (c.context=? OR c.context='chat:' || c.id OR a.conversation_id IS NOT NULL)
+            AND (instr(lower(COALESCE({title},CASE WHEN c.context=COALESCE(c.project_id,'global')
+                                   THEN 'Current chat' ELSE 'New chat' END)),lower(?))>0 OR EXISTS
+              (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND NOT ({hidden("m")})
+               AND (?='' OR instr(lower(history_text(m.content)),lower(?))>0)))
             ORDER BY COALESCE(a.archived_at,c.created_at) DESC,c.id LIMIT 101 OFFSET ?""",
             (search, search, project_id, project_id or "global", search, search, search, offset),
         )
+        for row in rows:
+            first = row.pop("first")
+            row["title"] = row["title"] or ("Current chat" if row["open"] else placeholder(first))
         return {"conversations": rows[:100], "has_more": len(rows) > 100}
 
     def saved_history(self, conversation_id, project_id=None, before=None, search=""):
         conversation = self.db.one(
             """SELECT c.*,a.title,a.archived_at FROM conversations c
             LEFT JOIN chat_archives a ON a.conversation_id=c.id
-            WHERE c.id=? AND c.project_id IS ? AND (c.context=? OR a.conversation_id IS NOT NULL)""",
+            WHERE c.id=? AND c.project_id IS ? AND (c.context=? OR c.context='chat:' || c.id OR a.conversation_id IS NOT NULL)""",
             (conversation_id, project_id, project_id or "global"),
         )
         if not conversation:
             raise ValueError("Chat was not found in the selected context")
+        if not conversation["title"]:
+            first = self.db.one("SELECT content FROM messages WHERE conversation_id=? AND role='user' AND NOT "
+                                + hidden_message() + " ORDER BY rowid LIMIT 1", (conversation_id,))
+            conversation["title"] = self.office.meta(conversation_id).get("title") or (
+                "Current chat" if conversation["context"] == (project_id or "global") else
+                placeholder(first["content"] if first else ""))
         boundary = None
         if before:
             boundary = self.db.one(
@@ -756,6 +789,7 @@ class Chat:
         if project_message and not self.messaging:
             raise ValueError("Project messaging is unavailable")
         browser_project = project_message and project_message["kind"] == project_messaging.BROWSER
+        parked_reply = project_message and project_message["kind"] in {"wake", "reply"}
         if parallel and (self.restricted or delivery or not project_id):
             raise ValueError("Parallel send is available only in a project chat on Main")
         if opus and (not self.restricted or delivery):
@@ -798,7 +832,7 @@ class Chat:
             conversation_id = self.db.one("SELECT id FROM conversations WHERE context='project-browser'")["id"]
         conversation = (
             self.db.one("SELECT * FROM conversations WHERE id=? AND project_id IS ?", (conversation_id, project_id))
-            if (delivery or browser_project) and conversation_id
+            if (delivery or browser_project or parked_reply) and conversation_id
             else self.conversation(project_id)
         )
         if not conversation or (conversation_id and conversation["id"] != conversation_id):
@@ -815,8 +849,10 @@ class Chat:
             if request_id and (original := self.request_receipt(conn, request_id, payload_hash)):
                 return original
             if not conn.execute(
-                "SELECT 1 FROM conversations WHERE id=? AND project_id IS ? AND (? OR context=?)",
-                (conversation["id"], project_id, bool(delivery or browser_project), project_id or "global"),
+                "SELECT 1 FROM conversations WHERE id=? AND project_id IS ? "
+                "AND (? OR context=? OR (? AND context='chat:' || id))",
+                (conversation["id"], project_id, bool(delivery or browser_project), project_id or "global",
+                 bool(parked_reply)),
             ).fetchone():
                 raise ValueError("Chat changed. Refresh before sending")
             if project_id and conn.execute("SELECT 1 FROM projects WHERE id=? AND status='removed'",
@@ -901,7 +937,7 @@ class Chat:
                 self.db.event(conn, "chat.queued", {"message_id": response_id}, project_id, execution_id=execution_id)
         if fenced:
             self.launch(execution_id, response_id, conversation, content, route)
-        if self.restricted and not delivery:
+        if not delivery and not project_message and (self.restricted or request_id or typed is not None):
             self.office.owner_message(project_id, conversation["id"])  # the one background title call
         return receipt
 
@@ -1026,6 +1062,9 @@ class Chat:
             if not execution["thread_id"] and office_work.marked(self.db, execution_id):
                 await start_for(self.server, "claude")
                 route = opus_route(self.server)
+            if not self.restricted and not conversation["thread_id"]:
+                if memory := self.office.memory_jobs.get(conversation["project_id"]):
+                    await asyncio.shield(memory)
             if self.restricted:
                 await self.office.measure_files(conversation["id"])
             route = await resolve_route(self.server, route)
@@ -1585,6 +1624,7 @@ class Chat:
         if not self.resumed:
             # A service interruption can resume immediately. Provider and connection waits survive restarts.
             self.resumed = True
+            self.office.recover_memory()
             self.db.run("UPDATE executions SET retry_at=NULL WHERE agent_id='manager' AND finished_at IS NULL "
                         "AND status='recovering' AND recovery_reason='interrupted'")
         for row in self.db.all(

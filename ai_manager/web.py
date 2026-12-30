@@ -250,6 +250,7 @@ class TodoArchive(BaseModel):
 
 class ChatCompactStart(BaseModel):
     project_id: str | None = None
+    conversation_id: str | None = None
 
 
 class CompactWikiTick(BaseModel):
@@ -630,11 +631,6 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if not restricted:
             from .instance_sync import push
             push(db, settings.data_dir)
-
-    def office():
-        """Multiple chats exist in office mode only; Main keeps its one chat per context."""
-        if not restricted:
-            raise HTTPException(403, "Available in office mode only")
 
     def scope(project_id):
         """Restricted instance: every project-scoped request is the one fixed project (no All Projects, no other id)."""
@@ -1213,23 +1209,28 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             body.project_id, body.conversation_id, body.last_message_id, body.confirmed, archive=True, title=body.title, keep_last=body.keep_last
         )
 
-    office_only = [Depends(require_owner), Depends(office)]
+    @app.get("/api/office/chats", dependencies=[Depends(require_owner)])
+    async def office_chats(search: str = "", project_id: str | None = None):
+        return chat.office.list(scope(project_id), search)
 
-    @app.get("/api/office/chats", dependencies=office_only)
-    async def office_chats(search: str = ""):
-        return chat.office.list(scope(None), search)
+    @app.post("/api/office/chats", dependencies=[Depends(require_owner)])
+    async def office_new_chat(project_id: str | None = None, conversation_id: str | None = None):
+        return chat.office.new(scope(project_id), conversation_id)
 
-    @app.post("/api/office/chats", dependencies=office_only)
-    async def office_new_chat():
-        return chat.office.new(scope(None))
+    @app.post("/api/office/chats/{conversation_id}/open", dependencies=[Depends(require_owner)])
+    async def office_open_chat(conversation_id: str, project_id: str | None = None):
+        return chat.office.open(scope(project_id), conversation_id)
 
-    @app.post("/api/office/chats/{conversation_id}/open", dependencies=office_only)
-    async def office_open_chat(conversation_id: str):
-        return chat.office.open(scope(None), conversation_id)
+    @app.post("/api/office/chats/{conversation_id}/leave", dependencies=[Depends(require_owner)])
+    async def office_leave_chat(conversation_id: str, project_id: str | None = None):
+        project_id = scope(project_id)
+        if chat.conversation(project_id)["id"] != conversation_id:
+            raise ValueError("Chat changed. Refresh before leaving")
+        return chat.office.left(project_id, conversation_id)
 
-    @app.patch("/api/office/chats/{conversation_id}", dependencies=office_only)
-    async def office_change_chat(conversation_id: str, body: OfficeChatChange):
-        project_id, result = scope(None), {}
+    @app.patch("/api/office/chats/{conversation_id}", dependencies=[Depends(require_owner)])
+    async def office_change_chat(conversation_id: str, body: OfficeChatChange, project_id: str | None = None):
+        project_id, result = scope(project_id), {}
         if body.title is not None:
             result = chat.office.rename(project_id, conversation_id, body.title)
         if body.pinned is not None:
@@ -1238,16 +1239,17 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             raise HTTPException(422, "Send a title or pinned")
         return result
 
-    @app.post("/api/office/chats/{conversation_id}/delete", dependencies=office_only)
-    async def office_delete_chat(conversation_id: str):
-        return chat.office.delete(scope(None), conversation_id)
+    @app.post("/api/office/chats/{conversation_id}/delete", dependencies=[Depends(require_owner)])
+    async def office_delete_chat(conversation_id: str, project_id: str | None = None):
+        return chat.office.delete(scope(project_id), conversation_id)
 
     @app.post("/api/chat/compact", dependencies=[Depends(require_owner)])
     async def compact_chat(body: ChatCompactStart, request: Request):
         """Compact click: starts the background compaction and returns at once; it applies itself when ready. The saved
         tick also starts a Wiki update, only for the owner's own click."""
         return chat.compactor.start(scope(body.project_id),
-                                    wiki=browser_driver.BROWSER_ORIGIN_HEADER not in request.headers)
+                                    wiki=browser_driver.BROWSER_ORIGIN_HEADER not in request.headers,
+                                    conversation_id=body.conversation_id)
 
     @app.put("/api/chat/compact/wiki", dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_wiki_request)])
     def save_compact_wiki(body: CompactWikiTick):
@@ -1271,7 +1273,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.post("/api/wiki/updates", dependencies=[Depends(require_owner), Depends(owner_wiki_request)])
     async def start_wiki_update(body: ChatCompactStart):
         """Add to Wiki click: update the Wiki from a copy of the current chat; the chat stays as it is."""
-        return wiki_updates.add(scope(body.project_id))
+        return wiki_updates.add(scope(body.project_id), body.conversation_id)
 
     @app.post("/api/wiki/updates/{update_id}/{action}", dependencies=[Depends(require_owner), Depends(owner_wiki_request)])
     async def change_wiki_update(update_id: str, action: Literal["retry", "undo"], body: ChatCompactStart):
@@ -1288,7 +1290,10 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post("/api/chat/compact/notice/dismiss", dependencies=[Depends(require_owner)])
     def compact_notice_dismiss(body: ChatCompactStart):
-        db.run("DELETE FROM settings WHERE key=?", (COMPACTION_NOTICE + (scope(body.project_id) or "global"),))
+        conversation_id = chat.conversation(scope(body.project_id))["id"]
+        if body.conversation_id and body.conversation_id != conversation_id:
+            raise ValueError("Chat changed. Refresh before dismissing")
+        db.run("DELETE FROM settings WHERE key=?", (COMPACTION_NOTICE + conversation_id,))
         return {"result": "accepted"}
 
     async def chat_memory_settings_view(project_id=None, saved=None):

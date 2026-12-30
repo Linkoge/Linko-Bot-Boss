@@ -385,7 +385,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 #manager-heading{flex-shrink:0}
 #model-dialog section[aria-labelledby=manager-heading] .model-section-head{gap:6px;justify-content:flex-start}
 
-.restricted #all-projects,.restricted #machine-back-button,.restricted #project-menu-button,.restricted #deployment-panel,.restricted #model-settings-button,.restricted #models-panel,.restricted #model-dialog{display:none}
+.restricted #machine-back-button,.restricted #project-menu-button,.restricted #deployment-panel,.restricted #model-settings-button,.restricted #models-panel,.restricted #model-dialog{display:none}
 .restricted #github-panel,.restricted #onboarding-dialog{display:none}
 /* Instances show only Instructions and Sign out in Settings; every other setting follows Main (instance_sync.py). */
 .restricted #view-settings>article:not(#version-panel):not(#instructions-panel):not(#language-panel):not(#session-panel),.restricted #revoke-sessions{display:none!important}
@@ -420,7 +420,7 @@ input,textarea,select{accent-color:var(--accent-solid)}
 .harness-scope{margin:0 0 4px;font-size:11px;color:var(--muted)}.harness-description{margin:4px 0 0;font-size:12px;color:var(--muted)}
 #harness-invalid{margin-top:10px;padding:8px;border:1px solid #67553a;border-radius:8px;color:#e4c58b;background:#2e281e;font-size:12px}#harness-invalid p{margin:0}#harness-invalid ul{margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere}
 .task-harness{display:block}
-/* Office mode multi-chat (office-chats.js). Nothing here applies to Main: every element is .office-only. */
+/* Chat list and switcher (office-chats.js). */
 body:not(.office) .office-only{display:none!important}
 #office-bar{display:flex;align-items:center;gap:6px;margin-right:auto;flex:none}
 #chat-list-button{width:40px;height:40px;min-height:40px;padding:0;border-radius:50%;display:grid;place-items:center}
@@ -444,8 +444,8 @@ body:not(.office) .office-only{display:none!important}
 .message-attachments .attachment-card{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:9px;padding:5px 10px;margin:4px 6px 0 0;background:#1d2534;max-width:100%}
 .attachment-card .attachment-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .attachment-card .attachment-type{font-size:10px;font-weight:700;letter-spacing:.6px;color:var(--muted);flex:none}
-@media(min-width:901px){body.office.chats-open main{margin-left:280px;width:auto;max-width:none}body.office #chat-sidebar-backdrop{display:none!important}}
-@media(max-width:900px){#chat-sidebar{width:min(320px,86vw);padding-top:calc(60px + env(safe-area-inset-top));box-shadow:4px 0 24px #0008}body.office .navigation{z-index:40}body.office #office-bar{position:relative;z-index:41}}
+@media(min-width:901px){body.chats-open main{margin-left:280px;width:auto;max-width:none}body #chat-sidebar-backdrop{display:none!important}}
+@media(max-width:900px){#chat-sidebar{width:min(320px,86vw);padding-top:calc(60px + env(safe-area-inset-top));box-shadow:4px 0 24px #0008}.chats-open .navigation{z-index:40}#office-bar{position:relative;z-index:41}}
 /* Parallel send (Main only): the message and the task it delegates carry a visible "parallel" badge. */
 .parallel-badge{display:inline-block;margin-left:6px;padding:0 6px;border:1px solid var(--accent-border);border-radius:8px;color:var(--accent);font-size:11px;font-weight:600;line-height:16px;vertical-align:middle}
 #harness-button[data-autopilot=on]{color:#5fd3a0}#autonomy-options{margin-top:4px}.autonomy-limits{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}.autonomy-limits label{margin:0!important;font-size:12px;color:var(--muted);white-space:nowrap}.autonomy-limits input{width:56px;min-height:32px;padding:4px 6px;font-size:13px}#autonomy-tokens{width:80px}#autonomy-tokens-group{display:inline-flex;align-items:center;gap:6px}#autonomy-tokens-group[hidden]{display:none}.autonomy-limits[hidden]{display:none}.autopilot-switch{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:36px;margin:0!important;cursor:pointer}.autopilot-switch input{appearance:none;-webkit-appearance:none;position:relative;width:34px;height:20px;margin:0;border-radius:999px;border:1px solid var(--border);background:#1a2130;cursor:pointer;transition:background .15s}.autopilot-switch input::before{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--muted);transition:transform .15s}.autopilot-switch input:checked{background:#2f7a5b;border-color:#3f9a74}.autopilot-switch input:checked::before{transform:translateX(14px);background:#fff}.autopilot-switch input:disabled{opacity:.45;cursor:not-allowed}.autopilot-switch:has(input:disabled){cursor:default}#autopilot-setup-hint{margin:2px 0 0}#autonomy-grant{margin-left:6px;font-size:11px}#autopilot-setup-hint a{color:var(--accent)}.autopilot-copy{display:flex;gap:8px;align-items:flex-start;margin:6px 0 12px}.autopilot-copy pre{flex:1;min-width:0;margin:0;padding:9px 11px;background:#101620;border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}.autopilot-goal{border-top:1px solid var(--border);padding:8px 0}.autopilot-goal-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.autopilot-goal-head strong{flex:1;min-width:0;overflow-wrap:anywhere}.autopilot-goal-reason{margin:4px 0 0;color:#e4c58b;font-size:12px}.autopilot-goal-actions{display:flex;gap:6px}
@@ -456,7 +456,7 @@ body:not(.office) .office-only{display:none!important}
 .host-agent-line{margin:10px 0 0!important;padding-top:8px;border-top:1px solid var(--border);overflow-wrap:anywhere}.host-agent-line[data-state=stuck],.host-agent-line[data-state=login_expired]{color:#e4a0a0}.host-agent-line[data-state=running]{color:#8fd6b4}#harness-button[data-host-agent=bad]::before{content:"";position:absolute;top:6px;left:6px;width:7px;height:7px;border-radius:50%;background:#e06c6c}
 
 /* Instances (.restricted): Humanizer replaces Clear chat in the chat menu; Writing lives in its sheet; Language is a setting. */
-#language-panel,#humanizer-button,#opus-button{display:none}
+#humanizer-button,#opus-button{display:none}
 .restricted :is(#humanizer-button,#opus-button){display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;min-height:44px;flex:none;padding:4px;border-radius:50%}
 /* The O button: off looks like Humanizer; on is a filled disc in the accent colour, so shape and colour both tell. */
 #opus-button[aria-disabled=true]{opacity:.45}
@@ -467,7 +467,6 @@ body:not(.office) .office-only{display:none!important}
 .message-opus{margin-left:0;color:var(--muted);border-color:var(--border)}
 .restricted #chat-menu-button,.restricted #chat-menu{display:none!important}
 .restricted #clear-chat{display:none!important}
-.restricted #language-panel:not([hidden]){display:block}
 #humanizer-dialog{max-width:520px;width:calc(100% - 16px);max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:12px 14px}
 #humanizer-dialog .panel{display:block!important;border:0;padding:0;margin:0;background:transparent}
 
@@ -680,3 +679,8 @@ button.machine-menu-name{min-height:44px;padding:0;border:0;background:transpare
 .shot-viewer .window-header>*,#usage-page.loading .window-header button{position:static}
 #usage-page:not(.loading) .window-header{display:none}
 #model-environment{min-width:0}
+
+.project-row #office-bar{margin-right:0}
+#current-project{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;margin-inline:2px}
+.chat-unread{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:middle}
+@media(max-width:900px){body:not(.office) #chat-sidebar{padding-top:calc(104px + env(safe-area-inset-top))}}

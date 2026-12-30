@@ -226,9 +226,9 @@ README: [Data and history](../README.md#data-and-history).
 
 ## 6. Office chats
 
-Office mode only (every instance but Main; Main keeps one chat per context). Code: `ai_manager/office_chats.py`,
-`ai_manager/static/office-chats.js`, API `/api/office/chats` (refused on Main). README:
-[Office chats](../README.md#office-chats).
+Each project and All on Main has its own list, and Office instances have a list for their fixed project. Code
+lives in `ai_manager/office_chats.py`, `ai_manager/static/office-chats.js` and the owner-only `/api/office/chats` routes.
+Main passes `project_id` in the query string. All uses a null project id.
 
 - **Layout.** A round ☰ button (top left) opens a **left sidebar** with the chat list; **+ New** next to it starts a
   fresh empty chat in one click. On a wide screen the list can stay open beside the chat; on a phone it slides in over
@@ -236,24 +236,26 @@ Office mode only (every instance but Main; Main keeps one chat per context). Cod
 - **List.** Flat, most recently active first, **pinned** chats at the top; per chat pin/unpin, rename and delete (it
   moves the chat to the chat **archive**, nothing is hard-deleted). The search box filters by title and
   message text on the server. The current chat is highlighted.
-- **How it is stored.** Exactly one chat is *open*: its conversation keeps the usual context (the project id), so
-  sending, history, attachments, compaction and Clear work unchanged. Other chats are *parked* (`chat:<id>`); opening
-  one swaps the two in one transaction. A running reply keeps writing to its own chat. Per-chat metadata is one
-  settings record `office_chat:<conversation>` (title, pin, memory mark).
+- **Storage.** The open chat uses the project id as its context, or `global` for All. Its existing messages stay
+  in place on upgrade. Opening a parked chat swaps the two contexts in a transaction. Parked chats use `chat:<id>`,
+  and history search includes them and named archives. Messages, executions and drafts follow the conversation id.
+  Per-chat metadata uses `office_chat:<conversation>` for the title, pin, activity and memory tracking.
+- **Delivery.** Running replies, worker results and notices with a chat of origin use that conversation's id.
+  Main shows an unread dot for parked activity since the last time the chat was open.
 - Short office work is answered by the manager and heavy work or files go to the Office worker, by measured size; the O
   button runs one message and its tasks on Opus (`ai_manager/office_work.py`, README:
   [Office work](../README.md#office-work-who-does-it-and-the-o-button)).
 - **Titles.** After the first owner message, one background call on the project's manager model and effort
   writes a short title (about 6 words), **once**. Until then, and if the call fails, the list shows the message's first
   words. The owner can rename.
-- **Files.** Files stay with the chat they were sent in. The history shows a small card (name and type). The model gets
+- **Files.** Files stay with the chat they were sent in. The history shows the name and type. In Office the model gets
   a short reference (name, type, path, measured size; `text_path` for DOCX) in the chat context, never the content, and opens a file
   only when a question needs it. Reopening the chat later keeps them.
-- **Memory on leaving a chat.** Memory is per environment (the instance's own database) and shared by all its chats;
+- **Memory on leaving a chat.** Each project and All has shared memory for its chats.
   every chat, including a new one, gets the active chat memory as context. When the owner leaves a chat (opens another
   or presses + New), one background memory update runs if the chat has at least **10** new owner/assistant messages
   since its last memory update, **or** at least **2** new messages and **15 minutes** have passed since that update (since
   the chat started, if never). The three numbers are settings in Settings → Chat memory. The update uses the compaction
   model/effort and the same new/update/keep/drop pipeline, reads **only** the messages after the chat's mark, then
-  advances the mark. It changes memory only, never the chat. At most one memory job runs per instance; a leave while one
-  runs is skipped. Automatic compaction past the token threshold keeps working per chat.
+  advances the mark. Main serializes pending updates by project and resumes them after a restart. Office uses its
+  single-project schedule. Automatic compaction keeps working per chat.

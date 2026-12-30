@@ -69,7 +69,7 @@ uvicorn.run(app,host='127.0.0.1',port={port},log_level='error')'''
                 page.locator('#editor-form .primary').click()
                 page.wait_for_function("()=>state.todos[0].details==='Edited original details'")
                 assert not chats
-                page.evaluate("() => {$('message-input').value='unsent draft';state.drafts.set(state.project,'unsent draft');}")
+                page.evaluate("() => {$('message-input').value='unsent draft';state.drafts.set(state.draftKey,'unsent draft');}")
                 page.route('**/api/todos/*/start', lambda route: route.fulfill(status=503, content_type='application/json', body='{"detail":"fixture dispatch unavailable"}'))
                 page.locator('#todo-list button', has_text='Start').click()
                 page.wait_for_timeout(300)

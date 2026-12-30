@@ -36,7 +36,8 @@ $('compact-wiki').onclick=()=>{
 };
 $('add-to-wiki').onclick=async()=>{
   closeChatMenu(true);const project=state.project;
-  try{const started=await api('/api/wiki/updates',{method:'POST',body:JSON.stringify({project_id:project})});if(project===state.project)wikiNotice(started.message);}
+  const conversation=state.history?.conversation.id;
+  try{const started=await api('/api/wiki/updates',{method:'POST',body:JSON.stringify({project_id:project,conversation_id:conversation})});if(conversation===state.history?.conversation.id)wikiNotice(started.message);}
   catch(error){notice(`The Wiki update did not start: ${error.message}`);}
 };
 function renderWikiLine(node,message){

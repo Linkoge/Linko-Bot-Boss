@@ -425,28 +425,122 @@ def test_http_round_trip_and_files_stay_with_their_chat(tmp_path):
         assert [c["id"] for c in browser.get("/api/office/chats").json()["chats"]] == [new]
 
 
-def test_main_has_no_office_chats_and_its_settings_and_chat_are_unchanged(tmp_path):
+@pytest.mark.parametrize("all_view", [False, True])
+def test_main_scopes_chat_routes_and_preserves_the_preexisting_chat(tmp_path, all_view):
     settings, app = owner_app(tmp_path, restricted=False)
+    chat = app.state.chat
+    project = chat.registry.add(tmp_path / "work/folder")["id"]
+    scope = {} if all_view else {"project_id": project}
+    other = {"project_id": project} if all_view else {}
+    first = chat.conversation(None if all_view else project)["id"]
+    seed(chat.db, first, [("user", "A decision before the upgrade")])
     with TestClient(app, base_url="http://localhost") as browser:
+        assert browser.get("/api/office/chats", params=scope).status_code == 401
         sign_in(browser, settings)
         assert browser.get("/api/auth-status").json()["office"] is False
-        for method, path in (("get", "/api/office/chats"), ("post", "/api/office/chats"),
-                             ("post", "/api/office/chats/x/open"), ("patch", "/api/office/chats/x"),
-                             ("post", "/api/office/chats/x/delete")):
-            response = getattr(browser, method)(path, **({"json": {}} if method != "get" else {}))
-            assert response.status_code == 403, path
-        first = browser.get("/api/history").json()["conversation"]["id"]
-        assert browser.post("/api/chat", json={"content": "Hello main", "conversation_id": first}).status_code == 200
-        wait_idle(app)
-        assert app.state.chat.server.titles == [] and not app.state.db.one(
-            "SELECT 1 FROM settings WHERE key LIKE 'office_chat:%'")
-        assert browser.get("/api/history").json()["conversation"]["id"] == first
-    html = (office_chats.__file__.rsplit("/", 1)[0] + "/static/")
-    style = open(html + "style.css").read()
-    # Every office element is hidden outside office mode.
-    assert "body:not(.office) .office-only{display:none!important}" in style
-    page = open(html + "index.html").read()
-    for element in ('id="chat-sidebar" class="office-only"', 'id="office-bar" class="office-only"',
-                    'id="chat-sidebar-backdrop" class="office-only"', 'id="chat-memory-leave"'):
-        assert element in page
-    assert 'fieldset class="office-only" id="chat-memory-leave"' in page
+        assert browser.post("/api/office/chats", params=scope, headers={"X-CSRF-Token": "wrong"}).status_code == 403
+        assert browser.get("/api/office/chats", params=scope).json()["open_id"] == first
+        second = browser.post("/api/office/chats", params=scope).json()["conversation_id"]
+        assert second != first
+        assert browser.get("/api/history", params=scope).json()["messages"] == []
+        assert browser.post("/api/chat", json={**scope, "content": "Stale", "conversation_id": first}).status_code == 409
+        assert browser.patch(f"/api/office/chats/{first}", params=scope,
+                             json={"title": "Prior decisions", "pinned": True}).json()["pinned"]
+        listing = browser.get("/api/chat-history", params={**scope, "search": "before the upgrade"}).json()
+        assert [(row["id"], row["title"]) for row in listing["conversations"]] == [(first, "Prior decisions")]
+        assert browser.get(f"/api/chat-history/{first}", params=scope).json()["messages"][0]["content"].endswith("upgrade")
+        for suffix in ("open", "delete"):
+            assert browser.post(f"/api/office/chats/{first}/{suffix}", params=other).status_code == 409
+        assert browser.patch(f"/api/office/chats/{first}", params=other, json={"pinned": False}).status_code == 409
+        assert browser.post(f"/api/office/chats/{first}/open", params=scope).json()["conversation_id"] == first
+        assert browser.post(f"/api/office/chats/{first}/delete", params=scope).json()["opened_conversation_id"] == second
+        assert browser.get(f"/api/chat-history/{first}", params=scope).json()["conversation"]["archived_at"]
+
+
+async def test_main_concurrent_leave_updates_isolate_memory_and_new_thread(office):
+    db, chat, project = office
+    chat.restricted = False
+    first = chat.conversation(project)["id"]
+    other = chat.conversation(None)["id"]
+    seed(db, first, pairs(10, "project decisions"))
+    seed(db, other, pairs(10, "All decisions"))
+    chat.server.gate = asyncio.Event()
+    second = chat.office.new(project)["conversation_id"]
+    chat.office.new(None)
+    assert set(chat.office.memory_jobs) == {project, None}
+    await chat.submit(project, "New question", second)
+    chat.server.gate.set()
+    await settle(chat.office)
+    await asyncio.gather(*list(chat.jobs.values()))
+    assert "project decisions" in str(memory_items(db, project))
+    assert "All decisions" in str(memory_items(db, None))
+    prompt = json.loads(chat.server.prompts[-1])
+    assert "project decisions 9" in str(prompt["context"]["chat_memory"])
+    assert "project decisions 0" not in str(prompt) and "All decisions" not in str(prompt)
+    assert [row["content"] for row in chat_rows(db, second)] == ["New question", "Saved streamed answer"]
+
+
+async def test_main_parked_chat_receives_worker_result_and_activity_dot(office):
+    from ai_manager.core import Tasks
+    db, chat, project = office
+    chat.restricted = False
+    first = chat.conversation(project)["id"]
+    seed(db, first, [("user", "A task from this chat")])
+    second = chat.office.new(project)["conversation_id"]
+    task = Tasks(db).add(project, "Finish the fixture", first)
+    execution = new_id()
+    with db.transaction() as conn:
+        conn.execute("""INSERT INTO executions(id,agent_id,task_id,project_id,status,input,output,started_at,
+                     finished_at,delivery) VALUES(?,'worker',?,?,'completed','','Work finished',?,?,'pending')""",
+                     (execution, task["id"], project, time.time(), time.time()))
+    await chat.deliver_results()
+    await asyncio.gather(*list(chat.jobs.values()))
+    assert db.one("SELECT delivery FROM executions WHERE id=?", (execution,))["delivery"] == "delivered"
+    assert chat_rows(db, second) == []
+    assert chat_rows(db, first)[-1]["content"] == "Saved streamed answer"
+    assert next(row for row in chat.office.list(project)["chats"] if row["id"] == first)["unread"]
+    chat.office.open(project, first)
+    assert not next(row for row in chat.office.list(project)["chats"] if row["id"] == first)["unread"]
+
+
+async def test_main_recovers_queued_memory_after_restart(office):
+    db, chat, project = office
+    chat.restricted = False
+    first = chat.conversation(project)["id"]
+    seed(db, first, pairs(10, "Saved before restart"))
+    chat.server.gate = asyncio.Event()
+    chat.office.new(project)
+    assert chat.office.meta(first)["memory_due"]
+    await asyncio.sleep(0)
+    await chat.office.close()
+    chat.server.gate.set()
+
+    restored = Chat(db, chat.registry, OfficeServer(chat.server.settings))
+    await restored.recover()
+    await settle(restored.office)
+    assert "Saved before restart" in str(memory_items(db, project))
+    assert restored.office.meta(first)["memory_mark"] == chat_rows(db, first)[-1]["rowid"]
+    assert not restored.office.meta(first)["memory_due"]
+
+
+async def test_main_trash_slot_and_deploy_notice_follow_their_chats(office):
+    from ai_manager.pipeline import Pipeline, atomic
+    db, chat, project = office
+    chat.restricted = False
+    original = chat.conversation(project)["id"]
+    seed(db, original, [("user", "Restore this")])
+    trash = chat.reset(project, original, chat_rows(db, original)[-1]["id"], True)
+    origin = trash["conversation_id"]
+    current = chat.office.new(project)["conversation_id"]
+    assert chat.history(project)["trash"] is None
+    pipeline = Pipeline(db, chat.registry)
+    atomic(pipeline.root / 'result.json', {
+        'id': 'parked-deploy', 'status': 'success', 'reason': 'fixture receipt',
+        'project_id': project, 'conversation_id': origin,
+    })
+    assert pipeline.report()['id'] == 'parked-deploy'
+    assert chat_rows(db, current) == []
+    assert chat_rows(db, origin)[-1]["content"] == "Deploy succeeded: fixture receipt"
+    assert next(row for row in chat.office.list(project)["chats"] if row["id"] == origin)["unread"]
+    chat.office.open(project, origin)
+    assert chat.history(project)["trash"]["conversation_id"] == original
