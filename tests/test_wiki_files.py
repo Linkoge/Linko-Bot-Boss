@@ -26,13 +26,17 @@ class WikiServer(FakeServer):
     before_tools = None
 
     async def thread(self, cwd, instructions, thread_id=None, model=None, dynamic_tools=None):
-        self.tools = {tool["name"] for tool in dynamic_tools}
-        return await super().thread(cwd, instructions, thread_id, model, dynamic_tools)
+        thread = await super().thread(cwd, instructions, thread_id, model, dynamic_tools)
+        if not thread.startswith("fixture-title-"):  # the background title call is not the manager
+            self.tools = {tool["name"] for tool in dynamic_tools}
+        return thread
 
     async def request(self, method, params, timeout=30):
         if method != "turn/start":
             return {}
         thread = params["threadId"]
+        if thread.startswith("fixture-title-"):
+            return await super().request(method, params, timeout)
         self.prompts.append(params["input"][0]["text"])
         self.results = []
 
@@ -137,6 +141,10 @@ def test_codex_manager_serializes_a_consistent_dynamic_tool_list(tmp_path, confi
             receipt = send(world, content)
             finished(app, receipt["execution_id"])
 
+    titles = [request for request in requests
+              if request["params"]["developerInstructions"].startswith("You name a chat.")]
+    assert [(request["method"], request["params"]["dynamicTools"]) for request in titles] == [("thread/start", [])]
+    requests = [request for request in requests if request not in titles]
     assert [request["method"] for request in requests] == ["thread/start", "thread/resume"]
     expected = [MANAGER_TOOL, {**PROJECT_TOOL, "type": "function"}, {**NOTE_TOOL, "type": "function"}]
     assert requests[0]["params"]["dynamicTools"] == expected

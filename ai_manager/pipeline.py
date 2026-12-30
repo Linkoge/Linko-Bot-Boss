@@ -598,7 +598,9 @@ class Pipeline:
             if result['status'] == 'cancelled' and conn.execute(
                     'SELECT 1 FROM settings WHERE key=?', ('stop:deploy:' + result['id'],)).fetchone():
                 text = self.STOPPED_TEXT
-            if not (task and task['fast']):  # a fast task's one result message says it (fast_lane.py)
+            undo = conn.execute("SELECT 1 FROM tasks WHERE fast=1 AND json_valid(merge) "
+                                "AND json_extract(merge,'$.undone.deploy_id')=?", (result['id'],)).fetchone()
+            if not (undo or task and task['fast']):  # a fast task's one result message says it, also its Undo (fast_lane.py)
                 conversation_id = result.get('conversation_id') or (task and task['origin_conversation'])
                 if not conversation_id:
                     context = result.get('project_id') or 'global'
