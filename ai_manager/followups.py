@@ -3,7 +3,8 @@
 A result notice is application transport; the authorization is the owner's ORIGINAL request, and only for finishing or
 fixing that. It allows `delegate` and `continue` (a normal queued task) and, with stricter checks, a deploy retry or host
 repair (routine_recovery.py): together at most LIMIT times per owner-typed request (the chain root), never twice for the
-same failure cause in a row, never for paused or offline projects.
+same failure cause in a row, never for paused or offline projects. It may also `release` an independent queued task of the
+same project with `parallel` (authorize_release): that work is already authorized, so it is not counted.
 Every other action is rejected here, by the application, whatever the manager model says. With the owner's auto
 mode on (auto_mode.py), a notice turn may also `delegate` a NEW task with followup_trigger 'auto', within its limits.
 
@@ -191,6 +192,8 @@ class Followups:
             return None
         if action in RECOVERY:
             return self.recovery.authorize(action, args, selected_project, params)
+        if action == "release" and args.get("parallel") is True:
+            return self.authorize_release(args, selected_project, params)
         if action not in {"delegate", "continue"}:
             raise refuse(f"{action} always needs an owner-typed message")
         if args.get("todos"):
@@ -252,6 +255,21 @@ class Followups:
         self.guard_loop(source, signature, params.get("conversation_id"))
         return {"root": source["chain_root"], "parent": source["task_id"], "trigger": trigger,
                 "cause": cause_key(trigger, text), "action": action, "failure": signature}
+
+    def authorize_release(self, args, selected_project, params):
+        """A result turn lets a QUEUED task of the same project start beside running work. It only sets that task's flag, once
+        (Tasks.run_beside, which also refuses a held, scheduled, running or finished task), so it is no follow-up."""
+        source = self.source(params.get("manager_execution_id"))
+        if not source:
+            raise refuse("there is no worker result in this turn")
+        project_id = args.get("project_id") or selected_project
+        task = self.db.one("SELECT id,project_id,chain_root FROM tasks WHERE id=?", (args.get("task_id"),))
+        if not task or project_id != source["project_id"] or task["project_id"] != project_id:
+            raise refuse("a parallel start stays in the project of the result")
+        self.require_open(project_id)
+        if (source["blocker"].startswith("Cancelled") or any(self.db.setting("stop:task:" + i) for i in (source["task_id"], task["id"]))
+                or any(root and self.recovery.stopped_by_owner(root) for root in (source["chain_root"], task["chain_root"]))):
+            raise refuse("the owner stopped this work")
 
     def reserve(self, conn, plan, task_id, params, summary):
         """Count this follow-up against its chain (limit, loop guard), record it and tell the originating chat.

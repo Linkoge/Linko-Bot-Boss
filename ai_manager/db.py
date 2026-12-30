@@ -237,7 +237,7 @@ class Database:
                 ("chain_root", "TEXT"),  # the owner-typed request this task belongs to; set once, never reset
                 ("chain_parent", "TEXT"),  # the task whose result notice caused this automatic follow-up
                 ("harness", "TEXT"),  # {"id","name"} of the worker harness, recorded once (ai_manager/harness.py)
-                ("parallel", "INTEGER NOT NULL DEFAULT 0"),  # owner's parallel send (Main only): may run beside others
+                ("parallel", "INTEGER NOT NULL DEFAULT 0"),  # flagged parallel (Main only): may run beside others
                 ("fast", "INTEGER NOT NULL DEFAULT 0"),  # owner's fast lane (Main only): no tests or repair rounds (fast_lane.py)
                 ("start_at", "REAL"),  # owner's schedule: not before this time; never the recovery wait `retry_at`
                 ("move", "TEXT"),  # the provider or pair the owner asked for, applied at the next run (model_settings.py)
@@ -352,10 +352,13 @@ class Database:
             conn.execute("INSERT INTO schema_version VALUES(15)")
         conn.execute("UPDATE tasks SET lease_owner=NULL WHERE state IN ('done','failed')")
         conn.execute("DROP INDEX IF EXISTS one_running")  # was one running task in total; now one per project
-        # One running task per project unless the owner sent parallel work (Main only, at most core.MAX_PARALLEL):
+        # One running task per project unless a task is flagged parallel (Main only, at most core.MAX_PARALLEL):
         # Tasks.claim enforces both, so the old unique index is replaced by a plain one.
         conn.execute("DROP INDEX IF EXISTS one_running_per_project")
         conn.execute("CREATE INDEX IF NOT EXISTS running_per_project ON tasks(project_id) WHERE state='running'")
+        # Tasks.uncompared asks for these two on every queue tick while parallel work waits; events has no task index.
+        conn.execute("CREATE INDEX IF NOT EXISTS events_parallel ON events(task_id,created_at) WHERE kind='task.parallel'")
+        conn.execute("CREATE INDEX IF NOT EXISTS events_deploy_repair ON events(task_id,created_at) WHERE kind='task.deploy_repair'")
         conn.execute("CREATE INDEX IF NOT EXISTS task_queue ON tasks(state,held,queued_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS fast_tasks ON tasks(project_id,updated_at) WHERE fast=1")
         for prefix, scope in (('', ''), ('project_', 'project_id,')):

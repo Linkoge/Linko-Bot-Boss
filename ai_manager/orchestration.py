@@ -64,7 +64,7 @@ MANAGER_TOOL = {
                           "why the model and effort fit the operation’s complexity and risk."},
             "harness": {"type": "string", "description": "delegate only: a worker harness id from context harness.worker_options; omit for the project's default worker harness. A task keeps its first harness."},
             "fast": {"type": "boolean", "description": "delegate only: the fast lane (one light worker, no tests or repair rounds, straight to live). Only when the owner's own typed message asks for it. Objective: the short plain order, not a brief. The app reports the result to the owner itself."},
-            "parallel": {"type": "boolean", "description": "delegate, or release for a queued or held task: start it beside the project's running task (at most 3 running). Only when the owner's own typed message asks for it; first compare it with read_task changed_files of what is running (unknown is not safe)."},
+            "parallel": {"type": "boolean", "description": "delegate, or release for a queued task (held: only when the owner asks): start it beside the project's running work (at most 3). Your own judgement: set it when the job is independent of all running and unfinished work ahead (unknown is not)."},
             "title": {"type": "string"},
             "details": {"type": "string", "description": "To-Do details, or additional instructions for continue; appended alongside objective."},
             "path": {"type": "string"},
@@ -174,7 +174,7 @@ class Scheduler:
             sources = self.db.setting('execution_todo_sources:' + str(params.get('manager_execution_id')))
             if sources:
                 args = {**args, 'todos': sources}
-        if internal and action in {"delegate", "continue", "deploy", "emergency_repair"} and (autonomy or harnesses.DEFAULT_AUTONOMY) == "ask":
+        if internal and action in {"delegate", "continue", "release", "deploy", "emergency_repair"} and (autonomy or harnesses.DEFAULT_AUTONOMY) == "ask":
             raise refuse("the manager harness autonomy is 'ask': report the result to the owner and wait")
         if fast := args.get("fast", False):
             if fast is not True or action != "delegate":
@@ -183,21 +183,20 @@ class Scheduler:
                 raise ValueError(RESTRICTED)
             if internal:
                 raise refuse("the fast lane needs the owner's own typed message")
-        if parallel := args.get("parallel") or False:  # the owner's request in chat; the button's flag is read below
+        if parallel := args.get("parallel") or False:  # the manager's own judgement; the button's flag is read below
             if parallel is not True or action not in {"delegate", "release"} or fast:
                 raise ValueError("parallel is true or false, and goes only with delegate or release, not with fast")
             if self.restricted:
                 raise ValueError(RESTRICTED)
-            if internal:
-                raise refuse("parallel work needs the owner's own typed message")
-            if not selected_project or not self.owner_turn(params):
-                raise ValueError("Parallel work needs the owner's own typed message in the project's chat")
+            if not internal and not self.owner_turn(params):  # a notice turn: followups.authorize and taint.refusal decide
+                raise ValueError("Parallel work needs a turn of the owner's own typed message or of a trusted worker result")
         moving = action == "continue" and (args.get("model") is not None or args.get("effort") is not None)
         if moving and (internal or not self.owner_turn(params)):
             raise ValueError("Moving a task to another model needs the owner's own typed message")
         if action == "archive_todo" and not internal and not self.owner_turn(params):
             raise ValueError("Only the owner's own typed message can remove a To-Do")
-        # A result notice is not the owner: only reads, idea To-Dos and bounded steps of the owner's request get through.
+        # A result notice is not the owner: only reads, idea To-Dos, bounded steps of the owner's request
+        # and a parallel start of independent queued work get through.
         followup = self.followups.authorize(action, args, selected_project, params) if internal else None
         chain_root = followup.get("root") if followup else params.get("manager_execution_id")
         # A deploy retry or host repair is counted right before it starts, in the same transaction.
@@ -393,9 +392,9 @@ class Scheduler:
                 f"{params['manager_execution_id']}:{project_id}:{hashlib.sha256(args['objective'].encode()).hexdigest()[:12]}",
                 acceptance=args.get("acceptance", ""), selected=selected, model_route=route, todos=args.get("todos"),
                 harness=fast_lane.HARNESS if fast else args.get("harness"), fast=fast, reuse_objective=not (fast or opus),
-                # Only the owner's own message on Main flags it (asked in chat or sent with the button), never a notice turn or an instance.
-                parallel=not internal and not self.restricted and bool(
-                    parallel or self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))),
+                # Never on an instance. The button's flag counts only for the owner's own message.
+                parallel=not self.restricted and bool(
+                    parallel or not internal and self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))),
                 # An auto task has no owner-typed root, so its own notices get no bounded follow-ups (only auto mode).
                 chain_root=None if followup and followup.get("auto") else chain_root,
                 chain_parent=followup and followup["parent"],
@@ -403,7 +402,7 @@ class Scheduler:
                     conn, followup, task_id, params, args["objective"])),
             )
             if parallel and not (task["parallel"] or task["fast"]) and task["state"] == "queued":
-                task = self.tasks.run_beside(task["id"])  # the same objective was already waiting: that task starts beside
+                task = self.tasks.run_beside(task["id"], held=not internal)  # the same objective was already waiting: that task starts beside
             # RULES.md rule 13: an untrusted / outside-content task never runs on Haiku; upgrade now and say so.
             chosen = harnesses.task_choice(self.db, task["id"]) or {}
             if fast:
@@ -460,7 +459,7 @@ class Scheduler:
                     return self.tasks.context(self.tasks.get(task["id"]))  # it keeps its place, or its hold, and moves at its next run
                 task = await self.core.control(task["id"], "continue", None, additions, args.get("acceptance", ""))
             elif parallel:
-                task = self.tasks.run_beside(task["id"])
+                task = self.tasks.run_beside(task["id"], held=not internal)
             else:
                 task = await self.core.control(task["id"], action)
             return self.tasks.context(task)

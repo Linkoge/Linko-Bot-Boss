@@ -133,7 +133,7 @@ async def test_the_flag_is_saved_shown_and_dispatched(system):  # noqa: F811
     task = await scheduler.manager_action(project, params)
     assert task["parallel"] == 1 and Tasks(db).get(task["id"])["parallel"] == 1
     assert Tasks(db).page(project)["tasks"][0]["parallel"] == 1
-    # A message sent without the flag delegates a normal task; a notice turn never flags one.
+    # A message sent without the flag delegates a normal task unless the manager sets it.
     plain = {**params, "arguments": {"action": "delegate", "objective": "Normal work"}, "manager_execution_id": "other"}
     assert (await scheduler.manager_action(project, plain))["parallel"] == 0
     for job in chat.jobs.values():  # the held fixture reply never finishes by itself

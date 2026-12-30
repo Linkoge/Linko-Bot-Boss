@@ -1,5 +1,5 @@
-"""Task-execution core: one queue per project (one running task each, projects in parallel; on Main an owner's
-parallel or fast-lane task may run beside it, at most MAX_PARALLEL), durable repair rounds, a watchdog. See README.md.
+"""Task-execution core: one queue per project (one running task each, projects in parallel; on Main a task flagged
+parallel or a fast-lane task may run beside it, at most MAX_PARALLEL), durable repair rounds, a watchdog. See README.md.
 
 States: queued -> running -> done | failed. `held` is a flag on a queued task (skipped until released); order within
 a project is the only dependency. A worker implements on an isolated branch, the application runs the permanent checks
@@ -49,7 +49,7 @@ from .resume import Resume, restart_wait
 from .runner import STALL_SECONDS, Runner, plain
 
 REPAIR_ROUNDS = 5
-# Parallel send and the fast lane (Main only): such a task may start beside the project's running ones, at most this many.
+# Parallel work and the fast lane (Main only): such a task may start beside the project's running ones, at most this many.
 MAX_PARALLEL = 3
 MAX_SCHEDULE_DAYS = 366  # refuses a mistyped year; the owner can always reschedule
 # A To-Do can contain a 200-character title, a separator and 24000 characters of details.
@@ -371,8 +371,8 @@ class Tasks:
             model_route=None, todos=None, reuse_objective=True, chain_root=None, chain_parent=None, on_create=None,
             harness=None, parallel=False, start_at=None, fast=False):
         """harness: a worker harness id, else the project's default (Coding under Automatic); recorded once and kept (shown = dispatched).
-        parallel: the owner's parallel send or chat request (Main only, checked by the caller): may run beside the project's running
-        tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge.
+        parallel: the manager judged it independent, or the owner's parallel send (Main only, checked by the caller): may run beside
+        the project's running tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge.
         fast: the owner's fast lane (Main only, checked by the caller; fast_lane.py), claimed like parallel but first.
         start_at: the owner's schedule, already checked by start_time()."""
         if not description.strip() or len(description) > MAX_OBJECTIVE_CHARS:
@@ -529,7 +529,9 @@ class Tasks:
                         OR (r.target_task=t.id AND r.state='question'))
                     ORDER BY t.fast DESC,t.queued_at,t.rowid""", (DELETING,)).fetchall():
                 busy = running.get(task["project_id"], 0)
-                beside = parallel and (task["parallel"] or task["fast"]) and busy  # the owner's choice: never waits its turn
+                # Flagged work never waits its turn, except for a running task it was never compared with.
+                beside = parallel and 0 < busy < MAX_PARALLEL and (
+                    task["fast"] or task["parallel"] and not self.uncompared(conn, task["id"], "running"))
                 if busy and task["project_id"] in waiting and not beside:
                     continue
                 if task["deleting"]:
@@ -543,7 +545,7 @@ class Tasks:
                     continue  # waiting for a usage limit or the network: skipped like a hold until its retry time
                 if task["start_at"] and task["start_at"] > now:
                     continue  # scheduled by the owner: skipped the same way, then an ordinary queued task
-                if busy and not (beside and busy < MAX_PARALLEL):
+                if busy and not beside:
                     waiting.add(task["project_id"])  # default: one running task per project, strict order
                     continue
                 # Beside running work the checkout is not updated from GitHub (sync defers while work runs).
@@ -561,9 +563,22 @@ class Tasks:
                 break
         return self.get(claimed) if claimed else None
 
-    def run_beside(self, task_id):
-        """The owner asked in chat (Main only, checked by the caller) to start a waiting task beside the running one: the
-        parallel-send flag, and a hold ends."""
+    @staticmethod
+    def uncompared(conn, task_id, *states):
+        """Whether the project has other work in these states that nobody compared with this flagged task: it joined the queue
+        (again) after this task was flagged, and was not itself flagged while this one was unfinished. An unflagged later
+        task may be waiting precisely because it collides with this one."""
+        return bool(conn.execute(f"""WITH work AS (SELECT id,state,parallel,fast,
+                MAX(queued_at,COALESCE((SELECT MAX(created_at) FROM events WHERE task_id=t.id AND kind='task.deploy_repair'),0)) AS joined,
+                COALESCE((SELECT MAX(created_at) FROM events WHERE task_id=t.id AND kind='task.parallel'),created_at) AS flagged
+                FROM tasks t WHERE state IN ('queued','running') AND project_id=(SELECT project_id FROM tasks WHERE id=?))
+            SELECT 1 FROM work o JOIN work mine ON mine.id=? WHERE o.id<>mine.id AND o.state IN ({','.join('?' * len(states))})
+            AND NOT o.fast AND o.joined>mine.flagged AND NOT (o.parallel AND o.flagged>=mine.joined) LIMIT 1""",
+                                 (task_id, task_id, *states)).fetchone())
+
+    def run_beside(self, task_id, held=True):
+        """The manager judged a waiting task independent (Main only, checked by the caller): it may start beside the running
+        ones. A hold ends too, but only in an owner's turn (held=False refuses it). Repeating the call changes nothing."""
         with self.db.transaction() as conn:
             task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if not task or task_id in self.db.setting("archived_tasks", {}):
@@ -574,7 +589,10 @@ class Tasks:
             now = time.time()
             if task["start_at"] and task["start_at"] > now:
                 raise ValueError("This task waits for the start time the owner set; they can start it now on its card")
-            if task["held"] or not (task["parallel"] or task["fast"]):
+            if task["held"] and not held:
+                raise ValueError("This task is held; only the owner's own typed message releases it")
+            if task["held"] or not task["fast"] and (
+                    not task["parallel"] or self.uncompared(conn, task_id, "queued", "running")):
                 conn.execute("UPDATE tasks SET held=0,parallel=?,revision=revision+1,updated_at=? WHERE id=?",
                              (int(not task["fast"]), now, task_id))
                 self.db.event(conn, "task.parallel", {"released": bool(task["held"])}, task["project_id"], task_id)
@@ -1399,7 +1417,7 @@ class Core:
             return {"reason": "", "merge": {"state": "none", "reason": "no changes"}}
         shared = Path(self.registry.allowed_path(project["path"]))
         task = self.settle_base(task, root, project)
-        # Work that ran beside other tasks of its project (parallel send, fast lane) merges strictly: tested on the current main,
+        # Work that ran beside other tasks of its project (parallel work, fast lane) merges strictly: tested on the current main,
         # fast-forward only (merges stay one at a time under the checkout fence), and a conflict goes back to its
         # worker to redo the change on top of main instead of saving duplicate "(AI version)" copies.
         # So does a branch that began without a commit: the first history of main, made meanwhile, is unrelated to it.
