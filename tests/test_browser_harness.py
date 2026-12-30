@@ -210,6 +210,8 @@ async def test_a_browser_turn_gets_only_browser_tools_on_opus_and_is_untrusted(t
     world = World(tmp_path)
     world.chat.server = server = with_opus(Threads(world.settings))
     world.chat.action_handler = world.scheduler.manager_action
+    conversation = world.chat.conversation(world.project)
+    world.chat.set_context_choice(world.project, conversation["id"], 10)
     harness.save(world.db, world.project, {"manager": "browser"})
     await world.chat.submit(world.project, "Look at my tailnet")
     await asyncio.wait_for(asyncio.gather(*list(world.chat.jobs.values())), 5)
@@ -220,6 +222,7 @@ async def test_a_browser_turn_gets_only_browser_tools_on_opus_and_is_untrusted(t
     assert row["model"] == OPUS and row["effort"] in ("low", "medium", "high")
     prompt = json.loads(server.prompts[-1])
     assert set(prompt["context"]) == {"harness", "browser"} and "worker" not in prompt
+    assert prompt["conversation_history"] == []
     assert "Not isolated" in prompt["context"]["browser"]["warning"]
     assert taint.turn_untrusted(world.db, row["id"])
     # Nothing of the manager's own actions works from it.

@@ -194,6 +194,12 @@ class ChatKeepTick(BaseModel):
     enabled: bool = Field(strict=True)
 
 
+class ChatContextChoice(BaseModel):
+    project_id: str | None = None
+    conversation_id: str = Field(min_length=1, max_length=100)
+    choice: Literal["full", 10, 20, 30]
+
+
 class ChatMessageDeleteBody(BaseModel):
     project_id: str | None = None
     conversation_id: str = Field(min_length=1, max_length=100)
@@ -1178,6 +1184,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def delete_chat_message(body: ChatMessageDeleteBody):
         body.project_id = scope(body.project_id)
         return chat.delete_message(**body.model_dump())
+
+    @app.put("/api/chat/context", dependencies=[Depends(require_owner)])
+    def save_chat_context(body: ChatContextChoice, request: Request):
+        if not owners_page(request):
+            raise HTTPException(403, "Only the owner can change conversation context")
+        return chat.set_context_choice(scope(body.project_id), body.conversation_id, body.choice)
 
     @app.post("/api/chat/clear", dependencies=[Depends(require_owner)])
     def clear_chat(body: ChatResetBody):

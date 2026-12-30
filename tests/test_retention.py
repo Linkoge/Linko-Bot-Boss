@@ -64,8 +64,7 @@ def test_chat_windows_order_search_restart_and_no_full_history_default(chat, mon
     assert restored.saved_history(conversation, search='message 0 ')['messages'][0]['id'] == original[0]['id']
     assert restored.search_history(search='message 0 ')['conversations'][0]['match_count'] == 1
     prompt, _ = restored.prompt(restored.conversation(), 'new question', 'new', 'new-thread', None)
-    assert len(prompt['conversation_history']) == 50
-    assert prompt['conversation_history'][0]['id'] == original[-50]['id']
+    assert [m['id'] for m in prompt['conversation_history']] == ids
 
 
 def test_small_batches_resume_and_age_never_purges(chat):

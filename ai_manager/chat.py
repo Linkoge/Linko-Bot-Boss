@@ -5,7 +5,7 @@ import logging
 import sqlite3
 import time
 import re
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,6 +42,10 @@ from .wiki import CHAT_TOOL as WIKI_TOOL
 from .wiki import NOTE_TOOL, OWNER_TURN, reference_request
 
 CHAT_PAGE_SIZE = 30
+CONTEXT_CHOICE = "chat_context_choice:"
+# Bound the serialized history alone, leaving room for the live request, tools, memory and provider overhead.
+REPLAY_BYTES = 64 * 1024
+OWNER_REPLAY_BYTES = 16 * 1024
 AUTOPILOT_WORD = re.compile(r"auto-?pilot", re.I)  # the owner asks about Autopilot: add its setup note
 # A turn that could not be recorded because the database stayed locked (db.patiently).
 BUSY_UNSENT = "The app's database stayed busy, so nothing was sent to the AI. Please send your message again."
@@ -172,6 +176,17 @@ class Chat:
         if isinstance(last, dict) and type(size := last.get('inputTokens')) is int and size > 0:
             return size
 
+    def context_choice(self, conversation_id):
+        return self.db.setting(CONTEXT_CHOICE + conversation_id, "full")
+
+    def set_context_choice(self, project_id, conversation_id, choice):
+        with self.db.transaction() as conn:
+            if not conn.execute("SELECT 1 FROM conversations WHERE id=? AND context=? AND project_id IS ?",
+                                (conversation_id, project_id or "global", project_id)).fetchone():
+                raise ValueError("Chat changed. Refresh before changing context")
+            project_messaging.save(conn, CONTEXT_CHOICE + conversation_id, choice)
+        return {"context_choice": choice}
+
     def history(self, project_id=None, search="", before=None, since=None, watch=()):
         """Bounded rowid pages. Since returns new rows plus explicitly watched mutable replies."""
         if before and since:
@@ -240,6 +255,7 @@ class Chat:
                             + hidden_message() + ' ORDER BY rowid LIMIT 1', (conversation['id'],))
         return {**({'opus': office_work.opus_state(self.db, project_id)} if self.restricted else {}),
                 'context_tokens': self.context_tokens(conversation['id']),
+                'context_choice': self.context_choice(conversation['id']),
                 'conversation': conversation, 'messages': rows, 'updates': updates,
                 'has_more': more if not incremental else False, 'sync_has_more': more if incremental else False,
                 'incremental': incremental, 'reset': bool(since and not boundary), 'cursor': rows[-1]['id'] if rows else since if incremental else None,
@@ -555,9 +571,47 @@ class Chat:
                 for r in reversed(rows)]
         return prompt, context
 
+    def replay_message(self, row, from_owner):
+        label = taint.label(self.db, row)
+        original = row["content"]
+        if row["role"] == "user":
+            shown = taint.shown(self.db, row, original)
+            content = shown.encode()[:OWNER_REPLAY_BYTES].decode(errors="ignore")
+            truncated = len(content) < len(shown)
+        elif not from_owner and label:
+            # Automatic turns must not act on text planted by outside content.
+            content = "[omitted: untrusted reply]"
+            truncated = False
+        else:
+            content = original[-8000:]
+            truncated = len(content) < len(original)
+        return {**row, **label, "content": content, "content_truncated": truncated,
+                **({"attachments": self.message_attachments(row)} if row["role"] == "user" and not label else {})}
+
+    def replay(self, conversation_id, execution_id, limit, from_owner, admin):
+        """Return the newest eligible messages in chronological order, within the replay budget."""
+        # Admin must never see messages written in the Browser harness.
+        unseen = " AND NOT " + taint.browser_sql() if admin else ""
+        eligible = """conversation_id=? AND NOT """ + hidden_message() + """ AND role!='wiki'
+            AND execution_id IS NOT ? AND (execution_id IS NULL OR
+            (SELECT rowid FROM executions WHERE id=messages.execution_id)<(SELECT rowid FROM executions WHERE id=?))""" + unseen
+        order = " ORDER BY created_at DESC,rowid DESC LIMIT ?"
+        params = (conversation_id, execution_id, execution_id)
+        select = "SELECT id,role,content,execution_id FROM messages WHERE "
+        messages, size = [], 2  # JSON array brackets
+        with closing(self.db.connect()) as conn:
+            for row in conn.execute(select + eligible + order, (*params, limit or -1)):
+                message = self.replay_message(dict(row), from_owner)
+                size += len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()) + bool(messages)
+                if size > REPLAY_BYTES:
+                    break
+                messages.append(message)
+        return list(reversed(messages))
+
     def prompt(self, conversation, content, execution_id, thread_id, prior, admin=None, *,
-               repair_enabled=False, wiki_context=None):
-        source = self.db.one("SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?", (execution_id,))
+               repair_enabled=False, wiki_context=None, context_limit=None):
+        source = self.db.one("""SELECT e.*,t.state AS task_status,t.description,t.blocker,t.rounds,t.merge,t.chain_root
+            FROM executions e JOIN tasks t ON t.id=e.task_id WHERE e.delivery_execution=?""", (execution_id,))
         if source:
             source = {**source, "task_usage": usage_cost.task_line(self.db, source["task_id"]),
                       "task_cost": usage_cost.task_cost(self.db, source["task_id"])}
@@ -603,8 +657,6 @@ class Chat:
             context['host_helper'] = host_helper.context()
         if admin is None:
             admin = self._admin_turn(conversation['project_id'])
-        # One way: an Admin turn's history never holds anything of a Browser turn.
-        unseen = " AND NOT " + taint.browser_sql() if admin else ""
         if admin_api.available(self.restricted) and admin:
             context['admin'] = admin_api.context(self.db)  # only under the Admin harness, on Main
         if self._cloud(conversation['project_id'], admin):
@@ -630,7 +682,17 @@ class Chat:
             context["connected_projects"] = connected
         prompt = {"message": "Internal worker completion; retrieve evidence before deciding next steps." if source else content}
         if source:
+            from .routine_recovery import owner_request
+
             prompt["worker_result"] = result
+            # Preserve the request authorizing this task, even if it has aged out or been archived.
+            # The existing authorization gates still decide which automatic actions are allowed.
+            request = owner_request(self.db, source["chain_root"])
+            if request and not self.db.setting("chat_deleted_message:" + request["id"]):
+                original = request["content"]
+                text = original.encode()[:OWNER_REPLAY_BYTES].decode(errors="ignore")
+                prompt["owner_task_request"] = {"id": request["id"], "content": text,
+                                                "content_truncated": len(text) < len(original)}
         elif from_owner and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
         if (self.messaging and from_owner and self.db.setting(confirm.TYPED + execution_id) is True
@@ -653,38 +715,13 @@ class Chat:
             prompt["worker"] = context["worker"]
             prompt["context"] = {k: v for k, v in context.items() if k != "worker"}
         if not prior:
-            rows = self.db.all(
-                """SELECT id,role,content,execution_id FROM messages WHERE NOT """ + internal_result() + """ AND role!='wiki' AND conversation_id=? AND execution_id IS NOT ?
-                AND (execution_id IS NULL OR execution_id IN
-                    (SELECT id FROM executions WHERE rowid<(SELECT rowid FROM executions WHERE id=?)))""" + unseen + """
-                ORDER BY created_at DESC,rowid DESC LIMIT 50""",
-                (conversation["id"], execution_id, execution_id),
-            )
-            # Keep the latest owner request even across a long automatic worker chain.
-            owner = self.db.one(
-                """SELECT id,role,content,execution_id FROM messages WHERE conversation_id=? AND role='user'
-                AND execution_id IS NOT ? AND (execution_id IS NULL OR execution_id IN
-                (SELECT id FROM executions WHERE rowid<(SELECT rowid FROM executions WHERE id=?)))
-                AND NOT EXISTS(SELECT 1 FROM settings WHERE key=? || messages.execution_id)""" + unseen + """
-                ORDER BY created_at DESC,rowid DESC LIMIT 1""",
-                (conversation["id"], execution_id, execution_id, taint.HANDOFF_KEY),
-            )
-            if owner and owner["id"] not in {r["id"] for r in rows}:
-                rows.append(owner)
-            prompt["conversation_history"] = [
-                {
-                    **r,
-                    # An automatic turn can act without the owner: it never sees what a browsed page may have planted.
-                    **taint.label(self.db, r),
-                    "content": taint.shown(self.db, r, r["content"]) if r["role"] == "user"
-                    else "[omitted: untrusted reply]" if not from_owner and taint.label(self.db, r)
-                    else r["content"][-8000:],
-                    "content_truncated": r["role"] != "user" and len(r["content"]) > 8000,
-                    **({'attachments': self.db.setting('execution_attachments:' + str(r.get('execution_id')), [])}
-                       if r['role'] == 'user' else {}),
-                }
-                for r in reversed(rows)
-            ]
+            prompt["conversation_history"] = self.replay(conversation["id"], execution_id, context_limit,
+                                                         from_owner, admin)
+            # Native tool calls won't be in a rebuilt thread. Preserve references to unfinished delegations.
+            if tasks := self.db.all("""SELECT id,project_id,state
+                FROM tasks WHERE origin_conversation=? AND state IN ('queued','running')
+                ORDER BY updated_at DESC LIMIT 10""", (conversation["id"],)):
+                prompt["outstanding_tasks"] = tasks
         if not from_owner and prior and saved.get('thread_id') == thread_id:
             # Keep the last owner snapshot in the context cache without sending it on internal turns.
             if 'host_incidents' in saved.get('context', {}):
@@ -1055,8 +1092,12 @@ class Chat:
                 wiki_context = None if wiki_peer else await self.wiki.context(conversation["project_id"], conversation["id"])
             schema = hashlib.sha256((instructions + json.dumps(tool, sort_keys=True)
                                      + (json.dumps(extra, sort_keys=True) if extra else "")).encode()).hexdigest()
+            choice = self.context_choice(conversation["id"]) if not marker and not browsing else "full"
+            context_limit = None if choice == "full" else choice
+            if context_limit:
+                schema += ":rolling"  # Full must replay messages sent while the numbered window was in use.
             prior = execution["thread_id"] if marker else conversation["thread_id"]
-            if not marker and self.db.setting("manager_tool_schema:" + conversation["id"]) != schema:
+            if context_limit or (not marker and self.db.setting("manager_tool_schema:" + conversation["id"]) != schema):
                 prior = None
             if prior and isinstance(self.server, ProviderServer):
                 if self.server.thread_provider(prior) != provider_of(route["model"]):
@@ -1164,7 +1205,8 @@ class Chat:
                         await patiently(lambda: self.db.run("INSERT OR IGNORE INTO settings VALUES(?, 'true')",
                                                             (taint.WIKI_REFERENCE + execution_id,)))
                 prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior,
-                                              admin=admin, repair_enabled=repair_enabled, wiki_context=wiki_context)
+                                              admin=admin, repair_enabled=repair_enabled, wiki_context=wiki_context,
+                                              context_limit=context_limit)
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
             if execution["retry_count"]:
                 prompt["recovery"] = (

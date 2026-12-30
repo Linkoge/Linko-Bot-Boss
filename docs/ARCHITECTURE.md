@@ -141,8 +141,16 @@ Audit of the prompts, rules and harness code against Anthropic's harness guidanc
 
 ## 4. Chat memory
 
-Code: `ai_manager/chat_memory.py`. A chat is long; the manager only sees recent messages plus memory. **Compaction**
-turns an old chat into a summary and a few memory items.
+Ordinary manager dispatch in `ai_manager/chat.py` reads the conversation's `chat_context_choice:<id>` setting at
+dispatch. Full reuses a compatible native thread. A numbered choice starts a fresh thread for each turn and
+tags its schema so a later Full turn rebuilds from active history. Replay applies the existing scope and trust
+filters, the selected message count, and a 64 KiB history budget. Outstanding tasks are still available through
+the task tools, with references to unfinished work in rebuilt prompts. A worker result carries its verified owner
+request separately so an automatic turn can follow the right task even after compaction. Browser and scoped
+project-message turns use their own dispatch paths.
+
+**Compaction** in `ai_manager/chat_memory.py` turns an old chat into a summary and a few memory items.
+It reads its own transcript independently of the rolling context selection.
 
 **When it runs.** One click on **Compact** in the chat menu, or automatically once the chat passes the token threshold
 (default 150,000 tokens, estimated as characters / 4; allowed 10,000 to 1,000,000). It runs as a **background job**,

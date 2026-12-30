@@ -442,7 +442,7 @@ Look immediately left of × for the name. When a title includes a page, project 
 
 | Name | Where it opens |
 | --- | --- |
-| Chat menu | ▾ beside ☼. Includes Clear, Archive, Compact, Add to Wiki and AI messages |
+| Chat menu | ▾ beside ☼. Includes Clear, Archive, Compact, Context, Add to Wiki and AI messages |
 | Harness menu | ☼ beside the workspace tabs |
 | Projects | Project row ▾ |
 | Machines | ▦ in the project row |
@@ -2369,6 +2369,14 @@ clearing over an earlier trash and **Empty Trash** ask, because they lose a chat
 Message IDs, attachments, execution evidence, other projects and trash are preserved.
 Permanent coverage: `tests/test_chat_history.py` and `tests/test_archive_browser.py`.
 
+**Context** (below Compact) saves one choice per conversation. **Full** is the default and reuses the provider
+session when possible. **10**, **20**, and **30** send up to that many eligible prior messages to each ordinary
+manager turn. The current request travels separately. Each numbered turn starts a fresh provider session so
+older native history cannot carry over. This can reduce cache reuse. Switching back to Full after a numbered turn
+rebuilds from the active chat, including messages older than the newest 50 when they fit the replay budget.
+The setting controls automatic replay. Saved history, Archive and Compact keep ticks, and Wiki capture each use
+their own rules. Switching the choice only saves the preference.
+
 Opening a chat positions the loaded history at its latest end; streaming, polling, sends and loading older messages preserve
 the reader's scroll position afterwards. Permanent coverage: `tests/test_chat_open_start_browser.py`.
 
@@ -2793,9 +2801,11 @@ rows. Columns and settings keys that the code no longer reads may remain in an o
 History retention uses lossless compression only; there is no 90-day purge. The current chat loads
 its latest **30 messages**; scrolling (or wheeling up) to the top retrieves preceding 30-message
 pages without any visible control in insertion order. Saved-chat pages retain their 50-message **Load earlier messages** pages.
-New manager threads receive the last 50 context
-messages (plus the latest owner request if it falls outside that window); native thread continuity and
-explicit historical search/read actions remain available.
+For fresh ordinary manager threads, replay takes the newest eligible messages that fit in 64 KiB of serialized
+history, up to the selected count in numbered modes. Replay clips prior owner text to 16 KiB and assistant replies
+to their last 8,000 characters. The current request, active memory, and verified original owner request for a
+worker result travel separately. Provider limits still apply. Explicit history search and read actions can retrieve
+earlier messages.
 
 Each loaded project's chat, parsed message nodes, older pages and reading position stay in client memory.
 Switching back shows them synchronously, then immediately syncs in parallel with the portfolio request.

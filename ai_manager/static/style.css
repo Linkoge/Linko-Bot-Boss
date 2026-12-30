@@ -298,6 +298,14 @@ input,textarea,select{accent-color:var(--accent-solid)}
 /* Compact and its Wiki tick share one row, like Restore Trash and its bin. */
 .chat-archive-controls,.chat-compact-controls{display:flex;align-items:center}#chat-menu #archive-chat,#chat-menu #compact-chat{width:auto;flex:1;min-width:0}#chat-menu button.chat-tick{display:flex;align-items:center;justify-content:center;gap:8px;width:auto;min-width:44px;flex:none;padding:10px 5px}#chat-menu button.chat-tick:last-child{padding-right:13px}.chat-tick svg{display:block;width:18px;height:18px;flex:none}.chat-tick[aria-checked=false] .tick-mark{display:none}
 #chat-menu #show-ai-messages{width:100%;justify-content:space-between;padding-inline:12px}
+.chat-context-controls{display:flex;align-items:center}
+.chat-context-controls>span{flex:1;padding-inline-start:12px}
+#chat-menu .chat-context-controls button.chat-tick{gap:3px;padding-inline:3px}
+#chat-menu .chat-context-controls button.chat-tick:last-child{padding-inline-end:9px}
+.chat-context-controls:lang(ka)>span{padding-inline-start:4px}
+#chat-menu .chat-context-controls:lang(ka){font-size:12px}
+#chat-menu .chat-context-controls:lang(ka) button.chat-tick{font-size:inherit;gap:1px}
+#chat-menu .chat-context-controls:lang(ka) button.chat-tick:last-child{padding-inline-end:6px}
 #chat-menu #show-ai-messages[hidden],.hide-ai-messages [data-hide-ai]{display:none}
 .message.project-message{position:relative;background:#182e37;border-left:3px solid #62b5b0;border-radius:8px;padding:8px 12px}
 .project-message:has(>.message-actions:not([open]))>div:first-child{padding-right:28px}

@@ -715,8 +715,11 @@ async function loadHistory(selection=state.selection,before=null){
     for(const watched of watchGroups){
       query.delete('watch');if(watched.length)query.set('watch',watched.join(','));
       do{
+        const contextRevision=typeof chatContextRevision==='number'?chatContextRevision:0;
         const history=await api(`/api/history?${query}`);
         if(selection!==state.selection||project!==state.project||(!before&&request!==state.loadHistoryRequest))return;
+        if(typeof chatContextRevision==='number'&&contextRevision!==chatContextRevision&&
+           history.conversation.id===state.history?.conversation.id)history.context_choice=state.history.context_choice;
         // The chat's start moved (compaction, Archive part): an incremental page cannot show rows placed before the
         // cursor, such as the compaction summary, so the latest page replaces what is shown.
         if(history.incremental&&state.history&&history.first_position!==state.history.first_position){
@@ -1005,6 +1008,7 @@ function updateChatActions(){
   $('compact-chat').disabled=!state.history?.messages.length;if(typeof renderCompactionNotice==='function')renderCompactionNotice();
   if(typeof renderWikiControls==='function')renderWikiControls();
   if(typeof renderKeepTicks==='function')renderKeepTicks();
+  if(typeof renderChatContext==='function')renderChatContext();
   if(typeof renderOpusButton==='function')renderOpusButton();
   updateChatTrashAvailability();
   updateCopyActions();
@@ -1271,6 +1275,9 @@ function renderParallelBadge(row,m){
 async function sendSubmission(bound=null,parallel=false,fast=false){
   if(audioState.session||attachmentState.uploads.has(bound?bound.project_id:state.project))return;
   const project=bound?bound.project_id:state.project,selection=state.selection;
+  const contextSave=typeof chatContextSaves==='undefined'?null:
+    chatContextSaves.get(bound?bound.conversation_id:state.history?.conversation.id)?.saving;
+  if(contextSave&&(!await contextSave||(!bound&&selection!==state.selection)))return;
   if(state.pending.has(project))return;
   let submission=submissions.get(project);
   if(!submission){

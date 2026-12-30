@@ -35,6 +35,55 @@ for(const tick of document.querySelectorAll('#chat-menu [data-keep]')){
     keepTicks.saving??=saveKeepTicks();
   };
 }
+
+const contextTicks=document.querySelectorAll('[data-context-choice]');
+const chatContextSaves=new Map();
+let chatContextRevision=0;
+function renderChatContext(){
+  const id=state.history?.conversation.id;
+  const choice=chatContextSaves.get(id)?.choice??state.history?.context_choice??'full';
+  for(const tick of contextTicks){
+    tick.disabled=!id;
+    tick.setAttribute('aria-checked',String(tick.dataset.contextChoice===String(choice)));
+  }
+}
+async function saveChatContext(conversation,pending){
+  const {id,project_id}=conversation;
+  try{
+    let choice;
+    do{
+      choice=pending.choice;
+      const saved=await api('/api/chat/context',{method:'PUT',body:JSON.stringify({conversation_id:id,project_id,choice})});
+      chatContextRevision++;
+      if(state.history?.conversation.id===id){
+        state.history.context_choice=saved.context_choice;
+        cacheCurrentChat();
+      }
+    }while(pending.choice!==choice);
+    return true;
+  }catch{
+    notice(tr('Conversation context could not be saved.'));
+    return false;
+  }finally{
+    chatContextSaves.delete(id);
+    renderChatContext();
+  }
+}
+for(const tick of contextTicks){
+  tick.onmousedown=event=>event.preventDefault();
+  tick.onclick=()=>{
+    tick.focus({preventScroll:true});
+    if(tick.getAttribute('aria-checked')==='true')return;
+    const conversation=state.history.conversation;
+    const pending=chatContextSaves.get(conversation.id)||{};
+    const value=tick.dataset.contextChoice;
+    pending.choice=value==='full'?value:Number(value);
+    chatContextSaves.set(conversation.id,pending);
+    renderChatContext();
+    pending.saving??=saveChatContext(conversation,pending);
+  };
+}
+
 function compactionQuery(project){const query=new URLSearchParams();if(project)query.set('project_id',project);return query;}
 function showCompactionNotice(project,notice){
   if(project!==state.project)return;
