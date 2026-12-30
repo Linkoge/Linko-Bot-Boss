@@ -238,6 +238,38 @@ def test_saved_terra_stays_pressed_in_manager_picker_without_a_worker_model_butt
         save_worker(page, original['worker'])
 
 
+def test_retained_opus_55_uses_the_opus_button(page, browser_context):
+    original = saved(page)
+    db = Database(browser_context[2] / 'data' / 'manager.sqlite3')
+    favorites = db.setting('manager_favorites')
+    old = {'model': 'claude-opus-5-5', 'effort': 'high'}
+    try:
+        page.evaluate("choice=>api('/api/model-settings',{method:'PUT',body:JSON.stringify(choice)})",
+                      {**original, 'manager': old})
+        open_panel(page)
+        card = page.locator('#manager-choices [data-provider="claude"]')
+        assert card.locator('.model-family').all_inner_texts() == ['Haiku', 'Sonnet', 'Opus']
+        assert pressed(page, '#manager-choices') == ['Opus', 'High']
+        assert card.locator('[data-choice="manager-Opus"]').get_attribute('title') == old['model']
+        choose(page, 'manager-claude-low')
+        assert saved(page)['manager'] == {**old, 'effort': 'low'}
+        choose(page, 'favorite-insert-0')
+        choose(page, 'manager-Sonnet')
+        assert card.locator('.model-family').all_inner_texts() == ['Haiku', 'Sonnet', 'Opus']
+        assert card.locator('[data-choice="manager-Opus"]').get_attribute('title') != old['model']
+        if evidence := os.environ.get('LINKO_OPUS_PICKER_SHOT'):
+            page.locator('#model-dialog').screenshot(path=evidence)
+        choose(page, 'favorite-recall-0')
+        assert saved(page)['manager'] == {**old, 'effort': 'low'}
+        open_panel(page)
+        assert pressed(page, '#manager-choices') == ['Opus', 'Low']
+    finally:
+        db.set_setting('manager_favorites', favorites or [None, None])
+        now = saved(page)
+        page.evaluate("choice=>api('/api/model-settings',{method:'PUT',body:JSON.stringify(choice)})",
+                      {**original, 'revision': now['revision']})
+
+
 def test_repo_toggle_scopes_every_pick_and_discards_local_state(page, browser_context):
     _, _, root = browser_context
     projects = []

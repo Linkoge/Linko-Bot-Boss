@@ -248,7 +248,15 @@ function renderManager(panel=modelPanel,change=changeModels){
   for(const provider of lock?['claude']:providers){
     const info=panel.providers?.[provider];
     if(!info)continue;
-    const choices=lock?lock.choices:info.choices,name=PROVIDER_NAMES[provider];
+    let choices=lock?lock.choices:info.choices;
+    // The retained 5.5 Opus may be present for a favorite or saved selection. Represent the
+    // current selection with the Opus button, keeping its exact model and effort in its title and actions.
+    if(provider==='claude'&&!lock){
+      const retained=choices.find(m=>m.model==='claude-opus-5-5'&&m.name!=='Opus');
+      if(retained)choices=choices.filter(m=>m!==retained).map(m=>
+        m.name==='Opus'&&pair?.model===retained.model?{...retained,name:'Opus'}:m);
+    }
+    const name=PROVIDER_NAMES[provider];
     const card=element('div',undefined,'provider-card');card.dataset.provider=provider;
     const models=modelRow(`Manager ${name} model`),levels=modelRow(`Manager ${name} effort`);
     const selected=choices.find(m=>m.model===pair?.model);
