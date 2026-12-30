@@ -743,7 +743,8 @@ async def test_reply_interrupted_by_a_service_stop_resumes_at_once_after_restart
 
 
 @pytest.mark.asyncio
-async def test_tool_call_waits_for_a_handler_registered_during_startup():
+@pytest.mark.parametrize("turn_id", [None, "turn"])
+async def test_tool_call_waits_for_a_handler_registered_during_startup(turn_id):
     from ai_manager.codex import AppServer
 
     server = AppServer.__new__(AppServer)
@@ -763,7 +764,10 @@ async def test_tool_call_waits_for_a_handler_registered_during_startup():
         server.tool_handlers["t"] = handler
 
     task = asyncio.create_task(register())
-    await server._tool_call({"id": 1, "params": {"threadId": "t"}})
+    params = {"threadId": "t"}
+    if turn_id:
+        params["turnId"] = turn_id
+    await server._tool_call({"id": 1, "params": params})
     await task
     assert replies[0]["result"]["success"] is True
 

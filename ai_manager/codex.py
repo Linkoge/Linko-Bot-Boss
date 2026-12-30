@@ -488,7 +488,8 @@ class AppServer:
 
     async def _tool_call(self, message):
         params = message.get("params", {})
-        diagnostics = self.usage_transport.tool_diagnostics(params)
+        transport = getattr(self, "usage_transport", None)
+        diagnostics = transport.tool_diagnostics(params) if transport else None
         handler = self.tool_handlers.get(params.get("threadId"))
         # During startup/recovery the runner registers its handler just after the thread is loaded: wait briefly.
         for _ in range(0 if handler else TOOL_HANDLER_WAIT * 10):
