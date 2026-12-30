@@ -48,6 +48,8 @@ def board(db, project_id=None, now=None):
     time, then unreported failures."""
     now = now or time.time()
     rows = db.all(f"""SELECT {Tasks.CARD},stage,held,queued_at,rowid AS position,
+        CASE WHEN state='queued' THEN (SELECT substr(p.description,1,70) FROM tasks p
+            WHERE p.id=json_extract(tasks.parallel_with,'$[0]')) END AS partner_title,
         (SELECT status FROM projects p WHERE p.id=tasks.project_id) AS project_status,
         EXISTS(SELECT 1 FROM project_requests r WHERE (r.origin_task=tasks.id
             AND r.state NOT IN ('answer','success','failure','expired')) OR
@@ -65,7 +67,7 @@ def board(db, project_id=None, now=None):
         if row['waiting'] == 'scheduled':
             return (6, row['start_at'], *turn)
         if not row['waiting']:  # a fast task goes first; a parallel one starts beside its project's running one
-            return (1 if row['fast'] or row['parallel'] and row['project_id'] in busy else 2, *turn)
+            return (1 if row['fast'] or row['parallel'] and not row['partner_title'] and row['project_id'] in busy else 2, *turn)
         return ({'retry': 3, 'help': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)
 
     for row in rows:

@@ -124,3 +124,24 @@ def test_parallel_button_sits_left_of_send_and_moves_nothing(page, browser_conte
         db.run("DELETE FROM tasks WHERE project_id=?", (project,))
         page.wait_for_function("()=>document.getElementById('send-parallel').hidden", timeout=15000)
         assert _boxes(page) == before
+
+
+def test_waiting_card_names_partner(page, browser_context):
+    _, _, root = browser_context
+    db = Database(root / 'data/manager.sqlite3')
+    path = root / 'projects' / 'catalog'
+    path.mkdir()
+    project = Registry(db, (root / 'projects',)).add(path)['id']
+    db.run("UPDATE projects SET status='paused' WHERE id=?", (project,))
+    tasks = Tasks(db)
+    partner = tasks.add(project, 'Update product search')
+    paired = tasks.add(project, 'Add CSV export', parallel=True, parallel_with=[partner['id']])
+    page.reload()
+    page.wait_for_function('()=>state.ready&&!!state.history')
+    page.evaluate('id=>selectProject(id)', project)
+    page.locator('[data-view=tasks]').click()
+    card = page.locator(f"#task-list [data-task-id='{paired['id']}']")
+    for width in (393, 1280):
+        page.set_viewport_size({'width': width, 'height': 851})
+        assert 'Runs beside Update product search' in card.inner_text()
+        assert card.bounding_box()['width'] <= width

@@ -331,6 +331,8 @@ class Tasks:
         keys = ("id", "description", "acceptance", "status", "blocker", "lease_owner", "revision", "rounds",
                 "workspace", "workspace_branch", "merge", "retry_at", "start_at", "chain_root", "chain_parent", "parallel", "fast")
         waiting = {"next_worker_route": task["next_worker_route"]} if task.get("next_worker_route") else {}
+        if task.get("parallel_with"):
+            waiting["parallel_with"] = json.loads(task["parallel_with"])
         return {k: task.get(k) for k in keys} | {"worker_route": task.get("worker_route"), "harness": task.get("harness")} | waiting
 
     STATUS = "CASE WHEN held=1 AND state='queued' THEN 'held' ELSE state END"
@@ -369,7 +371,7 @@ class Tasks:
 
     def add(self, project_id, description, origin_conversation=None, request_key=None, acceptance="", selected=None,
             model_route=None, todos=None, reuse_objective=True, chain_root=None, chain_parent=None, on_create=None,
-            harness=None, parallel=False, start_at=None, fast=False):
+            harness=None, parallel=False, start_at=None, fast=False, parallel_with=None):
         """harness: a worker harness id, else the project's default (Coding under Automatic); recorded once and kept (shown = dispatched).
         parallel: the manager judged it independent, or the owner's parallel send (Main only, checked by the caller): may run beside
         the project's running tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge.
@@ -403,12 +405,14 @@ class Tasks:
                     from .todos import Todos
                     Todos(self.db).consume(conn, todos, project_id, previous["id"])
                 return self.get(previous["id"])
+            partners = self.partners(conn, project_id, task_id, parallel_with)
+            parallel = parallel and (not parallel_with or partners is not None)
             conn.execute(
                 """INSERT INTO tasks(id,project_id,description,acceptance,created_at,updated_at,queued_at,state,
-                origin_conversation,request_key,chain_root,chain_parent,parallel,fast,start_at)
-                VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""",
+                origin_conversation,request_key,chain_root,chain_parent,parallel,fast,start_at,parallel_with)
+                VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)""",
                 (task_id, project_id, description, acceptance, now, now, now, origin_conversation, request_key,
-                 chain_root, chain_parent, int(bool(parallel)), int(bool(fast)), start_at))
+                 chain_root, chain_parent, int(bool(parallel)), int(bool(fast)), start_at, partners))
             self.db.event(conn, "task.created", {"objective": description, **({"parallel": True} if parallel else {}),
                                                  **({"fast": True} if fast else {}),
                                                  **({"start_at": start_at} if start_at else {})},
@@ -501,6 +505,8 @@ class Tasks:
                     fields |= {"state": "queued", "queued_at": now, "blocker": "",
                                "stage": "merge" if merge_retry else "work", "requeues": 0,
                                "retry_at": None, "start_at": None, "gate_history": task["gate_history"] if merge_retry else "[]"}
+            if action == "continue" and task["parallel_with"]:
+                fields.update(parallel=0, parallel_with=None)
             sets = ",".join(f"{k}=?" for k in fields)
             conn.execute(f"UPDATE tasks SET {sets},revision=revision+1,updated_at=? WHERE id=?", (*fields.values(), now, task_id))
             self.db.event(conn, "task." + action, {"start_at": fields["start_at"]} if action == "schedule" else {},
@@ -567,16 +573,32 @@ class Tasks:
     def uncompared(conn, task_id, *states):
         """Whether the project has other work in these states that nobody compared with this flagged task: it joined the queue
         (again) after this task was flagged, and was not itself flagged while this one was unfinished. An unflagged later
-        task may be waiting precisely because it collides with this one."""
-        return bool(conn.execute(f"""WITH work AS (SELECT id,state,parallel,fast,
+        task may be waiting precisely because it collides with this one. A partial comparison authorizes only the
+        listed IDs and only while the first is running. It cannot grant blanket approval in the reverse direction."""
+        return bool(conn.execute(f"""WITH work AS (SELECT id,state,parallel,fast,parallel_with,
                 MAX(queued_at,COALESCE((SELECT MAX(created_at) FROM events WHERE task_id=t.id AND kind='task.deploy_repair'),0)) AS joined,
                 COALESCE((SELECT MAX(created_at) FROM events WHERE task_id=t.id AND kind='task.parallel'),created_at) AS flagged
                 FROM tasks t WHERE state IN ('queued','running') AND project_id=(SELECT project_id FROM tasks WHERE id=?))
             SELECT 1 FROM work o JOIN work mine ON mine.id=? WHERE o.id<>mine.id AND o.state IN ({','.join('?' * len(states))})
-            AND NOT o.fast AND o.joined>mine.flagged AND NOT (o.parallel AND o.flagged>=mine.joined) LIMIT 1""",
+            AND ((mine.parallel_with IS NOT NULL AND (
+                NOT EXISTS(SELECT 1 FROM work WHERE state='running' AND id=json_extract(mine.parallel_with,'$[0]'))
+                OR o.id NOT IN (SELECT value FROM json_each(mine.parallel_with)) OR o.joined>mine.flagged))
+              OR (mine.parallel_with IS NULL AND NOT o.fast AND o.joined>mine.flagged
+                  AND NOT (o.parallel AND o.flagged>=mine.joined AND (o.parallel_with IS NULL
+                      OR mine.id IN (SELECT value FROM json_each(o.parallel_with)))))) LIMIT 1""",
                                  (task_id, task_id, *states)).fetchone())
 
-    def run_beside(self, task_id, held=True):
+    @staticmethod
+    def partners(conn, project_id, task_id, ids):
+        if ids is None:
+            return None
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i != task_id for i in ids):
+            raise ValueError("parallel_with needs other task IDs, partner first")
+        available = {r["id"] for r in conn.execute("""SELECT id FROM tasks WHERE project_id=?
+            AND state IN ('queued','running') AND held=0 AND start_at IS NULL""", (project_id,))}
+        return json.dumps([i for i in ids if i in available]) if ids[0] in available else None
+
+    def run_beside(self, task_id, held=True, parallel_with=None):
         """The manager judged a waiting task independent (Main only, checked by the caller): it may start beside the running
         ones. A hold ends too, but only in an owner's turn (held=False refuses it). Repeating the call changes nothing."""
         with self.db.transaction() as conn:
@@ -591,10 +613,14 @@ class Tasks:
                 raise ValueError("This task waits for the start time the owner set; they can start it now on its card")
             if task["held"] and not held:
                 raise ValueError("This task is held; only the owner's own typed message releases it")
+            partners = self.partners(conn, task["project_id"], task_id, parallel_with)
+            if parallel_with and not partners:
+                return self.get(task_id)
             if task["held"] or not task["fast"] and (
-                    not task["parallel"] or self.uncompared(conn, task_id, "queued", "running")):
-                conn.execute("UPDATE tasks SET held=0,parallel=?,revision=revision+1,updated_at=? WHERE id=?",
-                             (int(not task["fast"]), now, task_id))
+                    partners != task["parallel_with"] or
+                    not task["parallel"] or (partners is None and self.uncompared(conn, task_id, "queued", "running"))):
+                conn.execute("UPDATE tasks SET held=0,parallel=?,parallel_with=?,revision=revision+1,updated_at=? WHERE id=?",
+                             (int(not task["fast"]), partners, now, task_id))
                 self.db.event(conn, "task.parallel", {"released": bool(task["held"])}, task["project_id"], task_id)
         return self.get(task_id)
 

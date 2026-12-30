@@ -64,7 +64,8 @@ MANAGER_TOOL = {
                           "why the model and effort fit the operation’s complexity and risk."},
             "harness": {"type": "string", "description": "delegate only: a worker harness id from context harness.worker_options; omit for the project's default worker harness. A task keeps its first harness."},
             "fast": {"type": "boolean", "description": "delegate only: the fast lane (one light worker, no tests or repair rounds, straight to live). Only when the owner's own typed message asks for it. Objective: the short plain order, not a brief. The app reports the result to the owner itself."},
-            "parallel": {"type": "boolean", "description": "delegate, or release for a queued task (held: only when the owner asks): start it beside the project's running work (at most 3). Your own judgement: set it when the job is independent of all running and unfinished work ahead (unknown is not)."},
+            "parallel_with": {"type": "array", "items": {"type": "string"}, "description": "With parallel:true, list only independent task IDs, required running partner first (may still be waiting)."},
+            "parallel": {"type": "boolean", "description": "delegate, or release for a queued task (held: only when the owner asks): start it beside the project's running work (at most 3). Your own judgement: set it when the job is independent of all unfinished work, or specify parallel_with for a subset."},
             "title": {"type": "string"},
             "details": {"type": "string", "description": "To-Do details, or additional instructions for continue; appended alongside objective."},
             "path": {"type": "string"},
@@ -95,6 +96,7 @@ del RESTRICTED_TOOL["inputSchema"]["properties"]["setup"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["job_id"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["fast"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["parallel"]
+del RESTRICTED_TOOL["inputSchema"]["properties"]["parallel_with"]
 del RESTRICTED_TOOL["inputSchema"]["properties"]["rationale"]
 
 
@@ -183,6 +185,9 @@ class Scheduler:
                 raise ValueError(RESTRICTED)
             if internal:
                 raise refuse("the fast lane needs the owner's own typed message")
+        partners = args.get("parallel_with")
+        if partners is not None and args.get("parallel") is not True:
+            raise ValueError("parallel_with requires parallel:true")
         if parallel := args.get("parallel") or False:  # the manager's own judgement; the button's flag is read below
             if parallel is not True or action not in {"delegate", "release"} or fast:
                 raise ValueError("parallel is true or false, and goes only with delegate or release, not with fast")
@@ -387,22 +392,26 @@ class Scheduler:
                 route = fast_delegation(self.db, self.chat.server, project_id) if quick else task_delegation(
                     self.db, self.chat.server, project_id, args["objective"], args.get("acceptance", ""),
                     harness_id=args.get("harness"), selected=selected, model=args.get("model"), effort=args.get("effort"))
+            button = not internal and self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))
+            if button:
+                partners = None
             task = self.tasks.add(
                 project_id, args["objective"], params["conversation_id"],
                 f"{params['manager_execution_id']}:{project_id}:{hashlib.sha256(args['objective'].encode()).hexdigest()[:12]}",
                 acceptance=args.get("acceptance", ""), selected=selected, model_route=route, todos=args.get("todos"),
                 harness=fast_lane.HARNESS if fast else args.get("harness"), fast=fast, reuse_objective=not (fast or opus),
+                parallel_with=partners,
                 # Never on an instance. The button's flag counts only for the owner's own message.
-                parallel=not self.restricted and bool(
-                    parallel or not internal and self.db.setting('execution_parallel:' + str(params.get('manager_execution_id')))),
+                parallel=not self.restricted and bool(parallel or button),
                 # An auto task has no owner-typed root, so its own notices get no bounded follow-ups (only auto mode).
                 chain_root=None if followup and followup.get("auto") else chain_root,
                 chain_parent=followup and followup["parent"],
                 on_create=followup and (lambda conn, task_id: self.followups.reserve(
                     conn, followup, task_id, params, args["objective"])),
             )
-            if parallel and not (task["parallel"] or task["fast"]) and task["state"] == "queued":
-                task = self.tasks.run_beside(task["id"], held=not internal)  # the same objective was already waiting: that task starts beside
+            if parallel and not task["fast"] and task["state"] == "queued" and (
+                    not task["parallel"] or json.loads(task["parallel_with"] or "null") != partners):
+                task = self.tasks.run_beside(task["id"], held=not internal, parallel_with=partners)  # the same objective was already waiting: that task starts beside
             # RULES.md rule 13: an untrusted / outside-content task never runs on Haiku; upgrade now and say so.
             chosen = harnesses.task_choice(self.db, task["id"]) or {}
             if fast:
@@ -459,7 +468,7 @@ class Scheduler:
                     return self.tasks.context(self.tasks.get(task["id"]))  # it keeps its place, or its hold, and moves at its next run
                 task = await self.core.control(task["id"], "continue", None, additions, args.get("acceptance", ""))
             elif parallel:
-                task = self.tasks.run_beside(task["id"], held=not internal)
+                task = self.tasks.run_beside(task["id"], held=not internal, parallel_with=partners)
             else:
                 task = await self.core.control(task["id"], action)
             return self.tasks.context(task)

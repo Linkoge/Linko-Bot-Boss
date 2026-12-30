@@ -657,6 +657,7 @@ function updateTaskCard(row,t){
     else if(running)line.append(element('span',t.phase_label,'task-phase'));
     line.append(element('small',projectName(t.project_id)));
     head.replaceChildren(line,title);
+    if(t.partner_title)head.append(element('small','Runs beside '+t.partner_title.split('\n')[0],'task-harness'));
     if(running&&started){const time=element('p',undefined,'task-time');time.append(timestamp('Started',started),element('span',undefined,'task-elapsed'));head.append(time);}
     if(t.waiting==='scheduled'&&!over)head.append(element('p',undefined,'task-start'));
     const reason=stop?stopReason(stop):taskReason(t);if(reason)head.append(element('p',reason,'task-reason'));

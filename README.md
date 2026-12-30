@@ -62,7 +62,7 @@ and their queue ignores it.
 
 **Parallel work (Main only).** The manager sets the same flag by its own judgement, without asking: `parallel` on `delegate`, or on
 `release` for a task that is already queued (`Tasks.run_beside`; a task with a future start time is refused). It compares the job
-with what is running and unfinished ahead. Independent work starts at once; a likely collision (same files or feature, database
+with every running and waiting task. If only some fit, pass `parallel_with` with their IDs, partner first. Choose a running partner when all running work fits, otherwise the earliest compatible waiting one. The job keeps its queue position but can start early once that partner runs and every running ID is approved. A held, cancelled, failed or finished partner leaves the job in normal order. Independent work starts at once; a likely collision (same files or feature, database
 or schema changes, a need for unfinished work) or an unknown one queues normally, with one sentence why. The owner's explicit
 order wins either way. For a running task `read_task` returns `changed_files`: up to 100 paths changed so far against its base,
 uncommitted ones included, or `status: unknown` when its workspace cannot be read. The judgement is guidance; the limits are code:

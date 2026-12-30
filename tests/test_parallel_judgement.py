@@ -185,3 +185,64 @@ def test_no_text_asks_for_an_owner_request_any_more():
     assert "Your own judgement" in described and "typed message" not in described
     assert "the owner may ask for a task to run beside" not in MANAGER_INSTRUCTIONS
     assert "On Main the manager may run independent work beside it (at most 3)" in MANAGER_INSTRUCTIONS
+
+
+@pytest.mark.asyncio
+async def test_six_joins_only_two_after_restart(lab, act):
+    from ai_manager.core import Tasks
+    from ai_manager.db import Database
+    from ai_manager.task_board import board
+
+    pid = lab.project["id"]
+    ids = [lab.tasks.add(pid, f"Task {i}")["id"] for i in range(1, 6)]
+    six = await act("delegate", objective="Task 6", parallel=True, parallel_with=[ids[1]])
+    assert next(t for t in board(lab.db) if t["id"] == six["id"])["partner_title"] == "Task 2"
+    tasks = Tasks(Database(lab.db.path))
+    assert tasks.claim()["id"] == ids[0]
+    assert tasks.claim() is None
+    lab.db.run("UPDATE tasks SET state='done' WHERE id=?", (ids[0],))
+    assert tasks.claim()["id"] == ids[1]
+    assert tasks.claim(parallel=False) is None
+    assert tasks.claim()["id"] == six["id"]
+    assert tasks.claim() is None
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "hold", "failed", "done"])
+def test_partner_fallback_preserves_fifo(lab, outcome):
+    tasks, pid = lab.tasks, lab.project["id"]
+    partner, ahead = [tasks.add(pid, name)["id"] for name in ("Partner", "Ahead")]
+    last = tasks.add(pid, "Last", parallel=True, parallel_with=[partner])
+    if outcome in ("cancel", "hold"):
+        tasks.control(partner, outcome)
+    else:
+        lab.db.run("UPDATE tasks SET state=? WHERE id=?", (outcome, partner))
+    assert tasks.claim()["id"] == ahead
+    assert tasks.claim() is None
+    lab.db.run("UPDATE tasks SET state='done' WHERE id=?", (ahead,))
+    assert tasks.claim()["id"] == last["id"]
+
+
+def test_pair_checks_every_running_id_and_cap(lab):
+    tasks, pid = lab.tasks, lab.project["id"]
+    one = tasks.add(pid, "One")["id"]
+    two = tasks.add(pid, "Two", parallel=True)["id"]
+    only_two = tasks.add(pid, "Only two", parallel=True, parallel_with=[two])
+    both = tasks.add(pid, "Both", parallel=True, parallel_with=[two, one])
+    tasks.add(pid, "Fourth", parallel=True, parallel_with=[two, one, both["id"]])
+    assert [tasks.claim()["id"] for _ in range(3)] == [one, two, both["id"]]
+    assert tasks.claim() is None
+    assert tasks.get(only_two["id"])["state"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_release_pairs_once_and_owner_can_override(lab, act):
+    tasks, pid = lab.tasks, lab.project["id"]
+    first, partner, last = [tasks.add(pid, name)["id"] for name in ("First", "Partner", "Last")]
+    assert tasks.claim()["id"] == first
+    args = dict(task_id=last, parallel=True, parallel_with=[partner])
+    paired = await act("release", **args)
+    assert paired["parallel_with"] == [partner]
+    assert (await act("release", **args))["revision"] == paired["revision"]
+    assert tasks.claim() is None
+    await act("release", task_id=last, parallel=True)
+    assert tasks.claim()["id"] == last
