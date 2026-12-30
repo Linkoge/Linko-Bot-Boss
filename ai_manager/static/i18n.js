@@ -109,7 +109,7 @@ const KA={
 function currentLanguage(){try{return localStorage.getItem(LANGUAGE_KEY)==='ka'?'ka':'en';}catch{return 'en';}}
 let i18nActive=false;
 function tr(text){return i18nActive&&currentLanguage()==='ka'?(KA[text]??text):text;}
-function trWhole(base){if(/^about [0-9]+k? tokens$/.test(base))return base.replace('about',KA.about).replace('tokens',KA.tokens);const t=base.trim();if(!t||!(t in KA))return base;return base.replace(t,KA[t]);}
+function trWhole(base){if(/^[0-9]+k? tokens$/.test(base))return base.replace('tokens',KA.tokens);const t=base.trim();if(!t||!(t in KA))return base;return base.replace(t,KA[t]);}
 const textRecords=new WeakMap();
 const I18N_ATTRS=['title','aria-label','placeholder'];
 function i18nSkip(node){return !!node.parentElement?.closest('#messages,#reader-content,#wiki-page-title,#wiki-page-content,textarea,script,style,.message');}

@@ -46,7 +46,7 @@ def test_clearing_and_restoring_a_chat_ask_only_before_the_trash_is_replaced(pag
     record_context_usage(browser_context, page.evaluate('state.history.conversation.id'), {'last': {'inputTokens': 12000}})
     page.reload()
     page.wait_for_function('()=>state.history?.messages.length===30')
-    assert page.locator('#chat-context').text_content() == 'about 12k tokens'
+    assert page.locator('#chat-context').text_content() == '12k tokens'
 
     def press(name):
         page.get_by_role('button', name='Chat controls', exact=True).click()

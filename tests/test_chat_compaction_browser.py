@@ -62,7 +62,7 @@ def test_compact_from_the_chat_menu_by_keyboard_compacts_in_the_background(page,
     record_context_usage(browser_context, page.evaluate('state.history.conversation.id'), {'last': {'inputTokens': 12000}})
     page.reload()
     page.wait_for_function('()=>state.history?.messages.length===30')
-    assert page.locator('#chat-context').text_content() == 'about 12k tokens'
+    assert page.locator('#chat-context').text_content() == '12k tokens'
     current = page.evaluate('state.history.conversation.id')
     page.locator('#chat-menu-button').focus()
     page.keyboard.press('ArrowDown')

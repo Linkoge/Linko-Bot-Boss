@@ -18,8 +18,8 @@ def test_context_counts(page, browser_context):
         report = codex.record({'total': {'inputTokens': total}, 'last': {'inputTokens': last}})
     assert report['turn']['inputTokens'] == 140001
     for usage, expected in [
-        (report, 'about 84k tokens'),
-        ({'final': True, 'last': {'inputTokens': 130000}, 'managerLast': {'inputTokens': 7654}}, 'about 7654 tokens'),
+        (report, '84k tokens'),
+        ({'final': True, 'last': {'inputTokens': 130000}, 'managerLast': {'inputTokens': 7654}}, '7654 tokens'),
         ({'final': True, 'last': {'inputTokens': 130000}}, 'Unknown'),
     ]:
         record_context_usage(browser_context, chat, usage)
@@ -27,6 +27,25 @@ def test_context_counts(page, browser_context):
         page.locator('#chat-menu-button').click()
         expect(counter).to_have_text(expected)
         page.keyboard.press('Escape')
+
+
+@pytest.mark.parametrize('width,height', [(390, 844), (1280, 900)])
+def test_chat_counter_in_header(page, browser_context, width, height):
+    page.set_viewport_size(dict(width=width, height=height))
+    chat = page.evaluate('state.history.conversation.id')
+    record_context_usage(browser_context, chat, {'last': {'inputTokens': 30000}})
+    page.evaluate('()=>loadHistory()')
+    page.locator('#chat-menu-button').click()
+    counter = page.locator('#chat-context')
+    expect(counter).to_have_text('30k tokens')
+    title = page.locator('#chat-menu .window-name')
+    assert counter.locator('..').get_attribute('class') == 'window-header'
+    a, b = counter.bounding_box(), title.bounding_box()
+    assert a['x'] + a['width'] <= b['x']
+    assert a['y'] < b['y'] + b['height'] and b['y'] < a['y'] + a['height']
+    assert page.locator('#chat-menu').evaluate('n=>n.scrollWidth <= n.clientWidth')
+    expect(page.locator('#clear-chat')).to_be_visible()
+    expect(page.locator('#usage-button')).to_be_visible()
 
 
 @pytest.mark.parametrize('width,height', [(390, 844), (1280, 900)])

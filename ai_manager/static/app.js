@@ -1002,7 +1002,7 @@ function attachStream(execution,messageId,cursor=0){
 }
 function updateChatActions(){
   const tokens=state.history?.context_tokens;
-  if($('chat-context'))$('chat-context').textContent=tokens?'about '+(tokens>=10000?Math.round(tokens/1000)+'k':String(tokens))+' tokens':'Unknown';
+  if($('chat-context'))$('chat-context').textContent=tokens?(tokens>=10000?Math.round(tokens/1000)+'k':String(tokens))+' tokens':'Unknown';
   const disabled=!state.history?.messages.length||state.pending.has(state.project)||!!state.execution||state.history.messages.some(m=>['queued','streaming','waiting'].includes(m.status));
   for(const id of ['archive-chat','clear-chat'])$(id).disabled=disabled;
   $('compact-chat').disabled=!state.history?.messages.length;if(typeof renderCompactionNotice==='function')renderCompactionNotice();
@@ -1677,6 +1677,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   for(const panel of document.querySelectorAll('dialog:not(#usage-page),#chat-sidebar,[role="dialog"],[role="menu"]')){
     const title=$(panel.getAttribute('aria-labelledby')||'');
     const close=[...panel.querySelectorAll('button')].find(b=>b.textContent==='×');
-    windowHeader(panel,title,close);
+    const header=windowHeader(panel,title,close);
+    if(panel.id==='chat-menu')header.prepend($('chat-context'));
   }
 });

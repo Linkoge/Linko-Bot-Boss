@@ -675,7 +675,7 @@ button.machine-menu-name{min-height:44px;padding:0;border:0;background:transpare
   display:inline-flex;align-items:center;justify-content:center;flex:none;width:36px;min-height:36px;padding:0;margin:0;font-size:22px;line-height:1;
 }
 #chat-menu{max-height:min(calc(var(--app-height,100dvh) - 120px),530px)}
-.context-line{font-size:13px;color:var(--muted);padding:0 10px 4px}
+.context-line{font-size:13px;color:var(--muted);padding-left:10px;white-space:nowrap}
 .shot-viewer .window-header,#usage-page.loading .window-header{position:absolute;top:max(8px,env(safe-area-inset-top));right:8px;background:var(--panel);border-radius:10px;padding-left:8px}
 .shot-viewer .window-header>*,#usage-page.loading .window-header button{position:static}
 #usage-page:not(.loading) .window-header{display:none}
