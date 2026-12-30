@@ -365,8 +365,9 @@ class Database:
         conn.execute("DROP INDEX IF EXISTS one_running_per_project")
         conn.execute("CREATE INDEX IF NOT EXISTS running_per_project ON tasks(project_id) WHERE state='running'")
         # Drop waiting pairings atomically across all completion paths, even a hold followed by immediate release.
-        conn.execute("""CREATE TRIGGER IF NOT EXISTS drop_waiting_pair AFTER UPDATE OF state,held,start_at,description,acceptance ON tasks
-            WHEN NEW.state IN ('done','failed') OR NEW.held OR NEW.start_at IS NOT NULL
+        conn.execute("DROP TRIGGER IF EXISTS drop_waiting_pair")
+        conn.execute("""CREATE TRIGGER drop_waiting_pair AFTER UPDATE OF state,held,description,acceptance ON tasks
+            WHEN NEW.state IN ('done','failed') OR NEW.held
                 OR NEW.description<>OLD.description OR NEW.acceptance<>OLD.acceptance
             BEGIN
                 UPDATE tasks SET parallel=0,parallel_with=NULL

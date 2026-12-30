@@ -479,7 +479,11 @@ class Tasks:
                 fields = {"state": "failed", "blocker": "Cancelled by owner", "held": 0, "start_at": None}
             elif action == "schedule":
                 # It starts in its own turn then, never beside other work, so an earlier parallel send no longer applies.
-                fields = {"start_at": self.start_time(start_at, now), "held": 0, "parallel": 0, "connection_waits": 0}
+                fields = {"start_at": self.start_time(start_at, now), "held": 0, "parallel": 0,
+                          "parallel_with": None, "connection_waits": 0}
+                conn.execute("""UPDATE tasks SET parallel=0,parallel_with=NULL
+                    WHERE project_id=? AND state='queued' AND json_extract(parallel_with,'$[0]')=?""",
+                             (task["project_id"], task_id))
                 if not (task["retry_at"] and task["retry_at"] > now):
                     fields["blocker"] = ""
                 restart_wait(conn, task_id, fields["start_at"])

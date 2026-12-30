@@ -207,12 +207,14 @@ async def test_six_joins_only_two_after_restart(lab, act):
     assert tasks.claim() is None
 
 
-@pytest.mark.parametrize("outcome", ["cancel", "hold", "failed", "done"])
+@pytest.mark.parametrize("outcome", ["cancel", "hold", "schedule", "failed", "done"])
 def test_partner_fallback_preserves_fifo(lab, outcome):
     tasks, pid = lab.tasks, lab.project["id"]
     partner, ahead = [tasks.add(pid, name)["id"] for name in ("Partner", "Ahead")]
     last = tasks.add(pid, "Last", parallel=True, parallel_with=[partner])
-    if outcome in ("cancel", "hold"):
+    if outcome == "schedule":
+        tasks.control(partner, outcome, tasks.get(partner)["revision"], start_at=time.time() + 7200)
+    elif outcome in ("cancel", "hold"):
         tasks.control(partner, outcome)
     else:
         lab.db.run("UPDATE tasks SET state=? WHERE id=?", (outcome, partner))

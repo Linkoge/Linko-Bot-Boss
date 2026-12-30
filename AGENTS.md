@@ -66,3 +66,8 @@ Do: copy the tracked files into a fresh `mktemp -d` Git repo and run those files
 When: you add tests to a browser file whose module-scoped server is signed in to once per test; parallel runs (`-n`) hide it.
 Symptom: the later tests end as `ERROR` in the fixture with `Page.wait_for_function: Timeout 10000ms exceeded` after the login.
 Do: delete the disposable server's `login_attempts` rows before each sign-in, as `tests/test_connections_browser.py` does; run the file without `-n`.
+
+### SQLite triggers and migration fixtures (last helped 2026-12-30)
+When: adding a trigger that references a column introduced by migration.
+Symptom: a fixture recreating an older schema fails with `error in trigger ... after drop column`.
+Do: search tests for `DROP COLUMN` and keep those column references in the application transaction.
