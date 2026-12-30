@@ -250,7 +250,7 @@ function renderManager(panel=modelPanel,change=changeModels){
     if(!info)continue;
     let choices=lock?lock.choices:info.choices;
     // The retained 5.5 Opus may be present for a favorite or saved selection. Represent the
-    // current selection with the Opus button, keeping its exact model and effort in its title and actions.
+    // current selection with the Opus button, preserving its exact model and effort in its title and actions.
     if(provider==='claude'&&!lock){
       const retained=choices.find(m=>m.model==='claude-opus-5-5'&&m.name!=='Opus');
       if(retained)choices=choices.filter(m=>m!==retained).map(m=>

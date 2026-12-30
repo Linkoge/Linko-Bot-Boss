@@ -7,6 +7,11 @@ UI: plain JS/CSS in `ai_manager/static/`. Tests: `tests/` (pytest, plus Playwrig
 
 ## Known pitfalls
 
+### Picker source text guard (last helped 2026-12-30)
+When: editing `ai_manager/static/model-settings.js`, including comments.
+Symptom: `test_no_overlapping_pin_global_or_permitted_pairs_controls` fails on a forbidden substring.
+Do: avoid the guarded substrings in picker source; run `tests/test_model_picker_ui.py`.
+
 ### Browser fixtures inherit the machine role (last helped 2026-12-27)
 When: a disposable browser server copies the application check's environment.
 Symptom: the harness picker has unexpected `Admin` and `Browser` options under Main.
