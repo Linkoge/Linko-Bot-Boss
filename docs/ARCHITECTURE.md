@@ -29,6 +29,9 @@ owner ──chat──▶ manager ──delegate──▶ worker queue ──▶
    without changing saved flags or pairs. `Database.transaction` clears the setting at commit when no running or
    unheld, due queued work remains. Retry delays count as queued work.
    On Main, `tasks.parallel_with` optionally narrows the parallel flag to a JSON list of approved IDs. `Tasks._claim` requires the first partner to be running and checks every other running ID before an early start. The queue keeps its original timestamps.
+   `tasks.prerequisites` is a JSON list of task IDs. `Tasks._claim` skips a task until all of them are done and merged
+   (`stages.py`), so the manager can queue every stage of an owner's request at once. Nothing else is stored: a card's
+   reason and the release after a continued prerequisite follow from those tasks' own rows.
    The **worker** gets its own Git worktree and branch, edits, adds permanent tests and commits.
    Code: `ai_manager/core.py`, `orchestration.py`, `runner.py`, `pipeline.py`, `first_commit.py` (main without a commit).
 4. The application independently runs the **checks**, including the project's permanent tests and fixed smoke suite.
@@ -63,6 +66,7 @@ Other components worth knowing:
 | Settings and paths | `ai_manager/config.py`, `model_settings.py` |
 | Worker isolation (separate Linux user) | `ai_manager/isolation.py`, `acl_repair.py`, `fence.py` |
 | Auto mode and follow-ups; deploy retry and host repair within an owner request | `auto_mode.py`, `followups.py`, `routine_recovery.py` |
+| Stages of one owner request: prerequisites, their reasons, the request as context | `stages.py` |
 | Autopilot (goal loop on a dedicated machine; off by default) | `autopilot.py`, [AUTOPILOT.md](AUTOPILOT.md) |
 | Chat memory and compaction | `chat_memory.py` |
 | Wiki reference context, owner-directed editing, history and publication | `wiki.py`, `wiki_index.py`, `wiki_source.py`, `wiki_files.py`, `wiki_secrets.py`, `wiki_errors.py`, `wiki_migration.py` |

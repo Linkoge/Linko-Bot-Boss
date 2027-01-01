@@ -1,8 +1,8 @@
 """Task-execution core: one queue per project (one running task each, projects in parallel; on Main a task flagged
 parallel or a fast-lane task may run beside it, at most MAX_PARALLEL), durable repair rounds, a watchdog. See README.md.
 
-States: queued -> running -> done | failed. `held` is a flag on a queued task (skipped until released); order within
-a project is the only dependency. A worker implements on an isolated branch, the application runs the permanent checks
+States: queued -> running -> done | failed. `held` is a flag on a queued task (skipped until released). Work runs in
+queue order; a task may also name prerequisite tasks, which must be done and merged first (stages.py). A worker implements on an isolated branch, the application runs the permanent checks
 (the fixed smoke suite plus the test files the branch added or changed), repairs happen in durable rounds (at most 5,
 then the task stops and reports). A passing branch always merges into main; a saved project setup requests the shared deploy script,
 and a project without one gets a Create deploy setup task (deploy_auto.py). A task whose worker harness sets
@@ -28,7 +28,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import browser_tests, cloud_access, delivery, dependencies, fast_lane, fence, isolation, lessons, permissions, project_messaging, project_reads, scratch, session_env, stops, taint, token_diagnostics, writing
+from . import browser_tests, cloud_access, delivery, dependencies, fast_lane, fence, isolation, lessons, permissions, project_messaging, project_reads, scratch, session_env, stages, stops, taint, token_diagnostics, writing
 from .attachments import native_image
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import new_id
@@ -323,6 +323,8 @@ class Tasks:
             raise ValueError("Unknown task")
         selected = self.db.one("SELECT payload FROM events WHERE task_id=? AND kind='task.model_selected' ORDER BY seq DESC LIMIT 1", (task_id,))
         task, route = self.record(row), json.loads(selected["payload"]) if selected else None
+        stages.explain(self.db, task)
+        task["prerequisites"] = json.loads(task["prerequisites"] or "[]")
         return {**task, "worker_route": route, "next_worker_route": next_route(route, task["move"]),
                 "harness": json.loads(row["harness"]) if row["harness"] else None}
 
@@ -333,6 +335,8 @@ class Tasks:
         waiting = {"next_worker_route": task["next_worker_route"]} if task.get("next_worker_route") else {}
         if task.get("parallel_with"):
             waiting["parallel_with"] = json.loads(task["parallel_with"])
+        if task.get("prerequisites"):
+            waiting["dependencies"] = task["prerequisites"]
         return {k: task.get(k) for k in keys} | {"worker_route": task.get("worker_route"), "harness": task.get("harness")} | waiting
 
     STATUS = "CASE WHEN held=1 AND state='queued' THEN 'held' ELSE state END"
@@ -343,7 +347,7 @@ class Tasks:
             blocker,lease_owner,revision,rounds,created_at,updated_at,retry_at,start_at,
             (SELECT history_preview(output) FROM executions e WHERE e.task_id=tasks.id
                 ORDER BY e.rowid DESC LIMIT 1) AS result_summary,
-            json_extract(harness,'$.name') AS harness,parallel,fast"""
+            json_extract(harness,'$.name') AS harness,parallel,fast,prerequisites"""
 
     @staticmethod
     def card(row):
@@ -364,19 +368,26 @@ class Tasks:
                                terminal="state IN ('done','failed')", clock='updated_at',
                                scope=project_id, where=where, params=params, limit=limit, offset=offset,
                                active_order="CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,queued_at,id")
-        return {'tasks': [self.card(row) for row in page.pop('rows')], **page}
+        rows = page.pop('rows')
+        for row in rows:
+            stages.explain(self.db, row)
+            if found := row.pop('prerequisites'):
+                row['dependencies'] = json.loads(found)
+        return {'tasks': [self.card(row) for row in rows], **page}
 
     def list(self, project_id=None):
         return self.page(project_id)['tasks']
 
     def add(self, project_id, description, origin_conversation=None, request_key=None, acceptance="", selected=None,
             model_route=None, todos=None, reuse_objective=True, chain_root=None, chain_parent=None, on_create=None,
-            harness=None, parallel=False, start_at=None, fast=False, parallel_with=None):
+            harness=None, parallel=False, start_at=None, fast=False, parallel_with=None, prerequisites=None, held=False):
         """harness: a worker harness id, else the project's default (Coding under Automatic); recorded once and kept (shown = dispatched).
         parallel: the manager judged it independent, or the owner's parallel send (Main only, checked by the caller): may run beside
         the project's running tasks, at most MAX_PARALLEL at once (claim()); recorded once, shown as a badge.
         fast: the owner's fast lane (Main only, checked by the caller; fast_lane.py), claimed like parallel but first.
-        start_at: the owner's schedule, already checked by start_time()."""
+        start_at: the owner's schedule, already checked by start_time().
+        prerequisites: task ids of this project that must be done and merged first (stages.py). held: queued but not
+        started until the owner releases it, set in the same transaction so it can never start in between."""
         if not description.strip() or len(description) > MAX_OBJECTIVE_CHARS:
             raise ValueError(f"Objective must be 1–{MAX_OBJECTIVE_CHARS} characters")
         if not isinstance(acceptance, str) or len(acceptance) > 12000:
@@ -396,6 +407,12 @@ class Tasks:
                     """SELECT id,project_id FROM tasks WHERE project_id=? AND description=? AND origin_conversation IS ?
                     AND state IN ('queued','running') ORDER BY created_at DESC LIMIT 1""",
                     (project_id, description, origin_conversation)).fetchone()
+                if previous and (prerequisites or held):
+                    current = conn.execute("SELECT state,held,prerequisites FROM tasks WHERE id=?", (previous["id"],)).fetchone()
+                    wanted = stages.check(conn, project_id, prerequisites or [], previous["id"])
+                    if current["prerequisites"] != wanted or held and not (current["state"] == "queued" and current["held"]):
+                        raise ValueError(f"The same objective is already {current['state']} as task {previous['id']} with another "
+                                         "order or hold. Change that task (continue with dependencies, or hold) instead")
                 if previous and request_key:
                     self.db.event(conn, "task.reused", {"request_key": request_key}, project_id, previous["id"])
             if previous:
@@ -405,17 +422,21 @@ class Tasks:
                     from .todos import Todos
                     Todos(self.db).consume(conn, todos, project_id, previous["id"])
                 return self.get(previous["id"])
+            waits_for = stages.check(conn, project_id, prerequisites or [])
             partners = self.partners(conn, project_id, task_id, parallel_with)
             parallel = parallel and (not parallel_with or partners is not None)
             conn.execute(
                 """INSERT INTO tasks(id,project_id,description,acceptance,created_at,updated_at,queued_at,state,
-                origin_conversation,request_key,chain_root,chain_parent,parallel,fast,start_at,parallel_with)
-                VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)""",
+                origin_conversation,request_key,chain_root,chain_parent,parallel,fast,start_at,parallel_with,prerequisites,held)
+                VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?)""",
                 (task_id, project_id, description, acceptance, now, now, now, origin_conversation, request_key,
-                 chain_root, chain_parent, int(bool(parallel)), int(bool(fast)), start_at, partners))
+                 chain_root, chain_parent, int(bool(parallel)), int(bool(fast)), start_at, partners,
+                 waits_for, int(bool(held))))
             self.db.event(conn, "task.created", {"objective": description, **({"parallel": True} if parallel else {}),
                                                  **({"fast": True} if fast else {}),
-                                                 **({"start_at": start_at} if start_at else {})},
+                                                 **({"start_at": start_at} if start_at else {}),
+                                                 **({"dependencies": json.loads(waits_for)} if waits_for else {}),
+                                                 **({"held": True} if held else {})},
                           project_id, task_id)
             if model_route:
                 self.db.event(conn, "task.model_selected", model_route, project_id, task_id)
@@ -437,6 +458,16 @@ class Tasks:
         project = conn.execute("SELECT status FROM projects WHERE id=?", (project_id,)).fetchone()
         if project and project["status"] == "removed":
             raise ValueError("Project was removed; add it again first")
+
+    def set_prerequisites(self, conn, task_id, ids):
+        """Replace what an unfinished or failed task waits for ([] = nothing). Only for an owner's turn (checked by the caller)."""
+        task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if task["state"] == "running":
+            raise ValueError("Task is running, so what it waits for can no longer change")
+        value = stages.check(conn, task["project_id"], ids, task_id)
+        if value != task["prerequisites"]:
+            conn.execute("UPDATE tasks SET prerequisites=?,revision=revision+1,updated_at=? WHERE id=?", (value, time.time(), task_id))
+            self.db.event(conn, "task.dependencies_changed", {"dependencies": ids}, task["project_id"], task_id)
 
     def control(self, task_id, action, revision=None, additions="", acceptance="", start_at=None):
         """hold | release | continue | cancel (a queued task). Cancelling a running task goes through Core.
@@ -503,6 +534,7 @@ class Tasks:
                 for reason in taint.at_creation(additions):  # new outside content makes the task untrusted too
                     taint.mark(self.db, conn, task["project_id"], task_id, reason)
                 conn.execute("DELETE FROM settings WHERE key=?", (stops.KEY + "task:" + task_id,))  # an earlier stop is over
+                conn.execute("DELETE FROM settings WHERE key=?", (stages.STOPPED + str(task["chain_root"]),))
                 if state in {"done", "failed"}:  # counters stay: repair rounds are never reset
                     fields["fast"] = 0  # the fast lane is one quick try; continued work gets the ordinary checks
                     merge_retry = task["stage"] == "merge"
@@ -541,13 +573,14 @@ class Tasks:
             running = {r["project_id"]: r["n"] for r in conn.execute(
                 "SELECT project_id,count(*) AS n FROM tasks WHERE state='running' GROUP BY project_id")}
             waiting = set()  # projects whose earlier queued task cannot start yet: later ones keep their place
-            for task in conn.execute("""SELECT t.*,p.path,p.status AS project_status,
+            for task in conn.execute(f"""SELECT t.*,p.path,p.status AS project_status,
                     EXISTS(SELECT 1 FROM settings WHERE key='one_by_one:'||p.id) AS one_by_one,
                     EXISTS(SELECT 1 FROM settings WHERE key=?||p.id) AS deleting FROM tasks t
                     JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.held=0
                     AND NOT EXISTS(SELECT 1 FROM project_requests r WHERE (r.origin_task=t.id
                         AND r.state NOT IN ('answer','success','failure','expired'))
                         OR (r.target_task=t.id AND r.state='question'))
+                    AND NOT {stages.unmet_sql('t')}
                     ORDER BY (t.fast AND NOT one_by_one) DESC,t.queued_at,t.rowid""", (DELETING,)).fetchall():
                 busy = running.get(task["project_id"], 0)
                 # Flagged work never waits its turn, except for a running task it was never compared with.
@@ -1159,6 +1192,8 @@ class Core:
         selected = self.db.one("SELECT payload FROM events WHERE task_id=? AND kind='task.context' ORDER BY seq DESC LIMIT 1", (task["id"],))
         if selected:
             value["task_context"] = json.loads(selected["payload"])
+        if not fast and not project_messaging.peer_task(task):
+            value["owner_request"] = stages.worker_context(self.db, task)
         if (harnesses.task_choice(self.db, task["id"]) or {}).get("id") in writing.HARNESSES:
             value["writing_style"] = writing.prompt(self.db)  # the owner's samples and punctuation habits
         if self.chunk_reader(task):

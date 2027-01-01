@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import fence, isolation
+from . import fence, isolation, stages
 from .emergency_repair import (
     ANYWAY_SECONDS,
     Job,
@@ -42,6 +42,7 @@ GRACE_SECONDS = 10
 AFTER_MERGE_SECONDS = 30
 WHO = {"owner": "owner", "autopilot": "Autopilot"}
 AFTER_MERGE = "Stopped by owner after the merge; not deployed"
+NO_REQUEST = "That job does not belong to one request of the owner; stop it by its id."
 CHOOSE = "Several jobs match. Ask the owner which one; never choose yourself."
 
 RUN = contextvars.ContextVar("linko_run", default=None)  # the execution whose checks run in this thread (Core._run)
@@ -279,16 +280,54 @@ class Stops:
                 return False
             if revision is not None and task["revision"] != revision:
                 raise ValueError("Task changed; refresh before editing")
-            record = self.begin(conn, "task", task_id, by, route, task["project_id"], task["origin_conversation"], self.title(task))
-            conn.execute("UPDATE tasks SET state='failed',blocker=?,held=0,start_at=NULL,retry_at=NULL,revision=revision+1,"
-                         "updated_at=? WHERE id=?", (blocker(record, ""), time.time(), task_id))
-            self.db.event(conn, "task.cancel", {"by": by, "route": route}, task["project_id"], task_id)
-            started = bool(conn.execute("SELECT 1 FROM executions WHERE task_id=?", (task_id,)).fetchone())
-            if by == "owner":
-                self.pause_goal(conn, task_id)
-        self.settle(record, "stopped", report=stop_report(record["title"], self.recorded(task_id), started=started,
-                                                          notes=self.branch_note(task)))
+            removed = self.remove_queued(conn, task, by, route)
+        self.report_removed(*removed)
         return True
+
+    def remove_queued(self, conn, task, by, route):
+        record = self.begin(conn, "task", task["id"], by, route, task["project_id"], task["origin_conversation"], self.title(task))
+        conn.execute("UPDATE tasks SET state='failed',blocker=?,held=0,start_at=NULL,retry_at=NULL,revision=revision+1,"
+                     "updated_at=? WHERE id=?", (blocker(record, ""), time.time(), task["id"]))
+        self.db.event(conn, "task.cancel", {"by": by, "route": route}, task["project_id"], task["id"])
+        if by == "owner":
+            self.pause_goal(conn, task["id"])
+        return record, task, bool(conn.execute("SELECT 1 FROM executions WHERE task_id=?", (task["id"],)).fetchone())
+
+    def report_removed(self, record, task, started):
+        self.settle(record, "stopped", report=stop_report(record["title"], self.recorded(task["id"]), started=started, notes=[
+            *self.branch_note(task), *stages.stop_note(self.db, task["id"])]))
+
+    async def stop_request(self, root, project_id=None, route="chat"):
+        """Stop every unfinished task of one owner request (chain_root), its waiting stages included, and its pending deploy.
+        All of it is saved in one transaction, so no stage can start in between and a restart carries it on (tick)."""
+        removed, running = [], []
+        with self.db.transaction() as conn:
+            conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (stages.STOPPED + root, json.dumps(time.time())))
+            for task in conn.execute("SELECT * FROM tasks WHERE chain_root=? AND (? IS NULL OR project_id=?) "
+                                     "AND state IN ('queued','running') ORDER BY queued_at,rowid",
+                                     (root, project_id, project_id)).fetchall():
+                if task["state"] == "queued":
+                    removed.append(self.remove_queued(conn, task, "owner", route))
+                    continue
+                running.append(task["id"])
+                if not conn.execute("SELECT 1 FROM settings WHERE key=? AND json_extract(value,'$.state') IN (?,?)",
+                                    (f"{KEY}task:{task['id']}", *OPEN)).fetchone():
+                    self.begin(conn, "task", task["id"], "owner", route, task["project_id"], task["origin_conversation"],
+                               self.title(task))
+                    self.pause_goal(conn, task["id"])
+        for entry in removed:
+            self.report_removed(*entry)
+        await asyncio.gather(*(self.stop("task", task_id, route=route) for task_id in running))
+        from .pipeline import read
+        deploy = (read(self.core.pipeline.root / "request.json") or {}) if self.core.pipeline is not None else {}
+        if deploy.get("task_id") and self.db.one("SELECT 1 FROM tasks WHERE id=? AND chain_root=? AND (? IS NULL OR project_id=?)",
+                                                 (deploy["task_id"], root, project_id, project_id)):
+            deploying = {"title": "Deploy", **await self.stop("deploy", deploy["id"], route=route)}
+        else:
+            deploying = None
+        jobs = [{"title": trim(self.title(self.core.tasks.get(i)), 80), **self.view("task", i)}
+                for i in [record["id"] for record, _, _ in removed] + running] + ([deploying] if deploying else [])
+        return {"status": "stop requested" if jobs else "nothing to stop", "note": "Each job's state is its own.", "jobs": jobs}
 
     @staticmethod
     def title(task):
@@ -435,6 +474,7 @@ class Stops:
                 "The deploy it had requested is being stopped too; the result follows." if deploying else "It was not deployed.")]
         elif merge.get("state") == "delivered":
             notes = ["Its files were already being delivered and are complete."]
+        notes += stages.stop_note(self.db, record["id"])
         report = stop_report(record["title"], self.recorded(record["id"]), remains=remains, anyway=record.get("anyway", False), notes=notes)
         return self.settle(record, "could_not_stop" if remains else "stopped", remains=remains, report=report,
                            outcome=merge.get("state") or "")
@@ -713,6 +753,8 @@ class Stops:
         own = self.candidates(conversation, restricted)
         offer = self.db.setting(OFFER + conversation) or {}
         offered = offer.get("jobs", []) if offer.get("at", 0) > time.time() - ANSWER_SECONDS and offer.get("execution") != execution_id else []
+        if args.get("whole_request"):
+            return await self.request_from_chat(args, selected_project, params, restricted, text, own, offered)
         if args.get("task_id") or args.get("job_id"):
             target = self.locate(args, selected_project, restricted)
         elif len(own) == 1:
@@ -734,6 +776,35 @@ class Stops:
             return self.offer(conversation, execution_id, own if is_own else [*own, {**target, "state": view["state"]}])
         self.db.run("DELETE FROM settings WHERE key=?", (OFFER + conversation,))
         return self.stopped_from_chat(target, await self.stop(target["kind"], target["id"], route="chat"))
+
+    async def request_from_chat(self, args, selected_project, params, restricted, text, own, offered):
+        """`cancel` with whole_request: the named task's request, or this chat's only one. The owner's words must fit it."""
+        from . import confirm, risk
+        conversation, execution_id = params["conversation_id"], params.get("manager_execution_id")
+        roots = {job["id"]: self.core.tasks.get(job["id"])["chain_root"] for job in own if job["kind"] == "task"}
+        if args.get("task_id"):
+            target = self.locate({"task_id": args["task_id"]}, selected_project, restricted)
+            root = self.core.tasks.get(target["id"])["chain_root"]
+        else:
+            found = set(roots.values())
+            if len(found) > 1:
+                return self.offer(conversation, execution_id, own, unnamed=True)
+            root = next(iter(found), None)
+        if not root:
+            raise ValueError(NO_REQUEST)
+        members = [{"kind": "task", "id": row["id"], "title": trim(self.title(row), 80)} for row in self.db.all(
+            "SELECT id,description FROM tasks WHERE chain_root=? AND (? IS NULL OR project_id=?)",
+            (root, selected_project, selected_project))]
+        from .pipeline import read
+        deploying = (read(self.core.pipeline.root / "request.json") or {}).get("task_id") if self.core.pipeline is not None else None
+        others = [job for job in own if (roots[job["id"]] != root if job["kind"] == "task"
+                                         else job["kind"] != "deploy" or deploying not in {m["id"] for m in members})]
+        mine = [job for job in own if job not in others]
+        if (risk.looks_pasted(text) or confirm.not_owner_page(self.db, execution_id) or not (
+                mine and not others or any([job["kind"], job["id"]] in offered or names(text, job, others) for job in members))):
+            return self.offer(conversation, execution_id, own if mine else [*own, *members[:10]])
+        self.db.run("DELETE FROM settings WHERE key=?", (OFFER + conversation,))
+        return await self.stop_request(root, selected_project, route="chat")
 
     def stopped_from_chat(self, target, state):
         context = self.core.tasks.context(self.core.tasks.get(target["id"])) if target["kind"] == "task" else {}

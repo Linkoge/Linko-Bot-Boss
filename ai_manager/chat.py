@@ -14,7 +14,7 @@ from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
 from . import admin_api, browser_agent, cloud_access, confirm, delivery, fast_lane, harness as harnesses, host_helper
-from . import dependencies, lessons, office_work, resume, project_messaging, project_reads, taint, token_diagnostics, usage_cost
+from . import dependencies, lessons, office_work, resume, project_messaging, project_reads, stages, taint, token_diagnostics, usage_cost
 from .usage_base import obj
 from .codex import AppServer, CodexError, TurnUsage, process_start
 from .db import Database, locked, new_id, patiently
@@ -735,11 +735,17 @@ class Chat:
                 text = original.encode()[:OWNER_REPLAY_BYTES].decode(errors="ignore")
                 prompt["owner_task_request"] = {"id": request["id"], "content": text,
                                                 "content_truncated": len(text) < len(original)}
+            if found := stages.manager_context(self.db, source["chain_root"], conversation["project_id"]):
+                prompt["request_stages"] = found
         elif from_owner and (morning := auto.morning(execution_id)):
             prompt["auto_summary"] = morning
         if (self.messaging and from_owner and self.db.setting(confirm.TYPED + execution_id) is True
                 and (updates := self.messaging.updates(execution_id, conversation["id"]))):
             prompt["project_updates"] = updates
+        if from_owner and (queued := self.db.all("SELECT id,substr(description,1,100) AS description,state FROM tasks "
+                                                 "WHERE chain_root=? ORDER BY created_at,rowid LIMIT 20", (execution_id,))):
+            prompt["already_queued"] = {"note": "This turn was interrupted after it queued these tasks. Queue only what is "
+                                                "missing.", "tasks": queued}
         if self.restricted and from_owner:  # about this one message, so outside the thread's context snapshot
             prompt["request_size"] = self.office.request_size(execution_id)
         if prior and saved.get("thread_id") == thread_id:

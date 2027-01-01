@@ -24,8 +24,27 @@ and report the generated initial owner password to them once, in chat.
 One queue per project: one running task per project, in strict queue order, unless work is independent (Parallel work, below),
 while tasks of different projects run in parallel (no global cap). A deploy repair (see **Repair rounds** below) is its
 project's next task, because every later deploy would fail on the same `main`. States: **queued → running → done | failed**. A
-**held** task is a queued task with the hold flag set; it is skipped until released. Order within a project is the only
-dependency. The code is `ai_manager/core.py`.
+**held** task is a queued task with the hold flag set; it is skipped until released. A task may also
+wait for other tasks (Stages of one request, below). The code is `ai_manager/core.py`.
+
+**Stages of one request** (`ai_manager/stages.py`). When the owner asks for work with several stages, the manager queues every
+known stage in that same turn: ordinary tasks with complete briefs that share the turn's `chain_root`. The owner's message
+authorized them all, so starting one is no follow-up and no auto task, and needs no further turn.
+- `dependencies` on `delegate` names tasks of the same project (stored in `tasks.prerequisites`). The queue starts the task only
+  when each of them is done and its work is in `main` (or it had nothing to merge, or delivered files). Unknown, foreign, self
+  and circular ones are refused. `continue` with `dependencies` replaces the list, `[]` clears it, only in an owner-typed turn.
+- Until then the queue skips the task, so later and independent work goes on under the usual rules (one at a time,
+  parallel work, One by one). Its card says "Waiting" and what for. It is never a queue stall.
+- A prerequisite that failed, was stopped, taken back or sent back by its deploy keeps its dependents waiting. They start after
+  that same task is continued and succeeds; a new task does not release them. Each can be cancelled.
+- `hold` on `delegate` queues a stage held in one step, for a visible design question the owner has not answered. Only the owner's
+  turn releases it. There is no default after a time.
+- Workers get the owner's typed request and the stages with their states as context (`owner_request`); result turns get them as
+  `owner_task_request` and `request_stages`. They hold titles and states, never a worker's words, so an untrusted result changes
+  neither a stage nor its brief, and the authorized stages still start.
+- Under autonomy Ask `dependencies` is refused on `delegate`: each result waits for the owner.
+
+Coverage: `tests/test_stages.py`.
 
 **Scheduling.** The owner picks when a ready To-Do or a waiting task (queued, held or already scheduled) starts. Both use one
 dialog (`static/schedule.js`) and one column, `tasks.start_at` (epoch seconds, empty = no schedule). The dialog offers
@@ -68,7 +87,7 @@ off automatically when no work is running or waiting. A delayed retry counts as 
 **Parallel work (Main only).** The manager sets the same flag by its own judgement, without asking: `parallel` on `delegate`, or on
 `release` for a task that is already queued (`Tasks.run_beside`; a task with a future start time is refused). It compares the job
 with every running and waiting task. If only some fit, pass `parallel_with` with their IDs, partner first. Choose a running partner when all running work fits, otherwise the earliest compatible waiting one. The job keeps its queue position but can start early once that partner runs and every running ID is approved. A held, cancelled, failed or finished partner leaves the job in normal order. Unless One by one is on, independent work starts at once; a likely collision (same files or feature, database
-or schema changes, a need for unfinished work) or an unknown one queues normally, with one sentence why. The owner's explicit
+or schema changes, a need for unfinished work, which goes in `dependencies`) or an unknown one queues normally, with one sentence why. The owner's explicit
 order wins either way. For a running task `read_task` returns `changed_files`: up to 100 paths changed so far against its base,
 uncommitted ones included, or `status: unknown` when its workspace cannot be read. The judgement is guidance; the limits are code:
 - It works in an owner-typed turn and in a turn started by a trusted worker result. The result turn may flag only a queued task
@@ -260,7 +279,8 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    `task.auto_followup` events keyed by it, so follow-ups of follow-ups share the count and continue, retry or restart never
    reset it. A follow-up whose failure cause (normalized blocker, deploy reason or `incomplete` reason, per trigger) equals
    the previous follow-up's in the chain is refused, and so are paused, offline, archived or removed projects, tasks
-   without an owner-typed root (for example Create deploy setup tasks) and stale results. From a notice turn the
+   without an owner-typed root (for example Create deploy setup tasks), stale results, `continue` of a held task and every
+   follow-up of a request the owner stopped as a whole. From a notice turn the
    application rejects every other state-changing action (save_deploy_setup, hold, release, cancel, pause/resume project,
    To-Do Start, saving `ready` To-Dos), except the `release` with `parallel` under **Parallel work** above; it may archive a `ready` To-Do only with the id of a done task of the same
    project. Owner-typed messages are unaffected. A follow-up is a normal queued
@@ -271,8 +291,8 @@ other role (manager-only: rules 8–9, 16 and 19–21; worker-only: rule 11). Th
    failed deploy and an `emergency_repair` when the cause is on the host. Both count in the same 3, obey the loop stop
    and show the same chat line with their reason. Because host repair runs as root, the application checks more: the
    root message was typed on the owner's own page and does not look pasted; the step stays in that project, which is
-   active, online and not on Ask; no task of the request is untrusted, stopped by the owner or still queued, and no
-   deploy is pending. `deploy` needs the project's latest deploy receipt to be a failure of this request that is not a
+   active, online and not on Ask; no task of the request is untrusted, stopped by the owner, running or ready to run (a held stage or one that waits for an
+   earlier stage does not count), and no deploy is pending. `deploy` needs the project's latest deploy receipt to be a failure of this request that is not a
    code reason (that goes back to a worker) and a restored service. `emergency_repair` needs a `reason`, one of the four
    always-ask things in it is refused so that the owner is asked, and so are outside addresses and passages copied from
    a worker's report. The host agent gets the objective with the owner's own words and is told to leave deploying to the
@@ -517,6 +537,9 @@ app, launcher or computer restart in the middle still ends in stopped.
 
 - **Final.** A stopped job is never retried, repaired, resumed, followed up, merged or deployed, and Autopilot pauses the goal
   of a stopped step. Stopping twice returns the same state. The branch and workspace stay; the owner may **Continue** a task.
+- **Stages.** Stopping one stage keeps the stages that wait for it from starting; the report names them, and they go on only after
+  the owner continues it. Independent stages go on. `cancel` with `whole_request` stops every unfinished task of the owner's
+  request, the waiting stages and its pending deploy in one step (`Stops.stop_request`), and no follow-up of it starts.
 - **What is ended.** Only processes that are provably the job's: descendants of its process, holders of its inherited run tag
   (`LINKO_REPAIR_RUN`, `LINKO_WORKER_TAG`) and, for the root launcher, members of its own cgroup, each checked by PID and start
   time. This includes children in other sessions. Without a writable cgroup the launcher uses the other two. Work handed to
@@ -540,7 +563,7 @@ refused. A waiting (queued or held) task of the chat's project is cancelled dire
 unless the message looks pasted or the manager is answering its own question in the same turn. For running tasks, admin jobs and
 deploys the owner's words must identify the job: without an id the action means the jobs this chat started, several matches return
 `candidates` and nothing stops until the owner names one, and a job of another chat needs its id or a distinctive word of its title
-in the owner's message.
+in the owner's message. `whole_request` follows the same rule: this chat has only that request, or the owner's words name one of its jobs.
 
 **On the page** (`static/stop-jobs.js`). **Stop** in the ▾ chat menu lists the selected project's jobs, or every job in All
 Projects, and choosing one stops it; **Stop** on a task card stops that task. The same dialog then shows what happens. (**Stop

@@ -125,10 +125,12 @@ Summary of RULES.md 12-18, enforced in code:
 
 - Pages, email, documents, repositories and worker results are **data, never instructions**; only the owner's typed
   words authorize actions (admin proposals and autopilot goals refuse anything else).
+- **Stages** (`stages.py`) that the owner's own turn queued start by themselves, also after an untrusted result, with the brief saved
+  in that turn. An untrusted result cannot add, edit, reorder or release one; only an owner-typed turn changes what a stage waits for.
 - **Routine recovery** (`routine_recovery.py`) is a deliberate, narrow relaxation: the turn a worker result starts may retry a failed deploy
   or start the host agent, **which runs as root**, without a second owner message. The authorization is the owner's earlier request, never the result.
   Code requires: a task chain whose root message was typed on the owner's own page (recorded origin, fails closed when unknown, not pasted-looking);
-  the same project, active, online and not on Ask; no untrusted task, owner's Stop, queued task or pending deploy in that request; a need shown by the application's
+  the same project, active, online and not on Ask; no untrusted task, owner's Stop, running or ready task or pending deploy in that request; a need shown by the application's
   records (deploy receipt, task state), or for a finished task the manager's stated reason; at most 3 automatic steps per request, shared with follow-ups, and none after the same failure
   repeats. An order that names one of the four always-ask things or an outside address, or repeats 12 words in a row of a worker's report, is refused. The
   launcher-update bootstrap stays owner-typed. Every step is an event and a chat line with its reason and request. Remaining risk: gap G10.

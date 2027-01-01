@@ -261,6 +261,7 @@ class Database:
                 ("parallel", "INTEGER NOT NULL DEFAULT 0"),  # flagged parallel (Main only): may run beside others
                 ("fast", "INTEGER NOT NULL DEFAULT 0"),  # owner's fast lane (Main only): no tests or repair rounds (fast_lane.py)
                 ("start_at", "REAL"),  # owner's schedule: not before this time; never the recovery wait `retry_at`
+                ("prerequisites", "TEXT"),  # JSON task IDs that must be done and merged first (stages.py)
                 ("move", "TEXT"),  # the provider or pair the owner asked for, applied at the next run (model_settings.py)
             ):
                 if name not in task_columns:

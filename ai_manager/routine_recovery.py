@@ -16,7 +16,7 @@ import json
 import re
 import time
 
-from . import confirm, harness, risk, sensitive, taint
+from . import confirm, harness, risk, sensitive, stages, taint
 from .db import new_id
 from .emergency_repair import Repair
 
@@ -98,6 +98,8 @@ class Recovery:
         """The owner stopped a task, a deploy or a host repair of this request."""
         if self.db.one("SELECT 1 FROM tasks WHERE chain_root=? AND state='failed' AND blocker LIKE 'Cancelled by%'", (root,)):
             return True
+        if self.db.setting(stages.STOPPED + root):
+            return True
         return any(self.db.setting("stop:host:" + step["job"]) for step in self.followups.used(root) if step.get("job"))
 
     def expired(self, receipt):
@@ -153,7 +155,9 @@ class Recovery:
             raise refuse("the owner stopped work of this request; only the owner continues it")
         if self.untrusted(root):
             raise refuse("a task of this request touched outside content (RULES.md rule 15)")
-        if self.db.one("SELECT 1 FROM tasks WHERE chain_root=? AND state IN ('queued','running')", (root,)):
+        # A stage that waits for the owner's answer or for the very work that failed is not work in progress.
+        if self.db.one(f"""SELECT 1 FROM tasks t WHERE chain_root=? AND (state='running' OR
+                (state='queued' AND held=0 AND NOT {stages.unmet_sql('t')}))""", (root,)):
             raise refuse("the normal queue is still working on this request; wait for its result")
         if self.followups.pipeline.pending():
             raise refuse("a deploy is already requested; wait for its result")

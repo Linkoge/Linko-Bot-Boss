@@ -19,7 +19,7 @@ import json
 import re
 import time
 
-from . import sensitive
+from . import sensitive, stages
 from .core import REPAIR_ROUNDS
 from .routine_recovery import ACTIONS as RECOVERY
 from .routine_recovery import AFTER_REPAIR, Recovery
@@ -205,6 +205,10 @@ class Followups:
         source = self.source(params.get("manager_execution_id"))
         if source and source["state"] == "failed" and source["blocker"].startswith("Cancelled by owner"):
             raise refuse("the owner stopped that task: no repair rounds or follow-ups")
+        if source and source["chain_root"] and self.db.setting(stages.STOPPED + source["chain_root"]):
+            raise refuse("the owner stopped this whole request")
+        if action == "continue" and args.get("dependencies") is not None:
+            raise refuse("only the owner's typed message changes what a task waits for")
         if self.recovery.step_of_turn(params.get("manager_execution_id")):
             raise refuse("this result already started a recovery step; wait for its outcome")
         if args.get("followup_trigger") == "auto":
@@ -222,11 +226,13 @@ class Followups:
         if source["state"] not in {"done", "failed"}:
             raise refuse("the result is no longer current")
         if action == "continue":
-            task = self.db.one("SELECT project_id,chain_root,state,blocker FROM tasks WHERE id=?", (args.get("task_id"),))
+            task = self.db.one("SELECT project_id,chain_root,state,blocker,held FROM tasks WHERE id=?", (args.get("task_id"),))
             if not task or task["project_id"] != project_id or task["chain_root"] != source["chain_root"]:
                 raise refuse("continue is only for a task of the same request")
             if task["state"] == "failed" and task["blocker"].startswith("Cancelled"):
                 raise refuse("that task was stopped; only the owner continues it")
+            if task["state"] == "queued" and task["held"]:
+                raise refuse("that task is held; only the owner's typed message releases it")
         elif args.get("task_id"):
             raise refuse("use continue to add instructions to an existing task")
         trigger = args.get("followup_trigger")

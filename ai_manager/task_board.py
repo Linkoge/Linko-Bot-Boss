@@ -6,6 +6,7 @@ fails silently. Older tasks stay in the database and are read through the manage
 """
 import time
 
+from . import stages
 from .core import Tasks
 from .model_settings import model_display_name
 from .progress import REPORT_WINDOW, activity, task_phase
@@ -39,8 +40,8 @@ def waits_for(task, now):
         return 'scheduled'  # in a paused project too: the card then says both
     if task['project_status'] != 'active':
         return 'project'
-    if task.get('waiting_on_project'):
-        return 'help'
+    if task.get('waiting_on_project') or task.get('waiting_on_stage'):
+        return 'help'  # the card shows "Waiting" and the reason from `blocker`
     return 'retry' if task['retry_at'] and task['retry_at'] > now else ''
 
 
@@ -75,6 +76,7 @@ def board(db, project_id=None, now=None):
         return ({'retry': 3, 'help': 3, 'project': 4, 'held': 5}[row['waiting']], row['retry_at'] or 0, *turn)
 
     for row in rows:
+        row['waiting_on_stage'] = stages.explain(db, row)
         row['waiting'] = waits_for(row, now) if row['state'] == 'queued' else ''
     rows.sort(key=order)
     lined_up = set()
@@ -90,7 +92,7 @@ def board(db, project_id=None, now=None):
         if row['state'] == 'running':
             row['phase'], row['phase_label'] = (
                 task_phase(db, {**row, 'turn_id': run['turn_id']}) if run else ('agent', 'Starting'))
-        for internal in ('stage', 'held', 'queued_at', 'position', 'waiting_on_project'):
+        for internal in ('stage', 'held', 'queued_at', 'position', 'waiting_on_project', 'waiting_on_stage', 'prerequisites'):
             del row[internal]
     return rows
 

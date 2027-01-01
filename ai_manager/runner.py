@@ -18,7 +18,7 @@ import logging
 import time
 from datetime import datetime, timezone
 
-from . import fence, resume
+from . import fence, resume, stages
 from .model_settings import pinned_assignment
 from .providers import provider_of
 from .recovery import (
@@ -73,14 +73,14 @@ class Runner:
 
     def starved(self):
         """Eligible queued work in a project that has nothing running, and no deploy pending (a held, paused or
-        scheduled task, a running task of the same project or a deploy is a reason)."""
+        scheduled task, one that waits for an earlier stage, a running task of the same project or a deploy is a reason)."""
         core = self.core
         if core.pipeline.pending():
             return None
         now = time.time()
-        return core.db.one("""SELECT t.* FROM tasks t JOIN projects p ON p.id=t.project_id
+        return core.db.one(f"""SELECT t.* FROM tasks t JOIN projects p ON p.id=t.project_id
             WHERE t.state='queued' AND t.held=0 AND p.status='active' AND COALESCE(t.retry_at,0)<=?
-            AND COALESCE(t.start_at,0)<=?
+            AND COALESCE(t.start_at,0)<=? AND NOT {stages.unmet_sql('t')}
             AND NOT EXISTS(SELECT 1 FROM project_requests r WHERE (r.origin_task=t.id
                 AND r.state NOT IN ('answer','success','failure','expired')) OR (r.target_task=t.id AND r.state='question'))
             AND NOT EXISTS(SELECT 1 FROM tasks r WHERE r.state='running' AND r.project_id=t.project_id)

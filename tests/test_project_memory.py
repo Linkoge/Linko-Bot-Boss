@@ -144,7 +144,6 @@ async def test_workers_receive_focused_acceptance_and_selected_context_only(syst
                 "objective": "Fix selected feature",
                 "acceptance": "Regression passes",
                 "constraints": ["Preserve listener"],
-                "dependencies": ["Existing API"],
                 "selected_context": ["One relevant decision"],
             },
         },
@@ -156,7 +155,6 @@ async def test_workers_receive_focused_acceptance_and_selected_context_only(syst
     assert prompt["acceptance_criteria"] == "Regression passes"
     assert prompt["task_context"] == {
         "constraints": ["Preserve listener"],
-        "dependencies": ["Existing API"],
         "selected_context": ["One relevant decision"],
     }
     assert "project_brief" not in prompt and "owner_notes" not in prompt and "global_instructions" not in prompt

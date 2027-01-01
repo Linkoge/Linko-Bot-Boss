@@ -49,7 +49,9 @@ MANAGER_TOOL = {
             "conversation_id": {"type": "string"},
             "acceptance": {"type": "string"},
             "constraints": {"type": "array", "items": {"type": "string"}},
-            "dependencies": {"type": "array", "items": {"type": "string"}},
+            "dependencies": {"type": "array", "maxItems": 20, "items": {"type": "string"}, "description": "delegate: IDs of tasks of this project (as delegate returned them) that must be done and merged before this one starts; the application enforces it. continue, owner-typed turn only: replaces that list, [] clears it."},
+            "hold": {"type": "boolean", "description": "delegate only: queue it held, until the owner's answer; then release it."},
+            "whole_request": {"type": "boolean", "description": "cancel only, when the owner stops the whole request: every unfinished task of it. With task_id naming any one of them, or without when this chat has only that request."},
             "selected_context": {"type": "array", "items": {"type": "string"}},
             "objective": {"type": "string"},
             "task_id": {"type": "string"},
@@ -195,6 +197,19 @@ class Scheduler:
                 raise ValueError(RESTRICTED)
             if not internal and not self.owner_turn(params):  # a notice turn: followups.authorize and taint.refusal decide
                 raise ValueError("Parallel work needs a turn of the owner's own typed message or of a trusted worker result")
+        if args.get("dependencies") is not None:
+            if action not in {"delegate", "continue"} or fast:
+                raise ValueError("dependencies goes only with delegate or continue, not with fast")
+            if action == "delegate" and args["dependencies"] and (autonomy or harnesses.DEFAULT_AUTONOMY) == "ask":
+                raise ValueError("Autonomy is Ask, so later stages do not start on their own: queue the first one, report its "
+                                 "result and wait for the owner")
+            if action == "continue" and not internal and not self.owner_turn(params):
+                raise ValueError("Only the owner's own typed message changes what a task waits for")
+        if hold := args.get("hold") or False:
+            if hold is not True or action != "delegate" or fast:
+                raise ValueError("hold is true or false, and goes only with delegate, not with fast")
+        if args.get("whole_request") and action != "cancel":
+            raise ValueError("whole_request goes only with cancel")
         moving = action == "continue" and (args.get("model") is not None or args.get("effort") is not None)
         if moving and (internal or not self.owner_turn(params)):
             raise ValueError("Moving a task to another model needs the owner's own typed message")
@@ -362,7 +377,7 @@ class Scheduler:
             return {"records":rows[:20], "next_offset":offset+20 if len(rows)>20 else None}
         if action == "read_project":
             return project
-        selected = {k: args[k] for k in ("constraints", "dependencies", "selected_context") if args.get(k)}
+        selected = {k: args[k] for k in ("constraints", "selected_context") if args.get(k)}
         if action in {'delegate', 'continue'}:
             attachments = self.db.setting('execution_attachments:' + params['manager_execution_id'], [])
             if attachments:
@@ -400,7 +415,7 @@ class Scheduler:
                 f"{params['manager_execution_id']}:{project_id}:{hashlib.sha256(args['objective'].encode()).hexdigest()[:12]}",
                 acceptance=args.get("acceptance", ""), selected=selected, model_route=route, todos=args.get("todos"),
                 harness=fast_lane.HARNESS if fast else args.get("harness"), fast=fast, reuse_objective=not (fast or opus),
-                parallel_with=partners,
+                parallel_with=partners, prerequisites=args.get("dependencies"), held=hold,
                 # Never on an instance. The button's flag counts only for the owner's own message.
                 parallel=not self.restricted and bool(parallel or button),
                 # An auto task has no owner-typed root, so its own notices get no bounded follow-ups (only auto mode).
@@ -409,7 +424,7 @@ class Scheduler:
                 on_create=followup and (lambda conn, task_id: self.followups.reserve(
                     conn, followup, task_id, params, args["objective"])),
             )
-            if parallel and not task["fast"] and task["state"] == "queued" and (
+            if parallel and not hold and not task["fast"] and task["state"] == "queued" and (
                     not task["parallel"] or json.loads(task["parallel_with"] or "null") != partners):
                 task = self.tasks.run_beside(task["id"], held=not internal, parallel_with=partners)  # the same objective was already waiting: that task starts beside
             # RULES.md rule 13: an untrusted / outside-content task never runs on Haiku; upgrade now and say so.
@@ -447,6 +462,8 @@ class Scheduler:
                         (params["manager_execution_id"], task["id"])).fetchone()
                     if previous:
                         return self.tasks.context(task)  # replayed call
+                    if args.get("dependencies") is not None:
+                        self.tasks.set_prerequisites(conn, task["id"], args["dependencies"])
                     if followup:
                         self.followups.reserve(conn, followup, task["id"], params, additions or args.get("reason", ""))
                     if args.get("todos"):
@@ -464,6 +481,9 @@ class Scheduler:
                         self.db.event(conn, "task.move_requested", move, project_id, task["id"], params["manager_execution_id"])
                         state = conn.execute("SELECT state FROM tasks WHERE id=?", (task["id"],)).fetchone()["state"]
                     self.db.event(conn, "manager.continued", {"call_id": params["callId"]}, project_id, task["id"], params["manager_execution_id"])
+                if (args.get("dependencies") is not None and not move and task["state"] == "queued"
+                        and not (additions or args.get("acceptance"))):
+                    return self.tasks.context(self.tasks.get(task["id"]))  # only what it waits for changed: a hold stays
                 if move and state in {"queued", "running"} and not (additions or args.get("acceptance")):
                     return self.tasks.context(self.tasks.get(task["id"]))  # it keeps its place, or its hold, and moves at its next run
                 task = await self.core.control(task["id"], "continue", None, additions, args.get("acceptance", ""))
