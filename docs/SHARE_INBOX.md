@@ -184,6 +184,8 @@ metadata and bounded previews without handing out filesystem paths. It can
 preview UTF-8 text, DOCX main-document text, the first few pages of PDF text
 with `pdftotext`, and reduced photos or a video frame for supported formats with
 `ffmpeg`. Preview support depends on the format and available local binaries.
+Parsers run with memory, CPU, descriptor and no-write limits and are stopped after
+15 seconds per run; the service log names why one gave no preview.
 Unrecognized and unsupported originals remain downloadable unchanged. The
 manager uses a separate native turn for the tool. Once it reads inbox data it
 can answer or ask for clarification, and any subsequent application action requires a

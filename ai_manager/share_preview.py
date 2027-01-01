@@ -1,5 +1,6 @@
 """Bounded, opt-in views for the manager. Files and names never become owner instructions."""
 import asyncio
+import logging
 import re
 import time
 import zipfile
@@ -19,6 +20,8 @@ REASON = 'read untrusted Android share inbox data'
 TEXT_BYTES = 16 * 1024
 IMAGE_BYTES = MIB
 PAGE = 16
+PARSE_SECONDS = 15  # per parser run; a loaded or swapping host can stall one for seconds
+LOG = logging.getLogger(__name__)
 TOOL = {
     'name': 'share_inbox',
     'description': 'Find recent files shared into this chat, or preview one original by its exact file ID. Use '
@@ -66,15 +69,20 @@ async def command(file, limit, *args):
             'prlimit', '--as=536870912', '--cpu=4', '--fsize=0', '--nofile=64', '--', *args,
             stdin=file, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
-    except OSError:
+    except OSError as error:
+        LOG.warning('Share preview parser %s did not start: %s', args[0], error)
         return None
     try:
-        async with asyncio.timeout(6):
+        async with asyncio.timeout(PARSE_SECONDS):
             try:
                 return await process.stdout.readexactly(limit + 1)
             except asyncio.IncompleteReadError as error:
-                return error.partial if await process.wait() == 0 else None
+                if await process.wait() == 0:
+                    return error.partial
+                LOG.warning('Share preview parser %s failed with status %s', args[0], process.returncode)
+                return None
     except TimeoutError:
+        LOG.warning('Share preview parser %s exceeded %s s', args[0], PARSE_SECONDS)
         return None
     finally:
         if process.returncode is None:
@@ -111,7 +119,9 @@ async def media_preview(file, fmt):
                              '-i', 'fd:' if protocol == 'fd' else 'pipe:0',
                              '-map', '0:v:0', '-frames:v', '1', '-vf',
                              "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease",
-                             '-c:v', 'png', '-f', 'image2pipe', 'pipe:1')
+                             # The first -threads covers only the decoder. By default the PNG encoder starts a thread
+                             # per core, and their stacks and heaps can exceed the address space limit above.
+                             '-threads', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1')
         if data and len(data) <= IMAGE_BYTES:
             return data
     return None

@@ -338,10 +338,45 @@ def test_mp4_preview_uses_only_inherited_file_data(tmp_path):
     video = tmp_path / 'clip.mp4'
     subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=32x32:d=0.3',
                     '-c:v', 'mpeg4', '-movflags', '+faststart', str(video)],
-                   timeout=10, check=True, capture_output=True)
+                   timeout=60, check=True, capture_output=True)
     item = {'id': 'v', 'name': 'clip.mp4', 'mime': 'video/mp4', 'batch_id': 'b',
             'received_at': 100, 'batch_received_at': 100, 'size': video.stat().st_size}
     with video.open('rb', buffering=0) as file:
         result = asyncio.run(share_preview.preview(file, item))
     assert result.metadata['untrusted_data']['preview'] == 'First decodable video frame'
     assert result.images[0].startswith(b'\x89PNG\r\n\x1a\n')
+
+
+def test_preview_encoder_threads_do_not_grow_with_the_host(tmp_path, monkeypatch):
+    # ffmpeg's default of one PNG encoder thread per core does not fit the parser's address space limit.
+    commands = []
+
+    async def parser(file, limit, *args):
+        commands.append(args)
+
+    monkeypatch.setattr(share_preview, 'command', parser)
+    photo = tmp_path / 'photo'
+    photo.write_bytes(PNG)
+    with photo.open('rb', buffering=0) as file:
+        asyncio.run(share_preview.media_preview(file, 'png_pipe'))
+    output = commands[0][commands[0].index('-i'):]
+    assert output[output.index('-threads') + 1] == '1'
+
+
+def test_slow_preview_parser_is_stopped_reaped_and_reported(tmp_path, monkeypatch, caplog):
+    if not shutil.which('prlimit', path='/usr/bin:/bin'):
+        pytest.skip('Optional media preview binaries missing')
+    processes, spawn = [], asyncio.create_subprocess_exec
+
+    async def record(*args, **kwargs):
+        processes.append(await spawn(*args, **kwargs))
+        return processes[-1]
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', record)
+    monkeypatch.setattr(share_preview, 'PARSE_SECONDS', .2)
+    source = tmp_path / 'source'
+    source.write_bytes(b'x')
+    with source.open('rb', buffering=0) as file:
+        assert asyncio.run(share_preview.command(file, 10, 'sleep', '30')) is None
+    assert processes[0].returncode is not None
+    assert 'sleep exceeded 0.2 s' in caplog.text
