@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import uuid
+import weakref
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
@@ -215,10 +216,22 @@ def new_id() -> str:
     return uuid.uuid4().hex
 
 
+IDLE_CONNECTIONS = 2  # read connections kept open per Database
+
+
+def _close_idle(idle):
+    while idle:
+        idle.pop()[0].close()
+
+
 class Database:
+    _idle = None  # stays so where __init__ is skipped (ExistingDatabase): every read opens and closes its own
+
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._idle = []  # (connection, identity of the file it opened), for reading()
+        weakref.finalize(self, _close_idle, self._idle)
         with closing(self.connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
@@ -419,9 +432,9 @@ class Database:
             conn.rollback()
             raise
 
-    def connect(self):
+    def connect(self, **options):
         wait = _busy.get()
-        conn = sqlite3.connect(self.path, timeout=wait)
+        conn = sqlite3.connect(self.path, timeout=wait, **options)
         install_history(conn)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
@@ -452,8 +465,47 @@ class Database:
         with self.transaction() as conn:
             conn.execute(sql, params)
 
+    def close(self):
+        """Close the kept read connections; the next read opens a new one."""
+        if self._idle is not None:
+            _close_idle(self._idle)
+
+    @contextmanager
+    def reading(self):
+        """A connection for one read, kept for the next one: every new one parses the whole schema again (~1 ms).
+
+        It holds no transaction and no lock between reads. A database file that was replaced gets a new connection."""
+        if self._idle is None:
+            with closing(self.connect()) as conn:
+                yield conn
+            return
+        status = os.stat(self.path)
+        identity = (status.st_dev, status.st_ino)
+        try:
+            conn, opened = self._idle.pop()  # one thread at a time: pop takes it out of reach of the others
+        except IndexError:
+            conn, opened = None, identity
+        if conn is not None and opened != identity:
+            conn.close()
+            conn = None
+        if conn is None:
+            conn = self.connect(check_same_thread=False)
+        else:
+            conn.execute(f"PRAGMA busy_timeout={int(_busy.get() * 1000)}")
+        try:
+            yield conn
+            if conn.in_transaction:  # closing used to discard a write made through all()
+                conn.rollback()
+        except BaseException:
+            conn.close()
+            raise
+        if len(self._idle) < IDLE_CONNECTIONS:
+            self._idle.append((conn, identity))
+        else:
+            conn.close()
+
     def all(self, sql: str, params=()) -> list[dict]:
-        with closing(self.connect()) as conn:
+        with self.reading() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
     def one(self, sql: str, params=()) -> dict | None:

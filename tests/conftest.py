@@ -2,11 +2,14 @@
 import gc
 import os
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
-# Smoke takes ~38s (253 tests, temp dir on disk, cold bytecode cache) with 3 of 4 CPUs busy elsewhere, more on a busier host.
+# Smoke (344 tests, 4-core host, cold bytecode cache) takes about 47-51s of CPU: ~60s of wall time at load 3, but
+# 95-140s at load 10-17, because it runs in one process and shares the CPUs with whatever else the host does.
 # Going over only prints a warning (the application records it with the result): a slow host is not a code problem. A stuck
 # run is stopped by the application's timeout (SMOKE_SECONDS in ai_manager/core.py).
 SMOKE_BUDGET_SECONDS = 60
@@ -75,7 +78,6 @@ def pytest_ignore_collect(collection_path, config):
 def _browser_detector():
     """ai_manager/browser_tests.py, loaded by path: some tests copy this conftest into a bare directory without the package."""
     import importlib.util
-    from pathlib import Path
     path = Path(__file__).resolve().parents[1] / 'ai_manager' / 'browser_tests.py'
     if not path.is_file():
         return None
@@ -107,17 +109,27 @@ def pytest_sessionfinish(session):
         print(f'\nWARNING: smoke over time budget ({elapsed:.1f}s > {SMOKE_BUDGET_SECONDS:g}s)')
 
 
+@pytest.fixture(scope='session')
+def _isolated_dirs(tmp_path_factory):
+    return tmp_path_factory.mktemp('isolated')
+
+
 @pytest.fixture(autouse=True)
-def isolated_claude_login(tmp_path_factory, monkeypatch):
+def isolated_claude_login(_isolated_dirs, monkeypatch):
     """Tests never find a real Claude login, so the host's usage request cannot reach the network."""
-    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path_factory.mktemp('claude-config')))
-    monkeypatch.setenv('AI_MANAGER_TMPDIR', str(tmp_path_factory.mktemp('scratch')))  # never the real scratch space
+    # One directory per test in their own parent, not three tmp_path_factory.mktemp(): that lists every directory the
+    # session has made so far to number the next one, here and again for each tmp_path.
+    own = Path(tempfile.mkdtemp(dir=_isolated_dirs))
+    for name in ('claude-config', 'scratch', 'machines'):
+        (own / name).mkdir()
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(own / 'claude-config'))
+    monkeypatch.setenv('AI_MANAGER_TMPDIR', str(own / 'scratch'))  # never the real scratch space
     # A suite run on an Autopilot machine must not inherit its config lock or hooks (ai_manager/autopilot.py).
     for name in ('AI_MANAGER_AUTOPILOT', 'AI_MANAGER_SNAPSHOT_CMD', 'AI_MANAGER_SCREENSHOT_CMD'):
         monkeypatch.delenv(name, raising=False)
     # Never the real shared machine list: a GET /api/machines on Main (role unset counts as Main) runs sync_main, which
     # rewrites ai_manager/machines.json. Tests of the list set their own file (`shared` in tests/test_machines_shared.py).
-    monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(tmp_path_factory.mktemp('machines') / 'machines.json'))
+    monkeypatch.setenv('AI_MANAGER_MACHINES_FILE', str(own / 'machines' / 'machines.json'))
     # Nor Main's role or the Admin harness's API credentials (ai_manager/admin_api.py): tests that need them set them.
     for name in ('AI_MANAGER_MACHINE_ROLE', 'AI_MANAGER_TAILSCALE_OAUTH_CLIENT_ID',
                  'AI_MANAGER_TAILSCALE_OAUTH_CLIENT_SECRET', 'AI_MANAGER_GITHUB_ADMIN_TOKEN',

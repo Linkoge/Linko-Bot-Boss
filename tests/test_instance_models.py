@@ -146,6 +146,8 @@ def test_permission_and_lock_errors_are_visible_and_do_not_change_the_record(pai
     shown = owner.get('/api/instance-model-settings?name=Writer').json()['settings']
     requested = {**shown, 'worker': {'model': MODELS['Astra'], 'effort': 'high'}}
     before = current(user_app.state.db)
+    # The instance is another process. Here its kept connection would lend Main an already writable file descriptor.
+    user_app.state.db.close()
     user.db_path.chmod(0o400)
     try:
         result = owner.put('/api/instance-model-settings?name=Writer', json=requested)

@@ -90,7 +90,8 @@ def system(tmp_path):
 
 
 def seed(db, conversation_id, pairs):
-    now = time.time()
+    # Wholly in the past: history is ordered by time, and the next real message can follow within milliseconds.
+    now = time.time() - len(pairs) * 0.001
     with db.transaction() as conn:
         for index, (role, text) in enumerate(pairs):
             conn.execute("INSERT INTO messages VALUES(?,?,?,?,'completed',NULL,?)",
