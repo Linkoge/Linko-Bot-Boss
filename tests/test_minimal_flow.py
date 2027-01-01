@@ -473,6 +473,8 @@ def test_fresh_schema_contains_only_current_storage(system):
         "chat_archives",
         "history_archive",
         "chat_requests",
+        "share_batches",
+        "share_files",
         "wiki_versions",
         "wiki_chat",
         "wiki_file_roots",

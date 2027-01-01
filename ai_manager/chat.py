@@ -9,6 +9,7 @@ from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import share_preview
 from .attachments import native_image
 from .autonomy import NAMES as AUTONOMY_TOOLS
 from .chat_memory import KEEP_CHOICES, Compactor, first_kept, keep_ticks, manager_view
@@ -37,6 +38,7 @@ from .recovery import (
     turn_output,
 )
 from .registry import Registry
+from .share_inbox import Scope as ShareScope
 from .todos import Todos
 from .turn_reads import TurnEvents, TurnReads
 from .wiki import CHAT_TOOL as WIKI_TOOL
@@ -143,6 +145,7 @@ class Chat:
         self.autonomy = None  # autonomy.Autonomy, set by create_app: extra machine tools only while the switch is on
         self.autonomy_level = None  # autonomy_level.Level, set by create_app: Full and the per-machine limits
         self.attachments = None
+        self.share_inbox = None
         self.remote_note = dict  # set by create_app on Main: remote.manager_note (reachable VMs), else nothing
         self.host_incidents = None  # Main's host-helper incident snapshots, set by create_app
         self.workspace = db.path.parent / "chat-workspace"
@@ -603,8 +606,8 @@ class Chat:
         if not prior:
             rows = self.db.all(
                 """SELECT m.role,m.content,m.execution_id FROM messages m JOIN settings s ON s.key=?||m.execution_id
-                WHERE m.conversation_id=? AND m.execution_id!=? ORDER BY m.rowid DESC LIMIT 20""",
-                (taint.TURN_KEY, conversation["id"], execution_id))
+                WHERE m.conversation_id=? AND m.execution_id!=? AND s.value!=? ORDER BY m.rowid DESC LIMIT 20""",
+                (taint.TURN_KEY, conversation["id"], execution_id, json.dumps(share_preview.REASON)))
             prompt["conversation_history"] = [
                 {"role": r["role"], "content": r["content"][-8000:], **taint.label(self.db, r)}
                 for r in reversed(rows)]
@@ -912,6 +915,9 @@ class Chat:
                 project_messaging.save(conn, taint.TURN_KEY + execution_id, "Browser project request")
             if typed is not None and not (delivery or project_message):
                 conn.execute("INSERT INTO settings VALUES(?,?)", (confirm.TYPED + execution_id, json.dumps(typed)))
+                if typed and self.share_inbox and (share := share_preview.snapshot(
+                        conn, ShareScope(project_id, conversation["id"]), now)):
+                    conn.execute("INSERT INTO settings VALUES(?,?)", (share_preview.TURN + execution_id, json.dumps(share)))
                 if typed and composed and self.messaging and project_id:
                     project_messaging.save(conn, "project_typed:" + execution_id, True)
             if wiki_owner and not (delivery or project_message):
@@ -1059,7 +1065,8 @@ class Chat:
             retained = self.db.setting(EXECUTION_HARNESS + execution_id)
             if retained:
                 harness = harnesses.get(self.db, "manager", retained)
-            elif execution["thread_id"] and taint.turn_untrusted(self.db, execution_id):
+            elif (execution["thread_id"]
+                  and taint.turn_untrusted(self.db, execution_id) not in (None, share_preview.REASON)):
                 harness = harnesses.get(self.db, "manager", browser_agent.HARNESS)
             if not execution["thread_id"]:
                 route = harnesses.opus_route(harness, route)
@@ -1074,13 +1081,19 @@ class Chat:
             if self.restricted:
                 await self.office.measure_files(conversation["id"])
             route = await resolve_route(self.server, route)
-            if marker and taint.haiku(route.get("model")):
+            browsing = harness.id == browser_agent.HARNESS
+            share = None
+            if self.share_inbox and not (marker or browsing):
+                if snapshot := self.db.setting(share_preview.TURN + execution_id):
+                    share = share_preview.ShareTurn(
+                        self.share_inbox, ShareScope(conversation["project_id"], conversation["id"]), execution_id, snapshot)
+            if (marker or share) and taint.haiku(route.get("model")):
                 from .model_settings import newest
                 model = taint.upgrade([], [entry["model"] for entry in newest(self.server, "claude").values()])
                 if not model:
-                    raise ValueError("Project messages need an available non-Haiku model")
+                    raise ValueError(("Project messages" if marker else "Share inbox turns")
+                                     + " need an available non-Haiku model")
                 route = await resolve_route(self.server, {"model": model})
-            browsing = harness.id == browser_agent.HARNESS
             if browsing:
                 if self.restricted:
                     raise ValueError("The Browser harness works only on Main")
@@ -1131,6 +1144,8 @@ class Chat:
                 extra = [*extra, project_messaging.PROJECT_CODE_TOOL]
             wiki_enabled = self.wiki and not browsing and (wiki_peer or (not marker and self.wiki.chat_enabled(
                 conversation["project_id"], execution_id, harness)))
+            if share:
+                extra = [*extra, share_preview.TOOL]
             wiki_context = None
             if wiki_enabled:
                 extra = [*extra, NOTE_TOOL]
@@ -1141,8 +1156,9 @@ class Chat:
             context_limit = None if choice == "full" else choice
             if context_limit:
                 schema += ":rolling"  # Full must replay messages sent while the numbered window was in use.
+            # Inbox tool results stay on this turn's native thread. Future turns replay labelled chat messages.
             prior = execution["thread_id"] if marker else conversation["thread_id"]
-            if context_limit or (not marker and self.db.setting("manager_tool_schema:" + conversation["id"]) != schema):
+            if share or context_limit or (not marker and self.db.setting("manager_tool_schema:" + conversation["id"]) != schema):
                 prior = None
             if prior and isinstance(self.server, ProviderServer):
                 if self.server.thread_provider(prior) != provider_of(route["model"]):
@@ -1154,6 +1170,10 @@ class Chat:
             queue = TurnEvents(reads)
             def handler(params):
                 name = params.get("tool")
+                if share and name == share_preview.TOOL["name"]:
+                    return share.call(params.get("arguments"))
+                if share and taint.turn_untrusted(self.db, execution_id) == share_preview.REASON:
+                    raise ValueError("After reading share inbox data, reply to the owner before taking other actions")
                 if self.messaging and name == project_messaging.PROJECT_TOOL["name"] and (marker or not browsing):
                     return self.messaging.manager_call(conversation, execution_id, params.get("arguments"))
                 if self.messaging and name == project_reads.READ_TOOL["name"] and not (marker or browsing):
@@ -1210,7 +1230,10 @@ class Chat:
             pid = thread_process(self.server, thread_id).pid
             def keep_thread():
                 with self.db.transaction() as conn:
-                    if not marker:
+                    if share:
+                        conn.execute("UPDATE conversations SET thread_id=NULL,session_cwd=NULL WHERE id=?",
+                                     (conversation["id"],))
+                    elif not marker:
                         conn.execute("UPDATE conversations SET thread_id=?,session_cwd=? WHERE id=?",
                                      (thread_id, str(cwd), conversation["id"]))
                     conn.execute(
@@ -1218,7 +1241,7 @@ class Chat:
                         (thread_id, pid, process_start(pid), execution_id),
                     )
                     conn.execute("UPDATE messages SET status='streaming' WHERE id=?", (response_id,))
-                    if not marker:
+                    if not marker and not share:
                         project_messaging.save(conn, "manager_tool_schema:" + conversation["id"], schema)
             await patiently(keep_thread)
             if marker:
@@ -1255,6 +1278,8 @@ class Chat:
                 prompt, context = self.prompt(conversation, content, execution_id, thread_id, prior,
                                               admin=admin, repair_enabled=repair_enabled, wiki_context=wiki_context,
                                               context_limit=context_limit)
+            if share:
+                prompt["share_inbox"] = "Use the share_inbox tool only if this owner message refers to recently shared files."
             execution = self.db.one("SELECT * FROM executions WHERE id=?", (execution_id,))
             if execution["retry_count"]:
                 prompt["recovery"] = (
@@ -1332,7 +1357,8 @@ class Chat:
                     if "reconciled_output" in params:
                         output = params["reconciled_output"]
 
-                if (marker and method not in {"thread/tokenUsage/updated", "model/rerouted"}) or project_messaging.tool_event(params):
+                if ((marker and method not in {"thread/tokenUsage/updated", "model/rerouted"})
+                        or project_messaging.tool_event(params) or (share and share_preview.tool_event(params))):
                     # Scope-specific turns keep their raw provider/tool transcript out of the application log.
                     params = {k: params[k] for k in ("threadId", "turnId", "turn") if k in params}
                     if "turn" in params:
@@ -1356,7 +1382,7 @@ class Chat:
                         )
                 await patiently(keep_event)
                 if method == "turn/completed":
-                    if ended["status"] == "completed" and not marker:
+                    if ended["status"] == "completed" and not (marker or share):
                         await patiently(lambda: self.db.set_setting(
                             "manager_context:" + conversation["id"], {"thread_id": thread_id, "context": context}
                         ))
@@ -1467,7 +1493,8 @@ class Chat:
             execution = conn.execute("SELECT finished_at FROM executions WHERE id=?", (execution_id,)).fetchone()
             if not execution or execution["finished_at"] is not None:
                 return
-            conn.execute("DELETE FROM settings WHERE key=?", (EXECUTION_HARNESS + execution_id,))
+            conn.execute("DELETE FROM settings WHERE key IN (?,?)",
+                         (EXECUTION_HARNESS + execution_id, share_preview.TURN + execution_id))
             conn.execute(
                 "UPDATE executions SET status=?,error=?,output=?,finished_at=?,latency_ms=(?-started_at)*1000 WHERE id=?",
                 (status, error, output, time.time(), time.time(), execution_id),

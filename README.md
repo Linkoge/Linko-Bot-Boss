@@ -2377,6 +2377,10 @@ extraction allows at most 4 MiB of document XML/output and two seconds of proces
 and does not extract embedded images. Failed extraction is reported in the notice without blocking the original
 upload. Backups include successful text sidecars. Permanent coverage: `tests/test_attachments.py`.
 
+The [Android share inbox API](docs/SHARE_INBOX.md) receives resumable batches of original
+files into the active chat's instance. The manager can look them up when the owner asks
+in that chat.
+
 **Archive** (chat menu) saves the entire conversation and opens a fresh chat. With its **10** or **20** tick on, it saves
 only the earlier messages and keeps the latest 10 or 20 visible messages in the active chat, resetting the AI thread and
 summary so later responses use the retained history; a chat with no more messages than that is left alone, with a short

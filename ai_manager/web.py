@@ -23,6 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import access
 from .account_usage import AccountUsage
 from .attachments import Attachments
+from . import share_inbox
 from .audio import Audio
 from .auth import Auth
 from . import task_board, usage_cli, usage_cost, usage_peer, usage_sync
@@ -364,6 +365,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     audio = Audio(settings)
     attachments = Attachments(db, settings)
     chat.attachments = attachments
+    inbox = chat.share_inbox = share_inbox.Inbox(db)
     pipeline = Pipeline(db, registry, restricted)
     pipeline.sync.interval = max(10, settings.github_sync_seconds)
     core = Core(db, registry, settings, pipeline, worker_factory)
@@ -482,10 +484,12 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @asynccontextmanager
     async def lifespan(app):
         lock_file, watcher = (settings.data_dir / "manager.lock").open("a"), None
-        incident_watcher = usage_watcher = price_watcher = None
+        incident_watcher = usage_watcher = price_watcher = inbox_watcher = None
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             auth.bootstrap()
+            await asyncio.to_thread(inbox.clean)
+            inbox_watcher = asyncio.create_task(inbox.maintain())
             deletion.recover()
             if not restricted:
                 await asyncio.to_thread(rename_host.recover)
@@ -515,6 +519,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             price_watcher = asyncio.create_task(PriceReader(db, chat.server, settings.data_dir, chat.compactor.workspace).run())
             yield
         finally:
+            if inbox_watcher:
+                inbox_watcher.cancel()
+                await asyncio.gather(inbox_watcher, return_exceptions=True)
             if price_watcher:
                 price_watcher.cancel()
                 await asyncio.gather(price_watcher, return_exceptions=True)
@@ -543,6 +550,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     app.state.onboarding = onboarding
     app.state.audio = audio
     app.state.attachments = attachments
+    app.state.share_inbox = inbox
     app.state.memory, app.state.memory_reviews = memory, reviews
     app.add_middleware(Compress)  # innermost: security headers and cookies are added to its answer
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
@@ -1406,6 +1414,17 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     @app.get("/api/audio", dependencies=[Depends(require_owner)])
     def audio_status():
         return audio.status()
+
+    def require_share_owner(request: Request):
+        if not owners_page(request):
+            raise HTTPException(403, 'Sharing requires the owner page')
+        scheme = 'https' if is_https(request, trusted_proxies) else 'http'
+        expected = f"{scheme}://{request.headers.get('host')}"
+        if (request.headers.get('origin', expected) != expected
+                or request.headers.get('sec-fetch-site') in {'cross-site', 'same-site'}):
+            raise HTTPException(403, 'Share inbox requires same-origin requests')
+
+    app.include_router(share_inbox.routes(inbox, require_share_owner, scope))
 
     @app.post('/api/attachments', dependencies=[Depends(require_owner)])
     async def upload_attachment(request: Request, name: str, conversation_id: str, project_id: str | None = None):

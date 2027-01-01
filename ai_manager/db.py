@@ -122,6 +122,19 @@ CREATE TABLE IF NOT EXISTS chat_requests(
  owner_id INTEGER NOT NULL, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
  receipt TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(owner_id,request_id));
 
+CREATE TABLE IF NOT EXISTS share_batches(
+ id TEXT PRIMARY KEY, request_id TEXT NOT NULL, manifest_hash TEXT NOT NULL,
+ sender_id INTEGER NOT NULL, sender TEXT NOT NULL, project_id TEXT, conversation_id TEXT NOT NULL,
+ created_at REAL NOT NULL, expires_at REAL NOT NULL, received_at REAL,
+ UNIQUE(sender_id,sender,request_id));
+CREATE INDEX IF NOT EXISTS share_batches_scope ON share_batches(sender_id,sender,conversation_id,received_at);
+CREATE INDEX IF NOT EXISTS share_batches_expiry ON share_batches(expires_at);
+CREATE TABLE IF NOT EXISTS share_files(
+ id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES share_batches(id) ON DELETE CASCADE,
+ position INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+ offset INTEGER NOT NULL DEFAULT 0, received_at REAL,
+ UNIQUE(batch_id,position));
+
 CREATE TABLE IF NOT EXISTS project_connections(
  left_endpoint TEXT NOT NULL, right_endpoint TEXT NOT NULL,
  PRIMARY KEY(left_endpoint,right_endpoint), CHECK(left_endpoint<right_endpoint));

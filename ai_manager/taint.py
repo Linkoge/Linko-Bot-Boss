@@ -136,7 +136,7 @@ def reasons(db, task_id):
     return list(dict.fromkeys(json.loads(r["payload"]).get("reason", "") for r in rows))
 
 
-# --- manager turns that read outside content (the Browser harness) ------------------------------------------------------
+# --- manager turns that read outside content ------------------------------------------------------
 TURN_KEY = "untrusted_turn:"  # + manager execution id (also read in SQL by chat_memory.transcript)
 # + manager execution id of a turn that read this project's Wiki or a connected project's data. It blocks nothing: the reply is only labelled as data in later
 # history and left out of chat memory.
@@ -164,7 +164,7 @@ HANDOFF_OMITTED = "[a job Admin handed to the Browser harness; not the owner's o
 
 
 def browser_sql(alias="messages"):
-    """SQL that is true for any message of a Browser turn (the only untrusted manager turns); Admin never gets them."""
+    """SQL for untrusted manager turns and Browser project requests. Admin replay excludes these."""
     return (f"(EXISTS(SELECT 1 FROM settings u WHERE u.key='{TURN_KEY}' || {alias}.execution_id) OR "
             f"({alias}.id GLOB 'project-message-*' AND EXISTS(SELECT 1 FROM project_messages pm "
             f"JOIN project_requests pr ON pr.id=pm.request_id WHERE pm.id=substr({alias}.id,17) AND pr.target='browser')))")
