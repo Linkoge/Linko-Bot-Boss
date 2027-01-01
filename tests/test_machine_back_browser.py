@@ -1,4 +1,4 @@
-"""Real Chromium, two origins: the one-tap button back to the machine the owner switched from."""
+"""Real Chromium, two origins: the hold back to the machine the owner switched from."""
 import contextlib
 import os
 import secrets
@@ -12,10 +12,12 @@ import httpx
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
-from test_machines_browser import PROGRAM
+from test_machines_browser import PROGRAM as QUIET
 
 ROOT = Path(__file__).resolve().parents[1]
 BACK = '#machine-back-button'
+# A hold asks whether the other machine answers; here only local and unresolvable addresses are ever listed.
+PROGRAM = QUIET.replace('self_update.peers = lambda mine, machines, fetch=None: []', '')
 
 
 @contextlib.contextmanager
@@ -163,7 +165,7 @@ def test_back_button_between_two_machines(tmp_path):
                          f'#from={main}/elsewhere', f'#from={coding}'):
             visit(page, coding, fragment)
             goes_to(page, 'Main', 'M')
-            assert page.evaluate("()=>localStorage.getItem('ai-manager-machine-back')") == main
+            assert page.evaluate("()=>JSON.parse(localStorage.getItem('linko-previous-project')).url") == main
         fresh = browser.new_context().new_page()
         fresh.goto(coding + '/#from=https%3A%2F%2Fevil.example')
         fresh.wait_for_url(coding + '/')  # removed before signing in

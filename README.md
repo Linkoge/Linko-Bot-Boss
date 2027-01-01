@@ -1457,12 +1457,20 @@ restores the tested tree before starting the service. This applies only when the
 Main marker, possibly moving one row to the front. Other checkout changes stop the deploy.
 
 **Machine button** (left of ▾ in the top row; not on a restricted instance). A tap (or Enter or Space) opens the menu
-below. A hold of half a second (or a right-click, the ContextMenu key or Shift+F10) goes back to the machine you came from,
-which reopens the project last open there; while there is none, it opens the menu. The button shows that machine's first
-letter (two letters when another listed machine starts with the same one), or ▦ without one, and is named "All machines and
-projects. Hold to go to <machine>". The machine being left travels in the URL fragment (`#from=`); the destination accepts it
-only when it matches an entry of its own list, keeps it in browser storage, removes the fragment and always opens its own
-entry's URL.
+below. A hold of half a second (or a right-click, the ContextMenu key or Shift+F10) goes back to the project viewed just
+before this one, on this machine or another; the project left becomes the one the next hold returns to. With none saved,
+or one that is no longer shown, it opens the menu, and so it does, with a short note, when that machine does not answer.
+For a project on another machine the button shows that machine's first letter (two letters when another listed machine
+starts with the same one), otherwise ▦. It is named "All machines and projects. Hold to go to <machine or project>".
+Each machine keeps its current and previous project in browser storage. On a switch the machine and project being left
+travel in the URL fragment (`#from=`); the destination accepts them only when the machine matches an entry of its own
+list, removes the fragment and always opens its own entry's URL.
+
+**Reopening.** The app reopens the project open when it was closed. The installed app always starts on its own machine,
+so when it was last left for another one, a new launch of it goes on to that machine (`#resume`), which opens the project
+last open there. Only a new app window on the plain start page does this: not a browser tab, a reload, Back, a link with
+its own destination or the share screen. A machine that does not answer is not followed; the app stays where it started
+and says so.
 
 **Projects.** A full screen with every listed machine and its visible projects. The order is the same
 on every machine and never depends on use: machines as in the list (Main first), projects by when they were added. The current machine and project are highlighted. One tap opens a project, here or on its own machine; a machine's title switches to it. ×, Escape

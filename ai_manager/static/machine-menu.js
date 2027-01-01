@@ -1,7 +1,7 @@
 'use strict';
 // The machine button in the top row: a tap shows every Bot Boss machine and its projects on one full screen, in the same
 // fixed order on every machine (the list's order, Main first; projects by when they were added); a hold goes back to the
-// previous machine. ai_manager/machine_projects.py collects
+// previous project, on this machine or another. ai_manager/machine_projects.py collects
 // the other machines' lists; their names are untrusted and only ever set as text.
 const MACHINE_HOLD_MS=500,MACHINE_HOLD_MOVE=10,MACHINE_REFRESH_MS=10000;
 const machineMenu=$('machine-menu'),machineButton=$('machine-back-button');
@@ -95,12 +95,26 @@ $('machine-menu-close').onclick=()=>closeMachineMenu();
 machineMenu.addEventListener('cancel',event=>{event.preventDefault();closeMachineMenu();});
 machineMenu.addEventListener('close',()=>{if(history.state?.machineMenu)history.go(-1-(history.state.depth||0));});  // the one place that drops the entry, with those of connections.js above it
 window.addEventListener('popstate',()=>{if(!history.state?.machineMenu)closeMachineMenu();});  // connections.js adds entries above the menu's own
-window.addEventListener('pageshow',event=>{if(event.persisted){endMachineHold();closeMachineMenu(false);}});  // back from another machine
+window.addEventListener('pageshow',event=>{if(event.persisted){endMachineHold();closeMachineMenu(false);forgetAway();renderMachineBack();}});  // back from another machine
 if(history.state?.machineMenu)history.replaceState(null,'');  // reloaded while it was open
 
-// The hold: back to the previous machine, where its own page reopens the project last open there; the menu while there is
-// none. It does not wait for the release, and the click that a release still makes is swallowed.
-function holdMachineButton(){if(machineBack)switchMachine(machineBack);else openMachineMenu();}
+// The hold: back to the project viewed before this one; the menu while there is none or its machine does not answer. It
+// does not wait for the release, and the click that a release still makes is swallowed.
+let machineHoldBusy=false;
+const holdMachineButton=action(async()=>{
+  const back=previousProject();
+  if(!back)return openMachineMenu();
+  if(!back.machine)return openProject(back.project);
+  if(machineHoldBusy)return;
+  machineHoldBusy=true;
+  const selection=state.selection;
+  try{
+    const available=await machineAvailable(back.machine);
+    if(selection!==state.selection||machineMenu.open||$('app').hidden)return;  // the owner went elsewhere meanwhile
+    if(available)return switchMachine(back.machine,back.project);
+    openMachineMenu();$('machine-menu-problem').textContent=back.name+' is unavailable.';
+  }finally{machineHoldBusy=false;}
+});
 function endMachineHold(){if(machineHold){clearTimeout(machineHold.timer);machineHold=null;}}
 function machineHoldLeft(event){
   const box=machineButton.getBoundingClientRect();

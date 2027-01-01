@@ -28,7 +28,7 @@ from fake_codex import FakeServer
 from ai_manager import machine_projects, project_messaging, self_update
 from ai_manager.config import Settings
 from ai_manager.web import create_app
-self_update.peers = lambda mine, machines, fetch=None: []
+self_update.peers = lambda mine, machines, fetch=None: [{'id': m['id'], 'state': 'latest'} for m in machines]
 project_messaging.POLL = 1
 def read_reply(request, limit, deadline):
     assert os.environ['AI_MANAGER_MACHINE_ROLE'] == 'main', 'A VM tried to call out for the menu'
@@ -306,7 +306,14 @@ def test_menu_opening_closing_and_opening_projects(page, machines):
       const own=!b.dispatchEvent(new MouseEvent('contextmenu',at));
       b.dispatchEvent(new PointerEvent('pointercancel',at));return own&&!document.getElementById('machine-menu').open}""")
     assert prevented and page.url == coding + '/'
+    expect(button).to_have_accessible_name('All machines and projects. Hold to go to Project A')
     press(page, 700)
+    page.wait_for_function("()=>projectName(state.project)==='Project A'")
+    assert page.url == coding + '/' and not is_open(page)
+    press(page, 700)
+    page.wait_for_function("()=>projectName(state.project)==='Project B'")
+    press(page, 50)
+    page.locator('.machine-menu-name', has_text='Main').click()
     page.wait_for_url(main + '/')
     ready(page)
     page.wait_for_function("()=>projectName(state.project)==='SYSadmin'")

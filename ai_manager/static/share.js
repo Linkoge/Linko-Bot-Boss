@@ -3,6 +3,8 @@
 const byId = id => document.getElementById(id);
 const batchesUrl = '/api/share-inbox/batches';
 const query = new URLSearchParams(location.search);
+// This window was opened to share, so its link into the app stays on this machine (app.js noteLaunch).
+try { sessionStorage.setItem('linko-launched', '1'); } catch {}
 const batchKey = query.get('batch');
 const batchId = /^[a-f0-9-]{36}$/.test(batchKey || '') ? batchKey : null;
 const errors = new Map([

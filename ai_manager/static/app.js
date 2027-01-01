@@ -140,6 +140,7 @@ async function loadSettings(){
 // Only after the server confirmed the session. The context open last time opens at once: its cached chat shows while its
 // chat and the project list load side by side.
 async function enter(){
+  if(await resumeAway())return;
   state.ready=false;$('auth-screen').hidden=true;$('app').hidden=false;startUsage();
   loadSettings().catch(error=>notice(error.message));
   const saved=await takeMachineProject()||savedContext();if($('app').hidden)return;
@@ -154,9 +155,9 @@ async function enter(){
       else{state.ready=true;throw error;}  // polling retries
     }
   }
-  rememberContext(state.project);await positionInitialChat(state.selection);
+  rememberContext(state.project);forgetAway();await positionInitialChat(state.selection);
   if($('app').hidden)return;
-  state.ready=true;loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere().then(()=>{if(typeof openLinkedConnections==='function')openLinkedConnections();});}
+  state.ready=true;if(resumeProblem){notice(resumeProblem);resumeProblem='';}loadGithubStatus();if(!state.restricted){refreshVisibility();loadMachineHere().then(()=>{if(typeof openLinkedConnections==='function')openLinkedConnections();});}
 }
 function recentContext(){
   const contexts=state.portfolio.projects.filter(p=>p.visible!==false);
@@ -218,6 +219,7 @@ function renderProjects(){
     const label=selected?projectLabel(selected):'All';
     const node=$('current-project');
     if(node.projectLabel!==label){node.textContent=label;node.projectLabel=label;}
+    renderMachineBack();
     const p=selected,hints=[p?p.path:'Global manager conversation and portfolio'];
     if(p?.github_backup){
       hints.push(`GitHub commit: ${p.github_backup.commit||'unknown'}`);
@@ -261,15 +263,65 @@ function sameOrigin(url){try{const u=new URL(url);return u.origin===location.ori
 // The fragment is untrusted: it only selects an entry of this installation's own list, whose URL is the one opened.
 // A project id beside it (machine-menu.js) only selects one of this machine's own projects, after signing in if needed.
 // `connections=1` opens Main's Connections screen (connections.js), also after signing in, and changes nothing.
-const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_BACK_KEY='ai-manager-machine-back',MACHINE_PROJECT_KEY='ai-manager-machine-project',MACHINE_CONNECTIONS_KEY='ai-manager-machine-connections';
-let machineBack=null;
+const MACHINE_FROM_KEY='ai-manager-machine-from',MACHINE_PROJECT_KEY='ai-manager-machine-project',MACHINE_CONNECTIONS_KEY='ai-manager-machine-connections';
+// The project viewed before this one: {project} on this machine, {url,project} on another (no project: the one last open
+// there). Each machine keeps its own, and a switch tells the destination what was left.
+const PREVIOUS_KEY='linko-previous-project';
+// The other machine this one was left for, while nothing here was opened since. The installed app always starts on its
+// own machine, so a new launch follows this to where it was closed. `#resume` is such a launch arriving.
+const AWAY_KEY='linko-away-machine',LAUNCHED_KEY='linko-launched',RESUME_HASH='#resume';
+const machineProjectId=id=>/^[A-Za-z0-9_-]{1,64}$/.test(id||'')?id:null;
 function machineKey(url){try{const u=new URL(url);return u.origin+u.pathname.replace(/\/+$/,'');}catch{return '';}}
+let resumeLaunch=false,resumeProblem='';
+// Only a new window opening the installed app's start page resumes: never a reload, Back, a link or a share, and never
+// twice in one window, so two machines cannot send it back and forth.
+function noteLaunch(){
+  if(typeof location==='undefined')return;
+  try{
+    const resumed=location.hash===RESUME_HASH;
+    if(resumed)history.replaceState(history.state,'',location.pathname+location.search);
+    if(sessionStorage.getItem(LAUNCHED_KEY))return;
+    resumeLaunch=resumed||(!location.hash&&!location.search&&location.pathname==='/'&&matchMedia('(display-mode: standalone)').matches
+      &&performance.getEntriesByType('navigation')[0]?.type==='navigate');
+    if(!resumeLaunch)sessionStorage.setItem(LAUNCHED_KEY,'1');
+  }catch{}
+}
+function forgetAway(){try{localStorage.removeItem(AWAY_KEY);}catch{}}
+// Asked of this machine's own server: an address that does not answer would leave the app on a browser error page.
+async function machineAvailable(m){
+  try{const row=(await api('/api/machines/versions')).machines.find(x=>x.id===m.id);return ['latest','behind'].includes(row?.state);}
+  catch{return false;}
+}
+async function resumeAway(){
+  if(!resumeLaunch)return false;
+  resumeLaunch=false;
+  let away=null;try{sessionStorage.setItem(LAUNCHED_KEY,'1');away=localStorage.getItem(AWAY_KEY);}catch{}
+  if(!away||state.restricted)return false;
+  let target=null;
+  try{target=(await api('/api/machines')).machines.find(m=>!m.self&&!sameOrigin(m.url)&&m.url===away);}catch{}
+  if(!target)return false;
+  if(!await machineAvailable(target)){resumeProblem=target.name+' is unavailable. Opened this machine instead.';return false;}
+  const url=new URL(target.url);url.hash=RESUME_HASH;location.replace(url.href);return true;
+}
+function savePrevious(value){try{localStorage.setItem(PREVIOUS_KEY,JSON.stringify(value));localStorage.removeItem(MACHINE_FROM_KEY);}catch{}}
+// Where a hold goes, or null when nothing distinct is saved or it is no longer listed.
+function previousProject(){
+  let saved=null;try{saved=JSON.parse(localStorage.getItem(PREVIOUS_KEY));}catch{}
+  if(!saved)return null;
+  if(saved.url){
+    const machine=(state.machines||[]).find(m=>!m.self&&!sameOrigin(m.url)&&m.url===saved.url);
+    return machine?{machine,project:machineProjectId(saved.project),name:machine.name}:null;
+  }
+  const p=state.portfolio?.projects.find(p=>p.id===saved.project&&p.visible!==false&&!['archived','removed'].includes(p.status));
+  return p&&p.id!==state.project?{project:p.id,name:displayName(p)}:null;
+}
 function takeMachineFragment(){
   if(typeof location==='undefined'||!location.hash?.startsWith('#from='))return;
   const sent=new URLSearchParams(location.hash.slice(1)),from=sent.getAll('from').slice(0,2),project=sent.get('project')||'';
   history.replaceState(history.state,'',location.pathname+location.search);
-  try{localStorage.setItem(MACHINE_FROM_KEY,JSON.stringify(from));}catch{}
-  try{if(/^[A-Za-z0-9_-]{1,64}$/.test(project))sessionStorage.setItem(MACHINE_PROJECT_KEY,project);else sessionStorage.removeItem(MACHINE_PROJECT_KEY);}catch{}
+  forgetAway();
+  try{localStorage.setItem(MACHINE_FROM_KEY,JSON.stringify({from,left:machineProjectId(sent.get('left'))}));}catch{}
+  try{if(machineProjectId(project))sessionStorage.setItem(MACHINE_PROJECT_KEY,project);else sessionStorage.removeItem(MACHINE_PROJECT_KEY);}catch{}
   try{if(sent.get('connections')==='1')sessionStorage.setItem(MACHINE_CONNECTIONS_KEY,'1');}catch{}
 }
 // The project another machine's menu asked for, once, and only when it is one this machine shows.
@@ -287,7 +339,9 @@ function switchMachine(m,project,connections){
   const url=new URL(m.url),from=new URLSearchParams(),self=(state.machines||[]).find(x=>x.self||sameOrigin(x.url));
   // The listed address is what the other machine's list most likely holds; the current one is the fallback.
   if(self)from.append('from',self.url);
-  from.append('from',location.origin);if(project)from.append('project',project);if(connections)from.append('connections','1');url.hash=from.toString();
+  from.append('from',location.origin);if(project)from.append('project',project);if(state.project)from.append('left',state.project);if(connections)from.append('connections','1');url.hash=from.toString();
+  // Back can return here without the destination saying anything, so what is viewed next is noted before leaving.
+  savePrevious({url:m.url,project:project||null});try{localStorage.setItem(AWAY_KEY,m.url);}catch{}
   // From the open menu, its history entry is the one replaced: Back returns to this page, not to a closed menu.
   if(history.state?.machineMenu)location.replace(url.href);else location.assign(url.href);
 }
@@ -297,22 +351,23 @@ function machineLetters(m,list){
 }
 function renderMachineBack(){
   const button=$('machine-back-button'),list=state.machines;if(!list)return;
-  const others=list.filter(m=>!m.self&&!sameOrigin(m.url));let back=null;
+  const others=list.filter(m=>!m.self&&!sameOrigin(m.url));
   try{
-    const from=localStorage.getItem(MACHINE_FROM_KEY);
-    if(from!==null){
+    const arrived=JSON.parse(localStorage.getItem(MACHINE_FROM_KEY));
+    if(arrived){
       localStorage.removeItem(MACHINE_FROM_KEY);
-      for(const url of JSON.parse(from)){const found=others.find(m=>machineKey(m.url)===machineKey(url));if(found){localStorage.setItem(MACHINE_BACK_KEY,found.url);break;}}
+      for(const url of arrived.from){const found=others.find(m=>machineKey(m.url)===machineKey(url));if(found){savePrevious({url:found.url,project:arrived.left});break;}}
     }
-    const saved=localStorage.getItem(MACHINE_BACK_KEY);back=others.find(m=>m.url===saved);
   }catch{}
-  machineBack=back;button.hidden=!!state.restricted;
+  const back=previousProject();button.hidden=!!state.restricted;
   const label='All machines and projects'+(back?'. Hold to go to '+back.name:'');
-  button.textContent=back?machineLetters(back,list):'▦';button.setAttribute('aria-label',label);
-  button.title=label;button.setAttribute('aria-haspopup','dialog');
+  const text=back?.machine?machineLetters(back.machine,list):'▦';
+  if(button.textContent!==text)button.textContent=text;
+  if(button.title!==label){button.setAttribute('aria-label',label);button.title=label;}
+  button.setAttribute('aria-haspopup','dialog');
 }
 $('machine-back-button').onclick=()=>{if(typeof openMachineMenu==='function')openMachineMenu();};
-takeMachineFragment();
+noteLaunch();takeMachineFragment();
 // A rejected save keeps the form open and says why in one short line under it (state.machineNote), not only in a toast.
 async function saveMachines(list){
   let r;try{r=await api('/api/machines',{method:'PUT',body:JSON.stringify({machines:list})});}
@@ -511,6 +566,8 @@ async function selectProject(id,gone,listing=null){
   if(id&&state.portfolio?.projects.find(p=>p.id===id)?.visible===false)id=null;
   closeChatMenu();if(typeof closeHarnessMenu==='function')closeHarnessMenu();
   if(id!==state.project)audioChanged();
+  // Restoring, reselecting and leaving a project that is gone keep the one saved before.
+  if(!gone&&state.project&&id!==state.project)savePrevious({project:state.project});
   $('task-list').replaceChildren();
   if(state.draftContextReady){state.drafts.set(state.draftKey,$('message-input').value);saveDrafts();}
   cacheCurrentChat();
