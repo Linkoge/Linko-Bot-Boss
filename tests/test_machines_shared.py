@@ -9,8 +9,8 @@ import threading
 import pytest
 from test_web import client, sign_in  # noqa: F401  (the app fixture)
 
+from ai_manager import fence, machines
 from ai_manager import machine_discovery as md
-from ai_manager import machines
 from ai_manager.db import Database
 
 VERSION = {'version': '2026.11.29.5', 'commit': 'abcdef1', 'commit_count': 5}
@@ -247,6 +247,31 @@ def test_shared_machine_updates_wait_for_the_deploy(client, shared, monkeypatch)
         pending.unlink()
     rows = browser.get('/api/machines').json()['machines']
     assert rows[0]['self'] and rows[0]['main']
+
+
+def test_saving_machines_outlasts_the_brief_hold_of_a_queue_tick(client, shared, monkeypatch):  # noqa: F811
+    browser, app, settings = client
+    sign_in(browser, app, settings)
+    write(shared, [])
+    monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', 'main')
+    held, release = threading.Event(), threading.Event()
+
+    def tick():
+        with fence.hold(settings.data_dir, exclusive=False):
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=tick)
+    holder.start()
+    assert held.wait(10)
+    timer = threading.Timer(0.5, release.set)
+    timer.start()
+    try:
+        answer = browser.put('/api/machines', json={'machines': [{'name': 'Peer', 'url': 'http://100.64.0.2:8787'}]})
+    finally:
+        release.set()
+        holder.join(10)
+    assert answer.status_code == 200, answer.text
 
 
 @pytest.mark.parametrize('role', ['', 'main'])

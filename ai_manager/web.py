@@ -400,16 +400,17 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     chat.host_incidents = incidents
 
     @contextmanager
-    def machine_list_write(identity):
-        with fence.hold(settings.data_dir):
+    def machine_list_write(identity, wait=5):
+        # The queue takes the fence for a moment every second; only a deploy or merge holds it longer than the wait.
+        with fence.hold(settings.data_dir, wait=wait):
             if pipeline.pending():
                 raise fence.Busy('A deploy is pending. Try again after it finishes.')
             if not machine_list.is_shared_writer(identity, settings.port):
                 raise machine_list.ReadOnly('The shared machine list is managed by its marked Main.')
             yield
 
-    def update_machine_list(identity, change, *args):
-        with machine_list_write(identity):
+    def update_machine_list(identity, change, *args, wait=5):
+        with machine_list_write(identity, wait):
             return change(*args)
 
     discovery = Discovery(updater.main, settings.port, write_guard=machine_list_write)
@@ -1571,7 +1572,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         identity = await asyncio.to_thread(discovery.identity)
         if updater.main():
             try:
-                await asyncio.to_thread(update_machine_list, identity, sync_main, db, identity, settings.port)
+                await asyncio.to_thread(update_machine_list, identity, sync_main, db, identity, settings.port, wait=0)
             except (fence.Busy, machine_list.ReadOnly):
                 pass  # The saved list is readable even when this request cannot update it.
         return {'main': updater.main(),
