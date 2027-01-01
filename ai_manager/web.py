@@ -23,7 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import access
 from .account_usage import AccountUsage
 from .attachments import Attachments
-from . import share_inbox
+from . import pwa, share_inbox
 from .audio import Audio
 from .auth import Auth
 from . import task_board, usage_cli, usage_cost, usage_peer, usage_sync
@@ -582,13 +582,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 return JSONResponse({"detail": "Origin rejected"}, status_code=403)
             # /api/join/report authenticates with its own single-use token (see join_report) instead of a session.
             # The deploy health routes authenticate with their own secret and loopback-only rule (deploy_health.py).
+            # The share-target fallback only redirects. The worker stages files locally, and the inbox API checks CSRF.
             # An authenticated Main poll can exchange messages without an owner session.
             main_exchange = bool(messaging and request.method == "POST" and request.url.path == machine_projects.PATH
                                  and not origin and not updater.main() and await asyncio.to_thread(
                                      machine_access.allowed, request, trusted_proxies, main_only=True))
             if main_exchange:
                 request.state.main_project_exchange = True
-            elif request.url.path not in {"/api/login", "/api/setup", "/api/join/report",
+            elif request.url.path not in {"/api/login", "/api/setup", "/api/join/report", pwa.SHARE_TARGET,
                                           deploy_health.PATH, deploy_health.PATH + "/close", real_capture.PATH}:
                 session = auth.session(request.cookies.get("ai_manager_session"))
                 if not session:
@@ -2302,7 +2303,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     static = Path(__file__).parent / "static"
     # Pin content and URLs to this process/release; never cache mutable aliases.
     assets = {}
-    pages = {name: (static / name).read_text() for name in ("index.html", "usage-dashboard.html")}
+    pages = {name: (static / name).read_text() for name in ("index.html", "usage-dashboard.html", "share.html")}
     for path in static.rglob("*"):
         if path.suffix not in {".js", ".css"}:
             continue
@@ -2315,9 +2316,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     asset_build = hashlib.sha256("\n".join(sorted(f"{name}:{digest}" for digest, name in assets)).encode()).hexdigest()[:16]
     index_html = pages["index.html"].replace("<head>", f'<head><meta name="asset-build" content="{asset_build}">', 1)
 
-    @app.get("/manifest.webmanifest")
-    def manifest():
-        return FileResponse(static / "manifest.webmanifest", media_type="application/manifest+json")
+    pwa.register(app, settings, static, pages, assets)
 
     @app.get("/static/assets/{digest}/{name:path}")
     def versioned_asset(digest: str, name: str):

@@ -5,7 +5,80 @@ where the owner is signed in. A batch belongs to one active conversation and its
 project. All Projects is a separate conversation on Main. An office instance
 uses its fixed project. Receipt updates inbox storage only.
 
-## Visual phase API
+## Share files from Android
+
+1. Open the instance's usual HTTPS address in Chrome and install Bot Boss from
+   Chrome's menu. Open the installed app online once so its service worker can
+   activate, then open the chat that should receive the files.
+2. Select one or more files in Gallery or Files. Tap **Share** and select the
+   installed app for that instance. The upload screen shows the instance
+   hostname and the destination. On Main, the screen uses the project last
+   opened in that Chrome profile, or All Projects if none was saved. On a
+   restricted instance it uses the fixed project.
+3. Check the destination and tap **Upload files**. Keep the screen open while
+   it uploads. The progress bar reflects bytes acknowledged by the server.
+   **Upload complete** confirms that every file reached that chat's inbox.
+   Open the same chat and ask the manager to use the files when you are ready.
+
+If a transfer stops, reopen the share from the installed app's **Share inbox**
+shortcut where available, or visit `/share` on that same origin in Chrome.
+Sign in there if prompted and tap **Resume upload** or **Retry upload**. The
+screen checks the existing batch before sending bytes again. Once the screen
+resolves the destination, later project selections and sign-ins keep that
+conversation ID. If the chat was replaced or the server batch expired, open the
+intended chat and share the originals again.
+
+The service worker stages the files in Chrome's origin-local IndexedDB. Pending
+files survive navigation, reload and session expiry as long as Chrome retains
+the site's data. The transfer runs in the foreground and requires the server to
+be reachable. Chrome or Android can stop large shares before local staging
+finishes. Free storage, avoid clearing site data, and try smaller batches if
+Chrome cannot stage the selection. Local records are eligible for cleanup
+after 24 hours without a saved update. The browser releases its staged copies
+once the server confirms receipt. **Remove from phone** removes the local
+copy. Any partial server batch keeps its normal server expiry.
+
+The inbox receives the exact bytes delivered by the source app. If Gallery
+offers a conversion option, use its original-file option or select the file in
+Files. Uploading updates the inbox only. Sending a chat message is a separate action.
+
+## Install metadata per instance
+
+Distinct origins have separate installations and separate browser storage. The
+default name is **Linko Bot Boss**, the short name is **Bot Boss**, and the icons
+are the bundled Bot Boss icons. The owner can choose the label and icon on each
+instance through its service environment:
+
+- `AI_MANAGER_PWA_NAME` sets the full name and the short name by default.
+- `AI_MANAGER_PWA_SHORT_NAME` overrides the short name. Use a compact,
+  distinct label so it fits in the Android share picker.
+- `AI_MANAGER_PWA_ICON_DIR` points to a directory readable by the service
+  user. Supply `pwa-192.png` at 192×192 and `pwa-512.png` and
+  `pwa-maskable-512.png` at 512×512. Keep the important artwork of the maskable
+  icon in its central safe area. Choose files intended for public display on
+  the instance's install surface.
+
+The service loads these settings at startup. For an existing installation,
+if Chrome continues showing cached branding, finish any pending shares before
+removing and reinstalling the app. Each phone must already be able to reach
+and sign in to each chosen origin through its existing access setup.
+
+## Verification
+
+The Chromium browser suite uses a disposable profile and servers. It submits
+a multipart navigation through the actual service worker, checks original byte
+receipt, interrupts a committed chunk response, expires the session, and
+verifies resume and origin and project isolation. Mobile viewport screenshots
+show the upload screen in Chromium.
+
+Android Chrome installation, the Android share picker and its icon and label
+refresh, Gallery and Files returning multiple originals, high-volume staging,
+and background or process-kill behavior require a real Android device check.
+On a phone, install two owner-configured origins, share mixed files to each,
+check the displayed destination and server receipt, then repeat with a large
+video while interrupting and resuming the foreground upload.
+
+## API
 
 Use the same origin as the open Bot Boss page. Every endpoint uses the existing
 owner session cookie. Send the current `X-CSRF-Token` on POST, PUT and DELETE.

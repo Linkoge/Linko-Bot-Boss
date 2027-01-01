@@ -1,0 +1,43 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: #10141e;
+  color: #edf2fa;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+main {
+  max-width: 34rem;
+  margin: auto;
+  padding: max(1.25rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  overflow-wrap: anywhere;
+}
+header { display: flex; align-items: center; gap: .75rem; margin-bottom: 1rem; }
+header img { flex: none; border-radius: .65rem; }
+.instance, h1 { margin: 0; }
+.instance, footer, dt, .size, #bytes { color: #b1bed0; font-size: .875rem; }
+h1 { font-size: 1.5rem; line-height: 1.25; }
+section { background: #191f2c; border: 1px solid #37445a; border-radius: .85rem; padding: 1rem; }
+#status { margin: 0; font-weight: 600; }
+#status[data-error] { color: #ffc2b3; }
+#status[data-complete] { color: #9de5ba; }
+dl, ul, form, #transfer { margin: .875rem 0 0; }
+dd { margin: 0; }
+.files { list-style: none; padding: 0; border-top: 1px solid #37445a; }
+.files li { padding: .55rem 0; border-bottom: 1px solid #37445a; }
+.size { display: block; }
+button, input, nav a, .files a { min-height: 44px; }
+button, input { font: inherit; border: 1px solid #64768f; border-radius: .5rem; padding: .5rem .75rem; }
+button { cursor: pointer; background: #aaccff; color: #122643; font-weight: 650; }
+button.secondary { background: transparent; color: #edf2fa; }
+button:disabled { opacity: .7; cursor: default; }
+input { display: block; width: 100%; margin: .25rem 0 .75rem; background: #10141e; color: inherit; }
+a { color: #b4d1ff; text-underline-offset: .18em; }
+:focus-visible { outline: 2px solid #d6e5ff; outline-offset: 3px; }
+.actions, nav, footer { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
+.actions, #refresh, nav { margin-top: .875rem; }
+nav a, .files a { display: inline-flex; align-items: center; }
+progress { display: block; width: 100%; height: .625rem; margin: .25rem 0; accent-color: #aaccff; }
+#bytes { margin: 0; }

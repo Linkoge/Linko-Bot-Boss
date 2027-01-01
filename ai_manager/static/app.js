@@ -1866,3 +1866,9 @@ document.addEventListener('DOMContentLoaded',()=>{
     if(panel.id==='chat-menu')header.prepend($('chat-context'));
   }
 });
+
+
+// Registration enables Android share navigations. The worker leaves ordinary app traffic on the network.
+if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+  navigator.serviceWorker.register('/share-worker.js').catch(error => console.warn('Share target registration failed', error));
+}

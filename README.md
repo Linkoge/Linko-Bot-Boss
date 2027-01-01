@@ -2366,7 +2366,7 @@ Permanent coverage: `tests/test_browser_harness.py`, `tests/test_browser_driver_
 
 Chat has no modes: the manager does what is asked. The composer has recording/transcription, arbitrary attachments (at most
 4 files of 8 MiB per message; only verified raster images become native image input), drafts and sequential Send. The app is an
-installable PWA (`/` scope, no service worker).
+installable PWA. Its service worker handles Android share-target navigations.
 
 Uploads keep an ID-based name with a safe lowercase filename extension, or a MIME-derived extension when
 the filename has none usable, falling back to `.bin`. Attachment notices
@@ -2377,9 +2377,10 @@ extraction allows at most 4 MiB of document XML/output and two seconds of proces
 and does not extract embedded images. Failed extraction is reported in the notice without blocking the original
 upload. Backups include successful text sidecars. Permanent coverage: `tests/test_attachments.py`.
 
-The [Android share inbox API](docs/SHARE_INBOX.md) receives resumable batches of original
-files into the active chat's instance. The manager can look them up when the owner asks
-in that chat.
+Use the [Android share inbox](docs/SHARE_INBOX.md) to send original photos, videos and documents from
+Gallery or Files to an installed Bot Boss instance. The upload screen confirms the destination and receipt,
+and lets you resume an interrupted transfer. The owner can configure an install name and icon per instance.
+The manager can look up received files when the owner asks in that chat.
 
 **Archive** (chat menu) saves the entire conversation and opens a fresh chat. With its **10** or **20** tick on, it saves
 only the earlier messages and keeps the latest 10 or 20 visible messages in the active chat, resetting the AI thread and

@@ -89,6 +89,10 @@ class Settings:
     public_hosts: tuple[str, ...] = field(
         default_factory=lambda: tuple(os.getenv("AI_MANAGER_PUBLIC_HOSTS", "").split(","))
     )
+    pwa_name: str = field(default_factory=lambda: os.getenv("AI_MANAGER_PWA_NAME", "").strip())
+    pwa_short_name: str = field(default_factory=lambda: os.getenv("AI_MANAGER_PWA_SHORT_NAME", "").strip())
+    pwa_icon_dir: Path | None = field(default_factory=lambda: Path(p).expanduser()
+                                     if (p := os.getenv("AI_MANAGER_PWA_ICON_DIR")) else None)
     # A short login name that stands for the owner's own at one hostname only, as HOST:NAME[,HOST:NAME]. Same account and password.
     login_aliases: dict[str, str] = field(default_factory=lambda: login_aliases(os.getenv("AI_MANAGER_LOGIN_ALIASES", "")))
     # Direct peers whose CF-Connecting-IP / X-Forwarded-For / X-Forwarded-Proto are believed (IPs or CIDRs).

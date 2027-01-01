@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#10141e">
+  <title>Share inbox · {{pwa_name}}</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/share.css">
+  <script src="/static/share-store.js" defer></script>
+  <script src="/static/share.js" defer></script>
+</head>
+<body>
+  <main data-chunk-bytes="{{chunk_bytes}}">
+    <header>
+      <img src="{{pwa_icon}}" width="44" height="44" alt="">
+      <div><p class="instance">{{pwa_name}}</p><h1>Share inbox</h1></div>
+    </header>
+
+    <section>
+      <p id="status" role="status">Opening share inbox…</p>
+      <form id="sign-in" method="post" action="/api/login" hidden>
+        <label>Username<input id="username" autocomplete="username" autocapitalize="none" required></label>
+        <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+        <button>Sign in</button>
+      </form>
+
+      <div id="batch" hidden>
+        <dl><dt>Destination</dt><dd id="destination"></dd></dl>
+        <ul id="files" class="files" aria-label="Shared files"></ul>
+        <div id="transfer" hidden>
+          <label for="progress">Upload progress</label>
+          <progress id="progress" value="0" max="1"></progress>
+          <p id="bytes"></p>
+        </div>
+        <div class="actions">
+          <button id="upload" type="button" hidden>Upload files</button>
+          <button id="discard" type="button" class="secondary">Remove from phone</button>
+        </div>
+      </div>
+      <ul id="batches" class="files" hidden aria-label="Shares on this phone"></ul>
+      <button id="refresh" type="button" hidden>Check again</button>
+    </section>
+
+    <nav aria-label="Share navigation">
+      <a href="/share" id="back" hidden>All shares</a>
+      <a href="/">Open Bot Boss</a>
+    </nav>
+    <footer><span id="host"></span><span id="version"></span></footer>
+  </main>
+</body>
+</html>

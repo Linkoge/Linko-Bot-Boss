@@ -1,17 +1,21 @@
 import hashlib
 import re
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 from fake_codex import FakeServer
 from fastapi.testclient import TestClient
-from test_web import client, sign_in  # noqa: F401, F811
+from test_web import client as web_client
+from test_web import sign_in
 
 from ai_manager import web
 from ai_manager.config import Settings
 
+client = web_client
 
-def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
+
+def test_manifest_assets_and_cache_boundaries(client):
     browser, app, settings = client
     html = browser.get('/')
     assert html.headers['cache-control'] == 'no-store'
@@ -22,6 +26,14 @@ def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
     manifest = manifest_response.json()
     assert manifest['id'] == manifest['start_url'] == manifest['scope'] == '/'
     assert manifest['display'] == 'standalone'
+    assert (manifest['name'], manifest['short_name']) == ('Linko Bot Boss', 'Bot Boss')
+    assert manifest['share_target'] == {
+        'action': '/share-target', 'method': 'POST', 'enctype': 'multipart/form-data',
+        'params': {'files': [{'name': 'files', 'accept': ['*/*']}]},
+    }
+    assert manifest['shortcuts'][0]['url'] == '/share'
+    fallback = browser.post('/share-target', files={'files': ('example.txt', b'untouched')}, follow_redirects=False)
+    assert fallback.status_code == 303 and fallback.headers['location'] == '/share?error=worker'
     assert manifest['theme_color'] == manifest['background_color'] == '#10141e'
     assert {icon['purpose'] for icon in manifest['icons']} == {'any', 'maskable'}
     for icon in manifest['icons']:
@@ -36,13 +48,17 @@ def test_manifest_assets_and_cache_boundaries(client):  # noqa: F811
     sign_in(browser, app, settings)
     dashboard = browser.get('/usage')
     assert dashboard.headers['cache-control'] == 'no-store'
-    # Every script and stylesheet we ship is loaded exactly once, through a versioned address. Only the app's own style is
-    # on both pages, because the dashboard takes its look from it; both then load the same address.
-    app_urls, dashboard_urls = (re.findall(r'(?:src|href)="(/static/assets/[^\"]+)"', page.text) for page in (html, dashboard))
-    shared = [url for url in app_urls if url in dashboard_urls]
-    assert [url.split('/', 4)[4] for url in shared] == ['style.css']
-    dashboard_urls.remove(shared[0])
-    urls = app_urls + dashboard_urls
+    share = browser.get('/share')
+    worker = browser.get('/share-worker.js')
+    assert share.headers['cache-control'] == worker.headers['cache-control'] == 'no-store'
+    assert worker.headers['content-type'].startswith('text/javascript')
+    # Pages and the service worker use versioned URLs. The usage page shares the app stylesheet,
+    # and the worker shares the browser's IndexedDB module.
+    assets = [set(re.findall(r'"(/static/assets/[^"]+)"', resource.text))
+              for resource in (html, dashboard, share, worker)]
+    assert {url.split('/', 4)[4] for url in assets[0] & assets[1]} == {'style.css'}
+    assert {url.split('/', 4)[4] for url in assets[2] & assets[3]} == {'share-store.js'}
+    urls = set.union(*assets)
     static = Path(web.__file__).parent / 'static'
     shipped = [path.relative_to(static).as_posix() for path in static.rglob('*') if path.suffix in {'.js', '.css'}]
     assert sorted(url.split('/', 4)[4] for url in urls) == sorted(shipped)
@@ -88,3 +104,24 @@ def test_next_release_has_new_url_and_existing_process_pins_bytes(tmp_path, monk
         assert browser.get(new_url).content == path.read_bytes()
         assert browser.get(old_url).status_code == 404
         assert browser.get('/').headers['cache-control'] == 'no-store'
+
+
+def test_owner_supplied_install_branding(client, tmp_path):
+    browser, _, settings = client
+    original = browser.get('/manifest.webmanifest').json()
+    icons = tmp_path / 'owner-icons'
+    icons.mkdir()
+    for icon in original['icons']:
+        (icons / Path(icon['src']).name).write_bytes(browser.get(icon['src']).content)
+    configured = replace(settings, data_dir=tmp_path / 'custom-data', pwa_icon_dir=icons,
+                         pwa_name='Fixture & Office', pwa_short_name='Fixture')
+    with TestClient(web.create_app(configured, FakeServer(configured)), base_url='http://localhost') as office:
+        manifest = office.get('/manifest.webmanifest').json()
+        assert (manifest['name'], manifest['short_name']) == ('Fixture & Office', 'Fixture')
+        assert manifest['id'] == original['id']
+        assert 'Fixture &amp; Office' in office.get('/share').text
+        for custom, default in zip(manifest['icons'], original['icons'], strict=True):
+            assert custom['src'].startswith('/pwa-icons/')
+            assert office.get(custom['src']).content == browser.get(default['src']).content
+            assert browser.get(custom['src']).status_code == 404
+    assert browser.get('/manifest.webmanifest').json() == original
