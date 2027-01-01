@@ -113,7 +113,7 @@ MESSAGES = {
 }
 
 
-def diagnose(output, secrets=()):
+def diagnose(output, secrets=(), *, operation=None):
     """Parse Git push/fetch output into {'reason', 'message', ...}. Only redacted, parsed fields are returned."""
     raw = output.decode('utf-8', 'replace') if isinstance(output, bytes) else (output or '')
     lines = _lines(raw[-TAIL_BYTES:])
@@ -132,8 +132,14 @@ def diagnose(output, secrets=()):
             if pattern.search(clean):
                 kind = name
                 break
-    return {'reason': kind if kind != 'unknown' else 'git-push-or-verification-failed', 'message': MESSAGES[kind],
-            'detail': {'kind': kind}, 'excerpt': kept}
+    detail = {'kind': kind}
+    message = MESSAGES[kind]
+    if kind == 'auth-denied' and operation:
+        detail['operation'] = operation
+        if operation in {'ls-remote', 'fetch'}:
+            message = 'GitHub denied access while reading the push destination: authentication failed or the token/key lacks read permission.'
+    return {'reason': kind if kind != 'unknown' else 'git-push-or-verification-failed', 'message': message,
+            'detail': detail, 'excerpt': kept}
 
 
 def precheck(diff):

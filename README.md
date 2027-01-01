@@ -996,8 +996,8 @@ one saved selection drives display and dispatch."
 ## GitHub backups
 
 The owner has authorized automatic application pushes, including existing backlog. Every Git project uses its
-single `origin` push URL on `github.com` (SSH or HTTPS). Projects created as Personal or Company use that tier's saved
-token over HTTPS; existing projects without a tier use the service user's Git credentials. The application pushes to
+single `origin` push URL on `github.com` (SSH or HTTPS). Projects registered with a Personal or Company tier use that
+tier's saved token over HTTPS. Projects without a tier use the service user's Git credentials. The application pushes to
 remote `main` (`master` where that is the project's main branch). It never forces,
 resets local commits or rewrites history, and the backup itself never creates repositories or changes remote
 configuration (only the owner's menu actions below do). Non-Git projects keep
@@ -1024,8 +1024,9 @@ a failed command's output, masks key-shaped values (GitHub/`sk-`/`xai-`/AWS keys
 credentials, the auth token) and parses it into a safe reason: `github-push-protection` (rule GH013, secret type,
 commit, `path:line`, and GitHub's unblock URL), `rejected-non-fast-forward`, `auth-denied`, `repository-not-found`,
 `network`, `hook-declined` or the generic `git-push-or-verification-failed`. The receipt, the `github_backup.result`
-event and the project API carry `reason`, a readable `message`, `detail` and at most three redacted `excerpt` lines;
-the project menu and tab tooltip show the message. Before pushing, a cheap local scan of the commits being pushed
+event and the project API carry `reason`, a readable `message`, `detail` and at most three redacted `excerpt` lines.
+Authentication failures distinguish reading the push destination from sending the commit and record the credential
+source label. The project menu and tab tooltip show the message. Before pushing, a cheap local scan of the commits being pushed
 adds `warnings` (secret type, `path:line`, commit; never the value) when it sees literal key-shaped strings. It is
 advisory: it never blocks the push and GitHub's verdict wins.
 Push-protection recovery (`GitHubBackup.recover_push_protection`): when the push result is `github-push-protection`
@@ -1104,8 +1105,11 @@ project that is hidden or gone, or a saved All selection, the most recently used
 (`GET /api/github/repos`, from the saved Personal token; without one the list says so and points to Settings → GitHub) and an
 "Or paste a link" field that takes any github.com https or ssh address. **Import** (`POST /api/github/import`) clones into
 the first project root with `git clone` (argv, no shell, 5-minute timeout; the token goes only through the environment, never
-into argv, logs or responses), registers the project, selects it and shows `Imported to <path>`. A checkout whose `origin`
-matches, or an already registered project, is reused instead of cloned again.
+into argv, logs or responses), registers the project, selects it and shows `Imported to <path>`. A fresh clone in the
+machine's configured Company organization is registered as Company. Other fresh clones are registered as Personal.
+An HTTPS clone uses the selected tier's token if available. An SSH clone uses the machine's SSH identity to read the
+repository. Subsequent pushes use the saved project's tier and require that tier's token on this machine. A matching
+checkout is reused with its existing registration, if any.
 
 The repository actions are create, import, rename, Pull updates now (see [Incoming GitHub updates](#incoming-github-updates))
 and Push to GitHub now; **no code or route deletes a repository on GitHub**

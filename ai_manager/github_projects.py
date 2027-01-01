@@ -422,6 +422,10 @@ class GitHubProjects:
         if existing:
             project = self.registry.add(existing)
             return {'project': project, 'path': str(existing), 'cloned': False, 'message': f'Imported to {existing}'}
+        # Match the same namespace that create() uses for Company. Read access (public HTTPS or SSH)
+        # says nothing about which token has write access. Save the tier even if its token is missing.
+        tier = 'company' if owner.casefold() == self.company_org().casefold() else 'personal'
+        store = self.stores[tier]
         folder = self.settings.project_roots[0] / repo
         if folder.exists() or folder.is_symlink() or self.registered(folder):
             raise GitHubError(f'The folder {repo} already exists and is a different repository')
@@ -430,11 +434,14 @@ class GitHubProjects:
         for key in [k for k in env if k.startswith('GIT_CONFIG_') and k != 'GIT_CONFIG_GLOBAL']:
             del env[key]
         address = f'https://github.com/{owner}/{repo}.git' if form == 'https' else f'git@github.com:{owner}/{repo}.git'
-        if form == 'https' and self.store.configured():
-            # The token travels in the environment, never in argv, a URL or git configuration files.
-            basic = base64.b64encode(b'x-access-token:' + self.store.read().encode()).decode()
-            env.update(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='http.https://github.com/.extraheader',
-                       GIT_CONFIG_VALUE_0='Authorization: Basic ' + basic)
+        if form == 'https':
+            env.update(GIT_ASKPASS='/bin/false', GIT_CONFIG_COUNT='1',
+                       GIT_CONFIG_KEY_0='credential.helper', GIT_CONFIG_VALUE_0='')
+            if store.configured():
+                # The token travels in the environment, never in argv, a URL or git configuration files.
+                basic = base64.b64encode(b'x-access-token:' + store.read().encode()).decode()
+                env.update(GIT_CONFIG_COUNT='2', GIT_CONFIG_KEY_1='http.https://github.com/.extraheader',
+                           GIT_CONFIG_VALUE_1='Authorization: Basic ' + basic)
         try:
             result = subprocess.run(['git', '-c', 'core.hooksPath=' + os.devnull, 'clone', '--quiet', '--', address, str(folder)],
                                     capture_output=True, timeout=CLONE_TIMEOUT, env=env, stdin=subprocess.DEVNULL)
@@ -447,7 +454,7 @@ class GitHubProjects:
             raise GitHubError('Cloning took too long and was stopped' if result is None else
                               'Repository not found, or this machine has no GitHub access to it')
         try:
-            project = self.registry.add(folder, github_tier='personal')
+            project = self.registry.add(folder, github_tier=tier)
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
             raise GitHubError('The repository was cloned but could not be registered; nothing was kept') from None

@@ -248,8 +248,10 @@ class GitHubBackup:
     async def run_push(self, project, commit=None, unverified=False):
         """One push path for the background job and the owner's manual override."""
         extra = {**({'commit': commit} if commit else {}), **({'unverified': True} if unverified else {})}
+        tier = project.get('github_tier')
         try:
-            if project.get('github_tier'):
+            token = None
+            if tier:
                 try:
                     if self.credentials is None:
                         raise ValueError('GitHub settings unavailable')
@@ -257,12 +259,13 @@ class GitHubBackup:
                 except ValueError:
                     return {'state': 'needs-attention', 'reason': 'open-github-settings-for-tier-token'}
                 result = await asyncio.to_thread(self.push_with_token, project['path'], token, **extra)
-                if result.get('reason') == 'github-push-protection':
-                    result = await self.recover_push_protection(project, token, result, extra)
-                return result
-            result = await asyncio.to_thread(self.push, project['path'], **extra)
+            else:
+                result = await asyncio.to_thread(self.push, project['path'], **extra)
             if result.get('reason') == 'github-push-protection':
-                result = await self.recover_push_protection(project, None, result, extra)
+                result = await self.recover_push_protection(project, token, result, extra)
+            if result.get('reason') == 'auth-denied' and result['detail'].get('operation'):
+                source = f'{tier}-token' if tier in {'personal', 'company'} else 'local-git'
+                result['detail']['credential_source'] = source
             return result
         except Exception:
             # Unexpected failure: Git/SSH and hooks can echo credentials, so store no error text at all.
@@ -373,15 +376,18 @@ class GitHubBackup:
 
     @staticmethod
     def push(root, auth_env=None, commit=None, unverified=False):
+        operation = None
+
         def git(*args):
-            network = args[0] in {'ls-remote', 'fetch', 'push'}
-            return git_bytes(root, *args, **({'env': auth_env} if network and auth_env else {})).decode().strip()
+            nonlocal operation
+            operation = args[0] if args[0] in {'ls-remote', 'fetch', 'push'} else None
+            return git_bytes(root, *args, **({'env': auth_env} if operation and auth_env else {})).decode().strip()
 
         warnings = []
 
         def failure(error):
             token = (auth_env or {}).get('LINKO_GITHUB_CREDENTIAL')
-            return {'state': 'needs-attention', **diagnose(error.output, [token]),
+            return {'state': 'needs-attention', **diagnose(error.output, [token], operation=operation),
                     **({'warnings': warnings} if warnings else {})}
 
         # Non-Git projects keep their existing in-place behavior.

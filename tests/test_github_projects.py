@@ -1,4 +1,6 @@
 """Create/rename a GitHub repository from the project menu, against a mocked GitHub API. No delete action exists."""
+import asyncio
+import base64
 import json
 import logging
 import os
@@ -8,6 +10,7 @@ import subprocess
 import pytest
 from fake_codex import FakeServer
 from fastapi.testclient import TestClient
+from test_core import git
 
 from ai_manager import github_projects
 from ai_manager.config import Settings
@@ -814,8 +817,12 @@ def test_import_clones_registers_and_never_leaks_the_token(hub, monkeypatch, url
     assert body['cloned'] is True and body['message'] == f'Imported to {folder}' and body['project']['path'] == str(folder)
     argv, env = calls[0]
     assert argv[-2:] == [origin, str(folder)] and PAT not in ' '.join(argv) and PAT not in json.dumps(body)
-    assert (PAT in str(env.get('GIT_CONFIG_VALUE_0', ''))) is False  # Basic-encoded, not the raw token
-    assert ('GIT_CONFIG_COUNT' in env) == url.startswith('https')
+    if url.startswith('https'):
+        assert env['GIT_CONFIG_KEY_0'] == 'credential.helper' and env['GIT_CONFIG_VALUE_0'] == ''
+        assert base64.b64decode(env['GIT_CONFIG_VALUE_1'].removeprefix('Authorization: Basic ')) == (
+            'x-access-token:' + PAT).encode()
+    else:
+        assert 'GIT_CONFIG_COUNT' not in env
     assert [p['path'] for p in browser.get('/api/portfolio').json()['projects']] == [str(folder)]
 
 
@@ -880,3 +887,140 @@ def test_repo_list_needs_the_saved_token_and_returns_names_and_visibility_only(h
             {'full_name': 'octo/a', 'private': True}, {'full_name': 'octo/b', 'private': False}]}
     finally:
         github.__class__.__call__ = original
+
+
+@pytest.mark.parametrize('tier,initialized,form,denied', [
+    pytest.param('company', False, 'ssh', None, marks=pytest.mark.smoke),
+    ('company', True, 'https', None),
+    ('personal', True, 'https', None),
+    ('company', False, 'https', 'push'),
+    ('company', True, 'https', 'ls-remote'),
+    ('company', True, 'https', 'missing-token'),
+])
+def test_main_create_coding_import_first_push(tmp_path, monkeypatch, tier, initialized, form, denied):
+    api = FakeGitHub()
+    owner = 'team' if tier == 'company' else 'octo'
+    main_token = COMPANY_PAT if tier == 'company' else PAT
+    coding_token = 'ghp_' + secrets.token_hex(18)
+    ssh = f'git@github.com:{owner}/handoff.git'
+    https = f'https://github.com/{owner}/handoff.git'
+    clone_url = https if form == 'https' else ssh
+    push_url = f'https://github.com/{owner}/publish.git' if denied == 'ls-remote' else https
+    bare = tmp_path / 'upstream.git'
+    git(tmp_path, 'init', '--bare', '-b', 'main', str(bare))
+    calls = []
+    real_run = subprocess.run
+
+    def transport(args, *pos, **kwargs):
+        # Replace only the network endpoint. Clone, ref lookup, fetch and push use real Git and a disposable bare repo.
+        if args[0] != 'git' or not any(arg.startswith(('https://github.com/', 'git@github.com:')) for arg in args):
+            return real_run(args, *pos, **kwargs)
+        i = next((i for i, arg in enumerate(args) if arg in {'clone', 'ls-remote', 'fetch', 'push'}), None)
+        if i is None:
+            return real_run(args, *pos, **kwargs)
+        address = next(arg for arg in args[i + 1:] if arg.startswith(('https://github.com/', 'git@github.com:')))
+        assert address in {ssh, https, push_url}
+        operation, env = args[i], kwargs['env']
+        identity = env.get('LINKO_GITHUB_CREDENTIAL')
+        if operation == 'clone' and 'GIT_CONFIG_VALUE_1' in env:
+            identity = base64.b64decode(env['GIT_CONFIG_VALUE_1'].removeprefix('Authorization: Basic ')).decode()
+            identity = identity.removeprefix('x-access-token:')
+        calls.append((operation, address, identity))
+        if (operation == 'push' and (identity != coding_token or denied == 'push')
+                or operation == 'ls-remote' and address == push_url != https):
+            stderr = b'remote: Write access to repository not granted.' if operation == 'push' else b'Authentication failed'
+            return subprocess.CompletedProcess(args, 128, b'', stderr + b'\n' + coding_token.encode())
+        result = real_run([str(bare) if arg == address else arg for arg in args], *pos, **kwargs)
+        if operation == 'clone' and not result.returncode:
+            git(args[-1], 'remote', 'set-url', 'origin', address)
+        return result
+
+    monkeypatch.setattr(subprocess, 'run', transport)
+
+    def machine(name):
+        monkeypatch.setenv('AI_MANAGER_MACHINE_ROLE', name)
+        root = tmp_path / name
+        root.mkdir()
+        settings = Settings(data_dir=root / 'data', project_roots=(root / 'projects',), secure_cookie=False,
+                            github_token_file=root / 'config' / 'github-token')
+        app = create_app(settings, FakeServer(settings), github_fetch=api)
+        # No lifespan or scheduled network polls. Exercise the owner routes against separate databases and token stores.
+        app.state.auth.bootstrap()
+        browser = TestClient(app, base_url='http://localhost')
+        login = {'username': 'owner', 'password': secrets.token_urlsafe(16)}
+        browser.post('/api/setup', json={**login, 'token': (settings.data_dir / 'setup-token').read_text()})
+        browser.headers['X-CSRF-Token'] = browser.post('/api/login', json=login).json()['csrf']
+        with_token(browser, api)
+        if name == 'coding':
+            if denied == 'missing-token':
+                assert browser.post('/api/github/tokens/company/remove').status_code == 200
+            else:
+                assert browser.put(f'/api/github/tokens/{tier}', json={'token': coding_token}).status_code == 200
+        assert browser.put('/api/github/organization', json={'company_org': 'team' if name == 'main' else 'Team'}).status_code == 200
+        return browser, app
+
+    main, _ = machine('main')
+    created = main.post('/api/github/projects', json={'name': 'handoff', 'tier': tier,
+                                                      'public_confirmed': tier == 'company'})
+    assert created.status_code == 200, created.text
+    assert created.json()['repository'] == f'{owner}/handoff'
+    assert api.calls[-1][3] == 'Bearer ' + main_token
+    assert created.json()['project']['github_tier'] == tier
+    upstream = None
+    if initialized:
+        folder = created.json()['project']['path']
+        git(folder, 'push', str(bare), 'main:main')
+        upstream = git(bare, 'rev-parse', 'main')
+
+    coding, app = machine('coding')
+    imported = coding.post('/api/github/import', json={'url': clone_url})
+    assert imported.status_code == 200, imported.text
+    project = imported.json()['project']
+    root = project['path']
+    assert remote_of(root) == clone_url
+    if not initialized:
+        assert not git(root, 'for-each-ref', 'refs/heads')
+    pipeline = app.state.github_projects.pipeline
+    assert pipeline.first.prepare(project) == upstream
+    task = app.state.core.tasks.add(project['id'], 'first Coding change')
+    work = app.state.core.workspace(task, project)
+    (work / 'coding.txt').write_text('Coding work\n')
+    git(work, 'add', 'coding.txt')
+    git(work, 'commit', '-m', 'Coding change')
+    head = git(work, 'rev-parse', 'HEAD')
+    assert pipeline.merge(root, head)[:2] == (head, True)
+    if push_url != https:
+        git(root, 'remote', 'set-url', '--push', 'origin', push_url)
+    if denied == 'push':
+        response = coding.post(f"/api/projects/{project['id']}/push", json={})
+        assert response.status_code == 200, response.text
+        result = response.json()
+    else:
+        backups = pipeline.backups
+        pending = app.state.registry.get(project['id'])['github_backup']
+        assert pending['state'] == 'pending'
+        asyncio.run(backups.attempt(project, pending))
+        result = app.state.registry.get(project['id'])['github_backup']
+    if denied == 'missing-token':
+        assert result['reason'] == 'open-github-settings-for-tier-token'
+        assert git(bare, 'rev-parse', 'main') == upstream
+    elif denied:
+        assert result['reason'] == 'auth-denied'
+        assert result['detail']['operation'] == denied
+        assert result['detail']['credential_source'] == f'{tier}-token'
+        assert ('read permission' if denied == 'ls-remote' else 'write permission') in result['message']
+        assert git(bare, 'for-each-ref', '--format=%(objectname)', 'refs/heads') == (upstream or '')
+    else:
+        assert result['state'] == 'synced', result
+        assert git(bare, 'rev-parse', 'main') == head
+        assert git(bare, 'rev-list', 'main').splitlines() == [head, *([upstream] if upstream else [])]
+    assert git(root, 'rev-parse', 'main') == head
+    assert app.state.registry.get(project['id'])['github_tier'] == tier
+    clone_token = coding_token if form == 'https' and denied != 'missing-token' else None
+    assert calls[0] == ('clone', clone_url, clone_token)
+    if denied == 'missing-token':
+        assert len(calls) == 1
+    else:
+        assert all(identity == coding_token for _, _, identity in calls[1:])
+        assert calls[-1][:2] == (denied or 'push', push_url)
+    assert all(secret not in json.dumps(result) for secret in (PAT, COMPANY_PAT, coding_token))
