@@ -11,7 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from starlette.requests import ClientDisconnect
@@ -323,14 +323,17 @@ async def read_body(request, limit):
     return bytes(data)
 
 
-def routes(inbox, require_share_owner, project_scope):
-    router = APIRouter(prefix='/api/share-inbox', dependencies=[Depends(require_share_owner)])
+def register_routes(app: FastAPI, inbox, require_share_owner, project_scope):
+    batches = '/api/share-inbox/batches'
+    batch = batches + '/{batch_id}'
+    file = batch + '/files/{file_id}'
+    dependencies = [Depends(require_share_owner)]
 
     def context(request: Request, conversation_id: str = Query(min_length=1, max_length=64),
                 project_id: str | None = Query(default=None, max_length=64)):
         return digest(request.cookies.get('ai_manager_session') or ''), Scope(project_scope(project_id), conversation_id)
 
-    @router.get('/batches')
+    @app.get(batches, dependencies=dependencies)
     def list_batches(access=Depends(context)):
         return {'batches': inbox.list(*access), 'limits': {
             'chunk_bytes': CHUNK_BYTES, 'file_bytes': MAX_FILE_BYTES, 'batch_bytes': MAX_BATCH_BYTES,
@@ -339,7 +342,7 @@ def routes(inbox, require_share_owner, project_scope):
             'partial_seconds': PARTIAL_SECONDS, 'receipt_seconds': RECEIPT_SECONDS,
         }}
 
-    @router.post('/batches')
+    @app.post(batches, dependencies=dependencies)
     async def create_batch(request: Request, access=Depends(context)):
         if request.headers.get('content-type', '').split(';')[0].lower() != 'application/json':
             raise HTTPException(415, 'Use application/json for the share manifest')
@@ -352,15 +355,15 @@ def routes(inbox, require_share_owner, project_scope):
         except OSError:
             raise HTTPException(507, 'Share inbox storage unavailable') from None
 
-    @router.get('/batches/{batch_id}')
+    @app.get(batch, dependencies=dependencies)
     def get_batch(batch_id: str, access=Depends(context)):
         return inbox.status(*access, batch_id)
 
-    @router.delete('/batches/{batch_id}', status_code=204)
+    @app.delete(batch, dependencies=dependencies, status_code=204)
     def delete_batch(batch_id: str, access=Depends(context)):
         inbox.remove(*access, batch_id)
 
-    @router.put('/batches/{batch_id}/files/{file_id}')
+    @app.put(file, dependencies=dependencies)
     async def upload_chunk(request: Request, batch_id: str, file_id: str,
                            offset: int = Query(ge=0, le=MAX_FILE_BYTES), access=Depends(context)):
         if request.headers.get('content-type', '').lower() != 'application/octet-stream':
@@ -376,8 +379,6 @@ def routes(inbox, require_share_owner, project_scope):
             except OSError:
                 raise HTTPException(507, 'Share inbox storage unavailable') from None
 
-    @router.get('/batches/{batch_id}/files/{file_id}')
+    @app.get(file, dependencies=dependencies)
     def download_original(batch_id: str, file_id: str, access=Depends(context)):
         return inbox.open_original(*access, batch_id, file_id)
-
-    return router

@@ -1424,7 +1424,7 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
                 or request.headers.get('sec-fetch-site') in {'cross-site', 'same-site'}):
             raise HTTPException(403, 'Share inbox requires same-origin requests')
 
-    app.include_router(share_inbox.routes(inbox, require_share_owner, scope))
+    share_inbox.register_routes(app, inbox, require_share_owner, scope)
 
     @app.post('/api/attachments', dependencies=[Depends(require_owner)])
     async def upload_attachment(request: Request, name: str, conversation_id: str, project_id: str | None = None):
