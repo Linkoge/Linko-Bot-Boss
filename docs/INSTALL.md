@@ -248,6 +248,8 @@ Use the installed provider's interactive login command if its CLI version differ
 `setup-owner` prompts for the private application's username and a password of at
 least 12 characters; web signup is disabled. Load the same `AI_MANAGER_DATA` for
 setup and service startup, or you will create a login in the wrong database.
+To change the password later, or after forgetting it, use **Settings → Set new password** in a browser that is still
+signed in; the old password is not needed and all other devices are signed out.
 Provider login is separate from this owner login. Doctor checks executable startup,
 not provider authorization, billing or a full model request.
 

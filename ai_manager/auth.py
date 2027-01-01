@@ -25,6 +25,14 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def valid_password(password: str) -> bool:
+    try:
+        password.encode()  # a lone surrogate cannot be hashed, and the codec's own error would quote it
+    except UnicodeEncodeError:
+        return False
+    return 12 <= len(password) <= 1024
+
+
 class Auth:
     def __init__(self, db: Database, settings: Settings):
         self.db, self.settings = db, settings
@@ -44,7 +52,7 @@ class Auth:
             self.db.set_setting("setup_token_hash", digest(token))
 
     def setup(self, username, password, token=None):
-        if not username or len(username) > 80 or not 12 <= len(password) <= 1024:
+        if not username or len(username) > 80 or not valid_password(password):
             raise ValueError("Use a username and a password of 12–1024 characters")
         password_hash = self.hasher.hash(password)
         with self.db.transaction() as conn:
@@ -60,6 +68,28 @@ class Auth:
             conn.execute("DELETE FROM settings WHERE key='setup_token_hash'")
             self.db.event(conn, "owner.created", {})
         (self.settings.data_dir / "setup-token").unlink(missing_ok=True)
+
+    def change_password(self, token, password) -> bool:
+        """Set the owner's password from the signed-in session `token` and sign out every other one.
+
+        False, and nothing changed, when that session is no longer valid. The old password is not asked for: this is
+        how an owner who forgot it gets back in, so any signed-in device can do it (docs/SECURITY.md).
+        """
+        if not valid_password(password):
+            raise ValueError("Use a password of 12–1024 characters")
+        password_hash = self.hasher.hash(password)
+        current = digest(token or "")
+        with self.db.transaction() as conn:
+            # Recheck under the write lock: the session may have been revoked while the password was hashed.
+            if not conn.execute(
+                "SELECT 1 FROM sessions WHERE token_hash=? AND expires_at>?", (current, time.time())
+            ).fetchone():
+                return False
+            if not conn.execute("UPDATE owner SET password_hash=? WHERE id=1", (password_hash,)).rowcount:
+                raise ValueError("There is no owner account")
+            conn.execute("DELETE FROM sessions WHERE token_hash<>?", (current,))
+            self.db.event(conn, "owner.password_changed", {})
+        return True
 
     def throttle(self, ip):
         """Count one login or setup attempt from ip; ValueError when it or everyone together is over the limit."""
@@ -91,6 +121,9 @@ class Auth:
             raise ValueError("Invalid username or password")
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         with self.db.transaction() as conn:
+            # A password changed since the check above must not leave a session opened with the old one.
+            if not conn.execute("SELECT 1 FROM owner WHERE password_hash=?", (owner["password_hash"],)).fetchone():
+                raise ValueError("Invalid username or password")
             conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
             conn.execute(
                 "INSERT INTO sessions VALUES(?,?,?)", (digest(token), csrf, now + self.settings.session_seconds)

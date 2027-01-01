@@ -693,3 +693,6 @@ body dialog#editor.rename-editor .window-header>.window-name{margin:0!important;
 .rename-progress p{margin-bottom:3px}
 .rename-steps{margin:5px 0;padding-inline-start:22px}
 .rename-resume:not(:empty){display:grid;gap:6px;margin:10px 0}
+#password-username{overflow-wrap:anywhere}
+#password-error{color:#f2a7a7}#password-status{margin:10px 0 0}
+:is(#password-error,#password-status):empty{display:none}

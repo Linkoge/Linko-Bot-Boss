@@ -76,6 +76,10 @@ class SetupBody(LoginBody):
     token: str = Field(min_length=20, max_length=100)
 
 
+class PasswordBody(BaseModel):
+    password: str  # the length rule is auth.valid_password
+
+
 class CloudSwitch(BaseModel):
     model_config = {"extra": "forbid"}
     enabled: bool = Field(strict=True)
@@ -679,6 +683,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
         if request.url.path == '/api/github/token' or request.url.path.startswith('/api/github/tokens/'):
             # FastAPI's default 422 response includes the submitted input, including credentials.
             return JSONResponse({'detail': 'Invalid GitHub token request'}, status_code=422)
+        if request.url.path == '/api/password':
+            return JSONResponse({'detail': 'Invalid password request'}, status_code=422)
         if request.url.path == '/api/join/report' or request.url.path.endswith('/join'):
             return JSONResponse({'detail': 'Invalid join request'}, status_code=422)
         from fastapi.exception_handlers import request_validation_exception_handler
@@ -1077,7 +1083,8 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
 
     @app.post("/api/setup")
     async def setup(body: SetupBody, request: Request):
-        # Closed for good once the owner exists: no remote signup or password reset, and no throttle slot used.
+        # Closed for good once the owner exists: no remote signup, and no throttle slot used. A signed-in
+        # device changes the password with /api/password; there is no reset without a session.
         if db.one("SELECT id FROM owner"):
             raise HTTPException(409, "Owner account already exists")
         # Bootstrap token checks are throttled per real client IP.
@@ -1116,6 +1123,14 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
             conn.execute("DELETE FROM sessions")
             db.event(conn, "owner.sessions_revoked", {})
         return {"revoked": True}
+
+    # owner_cloud: also not a page the Browser harness opened, nor the deploy check's short session.
+    @app.post("/api/password", dependencies=[Depends(require_owner), Depends(unrestricted), Depends(owner_cloud)])
+    def change_password(body: PasswordBody, request: Request):
+        """The new password for the owner's account; this browser stays signed in and every other one is signed out."""
+        if not auth.change_password(request.cookies.get("ai_manager_session"), body.password):
+            raise HTTPException(401, "Login required")
+        return {"changed": True}
 
     owner_only = [Depends(require_owner), Depends(unrestricted)]
 
@@ -2298,7 +2313,9 @@ def create_app(settings: Settings | None = None, server=None, worker_factory=Non
     def get_settings():
         from .model_settings import active
         from .isolation import status as worker_isolation
+        owner = None if restricted else db.one("SELECT username FROM owner")
         return {"global_instructions": db.setting("global_instructions", ""),
+                "username": owner["username"] if owner else None,
                 "model_provider": active(db), "worker_isolation": worker_isolation()}
 
     static = Path(__file__).parent / "static"

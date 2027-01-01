@@ -134,6 +134,7 @@ async function boot(){const auth=await api('/api/auth-status');state.csrf=auth.c
 async function loadSettings(){
   const settings=await api('/api/settings');if($('app').hidden)return;
   $('global-instructions').value=settings.global_instructions;
+  $('password-username').textContent=$('password-account').value=settings.username||'';
   const isolationWarning=settings.worker_isolation?.warning||'';$('worker-isolation-warning').textContent=isolationWarning;$('worker-isolation-warning').hidden=!isolationWarning;
   if(typeof setProviderIcon==='function')setProviderIcon(settings.model_provider);
 }
@@ -1444,6 +1445,19 @@ $('rename-project').onclick=()=>renameProject();
 $('project-settings').onclick=()=>{const p=state.portfolio.projects.find(p=>p.id===state.project);if(p)editProject(p);else notice('Select a project first.');};
 $('logout').onclick=action(async()=>{clearChatCache();await api('/api/logout',{method:'POST'});state.csrf=null;showAuth();});
 $('revoke-sessions').onclick=action(async()=>{await api('/api/sessions/revoke',{method:'POST'});showAuth();});
+$('password-form').oninput=()=>{$('password-error').textContent=$('password-status').textContent='';};
+$('password-form').onsubmit=async event=>{
+  event.preventDefault();
+  const fields=[$('new-password'),$('repeat-password')],[password,repeat]=fields.map(field=>field.value),length=[...password].length,button=$('password-save');
+  const clear=()=>fields.forEach(field=>{field.value='';});
+  $('password-status').textContent='';
+  $('password-error').textContent=length<12||length>1024?'Use a password of 12–1024 characters.':password!==repeat?'The two passwords do not match.':'';
+  if($('password-error').textContent||button.disabled)return;
+  button.disabled=true;
+  try{await api('/api/password',{method:'POST',body:JSON.stringify({password})});clear();$('password-status').textContent='Password changed. All other devices are signed out.';}
+  catch(error){if(error.status===401)clear();$('password-error').textContent=error.message;}
+  finally{button.disabled=false;}
+};
 $('instructions-form').onsubmit=action(async event=>{event.preventDefault();await api('/api/settings/instructions',{method:'PUT',body:JSON.stringify({content:$('global-instructions').value})});notice('Instructions saved.');});
 
 let searchTimer;
