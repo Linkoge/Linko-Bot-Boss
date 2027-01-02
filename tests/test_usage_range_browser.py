@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from test_model_picker_browser import PROGRAM, serving
-from test_usage_dashboard_browser import shows, sign_in
+from test_usage_dashboard_browser import bar, option, shows, sign_in
 from test_usage_details import HAIKU, OPUS, claude_turn, session, write_log
 from test_usage_minutes import add_task, earlier_counter, remote_pull, turn
 from test_usage_sync import PROVIDER_DOCS
@@ -136,7 +136,6 @@ def ranges(browser, tmp_path_factory):
 def dashboard(ranges):
     page = ranges()
     yield page
-    page.evaluate('localStorage.clear()')
     page.close()
 
 
@@ -154,6 +153,7 @@ def fits(page):
 
 MAIN_ALL = 1001 + 1_000_001 + 400_002  # every report adds one output token
 CODING, KAXA = 200_001, 50_001
+EVERYTHING = MAIN_ALL + CODING + KAXA + 2_100_000  # with a helper's usage that has only a day
 
 
 def test_boxes_start_with_the_current_tbilisi_time_in_any_browser_zone(dashboard):
@@ -161,8 +161,7 @@ def test_boxes_start_with_the_current_tbilisi_time_in_any_browser_zone(dashboard
     dashboard.locator('#more > summary').click()
     for name in ('From', 'To'):
         expect(dashboard.get_by_role('textbox', name=name, exact=True)).to_have_value('30/01/2027 12:00')
-    shows(dashboard, MAIN_ALL)
-    expect(dashboard.locator('#custom-last')).to_be_hidden()
+    shows(dashboard, EVERYTHING)
     # A number pad without separators, and other separators, are understood too.
     for text in ('300120271005', '30.1.2027 10.05', ' 30/01/2027  10:05 '):
         assert dashboard.evaluate('text=>stampText(parseStamp(text))', text) == '30/01/2027 10:05'
@@ -170,41 +169,46 @@ def test_boxes_start_with_the_current_tbilisi_time_in_any_browser_zone(dashboard
 
 def test_minutes_filter_the_whole_page_and_combine_with_row_filters(dashboard):
     apply(dashboard, '30/01/2027 10:00', '30/01/2027 10:30')
-    expect(dashboard.locator('#dates')).to_have_text('Shown: 30/01/2027 10:00 – 30/01/2027 10:30 · Tbilisi')
+    expect(dashboard.locator('#more-hint')).to_have_text('Custom range: 30/01/2027 10:00 – 30/01/2027 10:30')
+    option(dashboard, 'Tokens')
+    bar(dashboard, 'Main').click()
     shows(dashboard, 300_001)  # the crossing turn is split at its reports, and the night is out
     note = dashboard.locator('#range-note')
     expect(note).to_have_text('')
     expect(dashboard.locator('[data-preset][aria-pressed="true"]')).to_have_count(0)
-    expect(dashboard.locator('#tokens-reading')).to_have_text('Per minute')
-    dashboard.locator('#tokens-plot').focus()
+    expect(dashboard.locator('#chart-reading')).to_have_text('Per minute')
+    dashboard.locator('#chart-plot').focus()
     dashboard.keyboard.press('Home')
     for _ in range(5):
         dashboard.keyboard.press('ArrowRight')
-    expect(dashboard.locator('#tokens-reading')).to_have_text('Jan 30, 10:05–10:06 · 300,001 tokens')
+    expect(dashboard.locator('#chart-reading')).to_have_text('Jan 30, 10:05–10:06 · 300,001 tokens')
 
     # kaxa can only answer with its whole day, which has no place in a chart of minutes but counts when adding up.
-    dashboard.get_by_role('button', name='Instances').click()
-    shows(dashboard, CODING + KAXA)
+    dashboard.locator('#reset').click()
+    shows(dashboard, 300_001 + CODING + KAXA)
     expect(note).to_contain_text('Whole days counted: 30/01/2027 (kaxa needs an update)')
     expect(note).to_contain_text('Not included: 2.1M tokens with no recorded time')
-    expect(note).to_contain_text('50K tokens without a time are not in the charts')
+    expect(note).to_contain_text('50K tokens without a time are not in the chart')
     dashboard.get_by_role('button', name='Cumulative').click()
-    assert dashboard.evaluate('state.chart.at(-1).total.tokens') == CODING + KAXA
+    assert dashboard.evaluate('state.chart.at(-1).total.tokens') == 300_001 + CODING + KAXA
     expect(note).to_contain_text('50K tokens without a time are added at the end of their day')
     dashboard.get_by_role('button', name='Cumulative').click()
 
-    dashboard.locator('#installation-list button', has_text='Coding').click()
+    bar(dashboard, 'Coding').click()
     shows(dashboard, CODING)
     expect(note).to_have_text('Not included: 2.1M tokens with no recorded time')
     # A row filter survives another range, and a model without usage in it keeps its name.
+    dashboard.get_by_role('button', name='Models', exact=True).click()
     dashboard.locator('#rows').get_by_role('button', name='claude-opus-5-5').click()
     expect(note).to_contain_text('(all models, projects and agents)')
     apply(dashboard, '30/01/2027 03:00', '30/01/2027 04:00')
     expect(dashboard.locator('#filters')).to_have_text('Coding · claude-opus-5-5')
     shows(dashboard, 0)
-    dashboard.get_by_role('button', name='Main', exact=False).first.click()
+    dashboard.locator('#reset').click()
+    bar(dashboard, 'Main').click()
     shows(dashboard, 1_000_001)
-    expect(dashboard.locator('[data-group="main"] strong')).to_have_text('$2')  # the corrected price of that minute
+    option(dashboard, 'Dollars')
+    expect(dashboard.locator('#chart-total')).to_have_text('$2')  # the corrected price of that minute
 
 
 def test_old_days_and_time_before_statistics_are_named(dashboard):
@@ -223,14 +227,14 @@ def test_old_days_and_time_before_statistics_are_named(dashboard):
                                     ('30/01/2027 00:00', '01/03/2027 00:00', 'Per 15 minutes', 49),
                                     ('10/01/2027 00:00', '30/01/2027 12:00', 'Per day', 21)):
         apply(dashboard, start, end)
-        expect(dashboard.locator('#dates')).to_contain_text(start + ' – ' + end)
-        expect(dashboard.locator('#price-reading')).to_have_text(label)
+        expect(dashboard.locator('#more-hint')).to_contain_text(start + ' – ' + end)
+        expect(dashboard.locator('#chart-reading')).to_have_text(label)
         assert dashboard.evaluate('state.chart.length') == bars
 
 
 def test_a_mistaken_range_explains_itself_and_changes_nothing(dashboard):
     apply(dashboard, '30/01/2027 10:00', '30/01/2027 10:30')
-    expect(dashboard.locator('#more-range')).to_contain_text('Custom range')
+    expect(dashboard.locator('#more-hint')).to_contain_text('Custom range')
     before = dashboard.locator('main').inner_text()
     error = dashboard.locator('#custom-error')
     asked = []
@@ -250,27 +254,24 @@ def test_a_mistaken_range_explains_itself_and_changes_nothing(dashboard):
     dashboard.route('**/api/usage/combined?*', lambda route: route.fulfill(status=503, json={'detail': 'x'}))
     apply(dashboard, '30/01/2027 09:00', '30/01/2027 10:30')
     expect(error).to_contain_text('Nothing was changed')
-    expect(dashboard.locator('#dates')).to_contain_text('30/01/2027 10:00 – 30/01/2027 10:30')
+    expect(dashboard.locator('#more-hint')).to_contain_text('30/01/2027 10:00 – 30/01/2027 10:30')
 
 
 def test_presets_and_the_slider_leave_the_custom_range(dashboard):
-    offer = dashboard.locator('#custom-last')
+    bar(dashboard, 'Main').click()
     for leave, pressed in (('Day', 'Day'), ('Week', 'Week'), ('All time', 'All time')):
         apply(dashboard, '30/01/2027 10:00', '30/01/2027 10:30')
-        expect(dashboard.locator('#more-range')).to_contain_text('Custom range')
-        expect(offer).to_be_hidden()
+        expect(dashboard.locator('#more-hint')).to_contain_text('Custom range')
         dashboard.get_by_role('button', name=leave, exact=True).click()
         expect(dashboard.get_by_role('button', name=pressed, exact=True)).to_have_attribute('aria-pressed', 'true')
-        expect(dashboard.locator('#more-range')).to_have_text('')
+        expect(dashboard.locator('#more-hint')).to_have_text('')
         expect(dashboard.locator('#range-note')).to_have_text('')
-        expect(offer).to_be_visible()
     shows(dashboard, MAIN_ALL)
     apply(dashboard, '30/01/2027 10:00', '30/01/2027 10:30')
-    expect(dashboard.locator('#more-range')).to_contain_text('Custom range')
+    expect(dashboard.locator('#more-hint')).to_contain_text('Custom range')
     dashboard.get_by_role('slider', name='Start date').press('ArrowLeft')
-    expect(dashboard.locator('#dates')).to_have_text('Shown: Jan 29, 2027 – Jan 30, 2027 · Tbilisi')
     shows(dashboard, MAIN_ALL - 1001)
-    expect(dashboard.locator('#more-range')).to_have_text('Jan 29, 2027 – Jan 30, 2027')
+    expect(dashboard.locator('#more-hint')).to_have_text('Jan 29, 2027 – Jan 30, 2027')
 
     # An answer that arrives after another choice is dropped.
     held = []
@@ -281,38 +282,26 @@ def test_presets_and_the_slider_leave_the_custom_range(dashboard):
     with dashboard.expect_response('**/api/usage/combined?*'):
         held[0].continue_()
     expect(dashboard.get_by_role('button', name='Week', exact=True)).to_have_attribute('aria-pressed', 'true')
-    expect(dashboard.locator('#more-range')).to_have_text('')
+    expect(dashboard.locator('#more-hint')).to_have_text('')
 
 
-def test_the_last_applied_range_is_offered_after_a_reload(dashboard, tmp_path):
+def test_an_applied_range_is_not_kept_in_the_browser(dashboard):
     apply(dashboard, '30/01/2027 10:00', '30/01/2027 10:30')
-    expect(dashboard.locator('#more-range')).to_contain_text('Custom range')
-    apply(dashboard, '30/01/2027 11:00', '30/01/2027 10:30')  # a mistake is not remembered
+    expect(dashboard.locator('#more-hint')).to_contain_text('Custom range')
+    assert dashboard.evaluate("Object.keys(localStorage).filter(key=>key.includes('usage'))") == []
     dashboard.reload()
-    dashboard.locator('#more > summary').click()
-    offer = dashboard.get_by_role('button', name='Last range: 30/01/2027 10:00 – 30/01/2027 10:30')
-    expect(offer).to_be_visible()
-    dashboard.set_viewport_size({'width': 320, 'height': 640})
-    assert fits(dashboard)
-    dashboard.locator('#more').screenshot(path=tmp_path / 'offer-phone.png')
-    expect(dashboard.locator('#custom-from')).to_have_value('30/01/2027 12:00')
-    expect(dashboard.get_by_role('button', name='All time', exact=True)).to_have_attribute('aria-pressed', 'true')
-    offer.focus()
-    dashboard.keyboard.press('Enter')
-    shows(dashboard, 300_001)
-    expect(dashboard.locator('#custom-from')).to_have_value('30/01/2027 10:00')
-    expect(offer).to_be_hidden()
-    dashboard.evaluate("localStorage.setItem(lastRangeKey, '{\"from\":\"<b>\"}')")
-    dashboard.reload()
-    expect(dashboard.locator('#dates')).not_to_be_empty()
-    expect(dashboard.locator('#custom-last')).to_be_hidden()
+    shows(dashboard, EVERYTHING)
+    assert 'Last range' not in dashboard.locator('#more').evaluate('node=>node.textContent')
 
 
 def test_automatic_refresh_keeps_edited_text_and_the_applied_range(ranges):
     page = ranges(timers=True)
     apply(page, '30/01/2027 10:00', '30/01/2027 10:30')
-    expect(page.locator('#more-range')).to_contain_text('Custom range')
-    page.get_by_role('button', name='Instances').click()
+    expect(page.locator('#more-hint')).to_contain_text('Custom range')
+    option(page, 'Tokens')
+    option(page, 'Anthropic')
+    bar(page, 'Coding').click()
+    page.get_by_role('button', name='Models', exact=True).click()
     page.get_by_role('button', name='claude-opus-5-5').click()
     page.get_by_role('button', name='Cumulative').click()
     page.locator('[data-dimension="agent"]').click()
@@ -323,10 +312,10 @@ def test_automatic_refresh_keeps_edited_text_and_the_applied_range(ranges):
     page.wait_for_function('!refreshing')
     expect(page.locator('#custom-to')).to_have_value('30/01/2027 1')
     expect(page.locator('#custom-to')).to_be_focused()
-    expect(page.locator('#dates')).to_contain_text('Shown: 30/01/2027 10:00 – 30/01/2027 10:30')
+    expect(page.locator('#more-hint')).to_have_text('Tokens · Anthropic · Cumulative · Custom range: 30/01/2027 10:00 – 30/01/2027 10:30')
     shows(page, CODING)
-    expect(page.locator('#filters')).to_have_text('claude-opus-5-5')
-    for chosen in ('[data-group="instances"]', '[data-dimension="agent"]', '#cumulative'):
+    expect(page.locator('#filters')).to_have_text('Coding · claude-opus-5-5')
+    for chosen in ('#machines-bars [aria-label^="Coding"]', '[data-dimension="agent"]', '#cumulative'):
         expect(page.locator(chosen)).to_have_attribute('aria-pressed', 'true')
     # A failed refresh keeps the figures and says so.
     page.route('**/api/usage/combined*', lambda route: route.fulfill(status=503, json={}))
@@ -340,7 +329,6 @@ def test_automatic_refresh_keeps_edited_text_and_the_applied_range(ranges):
     expect(page.locator('#load-status')).to_be_hidden()
     expect(page.locator('#retry')).to_be_hidden()
     expect(page.get_by_role('button', name='Week', exact=True)).to_have_attribute('aria-pressed', 'true')
-    page.evaluate('localStorage.clear()')
     page.close()
 
 
@@ -373,7 +361,7 @@ def test_price_details_name_gaps_assumptions_checks_and_corrections(dashboard, t
 
 def test_the_custom_range_fits_a_narrow_phone(dashboard, tmp_path):
     apply(dashboard, '30/01/2027 10:00', '30/01/2027 10:30')
-    expect(dashboard.locator('#more-range')).to_contain_text('Custom range')
+    expect(dashboard.locator('#more-hint')).to_contain_text('Custom range')
     dashboard.screenshot(path=tmp_path / 'range-desktop.png', full_page=True, animations='disabled')
     dashboard.set_viewport_size({'width': 320, 'height': 640})
     assert fits(dashboard)
@@ -422,7 +410,7 @@ def test_weekly_comparison_shows_available_rough_and_missing_estimates(browser, 
             expect(button).to_have_attribute('aria-expanded', 'false')
             button.click()
             expect(openai).to_be_visible()
-        expect(page.locator('#more-range')).to_contain_text('Custom range')
+        expect(page.locator('#more-hint')).to_contain_text('Custom range')
         button.click()
         expect(page.locator('#weekly')).to_be_hidden()
 
@@ -465,7 +453,7 @@ def test_a_price_with_missing_details_is_one_figure_explained_under_technical_de
     with dashboards(browser, tmp_path, seed_missing_details) as start:
         (tmp_path / 'data/views.json').write_text(json.dumps({'claude': account('claude', 25, NOW - 60, CLAUDE_RESET, NOW)}))
         page = start()
-        main, figures = page.locator('[data-group="main"] strong'), page.locator('#technical-sources')
+        main, figures = page.locator('#chart-total'), page.locator('#technical-sources')
         config = usage_sync.Config((usage_sync.Source(1, 10),))
         figure = usage_sync.combined_view(tmp_path / 'data', config, now=NOW)['api_equivalent']
         assert figure['usd_low'] < figure['usd_best'] < figure['usd_high']

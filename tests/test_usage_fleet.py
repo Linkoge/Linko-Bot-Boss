@@ -121,25 +121,114 @@ def test_a_registered_instance_appears_by_itself_and_groups_add_up(world):
     world.cycle()
     view, rows = world.view()
     assert {name: row['group'] for name, row in rows.items()} == {
-        'Main': 'main', 'Coding': 'main', 'ili': 'main', **dict.fromkeys(SIX[:-1], 'instances')}
+        'Main': 'machines', 'Coding': 'machines', **dict.fromkeys(SIX, 'instances')}
     assert {name: rows[name]['slot'] for name in first} == first
     assert all(row['state'] == 'ok' and row['has_data'] and row['machine'] == 'Coding' for name, row in rows.items() if name != 'Main')
     assert len({row['machine_id'] for row in rows.values()}) == 2
-    parts = [used(view, *(row['slot'] for row in rows.values() if row['group'] == group)) for group in ('main', 'instances')]
-    assert parts == [5 + 20 + 1000, 100 + 200 + 3000] and sum(parts) == totals(view)[0]
+    parts = [used(view, *(row['slot'] for row in rows.values() if row['group'] == group)) for group in ('machines', 'instances')]
+    assert parts == [5 + 20, 100 + 200 + 4000] and sum(parts) == totals(view)[0]
     assert {source['slot'] for source in view['sources']} == {row['slot'] for row in rows.values()}
     assert view['names']['installations'][str(first['kax'])] == 'kax'  # the page of today shows it too
 
 
-def test_only_the_registered_name_makes_an_exception(world):
-    assert usage_fleet.group_of('instance', 'ILI') == 'main'
-    assert {usage_fleet.group_of('instance', name) for name in ('ili2', 'xili', 'ili ', 'Main')} == {'instances'}
-    coding(world, 'kax')
-    project(Database(world.path('kax') / 'manager.sqlite3'), 'p', 'ili')
-    world.list_machines(('Main', 'https://mainpc.tail1.ts.net:8787'), ('ili', CODING))
+OWN_VM = 'https://kax-vm.tail1.ts.net:8787'
+
+
+def old_records(world):
+    """Save Main's directory as versions before the `instance` field did."""
+    path = usage_fleet.path_of(world.path('main'))
+    doc = json.loads(path.read_text())
+    for item in (*doc['known'].values(), *doc['waiting']):
+        del item['instance']
+    path.write_text(json.dumps(doc))
+
+
+def move_to_own_vm(world):
+    """kax leaves Coding with its database and is from now on the own Bot Boss of a new machine."""
+    Database(world.path('kax') / 'manager.sqlite3').backup(world.path('moved') / 'manager.sqlite3')
+    add_turn(Database(world.path('moved') / 'manager.sqlite3'), 'after-move', NOW + 60, amount=3)
+    world.machines[OWN_VM] = 'moved'
+    world.list_machines(('Main', 'https://mainpc.tail1.ts.net:8787'), ('Coding', CODING), ('kax VM', OWN_VM))
+    world.now += 900
+
+
+@pytest.mark.parametrize('old_copy', [True, False])
+def test_an_instance_stays_one_as_the_own_bot_boss_of_its_vm(world, old_copy):
+    coding(world, 'kax', 'lol')
     world.cycle()
-    _, rows = world.view()
-    assert rows['kax']['group'] == 'instances' and rows['ili']['kind'] == 'machine'
+    before = world.view()[1]
+    old_records(world)  # an upgrade happens between the two collections
+    assert world.view()[1]['kax'] == before['kax'] and before['kax']['group'] == 'instances'
+    move_to_own_vm(world)
+    if not old_copy:
+        world.register('coding', 'lol')
+    for _ in range(2):
+        world.cycle()
+        view, rows = world.view()
+        assert set(rows) == {'Main', 'Coding', 'kax', 'lol'} and totals(view)[0] == 20 + 100 + 200 + 3
+        kax = rows['kax']
+        assert (kax['slot'], kax['group'], kax['kind'], kax['machine'], kax['state']) == (
+            before['kax']['slot'], 'instances', 'machine', 'kax VM', 'ok')
+        assert used(view, kax['slot']) == 103
+        assert len({row['machine_id'] for row in rows.values()}) == 3  # the new VM has a number of its own
+        world.now += 900
+    world.broken = {OWN_VM: 'offline'}
+    world.cycle()
+    view, rows = world.view()
+    assert rows['kax']['state'] == 'offline' and rows['kax']['group'] == 'instances' and len(rows) == 4
+    assert totals(view)[0] == 323
+
+
+def test_an_instance_registered_on_another_vm_stays_one(world):
+    coding(world, 'kax')
+    world.cycle()
+    slot = world.view()[1]['kax']['slot']
+    move_to_own_vm(world)
+    world.register('coding')
+    world.database('host', 1)
+    world.register('host', 'moved')
+    world.machines[OWN_VM] = 'host'
+    world.cycle()
+    view, rows = world.view()
+    assert (rows['moved']['slot'], rows['moved']['group'], rows['kax VM']['group']) == (slot, 'instances', 'machines')
+    assert totals(view)[0] == 20 + 103 + 1
+
+
+def test_a_machine_can_be_marked_as_an_instance_from_scratch(world, monkeypatch):
+    assert usage_fleet.INSTANCE_MACHINES == ()
+    monkeypatch.setattr(usage_fleet, 'INSTANCE_MACHINES', ('FRESH',))
+    world.database('fresh', 9)
+    world.machines[OWN_VM] = 'fresh'
+    world.broken = {OWN_VM: 'offline'}
+    world.list_machines(('Main', 'https://mainpc.tail1.ts.net:8787'), ('Fresh', OWN_VM))
+    world.cycle()
+    row = world.view()[1]['Fresh']
+    assert (row['group'], row['state'], row['has_data']) == ('instances', 'offline', False)
+    world.broken = {}
+    world.cycle()
+    assert world.view()[1]['Fresh']['group'] == 'instances'
+    world.list_machines(('Main', 'https://mainpc.tail1.ts.net:8787'), ('Renamed', OWN_VM))
+    world.cycle()
+    view, rows = world.view()
+    assert rows['Fresh']['group'] == 'instances' and len(rows) == 2 and totals(view)[0] == 9
+
+
+def test_a_new_machine_appears_by_itself_as_a_machine(world, monkeypatch):
+    coding(world, 'ili')
+    world.cycle()
+    world.database('new', 7)
+    world.machines[ATLAS] = 'new'
+    world.list_machines(('Main', 'https://mainpc.tail1.ts.net:8787'), ('Coding', CODING), ('New VM', ATLAS))
+    # The committed list drops such an address, but one saved on this machine alone can have it.
+    read = usage_fleet.machines.read
+    monkeypatch.setattr(usage_fleet.machines, 'read',
+                        lambda *args, **more: [*read(*args, **more), {'name': 'Outside', 'url': 'https://example.com'}])
+    world.cycle()
+    view, rows = world.view()
+    assert (rows['New VM']['group'], rows['New VM']['state']) == ('machines', 'ok') and totals(view)[0] == 127
+    assert rows['ili']['group'] == 'instances'
+    # One whose address Main never asks is listed with the reason.
+    assert rows['Outside']['state'] == 'unsupported' and rows['Outside']['reason'] and view['partial']
 
 
 def test_instances_registered_on_main_are_collected(world):
@@ -158,12 +247,12 @@ def test_an_ssh_source_keeps_its_slot_and_is_counted_once(world):
                                       usage_sync.Source(3, 20, 'usage-vm-kaxa')))
     usage_sync.cycle(world.path('main'), world.config, pull=world.pull, fetch=PROVIDER_DOCS.__getitem__, now=NOW)
     before, rows = world.view()
-    assert rows['kaxa']['group'] == 'instances' and rows['coding']['group'] == 'instances'  # no machine list was read yet
+    assert rows['kaxa']['group'] == rows['coding']['group'] == 'machines'  # no machine list was read yet
     world.now += 900
     world.cycle()
     view, rows = world.view()
     assert totals(view) == totals(before) and [source['slot'] for source in view['sources']] == [1, 2, 3]
-    assert (rows['Coding']['slot'], rows['Coding']['group'], rows['kax']['slot'], rows['kax']['group']) == (2, 'main', 3, 'instances')
+    assert (rows['Coding']['slot'], rows['Coding']['group'], rows['kax']['slot'], rows['kax']['group']) == (2, 'machines', 3, 'instances')
     assert rows['kax']['machine_id'] == 20
     # The owner's own display name stays in front. Without SSH the same slot is read through the machine.
     _, named = world.view({'machines': {'20': 'VM'}, 'installations': {'3': 'Kaxa'}})
@@ -257,7 +346,7 @@ def test_a_machine_without_an_answer_keeps_its_figures_and_disturbs_nobody(world
     assert totals(view)[0] == 125 and view['partial']
     assert (rows['Coding']['state'], rows['kax']['state'], rows['Atlas']['state'], rows['Main']['state']) == (state,) * 3 + ('ok',)
     assert rows['kax']['last_ok'] == NOW and rows['kax']['has_data']
-    assert rows['Atlas'] | {'slot': None, 'has_data': False, 'last_ok': None, 'group': 'main'} == rows['Atlas']
+    assert rows['Atlas'] | {'slot': None, 'has_data': False, 'last_ok': None, 'group': 'machines'} == rows['Atlas']
     assert all(rows[name]['reason'] for name in ('Coding', 'kax', 'Atlas'))
     world.broken = {ATLAS: 'offline'}
     world.cycle()
@@ -330,7 +419,7 @@ def test_an_old_machine_that_ssh_collects_is_shown_once_with_the_machines(world)
     world.cycle()
     view, rows = world.view()
     assert set(rows) == {'Main', 'Coding'} and not view['partial'] and totals(view)[0] == 20
-    assert rows['Coding']['group'] == 'main' and rows['Coding']['state'] == 'ok' and rows['Coding']['projects'] is None
+    assert rows['Coding']['group'] == 'machines' and rows['Coding']['state'] == 'ok' and rows['Coding']['projects'] is None
 
 
 def test_the_limit_is_reported_and_leaves_the_rest_alone(world, monkeypatch):
@@ -343,6 +432,17 @@ def test_the_limit_is_reported_and_leaves_the_rest_alone(world, monkeypatch):
     world.register('coding', 'lol', 'kax')  # the order of the list takes nobody's place away
     world.cycle()
     assert world.view()[1]['kax']['state'] == 'ok' and world.view()[1]['lol']['state'] == 'limit'
+    # One that was collected before, and one that never was, stay visible also when their machine is offline.
+    world.register('coding', 'lol')
+    world.cycle()
+    world.register('coding', 'lol', 'kax')
+    world.cycle()
+    view, rows = world.view()
+    assert (rows['lol']['state'], rows['kax']['state']) == ('ok', 'limit') and len(rows) == 4
+    assert totals(view)[0] == 320 and view['partial']
+    world.broken = {CODING: 'offline'}
+    world.cycle()
+    assert set(world.view()[1]) == {'Main', 'Coding', 'kax', 'lol'}
 
 
 def test_slots_are_never_reused_and_survive_a_lost_directory(world):

@@ -5,9 +5,11 @@ const combined = document.body.dataset.scope === 'combined'; // Main; every othe
 const dayMs = 86400000;
 const dayMinutes = 1440;
 const refreshMs = 300000;
-const lastRangeKey = 'linko-usage-last-range';
+const rankingLength = 15; // The rest opens under "Show more".
+const machinesKey = 'machines'; // The filter of the "Everything else" bar: every installation that is not an instance.
 const dateFormat = new Intl.DateTimeFormat('en', {month: 'short', day: 'numeric', timeZone: 'UTC'});
 const fullDate = new Intl.DateTimeFormat('en', {dateStyle: 'medium', timeZone: 'UTC'});
+const monthName = new Intl.DateTimeFormat('en', {month: 'short', timeZone: 'UTC'});
 const monthFormat = new Intl.DateTimeFormat('en', {month: 'short', year: 'numeric', timeZone: 'UTC'});
 const tbilisi = new Intl.DateTimeFormat('en', {
   timeZone: 'Asia/Tbilisi', year: 'numeric', month: 'numeric', day: 'numeric',
@@ -16,16 +18,19 @@ const tbilisi = new Intl.DateTimeFormat('en', {
 const count = new Intl.NumberFormat('en');
 const compact = new Intl.NumberFormat('en', {notation: 'compact', maximumFractionDigits: 1});
 const dollars = new Intl.NumberFormat('en', {style: 'currency', currency: 'USD', maximumFractionDigits: 0});
+const shortDollars = new Intl.NumberFormat('en', {
+  style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 1,
+});
 const cents = new Intl.NumberFormat('en', {style: 'currency', currency: 'USD'});
 const rate = new Intl.NumberFormat('en', {style: 'currency', currency: 'USD', maximumFractionDigits: 6});
 const percent = new Intl.NumberFormat('en', {style: 'percent', maximumFractionDigits: 1});
-const providerNames = {openai: 'OpenAI', anthropic: 'Claude'};
-const dimensionNames = {model: 'Model', project: 'Project', agent: 'Agent'};
-const filters = new Map(); // installation, model, project or agent -> the chosen key
+const productNames = {openai: 'OpenAI', anthropic: 'Claude'};
+const providerNames = {openai: 'OpenAI', anthropic: 'Anthropic'};
+const filters = new Map(); // installation (or machinesKey), model, project or agent -> the chosen key
 const tokenFields = ['fresh_input', 'cache_read', 'cache_write', 'output'];
 const sumFields = ['tokens', 'best', 'low', 'high', 'unpriced', 'missing_usage', 'unattributed_models'];
 const state = {
-  group: combined ? 'main' : null, dimension: 'model', preset: 'all', cumulative: false, sort: 'best', direction: -1,
+  measure: 'best', provider: '', dimension: 'project', preset: 'all', cumulative: false, expanded: false,
   rows: [], installations: [],
   // All days, the applied custom range or null, and today by the hour or null. `rows` belong to the one shown.
   base: null, custom: null, hours: null, applying: false,
@@ -109,12 +114,17 @@ function unpack(data) {
     const price = row.api_equivalent;
     const tokens = tokenFields.reduce((total, key) => total + row[key], 0);
     if (!days.has(row.day)) days.set(row.day, fromKey(row.day));
-    return {...row, date: days.get(row.day), tokens, group: installation.group, installation: installation.key,
-      model: row.model_id, project: projectKey(installation, row.project_id), agent: row.worker_type,
+    return {...row, date: days.get(row.day), tokens, installation: installation.key,
+      instance: isInstance(installation), provider: data.models[row.model_id]?.provider ?? '', model: row.model_id, project: projectKey(installation, row.project_id), agent: row.worker_type,
       low: price?.usd_low ?? 0, high: price?.usd_high ?? 0, best: price?.usd_best ?? 0,
       unpriced: Number(tokens > 0 && price?.usd_low == null),
     };
   });
+}
+
+// The server decides. Whatever it does not call an instance counts with the machines, so nothing can be left out.
+function isInstance(item) {
+  return item.group === 'instances';
 }
 
 // Projects belong to one installation. Usage without a project is one line, and so are an installation's deleted projects.
@@ -140,7 +150,21 @@ function priceText(total) {
   return total.unpriced && !total.best ? 'unknown' : dollars.format(total.best);
 }
 
+function amountText(total) {
+  return state.measure === 'best' ? priceText(total) : tokenAmount(total.tokens);
+}
+
+function exactText(total) {
+  return state.measure === 'best' ? priceText(total) : count.format(total.tokens) + ' tokens';
+}
+
+// Short enough for a narrow bar.
+function barText(total) {
+  return state.measure === 'best' && total.best >= 9999.5 ? shortDollars.format(total.best) : amountText(total);
+}
+
 function installationName(key) {
+  if (key === machinesKey) return 'Everything else';
   return state.installations.find(item => item.key === key)?.name ?? 'Unknown installation';
 }
 
@@ -156,7 +180,7 @@ function itemName(dimension, key) {
 const stateNames = {ok: 'not up to date', pending: 'no data yet', no_data: 'no data yet', cached: 'not up to date',
   offline: 'offline', refused: 'access refused', invalid: 'unreadable', needs_update: 'needs update',
   unreadable: 'unreadable', ambiguous: 'duplicate copy', regressed: 'history changed', retained_gap: 'history incomplete',
-  archive_conflict: 'archive conflict', limit: 'not collected', storage_full: 'not collected', archived: 'archived'};
+  archive_conflict: 'archive conflict', limit: 'not collected', unsupported: 'not collected', storage_full: 'not collected', archived: 'archived'};
 
 // What deserves a word beside an installation's name, or nothing.
 function stateText(item) {
@@ -233,18 +257,20 @@ function bucketOf(row, chart, size) {
 }
 
 function summarize() {
-  const all = totals(), {chart, size} = emptyChart(), answer = answered();
-  const groups = {main: totals(), instances: totals()}, items = new Map();
-  const installations = new Map(state.installations.filter(item => item.group === state.group)
-    .map(item => [item.key, {item, total: totals()}]));
+  const all = totals(), {chart, size} = emptyChart(), answer = answered(), items = new Map();
+  const installations = new Map(state.installations.map(item => [item.key, {item, total: totals()}]));
   const rowFilters = [...filters].filter(([key]) => key !== 'installation'), chosen = filters.get('installation');
-  let stalePrices = false, untimed = 0;
+  let stalePrices = false, untimed = 0, unnamed = 0;
   for (const row of state.rows) {
     if (!answer && (row.date < state.start || row.date > state.end)) continue;
-    if (row.group) add(groups[row.group], row);
-    if (row.group !== state.group || rowFilters.some(([key, value]) => row[key] !== value)) continue;
-    if (installations.has(row.installation)) add(installations.get(row.installation).total, row);
-    if (chosen !== undefined && row.installation !== chosen) continue;
+    if (rowFilters.some(([key, value]) => row[key] !== value)) continue;
+    const shown = chosen === undefined || (chosen === machinesKey ? !row.instance : row.installation === chosen);
+    if (state.provider && row.provider !== state.provider) {
+      if (shown && !row.provider) unnamed += row.tokens;
+      continue;
+    }
+    add(installations.get(row.installation).total, row); // The bars keep showing every installation.
+    if (!shown) continue;
     add(all, row);
     stalePrices ||= Boolean(row.api_equivalent?.stale);
     if (size.minutes && row.bucket_minute === null) untimed += row.tokens;
@@ -257,7 +283,18 @@ function summarize() {
   if (state.cumulative) {
     for (let index = 1; index < chart.length; index++) add(chart[index].total, chart[index - 1].total);
   }
-  return {all, groups, installations: [...installations.values()], items: [...items.values()], chart, size, untimed, stalePrices};
+  return {all, ...barsOf([...installations.values()]), items: [...items.values()], chart, size, untimed, unnamed, stalePrices};
+}
+
+// Every installation has one bar. "Everything else" is the sum of the machines, so the instances chart adds up to the total.
+function barsOf(installations) {
+  // In the order they joined, Main first, so a bar keeps its place. What was never collected comes last.
+  installations.sort((a, b) => b.item.own - a.item.own || (a.item.slot ?? 1e16) - (b.item.slot ?? 1e16) ||
+    a.item.name.localeCompare(b.item.name, 'en', {numeric: true}));
+  const bars = installations.map(({item, total}) => ({key: item.key, item, total}));
+  const machines = bars.filter(({item}) => !isInstance(item)), rest = {key: machinesKey, total: totals()};
+  for (const {total} of machines) add(rest.total, total);
+  return {machines, instances: [...bars.filter(({item}) => isInstance(item)), rest]};
 }
 
 // Rows are replaced as a whole. The one with the keyboard focus keeps it.
@@ -270,57 +307,55 @@ function replaceRows(container, nodes) {
     .focus({preventScroll: true});
 }
 
-function renderGroups({groups, all}) {
-  byId('groups').hidden = !combined;
-  byId('own-price').hidden = combined;
-  if (!combined) byId('own-price').querySelector('strong').textContent = state.base.rows.length ? priceText(all) : 'no data yet';
-  for (const button of document.querySelectorAll('[data-group]')) {
-    const {group} = button.dataset, price = button.querySelector('strong');
-    const known = state.installations.some(item => item.group === group && item.has_data);
-    button.setAttribute('aria-pressed', group === state.group);
-    price.textContent = known ? priceText(groups[group]) : 'no data yet';
-    price.classList.toggle('no-data', !known);
-  }
-}
-
 function renderFilters({all}) {
   byId('filter-bar').hidden = !filters.size;
   setText('filters', [...filters].map(([key, value]) => itemName(key, value)).join(' · '));
-  byId('reset').textContent = !combined ? 'Show all' : state.group === 'main' ? 'Show all of Main' : 'Show all instances';
-  const chosen = state.installations.find(item => item.key === filters.get('installation'));
-  const empty = chosen && !chosen.has_data;
-  byId('price-total').hidden = !filters.size;
-  byId('price-total').textContent = empty ? stateText(chosen) : priceText(all);
-  byId('tokens-total').textContent = empty ? stateText(chosen) : tokenAmount(all.tokens);
+  const chosen = state.installations.find(item => item.key === filters.get('installation')), total = byId('chart-total');
+  const empty = chosen ? !chosen.has_data : !state.base.rows.length;
+  total.textContent = !empty ? amountText(all) : chosen ? stateText(chosen) : 'no data yet';
+  total.classList.toggle('no-data', empty);
 }
 
-function renderInstallations({installations}) {
-  byId('installations').hidden = !combined;
-  installations.sort((a, b) => b.item.own - a.item.own || b.item.has_data - a.item.has_data ||
-    b.total.best - a.total.best || b.total.tokens - a.total.tokens ||
-    a.item.name.localeCompare(b.item.name, 'en', {numeric: true}));
-  const names = installations.map(({item}) => item.name);
-  replaceRows(byId('installation-list'), installations.map(({item, total}) => {
-    const line = element('li'), button = element('button'), name = element('span', item.name, 'name');
-    button.type = 'button';
-    button.dataset.key = item.key;
-    button.setAttribute('aria-pressed', filters.get('installation') === item.key);
-    const notes = [names.indexOf(item.name) !== names.lastIndexOf(item.name) && item.machine, item.has_data && stateText(item)];
-    const note = notes.filter(Boolean).join(' · ');
-    if (note) name.append(' ', element('small', note));
-    button.append(name, ' ');
-    if (item.has_data) {
-      const tokens = element('span', tokenAmount(total.tokens), 'number tokens');
-      tokens.append(element('span', ' tokens', 'sr-only'));
-      button.append(element('span', priceText(total), 'number'), ' ', tokens);
-    } else {
-      button.append(element('span', stateText(item), 'number no-data'));
+function renderOptions() {
+  for (const [name, value] of [['measure', state.measure], ['provider', state.provider], ['dimension', state.dimension]]) {
+    for (const button of document.querySelectorAll(`[data-${name}]`)) {
+      button.setAttribute('aria-pressed', button.dataset[name] === value);
     }
-    button.addEventListener('click', () => toggleFilter('installation', item.key));
+  }
+  setText('chart-heading', state.measure === 'best' ? 'Price' : 'Tokens');
+}
+
+function renderBars(name, bars) {
+  const most = Math.max(...bars.map(({total}) => total[state.measure])), names = bars.map(({item}) => item?.name);
+  const notes = [];
+  replaceRows(byId(name + '-bars'), bars.map(({key, item, total}) => {
+    const line = element('li'), button = element('button', undefined, 'bar'), area = element('span', undefined, 'bar-area');
+    const known = !item || item.has_data, note = item ? stateText(item) : 'all machines together';
+    let label = item?.name ?? installationName(key);
+    if (item && names.indexOf(label) !== names.lastIndexOf(label)) label += ' · ' + item.machine;
+    if (item?.has_data && note) notes.push(`${label}: ${note}`);
+    button.type = 'button';
+    button.dataset.key = key;
+    button.classList.toggle('rest', !item);
+    button.setAttribute('aria-pressed', filters.get('installation') === key);
+    button.title = [label, known && exactText(total), note].filter(Boolean).join(', ');
+    button.setAttribute('aria-label', button.title);
+    if (known) {
+      const fill = element('span', undefined, 'bar-fill');
+      fill.style.setProperty('--part', most ? total[state.measure] / most : 0);
+      fill.hidden = !total[state.measure];
+      area.append(element('span', barText(total), 'bar-value'), fill);
+    } else {
+      area.append(element('span', note, 'bar-state'));
+    }
+    const caption = element('span', undefined, 'bar-name');
+    caption.append(element('span', label));
+    button.append(area, caption);
+    button.addEventListener('click', () => toggleFilter('installation', key));
     line.append(button);
     return line;
   }));
-  if (!installations.length) byId('installation-list').append(element('li', 'None yet.', 'note'));
+  setText(name + '-note', notes.join(' · '));
 }
 
 function toggleFilter(dimension, key) {
@@ -330,44 +365,37 @@ function toggleFilter(dimension, key) {
 }
 
 function renderBreakdown({items}) {
-  const {dimension, direction, sort} = state;
-  const byName = (a, b) => itemName(dimension, a.key).localeCompare(itemName(dimension, b.key), 'en', {numeric: true});
-  const unknown = item => Number(priceText(item.total) === 'unknown');
-  items.sort((a, b) => sort === 'name' ? direction * byName(a, b)
-    : (sort === 'best' && unknown(a) - unknown(b)) || direction * (a.total[sort] - b.total[sort]) || byName(a, b));
-  for (const button of document.querySelectorAll('[data-dimension]')) {
-    button.setAttribute('aria-pressed', button.dataset.dimension === dimension);
-  }
-  for (const button of document.querySelectorAll('[data-sort]')) {
-    if (button.dataset.sort === 'name') button.textContent = dimensionNames[dimension];
-    if (button.dataset.sort === sort) button.parentElement.setAttribute('aria-sort', direction < 0 ? 'descending' : 'ascending');
-    else button.parentElement.removeAttribute('aria-sort');
-  }
-  const names = items.map(item => itemName(dimension, item.key));
-  replaceRows(byId('rows'), items.map(({key, total}, index) => {
-    const row = element('tr'), heading = element('th'), button = element('button', names[index], 'name');
-    const active = filters.get(dimension) === key;
-    row.classList.toggle('selected', active);
-    heading.scope = 'row';
+  const {dimension, measure} = state, unknown = item => Number(amountText(item.total) === 'unknown');
+  items.sort((a, b) => unknown(a) - unknown(b) || b.total[measure] - a.total[measure] ||
+    itemName(dimension, a.key).localeCompare(itemName(dimension, b.key), 'en', {numeric: true}));
+  const names = items.map(item => itemName(dimension, item.key)), most = items[0]?.total[measure];
+  const shown = state.expanded ? items : items.slice(0, rankingLength);
+  replaceRows(byId('rows'), shown.map(({key, total}, index) => {
+    const line = element('li'), button = element('button'), name = element('span', names[index], 'name');
+    const fill = element('span', undefined, 'row-fill');
     button.type = 'button';
     button.dataset.key = `${dimension}:${key}`;
-    button.setAttribute('aria-pressed', active);
+    button.setAttribute('aria-pressed', filters.get(dimension) === key);
     if (dimension === 'project' && key && names.indexOf(names[index]) !== names.lastIndexOf(names[index])) {
-      button.append(' ', element('small', installationName(JSON.parse(key)[0])));
+      name.append(' ', element('small', installationName(JSON.parse(key)[0])));
     }
-    row.addEventListener('click', () => toggleFilter(dimension, key));
-    heading.append(button);
-    row.append(heading, element('td', priceText(total), 'number'), element('td', tokenAmount(total.tokens), 'number tokens'));
-    return row;
+    fill.style.setProperty('--part', most ? total[measure] / most : 0);
+    button.append(name, ' ', element('span', amountText(total), 'number'), fill);
+    button.addEventListener('click', () => toggleFilter(dimension, key));
+    line.append(button);
+    return line;
   }));
-  byId('ranking').hidden = !items.length;
+  const rest = byId('rows-more');
+  rest.hidden = items.length <= rankingLength;
+  rest.textContent = state.expanded ? 'Show less' : `Show more (${items.length - rankingLength})`;
+  rest.setAttribute('aria-expanded', state.expanded);
   byId('empty').hidden = Boolean(items.length);
 }
 
 // Charts
 
 function niceCeiling(max) {
-  // Whole steps only, because neither chart shows a fraction of a dollar or of a token.
+  // Whole steps only, because the chart never shows a fraction of a dollar or of a token.
   const interval = Math.max(1, max / 4);
   const power = 10 ** Math.floor(Math.log10(interval));
   return 4 * power * (power > 1 ? [1, 2, 2.5, 5, 10] : [1, 2, 5, 10]).find(step => step * power >= interval);
@@ -380,22 +408,94 @@ function bucketLabel(bucket) {
   return dates(bucket.start, bucket.end, state.chartSize.months ? monthFormat : dateFormat);
 }
 
-function tickLabel(bucket) {
-  if (!state.chartSize.minutes) return (state.chartSize.months ? monthFormat : dateFormat).format(bucket.start * dayMs);
-  const {start} = state.chart[0], end = state.chart.at(-1).end - 1;
-  const oneDay = Math.floor(start / dayMinutes) === Math.floor(end / dayMinutes);
-  return (oneDay ? '' : dateFormat.format(bucket.start * 60000) + ' ') + clockText(bucket.start);
+// Which buckets get a label below the chart: as many as fit. `lead` stands left of the first bucket and names what all
+// labels up to the next `major` one share, such as the month of plain day numbers.
+function axisChoices(chart, size) {
+  const at = bucket => new Date(bucket.start * (size.minutes ? 60000 : dayMs)), dates = chart.map(at);
+  const month = date => monthName.format(date), numbers = chart.map((_, index) => index), choices = [];
+  const every = make => { for (let step = 1; step <= chart.length; step++) choices.push(make(step)); };
+  const begins = (index, part) => index > 0 && dates[index][part]() !== dates[index - 1][part]();
+  if (size.minutes) {
+    const label = index => begins(index, 'getUTCDate')
+      ? {index, text: dateFormat.format(dates[index]), major: true} : {index, text: clockText(chart[index].start)};
+    const lead = dateFormat.format(dates[0]);
+    for (const step of [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440]) {
+      choices.push({lead, labels: numbers.filter(index => chart[index].start % step === 0).map(label)});
+    }
+    every(step => ({lead, labels: numbers.filter(index => index % step === 0).map(label)}));
+  } else if (size.days === 1) {
+    every(step => {
+      let first = 0;
+      return {lead: month(dates[0]), labels: numbers.flatMap(index => {
+        const major = begins(index, 'getUTCMonth');
+        if (major) first = index;
+        if ((index - first) % step) return [];
+        return [{index, text: major ? month(dates[index]) : String(dates[index].getUTCDate()), major}];
+      })};
+    });
+  } else if (size.months === 12) {
+    every(step => ({labels: numbers.filter(index => index % step === 0)
+      .map(index => ({index, text: String(dates[index].getUTCFullYear())}))}));
+  } else {
+    // Months by name. Where a name could mean two months, January is the year instead.
+    const years = chart.at(-1).end - chart[0].start > 366, number = date => date.getUTCFullYear() * 12 + date.getUTCMonth();
+    for (const step of [1, 2, 3, 4, 6, 12, 24, 36, 60]) {
+      choices.push({lead: years ? String(dates[0].getUTCFullYear()) : '', labels: numbers
+        .filter(index => (!index || begins(index, 'getUTCMonth')) && number(dates[index]) % step === 0)
+        .map(index => years && index && !dates[index].getUTCMonth()
+          ? {index, text: String(dates[index].getUTCFullYear()), major: true}
+          : {index, text: month(dates[index]), major: index > 0, quiet: true})});
+    }
+    if (size.months) { // So many years that only their short form fits.
+      choices.push({labels: numbers.filter(index => !dates[index].getUTCMonth())
+        .map(index => ({index, text: '’' + String(dates[index].getUTCFullYear()).slice(2)}))});
+    }
+    if (size.days) { // Weeks by their first day, for a range of only a few months.
+      every(step => {
+        let named = dates[0].getUTCMonth();
+        return {lead: month(dates[0]), labels: numbers.filter(index => index % step === 0).map(index => {
+          const date = dates[index], major = date.getUTCMonth() !== named;
+          named = date.getUTCMonth();
+          return {index, text: (major ? month(date) + ' ' : '') + date.getUTCDate(), major};
+        })};
+      });
+    }
+  }
+  return choices;
 }
 
-// Both charts are the same thing over the same buckets; only the amount differs.
-function makeChart(name, field, readout, axis) {
-  const plot = byId(name + '-plot'), reading = byId(name + '-reading'), ctx = plot.getContext('2d');
+// The first choice that fits with at least five labels, or else the one with the most. A major label wins over a
+// plain one, and stands out unless it is `quiet`.
+function fitAxis(chart, size, width, measure, left, right) {
+  let best = {lead: '', labels: []};
+  const collide = (a, b) => a.left < b.right + 4 && b.left < a.right + 4;
+  for (const {lead = '', labels} of axisChoices(chart, size)) {
+    const placed = labels.map(label => {
+      const half = measure(label.text) / 2, centre = left + (label.index + 0.5) * (right - left) / chart.length;
+      const middle = Math.min(width - half, Math.max(left + half, centre));
+      return {...label, left: middle - half, right: middle + half};
+    });
+    // The last label can be pushed back from the edge onto the one before it. It is then left out.
+    const [before, last] = placed.slice(-2);
+    if (last && !before.major === !last.major && last.right >= width && collide(before, last)) placed.pop();
+    const majors = placed.filter(label => label.major), plain = placed.filter(label => !label.major);
+    if ([majors, plain].some(same => same.some((label, index) => index && collide(same[index - 1], label)))) continue;
+    const kept = placed.filter(label => label.major || !majors.some(major => collide(label, major)));
+    if (kept.length > best.labels.length) best = {lead, labels: kept};
+    if (kept.length >= Math.min(5, chart.length)) break;
+  }
+  return best;
+}
+
+function makeChart() {
+  const plot = byId('chart-plot'), reading = byId('chart-reading'), ctx = plot.getContext('2d');
   const area = {left: 44, right: 8, top: 10, bottom: 26};
   let active = -1;
 
   function draw() {
     if (!state.chart || !plot.clientWidth) return;
-    const {chart} = state, width = plot.clientWidth, height = plot.clientHeight, ratio = window.devicePixelRatio || 1;
+    const {chart, measure: field} = state, ratio = window.devicePixelRatio || 1;
+    const width = plot.clientWidth, height = plot.clientHeight;
     const pixelWidth = Math.round(width * ratio), pixelHeight = Math.round(height * ratio);
     if (plot.width !== pixelWidth) plot.width = pixelWidth;
     if (plot.height !== pixelHeight) plot.height = pixelHeight;
@@ -406,7 +506,7 @@ function makeChart(name, field, readout, axis) {
     ctx.textBaseline = 'middle';
 
     const max = niceCeiling(Math.max(...chart.map(bucket => bucket.total[field])));
-    const values = [0, 1, 2, 3, 4].map(step => axis(max * step / 4));
+    const values = [0, 1, 2, 3, 4].map(step => (field === 'best' ? dollars : compact).format(max * step / 4));
     area.left = Math.max(40, ...values.map(text => Math.ceil(ctx.measureText(text).width) + 10));
     const {left, top} = area, plotWidth = width - left - area.right, plotHeight = height - top - area.bottom;
     ctx.textAlign = 'right';
@@ -433,20 +533,23 @@ function makeChart(name, field, readout, axis) {
       ctx.fill();
     }
 
-    const every = Math.ceil(chart.length / Math.max(2, Math.floor(plotWidth / 80)));
-    ctx.textAlign = 'center';
-    ctx.fillStyle = colour('muted');
-    for (let index = 0; index < chart.length; index += every) {
-      const label = tickLabel(chart[index]), half = ctx.measureText(label).width / 2 + 2;
-      ctx.fillText(label, Math.min(width - half, Math.max(left + half, left + (index + 0.5) * cell)), height - 10);
+    const text = value => ctx.measureText(value).width;
+    const axis = state.axis = fitAxis(chart, state.chartSize, width, text, left, width - area.right);
+    ctx.textAlign = 'left';
+    for (const label of axis.labels) {
+      ctx.fillStyle = colour(label.major && !label.quiet ? 'text' : 'muted');
+      ctx.fillText(label.text, label.left, height - 10);
     }
+    ctx.textAlign = 'right';
+    ctx.fillStyle = colour('text');
+    const [first] = axis.labels;
+    if (first) ctx.fillText(axis.lead, Math.max(text(axis.lead), first.index ? left - 2 : first.left - 5), height - 10);
 
     const bucket = chart[active];
     reading.classList.toggle('reading', Boolean(bucket));
     const idle = chart.some(item => item.total.tokens)
       ? `${state.cumulative ? 'Adding up per' : 'Per'} ${state.chartSize.label}` : 'No activity in this period';
-    const text = bucket ? `${bucketLabel(bucket)} · ${readout(bucket.total)}` : idle;
-    if (reading.textContent !== text) reading.textContent = text;
+    setText('chart-reading', bucket ? `${bucketLabel(bucket)} · ${exactText(bucket.total)}` : idle);
   }
 
   function read(index) {
@@ -485,21 +588,16 @@ function makeChart(name, field, readout, axis) {
   }};
 }
 
-const charts = [
-  makeChart('price', 'best', priceText, value => dollars.format(value)),
-  makeChart('tokens', 'tokens', total => count.format(total.tokens) + ' tokens', tokenAmount),
-];
+const timeChart = makeChart();
 
-function renderCharts({chart, size}) {
+function renderChart({chart, size}) {
   const before = state.chart;
   Object.assign(state, {chart, chartSize: size});
-  for (const each of charts) each.update(before);
+  timeChart.update(before);
 }
 
 function renderRange() {
   const {start, end, minimum, last, custom} = state;
-  setText('dates', 'Shown: ' + (custom ? rangeText(custom) : dates(start, end)) + ' · Tbilisi');
-  byId('dates').setAttribute('aria-live', custom ? 'polite' : 'off');
   for (const [id, value] of [['range-start', start], ['range-end', end]]) {
     const input = byId(id);
     input.min = minimum;
@@ -515,11 +613,9 @@ function renderRange() {
   for (const button of document.querySelectorAll('[data-preset]')) {
     button.setAttribute('aria-pressed', button.dataset.preset === state.preset);
   }
-  // A period from More is not one of the five buttons, so the closed disclosure names it.
-  setText('more-range', custom ? 'Custom range: ' + rangeText(custom) : state.preset ? '' : dates(start, end));
-  const saved = lastRange(), offer = byId('custom-last');
-  offer.hidden = !saved || (custom?.from === saved.from && custom.to === saved.to);
-  if (saved) offer.textContent = 'Last range: ' + rangeText(saved);
+  // Whatever is chosen inside More is named on it, so a closed More never hides why the figures differ.
+  setText('more-hint', [state.measure === 'tokens' && 'Tokens', providerNames[state.provider], state.cumulative && 'Cumulative',
+    custom ? 'Custom range: ' + rangeText(custom) : !state.preset && dates(start, end)].filter(Boolean).join(' · '));
 }
 
 function setText(id, text) {
@@ -527,20 +623,11 @@ function setText(id, text) {
   if (byId(id).textContent !== text) byId(id).textContent = text;
 }
 
-function lastRange() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(lastRangeKey));
-    return Number.isSafeInteger(saved?.from) && Number.isSafeInteger(saved.to) && saved.from > 0 && saved.from < saved.to &&
-      saved.to < 4e9 ? saved : null;
-  } catch {
-    return null;
-  }
-}
-
 // The installations whose usage is on the page now.
 function shownInstallations() {
   const chosen = filters.get('installation');
-  return state.installations.filter(item => item.group === state.group && (chosen === undefined || item.key === chosen));
+  return state.installations.filter(item => chosen === undefined || item.key === chosen ||
+    (chosen === machinesKey && !isInstance(item)));
 }
 
 function wholeDaysNote(range, slots) {
@@ -563,7 +650,7 @@ function wholeDaysNote(range, slots) {
   return parts.length ? 'Whole days counted: ' + parts.join(', ') : '';
 }
 
-function renderRangeNote({untimed}) {
+function renderRangeNote({untimed, unnamed}) {
   const notes = [], {custom} = state;
   if (state.applying) {
     notes.push('Loading the custom range…');
@@ -575,25 +662,27 @@ function renderRangeNote({untimed}) {
     const missing = unknown.days.filter(item => !item.included && slots.has(item.slot))
       .reduce((total, item) => total + item.tokens, 0);
     // The API reports this usage per installation only, so other row filters cannot narrow it.
-    const everything = ['model', 'project', 'agent'].some(key => filters.has(key)) ? ' (all models, projects and agents)' : '';
+    const everything = state.provider || ['model', 'project', 'agent'].some(key => filters.has(key)) ? ' (all models, projects and agents)' : '';
     if (missing) notes.push(`Not included: ${tokenAmount(missing)} tokens with no recorded time${everything}`);
   }
   if (untimed && !state.applying) {
-    notes.push(`${tokenAmount(untimed)} tokens without a time are ${state.cumulative ? 'added at the end of their day' : 'not in the charts'}`);
+    notes.push(`${tokenAmount(untimed)} tokens without a time are ${state.cumulative ? 'added at the end of their day' : 'not in the chart'}`);
   }
+  if (unnamed && !state.applying) notes.push(`${tokenAmount(unnamed)} tokens of an unknown provider count only under All`);
   setText('range-note', notes.filter(Boolean).join(' · '));
 }
 
 function render() {
   const view = summarize();
-  renderGroups(view);
+  renderOptions();
   renderFilters(view);
   renderRange();
   renderRangeNote(view);
-  renderInstallations(view);
+  renderBars('machines', view.machines);
+  renderBars('instances', view.instances);
   renderBreakdown(view);
   renderSources(view);
-  renderCharts(view);
+  renderChart(view);
 }
 
 function showRange() {
@@ -674,9 +763,6 @@ async function applyCustom(range) {
     if (chosen !== selection) return;
     state.custom = custom;
     closeWeekly();
-    try {
-      localStorage.setItem(lastRangeKey, JSON.stringify(range));
-    } catch { /* The range still applies when this browser keeps nothing. */ }
     showRange();
   } catch (error) {
     if (chosen !== selection) return;
@@ -699,13 +785,6 @@ byId('custom').addEventListener('submit', event => {
     fillCustom({from, to});
     applyCustom({from, to});
   }
-});
-byId('custom-last').addEventListener('click', () => {
-  const saved = lastRange();
-  if (!saved) return;
-  fillCustom(saved);
-  byId('custom-apply').focus();
-  applyCustom(saved);
 });
 
 function fillCustom({from, to}) {
@@ -730,27 +809,19 @@ for (const [id, side] of [['range-start', 'start'], ['range-end', 'end']]) {
 for (const button of document.querySelectorAll('[data-preset]')) {
   button.addEventListener('click', () => setPreset(button.dataset.preset));
 }
-for (const button of document.querySelectorAll('[data-group]')) {
-  button.addEventListener('click', () => {
-    state.group = button.dataset.group;
-    filters.clear();
-    render();
-  });
+for (const name of ['measure', 'provider', 'dimension']) {
+  for (const button of document.querySelectorAll(`[data-${name}]`)) {
+    button.addEventListener('click', () => {
+      state[name] = button.dataset[name];
+      if (name === 'dimension') state.expanded = false;
+      render();
+    });
+  }
 }
-for (const button of document.querySelectorAll('[data-dimension]')) {
-  button.addEventListener('click', () => {
-    state.dimension = button.dataset.dimension;
-    render();
-  });
-}
-for (const button of document.querySelectorAll('[data-sort]')) {
-  button.addEventListener('click', () => {
-    const {sort} = button.dataset;
-    state.direction = state.sort === sort ? -state.direction : sort === 'name' ? 1 : -1;
-    state.sort = sort;
-    render();
-  });
-}
+byId('rows-more').addEventListener('click', () => {
+  state.expanded = !state.expanded;
+  render();
+});
 byId('cumulative').addEventListener('click', event => {
   state.cumulative = !state.cumulative;
   event.currentTarget.setAttribute('aria-pressed', state.cumulative);
@@ -759,7 +830,7 @@ byId('cumulative').addEventListener('click', event => {
 byId('reset').addEventListener('click', () => {
   filters.clear();
   render();
-  document.querySelector(combined ? '[data-group][aria-pressed="true"]' : '[data-dimension][aria-pressed="true"]').focus({preventScroll: true});
+  byId('chart-plot').focus({preventScroll: true});
 });
 
 // Weekly allowance
@@ -784,8 +855,8 @@ function weeklyPrice({usd_best: best}) {
 function weeklyCard(key, item) {
   const {estimate, recorded} = item;
   const card = element('article', undefined, 'weekly-card');
-  card.setAttribute('aria-label', providerNames[key]);
-  card.append(element('h3', providerNames[key]));
+  card.setAttribute('aria-label', productNames[key]);
+  card.append(element('h3', productNames[key]));
   const used = element('p', undefined, 'weekly-used');
   if (item.used_percent === null) {
     used.append(element('strong', 'Unknown'));
@@ -837,7 +908,7 @@ async function loadWeekly(quiet) {
   }
   try {
     const {providers} = await fetchJson('/api/usage/weekly');
-    byId('weekly-providers').replaceChildren(...Object.keys(providerNames).map(key => weeklyCard(key, providers[key])));
+    byId('weekly-providers').replaceChildren(...Object.keys(productNames).map(key => weeklyCard(key, providers[key])));
     setText('weekly-status', '');
   } catch (error) {
     setText('weekly-status', quiet ? 'Could not refresh. Showing earlier readings.'
@@ -953,7 +1024,7 @@ function renderPrices() {
     const held = check.held_prices?.length ? ` · ${numbered(check.held_prices.length, 'price is', 'prices are')} held for review` : '';
     const last = check.last_success_at ? timeText(check.last_success_at) : 'never';
     const failed = check.error ? ` · check at ${timeText(check.last_attempt_at)} failed: ${check.error}` : '';
-    return `${providerNames[key] ?? key}: ${last}${failed}${held}`;
+    return `${productNames[key] ?? key}: ${last}${failed}${held}`;
   });
   box.replaceChildren(
     ...section('Missing prices', [...missing.values()]),
@@ -1009,6 +1080,8 @@ function setBase(data) {
   }
   if (today !== state.today) state.hours = null;
   Object.assign(state, {base: {...data, rows}, installations: data.installations, today, first, last});
+  const chosen = filters.get('installation'); // An installation that is collected for the first time gets a new key.
+  if (chosen !== machinesKey && !data.installations.some(item => item.key === chosen)) filters.delete('installation');
 }
 
 function loadFailed(error, message) {
@@ -1085,6 +1158,7 @@ function leave() {
 byId('close').addEventListener('click', leave);
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && window.parent !== window) leave(); });
 
+for (const part of document.querySelectorAll('.fleet')) part.hidden = !combined;
 const opened = wallMinute(Date.now() / 1000);
 fillCustom({from: opened, to: opened});
 byId('retry').addEventListener('click', () => state.base ? refresh() : load());

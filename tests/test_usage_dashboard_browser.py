@@ -8,8 +8,8 @@ from playwright.sync_api import expect, sync_playwright
 from test_model_picker_browser import serving
 from usage_fleet_fixture import NOW, PROGRAM, figures, seed_fleet
 
-MAIN_GROUP = ('Main', 'Coding', 'Atlas', 'ili')
-INSTANCES = ('kax', 'lol', 'iaa', 'qee')
+MACHINES = ('Main', 'Coding', 'Atlas', 'AdminX', 'Browser')
+INSTANCES = ('kax', 'lol', 'iaa', 'qee', 'ili')
 
 
 def sign_in(page, url, root):
@@ -28,14 +28,18 @@ def compact(page, value):
 def shows(page, tokens):
     """The selection holds exactly these tokens, and the page shows them in short."""
     page.wait_for_function('n=>summarize().all.tokens===n', arg=tokens)
-    expect(page.locator('#tokens-total')).to_have_text(compact(page, tokens))
+    total = page.locator('#chart-total')
+    if page.evaluate("state.measure") == 'tokens':
+        expect(total).to_have_text(compact(page, tokens))
+    else:
+        expect(total).to_have_text(re.compile(r'^(\$[\d,]+|unknown|no data yet)$'))
 
 
 def fits(page):
     """Nothing scrolls sideways and no text is cut off."""
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    assert page.evaluate("""()=>[...document.querySelectorAll('button,summary,h2,strong,td,th,.name')].filter(node=>
-        node.checkVisibility()&&(node.scrollWidth>node.clientWidth+1&&getComputedStyle(node).display!=='inline'||
+    assert page.evaluate("""()=>[...document.querySelectorAll('button,summary,h2,strong,.name,.number,.bar-value,.bar-name span')].filter(node=>node.checkVisibility()&&(
+        node.scrollWidth>node.clientWidth+1&&getComputedStyle(node).display!=='inline'&&node.parentElement.className!=='bar-name'||
         node.getBoundingClientRect().right>innerWidth||node.getBoundingClientRect().left<0)).map(node=>node.outerHTML)""") == []
 
 
@@ -76,18 +80,39 @@ def dashboard(new_page):
     return page
 
 
-def group(page, name):
-    return page.locator('#groups').get_by_role('button', name=name)
+def option(page, name):
+    """Choose something inside More, which may be closed."""
+    if page.locator('#more').get_attribute('open') is None:
+        page.locator('#more > summary').click()
+    page.locator('#more').get_by_role('button', name=name, exact=True).click()
+
+
+def bar(page, name):
+    return page.locator('.bars button').filter(has=page.locator('.bar-name').get_by_text(name, exact=True))
+
+
+def sums(page):
+    """What the page calculates: every chart's bars and the total, in exact dollars and tokens."""
+    return page.evaluate("""()=>{const view=summarize(),pair=total=>[total.best,total.tokens],
+        bars=list=>Object.fromEntries(list.map(({item,total})=>[item?.name??'Everything else',pair(total)]));
+        return {machines:bars(view.machines),instances:bars(view.instances),all:pair(view.all)};}""")
+
+
+def added(pairs):
+    return [sum(part) for part in zip(*pairs)]
+
+
+def adds_up(page):
+    """Every installation is counted once: the machines make up "Everything else", and with the instances the total."""
+    found = sums(page)
+    assert list(found['instances'])[-1] == 'Everything else'
+    assert added(found['machines'].values()) == pytest.approx(found['instances']['Everything else'])
+    assert added(found['instances'].values()) == pytest.approx(found['all'])
+    return found
 
 
 def period(page, name):
     return page.get_by_role('group', name='Period').get_by_role('button', name=name, exact=True)
-
-
-def lines(page):
-    """[(name, price, tokens)] of the installation list."""
-    return [tuple(line) for line in page.locator('#installation-list button').evaluate_all(
-        "nodes=>nodes.map(node=>[...node.children].map(part=>part.firstChild.textContent))")]
 
 
 def test_the_dashboard_opens_over_the_app_and_x_and_back_return_to_the_same_place(new_page):
@@ -112,7 +137,7 @@ def test_the_dashboard_opens_over_the_app_and_x_and_back_return_to_the_same_plac
     for leave in (lambda: frame.get_by_role('button', name='Close usage dashboard').click(), page.go_back,
                   lambda: page.keyboard.press('Escape')):
         link.click()
-        expect(frame.locator('#groups')).to_be_visible()
+        expect(frame.locator('#periods')).to_be_visible()
         assert len(page.context.pages) == tabs and page.url == url + '/'
         box = page.locator('#usage-page iframe').bounding_box()
         assert (box['x'], box['y'], box['width'], box['height']) == (0, 0, 360, 740)
@@ -132,70 +157,84 @@ def test_x_leads_to_the_app_when_the_page_was_opened_by_its_address(dashboard, f
     dashboard.wait_for_url(fleet[1] + '/')
 
 
-def test_groups_switch_the_whole_page_and_ili_counts_in_main_only(dashboard, fleet):
+def test_bars_show_every_installation_once_and_add_up_to_everything(dashboard, fleet):
     exact = fleet[2]
-    sums = {name: [sum(exact[item][part] for item in items) for part in (0, 1)]
-            for name, items in (('Main', MAIN_GROUP), ('Instances', INSTANCES))}
-    main, instances = group(dashboard, 'Main'), group(dashboard, 'Instances')
-    assert main.bounding_box()['y'] == instances.bounding_box()['y']
-    for name, tile in (('Main', main), ('Instances', instances)):
-        expect(tile.locator('strong')).to_have_text(f'${sums[name][0]:,.0f}')
-    expect(main).to_have_attribute('aria-pressed', 'true')
-    shows(dashboard, sums['Main'][1])
-    found = lines(dashboard)
-    assert found[0][0] == 'Main' and {line[0] for line in found} == set(MAIN_GROUP)
-    assert {line[0]: line[1] for line in found} == {name: f'${exact[name][0]:,.0f}' for name in MAIN_GROUP}
-    expect(dashboard.locator('#installation-list button', has_text='Atlas')).to_contain_text('offline')
-
-    instances.click()
-    expect(instances).to_have_attribute('aria-pressed', 'true')
-    shows(dashboard, sums['Instances'][1])
-    found = lines(dashboard)
-    assert [line[0] for line in found] == ['kax', 'lol', 'iaa', 'qee', 'kit'] and found[-1] == ('kit', 'no data yet')
-    assert all(line[2] == compact(dashboard, exact[line[0]][1]) for line in found[:-1])
-    rows = dashboard.locator('#rows tr')
-    expect(rows.first).to_contain_text('claude-opus-5-5')
-    expect(rows.last).to_contain_text('unknown')  # a model without a price is never $0
-    # Neither the sum of both nor anything but whole dollars is on the page.
+    found = adds_up(dashboard)
+    assert list(found['machines']) == list(MACHINES) and list(found['instances']) == [*INSTANCES, 'kit', 'Everything else']
+    for name in MACHINES:  # Coding hosts all instances, and its bar has only its own Bot Boss
+        assert found['machines'][name] == pytest.approx(exact[name])
+        expect(bar(dashboard, name)).to_contain_text(f'${exact[name][0]:,.0f}')
+    for name in INSTANCES:
+        assert found['instances'][name] == pytest.approx(exact[name])
+    total, rest = added(exact.values()), added(exact[name] for name in MACHINES)
+    assert found['all'] == pytest.approx(total)
+    expect(dashboard.locator('#chart-total')).to_have_text(f'${total[0]:,.0f}')
+    expect(bar(dashboard, 'Everything else')).to_have_attribute(
+        'aria-label', f'Everything else, ${rest[0]:,.0f}, all machines together')
+    colour = "node=>getComputedStyle(node.querySelector('.bar-fill')).backgroundColor"
+    assert bar(dashboard, 'Everything else').evaluate(colour) != bar(dashboard, 'kax').evaluate(colour)
+    # States instead of $0, and a word about figures that may be behind.
+    expect(bar(dashboard, 'kit')).to_have_attribute('aria-label', 'kit, no data yet')
+    assert '$' not in bar(dashboard, 'kit').inner_text()
+    expect(dashboard.locator('#machines-note')).to_have_text('Atlas: offline')
     text = dashboard.locator('main').inner_text()
-    assert f"${sums['Main'][0] + sums['Instances'][0]:,.0f}" not in text
     assert '≈' not in text and not re.search(r'\$[\d,]*\.\d', text)
 
+    option(dashboard, 'Tokens')
+    shows(dashboard, total[1])
+    expect(bar(dashboard, 'kax')).to_contain_text(compact(dashboard, exact['kax'][1]))
+    parts = []
+    for provider in ('OpenAI', 'Anthropic'):
+        option(dashboard, provider)
+        part = adds_up(dashboard)
+        assert 0 < part['all'][1] < total[1]
+        expect(dashboard.locator('#chart-total')).to_have_text(compact(dashboard, part['all'][1]))
+        parts.append(part['all'])
+    # lol has a model that nobody can name. It counts only under All, and the page says so.
+    unnamed = total[1] - added(parts)[1]
+    assert unnamed > 0
+    expect(dashboard.locator('#range-note')).to_contain_text(
+        f'{compact(dashboard, unnamed)} tokens of an unknown provider count only under All')
+    option(dashboard, 'Dollars')
+    for name in ('Week', 'Day'):
+        period(dashboard, name).click()
+        assert adds_up(dashboard)['all'][0] > 0
 
-def test_each_period_and_cumulative_apply_to_both_charts(dashboard):
-    toggle = dashboard.get_by_role('button', name='Cumulative')
+
+def test_one_chart_shows_dollars_or_tokens_for_each_period(dashboard):
     selected = dashboard.locator('[data-preset][aria-pressed="true"]')
     expect(selected).to_have_text('All time')
+    expect(dashboard.locator('#chart-heading')).to_have_text('Price')
+    reading, plot = dashboard.locator('#chart-reading'), dashboard.locator('#chart-plot')
     for name, bars, label in (('Day', 13, 'hour'), ('Week', 7, 'day'), ('Month', 30, 'day'), ('Year', 53, 'week'),
                               ('All time', 30, 'day')):
         period(dashboard, name).click()
         expect(selected).to_have_text(name)
-        for chart in ('price', 'tokens'):
-            expect(dashboard.locator(f'#{chart}-reading')).to_have_text('Per ' + label)
+        expect(reading).to_have_text('Per ' + label)
         assert dashboard.evaluate('state.chart.length') == bars
         total = dashboard.evaluate('(({all})=>[all.best,all.tokens])(summarize())')
         assert total[1] > 0
         assert dashboard.evaluate("['best','tokens'].map(key=>state.chart.reduce((sum,b)=>sum+b.total[key],0))") == pytest.approx(total)
-        toggle.click()
-        expect(toggle).to_have_attribute('aria-pressed', 'true')
+        option(dashboard, 'Cumulative')
         expect(selected).to_have_text(name)  # a separate switch, not another period
-        price = dashboard.locator('[data-group="main"] strong').inner_text()
-        for chart, end in (('price', price), ('tokens', f'{total[1]:,} tokens')):
-            dashboard.locator(f'#{chart}-plot').focus()
+        for measure, heading, end in (('Dollars', 'Price', f'${total[0]:,.0f}'), ('Tokens', 'Tokens', f'{total[1]:,} tokens')):
+            option(dashboard, measure)
+            expect(dashboard.locator('#chart-heading')).to_have_text(heading)
+            plot.focus()
             dashboard.keyboard.press('End')
-            expect(dashboard.locator(f'#{chart}-reading')).to_have_text(re.compile(' · ' + re.escape(end) + '$'))
+            expect(reading).to_have_text(re.compile(' · ' + re.escape(end) + '$'))
         values = dashboard.evaluate('state.chart.map(b=>b.total.tokens)')
         assert values == sorted(values)
-        toggle.click()
-        expect(toggle).to_have_attribute('aria-pressed', 'false')
+        option(dashboard, 'Cumulative')
+        expect(dashboard.locator('#cumulative')).to_have_attribute('aria-pressed', 'false')
 
 
-def test_charts_are_read_by_touch_and_keys(dashboard):
-    plot, reading = dashboard.locator('#price-plot'), dashboard.locator('#price-reading')
+def test_the_chart_is_read_by_touch_and_keys(dashboard):
+    plot, reading = dashboard.locator('#chart-plot'), dashboard.locator('#chart-reading')
+    plot.scroll_into_view_if_needed()
     box = plot.bounding_box()
     dashboard.touchscreen.tap(box['x'] + box['width'] - 12, box['y'] + 60)
     expect(reading).to_have_text(re.compile(r'^Jan 30 · \$\d+$'))
-    expect(dashboard.locator('#tokens-reading')).to_have_text('Per day')
     dashboard.keyboard.press('ArrowLeft')
     expect(reading).to_have_text(re.compile(r'^Jan 29 · \$\d+$'))
     dashboard.keyboard.press('Home')
@@ -204,99 +243,185 @@ def test_charts_are_read_by_touch_and_keys(dashboard):
     expect(reading).to_have_text('Per day')
 
 
-def test_an_installation_filters_the_page_and_the_whole_group_comes_back(dashboard, fleet):
+def axis(page):
+    return page.evaluate('[state.axis.lead,...state.axis.labels.map(label=>label.text)]')
+
+
+@pytest.mark.parametrize('width', [360, 400])
+def test_as_many_date_labels_as_fit_and_never_an_ambiguous_one(dashboard, width):
+    dashboard.set_viewport_size({'width': width, 'height': 800})
+    period(dashboard, 'Month').click()
+    assert axis(dashboard) == ['Jan', *map(str, range(1, 31, 2))]
+    period(dashboard, 'Week').click()
+    assert axis(dashboard) == ['Jan', *map(str, range(24, 31))]
+    period(dashboard, 'Year').click()
+    found = axis(dashboard)
+    assert len(found) >= 6 and set(found[1:]) <= set('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split())
+    period(dashboard, 'Day').click()
+    expect(dashboard.locator('#chart-reading')).to_have_text('Per hour')
+    assert axis(dashboard)[:4] == ['Jan 30', '00:00', '02:00', '04:00']
+    # A new month is named where it begins.
+    labels = """([days,size,at])=>{const first=Date.parse(at)/dayMs,chart=[];
+        for(let start=first;start<first+days;start+=size.days)chart.push({start,end:start+size.days-1});
+        const context=document.createElement('canvas').getContext('2d');context.font='11px sans-serif';
+        const width=document.getElementById('chart-plot').clientWidth;
+        const axis=fitAxis(chart,size,width,text=>context.measureText(text).width,46,width-8);
+        return [axis.lead,...axis.labels.map(label=>label.text)];}"""
+    found = dashboard.evaluate(labels, [30, {'days': 1}, '2026-12-04'])
+    assert found[:5] == ['Dec', '4', '6', '8', '10']
+    found = dashboard.evaluate(labels, [30, {'days': 1}, '2026-12-16'])
+    assert found[:2] == ['Dec', '16'] and found[found.index('Jan') + 1] in ('3', '4')
+    assert dashboard.evaluate(labels, [7, {'days': 1}, '2026-12-29']) == ['Dec', '29', '30', '31', 'Jan', '2', '3', '4']
+    found = dashboard.evaluate(labels, [98, {'days': 7}, '2026-12-28'])  # a few months by week
+    assert found[0] == 'Dec' and 'Jan 4' in found and len(found) >= 6
+    found = dashboard.evaluate(labels, [540, {'days': 7}, '2026-02-02'])  # the same month twice
+    assert found[0] == '2026' and '2027' in found
+    # Whatever the range: at least five labels when there are that many buckets, and none over another.
+    assert dashboard.evaluate("""()=>{const wrong=[],context=document.createElement('canvas').getContext('2d');
+        context.font='11px '+getComputedStyle(document.body).fontFamily;
+        const plot=document.getElementById('chart-plot').clientWidth,day=Date.parse('2027-01-03')/dayMs;
+        const check=(name,chart,size)=>{const {labels}=fitAxis(chart,size,plot,text=>context.measureText(text).width,46,plot-8);
+          if(labels.length<Math.min(chart.length,5)||labels.some((l,i)=>i&&l.left<labels[i-1].right)||
+            labels.some(l=>l.left<40||l.right>plot))wrong.push([name,chart.length,labels.map(l=>l.text).join(' ')]);};
+        for(let count=1;count<=92;count++)check('days',Array.from({length:count},(_,i)=>({start:day+i,end:day+i})),{days:1});
+        for(let count=14;count<=80;count++)check('weeks',Array.from({length:count},(_,i)=>({start:day+7*i,end:day+7*i+6})),{days:7});
+        for(const size of [1,5,15,60])for(let count=1;count<=100;count++)if(count!==8)
+          check('minutes '+size,Array.from({length:count},(_,i)=>({start:day*1440+420+size*i,end:day*1440+420+size*(i+1)})),{minutes:size});
+        for(let count=19;count<=120;count+=3){const chart=[];for(let start=day,i=0;i<count;i++){const next=nextBucket(start,{months:1});
+          chart.push({start,end:next-1});start=next;}check('months',chart,{months:1});}
+        return wrong;}""") == []
+
+
+def test_a_bar_filters_the_page_and_every_bar_stays(dashboard, fleet):
     exact = fleet[2]
-    whole = sum(exact[name][1] for name in MAIN_GROUP)
-    button = dashboard.locator('#installation-list button', has_text='Coding')
-    button.click()
-    expect(button).to_have_attribute('aria-pressed', 'true')
+    whole = added(exact.values())
+    option(dashboard, 'Tokens')
+    before = sums(dashboard)
+    coding = bar(dashboard, 'Coding')
+    coding.click()
+    expect(coding).to_have_attribute('aria-pressed', 'true')
+    expect(coding).to_be_focused()
+    expect(dashboard.locator('.bars [aria-pressed="true"]')).to_have_count(1)
     expect(dashboard.locator('#filters')).to_have_text('Coding')
-    expect(dashboard.locator('#price-total')).to_have_text(f"${exact['Coding'][0]:,.0f}")
     shows(dashboard, exact['Coding'][1])
-    dashboard.get_by_role('button', name='Projects', exact=True).click()
     expect(dashboard.locator('#rows .name')).to_contain_text(['Machine Pulse', 'Website', 'Deleted project'])
-    dashboard.locator('#rows').get_by_role('button', name='Website').click()
-    expect(dashboard.locator('#filters')).to_have_text('Coding · Website')
-    dashboard.locator('#installation-list button', has_text='ili').click()  # straight to another one
-    expect(dashboard.locator('#filters')).to_have_text('ili · Website')
-    dashboard.get_by_role('button', name='Show all of Main').click()
+    after = sums(dashboard)
+    assert after['machines'] == before['machines'] and after['instances'] == before['instances']
+    dashboard.keyboard.press('Enter')  # again clears it
     expect(dashboard.locator('#filter-bar')).to_be_hidden()
-    shows(dashboard, whole)
+    shows(dashboard, whole[1])
+    bar(dashboard, 'Everything else').click()
+    expect(dashboard.locator('#filters')).to_have_text('Everything else')
+    expect(bar(dashboard, 'Everything else')).to_have_attribute('aria-pressed', 'true')
+    shows(dashboard, added(exact[name] for name in MACHINES)[1])
+    bar(dashboard, 'ili').click()  # straight to another one
+    expect(dashboard.locator('#filters')).to_have_text('ili')
+    dashboard.locator('#rows').get_by_role('button', name='Library').click()
+    expect(dashboard.locator('#filters')).to_have_text('ili · Library')
+    dashboard.get_by_role('button', name='Show all', exact=True).click()
+    expect(dashboard.locator('#filter-bar')).to_be_hidden()
+    shows(dashboard, whole[1])
+    bar(dashboard, 'kit').click()
+    expect(dashboard.locator('#chart-total')).to_have_text('no data yet')
 
-    group(dashboard, 'Instances').click()
-    dashboard.locator('#installation-list button', has_text='kit').click()
-    for value in ('#price-total', '#tokens-total'):
-        expect(dashboard.locator(value)).to_have_text('no data yet')
-    dashboard.get_by_role('button', name='Show all instances').click()
-    expect(dashboard.locator('#price-total')).to_be_hidden()
 
-
-def test_the_breakdown_names_sorts_and_filters(dashboard):
-    dashboard.get_by_role('button', name='Projects', exact=True).click()
-    names = dashboard.locator('#rows .name')
+def test_projects_come_first_and_the_rest_opens_under_show_more(dashboard):
+    chosen, names = dashboard.locator('[data-dimension][aria-pressed="true"]'), dashboard.locator('#rows .name')
+    expect(chosen).to_have_text('Projects')
+    expect(dashboard.locator('[data-dimension]')).to_have_text(['Projects', 'Models', 'Agents'])
+    expect(names).to_have_count(15)
     expect(names.first).to_have_text('Linko-Bot-Boss')
+    more = dashboard.locator('#rows-more')
+    expect(more).to_have_text('Show more (9)')
+    more.click()
+    expect(names).to_have_count(24)
     found = [' '.join(text.split()) for text in names.all_inner_texts()]
-    assert sorted(found) == sorted(['Linko-Bot-Boss', 'Website Main', 'Website Coding', 'Machine Pulse', 'Deleted project',
-                                    'Library', 'Map tiles', 'No project'])  # both deleted ones are one line
-    sort = dashboard.locator('[data-sort="name"]')
-    sort.click()
-    expect(names.first).to_have_text('Deleted project')
-    expect(sort.locator('..')).to_have_attribute('aria-sort', 'ascending')
-    sort.click()
-    expect(names.first).to_contain_text('Website')
-    dashboard.locator('[data-sort="tokens"]').click()
-    expect(names.first).to_have_text('Linko-Bot-Boss')
+    assert {'Website Main', 'Website Coding', 'Deleted project', 'No project', 'Thesis'} <= set(found)
+    assert found.count('Deleted project') == 1  # both deleted ones are one line
+    ranked = "summarize().items.map(item=>item.total[state.measure]).sort((a,b)=>b-a).map(value=>amountText({best:value,tokens:value}))"
+    for measure in ('Dollars', 'Tokens'):
+        option(dashboard, measure)
+        assert dashboard.locator('#rows .number').all_inner_texts() == dashboard.evaluate(ranked)
+        widths = dashboard.locator('#rows .row-fill').evaluate_all('nodes=>nodes.map(node=>node.getBoundingClientRect().width)')
+        assert widths == sorted(widths, reverse=True)
+    more.click()
+    expect(names).to_have_count(15)
+
+    option(dashboard, 'Dollars')
+    dashboard.get_by_role('button', name='Models', exact=True).click()
+    expect(dashboard.locator('#rows button').last).to_contain_text('unknown')  # a model without a price is never $0
+    expect(more).to_be_hidden()
     dashboard.get_by_role('button', name='Agents', exact=True).click()
-    rows = dashboard.locator('#rows tr')
-    expect(rows).to_contain_text(['Manager'])
+    rows = dashboard.locator('#rows button')
+    expect(dashboard.locator('#rows')).to_contain_text('Manager')
     dashboard.locator('#rows').get_by_role('button', name='Office').press('Enter')
     expect(dashboard.locator('#filters')).to_have_text('Office')
     expect(rows).to_have_count(1)
-    expect(dashboard.locator('#rows button')).to_be_focused()
+    expect(rows).to_be_focused()
     dashboard.keyboard.press('Enter')
     expect(dashboard.locator('#filter-bar')).to_be_hidden()
 
 
-def test_more_and_technical_details_are_closed_at_first_and_work(dashboard):
+def test_more_is_first_closed_and_names_every_hidden_choice(dashboard):
     more, technical = dashboard.locator('#more'), dashboard.locator('#technical')
     for part in (more, technical):
         expect(part).not_to_have_attribute('open', '')
+    order = dashboard.evaluate("""[...document.querySelectorAll('#dashboard > *')].filter(node=>node.checkVisibility())
+        .map(node=>node.id||node.getAttribute('aria-labelledby')||node.getAttribute('aria-label'))""")
+    assert order == ['more', 'periods', 'chart-heading', 'machines-heading', 'instances-heading', 'Breakdown', 'technical']
     before = dashboard.locator('main').inner_text()
-    assert not re.search('stale|missing|archive|price source', before, re.I)
-    more.locator('summary').click()
+    assert not re.search('stale|missing|archive|price source|shown:|last range', before, re.I)
+    for gone in ('#groups', '[data-group]', '#installations', '#tokens-plot', '#custom-last', '#dates', '#ranking'):
+        expect(dashboard.locator(gone)).to_have_count(0)
+    summary, hint = more.locator('summary'), dashboard.locator('#more-hint')
+    expect(hint).to_have_text('')
+    for name, text in (('Tokens', 'Tokens'), ('OpenAI', 'Tokens · OpenAI'), ('Cumulative', 'Tokens · OpenAI · Cumulative')):
+        option(dashboard, name)
+        summary.click()
+        expect(hint).to_have_text(text)
+        expect(dashboard.locator('#cumulative')).to_be_hidden()
+    for name in ('Dollars', 'All', 'Cumulative'):
+        option(dashboard, name)
     dashboard.locator('#custom-from').fill('30/01/2027 08:00')
     dashboard.locator('#custom-to').fill('30/01/2027 12:00')
     dashboard.get_by_role('button', name='Apply').click()
-    more.locator('summary').click()
-    expect(more.locator('summary')).to_have_text('More Custom range: 30/01/2027 08:00 – 30/01/2027 12:00')
-    expect(dashboard.locator('#custom')).to_be_hidden()
+    summary.click()
+    expect(summary).to_have_text('More Custom range: 30/01/2027 08:00 – 30/01/2027 12:00')
+    adds_up(dashboard)
     period(dashboard, 'All time').click()
-    expect(more.locator('summary')).to_have_text('More')
+    expect(summary).to_have_text('More')
     technical.locator(':scope > summary').click()
     for text in ('Atlas · offline', 'It could not be reached', 'kit · Coding · no data yet', 'Archive', 'Missing prices', 'Assumed prices',
-                 'Price history', 'Every part has a price.', 'Bot Boss'):
+                 'Price history', 'Part of the price is unknown', 'Bot Boss'):
         expect(technical).to_contain_text(text)
-    group(dashboard, 'Instances').click()
-    expect(technical).to_contain_text('Part of the price is unknown')
+    bar(dashboard, 'Coding').click()
+    expect(technical).to_contain_text('Every part has a price.')
     expect(technical.locator('#version')).to_contain_text(re.compile(r'\d'))
 
 
 @pytest.mark.parametrize('width', [320, 360, 1280])
 def test_nothing_is_cut_off(dashboard, width):
     dashboard.set_viewport_size({'width': width, 'height': 740})
-    if width >= 360:  # one centred row
-        first, last = period(dashboard, 'Day').bounding_box(), dashboard.locator('#cumulative').bounding_box()
-        assert abs(first['y'] + first['height'] / 2 - last['y'] - last['height'] / 2) < 1
-        assert abs(first['x'] - (width - last['x'] - last['width'])) < 8
-    for name in ('Main', 'Instances'):
-        group(dashboard, name).click()
+    for measure in ('Dollars', 'Tokens'):
+        option(dashboard, measure)
         for dimension in ('Models', 'Projects', 'Agents'):
             dashboard.get_by_role('button', name=dimension, exact=True).click()
             fits(dashboard)
-    dashboard.locator('#installation-list button', has_text='kit').click()
+    dashboard.locator('#more > summary').click()
+    bar(dashboard, 'kit').click()
     for part in ('#more', '#technical'):
         dashboard.locator(part + ' > summary').click()
     fits(dashboard)
+
+
+def test_many_long_names_stay_inside_their_chart(dashboard):
+    dashboard.evaluate("""()=>{for(let i=0;i<20;i++)state.installations.push({...state.installations.find(item=>item.name==='kit'),
+        key:'extra-'+i,name:'Another instance with a long name '+i});render();}""")
+    expect(dashboard.locator('#instances-bars button')).to_have_count(27)
+    fits(dashboard)
+    assert dashboard.evaluate("""()=>{const card=document.querySelector('[aria-labelledby=instances-heading]').getBoundingClientRect();
+        return [...document.querySelectorAll('#instances-bars .bar')].every(bar=>bar.getBoundingClientRect().width>=38&&
+          bar.querySelector('.bar-name span').getBoundingClientRect().left>=card.left);}""")
 
 
 def test_a_failed_load_offers_another_try_and_names_stay_text(new_page):
@@ -317,9 +442,8 @@ def test_a_failed_load_offers_another_try_and_names_stay_text(new_page):
     page.route('**/api/usage/combined', renamed)
     page.get_by_role('button', name='Try again').click()
     expect(page.locator('#dashboard')).to_be_visible()
-    page.get_by_role('button', name='Projects', exact=True).click()
-    expect(page.locator('#installation-list .name').first).to_have_text(markup)
-    page.locator('#installation-list button').nth(1).click()
+    expect(page.locator('#machines-bars .bar-name').first).to_have_text(markup)
+    page.locator('#machines-bars button').nth(1).click()
     page.locator('#technical > summary').click()
     fits(page)
     assert page.locator('main img').count() == 0 and page.evaluate('window.injected') is None
@@ -334,15 +458,19 @@ def test_an_installation_that_shows_only_itself_has_one_price(fleet, tmp_path, m
         page.clock.set_fixed_time(datetime.fromtimestamp(NOW, timezone.utc))
         sign_in(page, url, root)
         page.goto(url + '/usage')
-        expect(page.locator('#own-price strong')).to_have_text(re.compile(r'^\$[\d,]+$'))
+        expect(page.locator('#chart-total')).to_have_text(re.compile(r'^\$[\d,]+$'))
         shows(page, exact[1])
-        for hidden in ('#groups', '#installations'):
+        for hidden in ('#machines-bars', '#instances-bars'):
             expect(page.locator(hidden)).to_be_hidden()
-        page.get_by_role('button', name='Projects', exact=True).click()
+        for shown in ('#more', '#periods', '#chart-plot', '#rows'):
+            expect(page.locator(shown)).to_be_visible()
+        option(page, 'Anthropic')
+        assert 0 < page.evaluate('summarize().all.tokens') < exact[1]
+        option(page, 'All')
         expect(page.locator('#rows')).to_contain_text('Linko-Bot-Boss')
         page.locator('#rows').get_by_role('button', name='Website').click()
         page.get_by_role('button', name='Show all').click()
         period(page, 'Day').click()
-        expect(page.locator('#price-reading')).to_have_text('Per hour')
+        expect(page.locator('#chart-reading')).to_have_text('Per hour')
         fits(page)
         page.close()

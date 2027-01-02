@@ -21,33 +21,43 @@ continues to show provider subscription limits.
 
 From top to bottom:
 
-1. **Main** and **Instances**, each with its price for the chosen period, never added together. The [groups](#automatic-collection)
-   decide what counts where. Main is selected at first, and choosing one switches everything below. An installation that is not
-   Main reads only its own data and shows one price without groups or installations.
-2. **Price** for each part of the period. Prices are whole dollars, summed exactly and rounded only for display.
-3. **Day, Week, Month, Year, All time** choose the last 1, 7, 30 or 365 Tbilisi calendar days including today, or everything.
-   Day is drawn by the hour. **Cumulative** is a separate switch: both charts add up over the period and end at its total.
-   Usage without a known time then counts at the end of its day.
-4. **More**, closed at first: [since weekly reset](#weekly-allowance), a custom range, the applied dates, notes and the slider.
-   While it is closed it still names a range that was chosen inside.
-5. **Tokens**: the total and the same chart.
-6. **Installations** of the group, Main first, each with price and tokens. Selecting one filters the page, and **Show all** goes
-   back. One without data says "no data yet" or its [state](#installations), never $0. New ones appear by themselves.
-7. **Breakdown** by Models, Projects or Agents. Agents use the recorded worker type, with Manager as its own row. Projects have
-   their current names, with the installation when two are named alike, and the deleted projects of an installation are one line.
-   Select a row to filter the page, and a column heading to sort. Usage without any price says "unknown".
-8. **Technical details**, closed at first: sources, historical gaps, unknown, assumed and approximate prices with their
-   [range](#one-figure), the archive, price checks and history, and the version. If part of a price is unknown, the known amount
-   is shown above and explained here.
+1. **More**, closed at first. What is chosen in it applies to every chart and list. While something differs from the default,
+   More names it, also when it is closed.
+   - **Show**: Dollars (default) or Tokens. Prices are whole dollars, summed exactly and rounded only for display.
+   - **Provider**: All (default), OpenAI or Anthropic. Usage whose provider is unknown counts only under All. It is never
+     guessed, and a note says how much is left out.
+   - **Cumulative**: the chart over time adds up over the period and ends at its total. Usage without a known time then counts
+     at the end of its day.
+   - The date slider, a custom range and [since weekly reset](#weekly-allowance).
+2. **Day, Week, Month, Year, All time**: the last 1, 7, 30 or 365 Tbilisi calendar days including today, or everything. Day is
+   drawn by the hour. Notes that explain incomplete figures appear below.
+3. **Everything**, headed Price or Tokens: all machines and instances over time, with the total of the period at the right.
+   As many dates as fit stand below. The month is named once at the left and again where a new one begins.
+4. **Machines**: one bar per machine, only for its own Bot Boss. Instances hosted on it are never in it.
+5. **Instances**: one bar per instance, and last, in another colour, **Everything else**: the sum of all bars of the Machines
+   chart. The bars of this chart therefore add up to the total of Everything. See [what is counted](#what-is-counted-and-why).
+6. **Projects, Models, Agents**: a ranked list, largest first. 15 are shown and **Show more** opens the rest. Projects have
+   their current names, with the installation when two are named alike, and the deleted projects of an installation are one
+   line. Agents use the recorded worker type, with Manager as its own row. Usage without any price says "unknown".
+7. **Technical details**, closed at first: every installation with its state, historical gaps, unknown, assumed and
+   approximate prices with their [range](#one-figure), the archive, price checks and history, and the version. If part of a
+   price is unknown, the known amount is shown above and explained here.
 
-Focus a chart and use the arrow keys, Home and End, or touch it, to read one part of it.
+Select a bar to filter the rest of the page to that machine or instance, and **Everything else** to filter to all machines.
+Both bar charts keep all their bars. Select it again, or **Show all**, to go back. Rows of the list filter the whole page in the
+same way. An installation without data keeps its name and says "no data yet" or its [state](#installations), never $0. One
+whose figures may be behind is named below its chart. Bars stay in the order in which the installations joined; those that do
+not fit beside each other go to another row.
+
+An installation that is not Main reads only its own data and has the same page without the two bar charts.
+
+Focus the chart over time and use the arrow keys, Home and End, or touch it, to read one part of it.
 
 **Custom range.** Type `From` and `To` as `DD/MM/YYYY HH:MM` in Tbilisi time and select **Apply**. `From` is included and
 `To` is not. Both boxes start with the current Tbilisi time, whatever the browser's zone, and also take digits without
 separators. The range filters the whole page and combines with the other filters. A period button or the slider leaves it. A
 short note says when whole days had to be counted, how many tokens are left out because their time of day is unknown, and
-when the range begins before the statistics. The charts use buckets of 1, 5, 15 or 60 minutes, or a day. The last applied range
-is kept in this browser and offered as **Last range** after a reload or another choice.
+when the range begins before the statistics. The chart uses buckets of 1, 5, 15 or 60 minutes, or a day.
 
 **Since weekly reset** opens OpenAI and Claude side by side, each from its own weekly reset: used percentage with the age of the
 reading, window start and next reset, recorded tokens and API value, and the estimated full week. Reasons are shown when an
@@ -55,6 +65,65 @@ estimate is rough or unavailable. The rest of the page keeps its range. Choosing
 
 An open page reads new figures every five minutes while it is visible. Every choice, and text being typed, stays as it is. A
 failed load or refresh says so at the top and offers **Try again**.
+
+## What is counted, and why
+
+An **installation** is one Bot Boss with its own database. Each records only its own usage, so a machine's figures never
+contain those of the instances on it, and nothing has to be subtracted. Main collects every installation and puts each in
+exactly one of two groups (`group` in the API):
+
+| Group | Holds | Shown as |
+| --- | --- | --- |
+| `instances` | Every registered instance, and every installation that Main ever knew as one. | Its own bar in Instances. |
+| `machines` | Everything else: Main, each machine's own Bot Boss, and any installation nothing identifies as an instance. | Its own bar in Machines, and together **Everything else**. |
+
+- **The rule is in one place:** `instance_name()` in `ai_manager/usage_fleet.py`, on Main. The page only follows it.
+- **Everything else is what remains**, never a list of names. A new or unknown installation therefore cannot be dropped: it
+  counts there until Main knows it as an instance.
+- **An instance stays an instance.** Where it runs will change, from the Coding machine to VMs of its own, but the comparison
+  between instances and everything else must not. Main saves its name as an instance (`instance`) with its durable identity, so
+  it keeps its slot, history and bar on any machine, also as the own Bot Boss of a VM.
+- **Counted once:** two copies with the same identity are one installation, and only the one furthest ahead is read.
+
+### Add a VM
+
+1. Install Bot Boss on it and start it once.
+2. Put it on Main's [machine list](../README.md#machines-switcher), and mark Main in the list the VM has (`"main": true`).
+3. Within 15 minutes it has a bar in Machines. Until it can be collected, the bar says why.
+
+### Add an instance
+
+1. Register it on its machine with `python3 scripts/install_deploy.py --instance NAME`, or Add User, and start it once.
+2. If it runs as another Linux user, grant [read access](#read-access-to-an-instance).
+3. Within 15 minutes it has a bar in Instances. That machine must be on Main's machine list.
+
+**An instance set up from scratch as the only Bot Boss of its own VM** has a new identity and no registration, so nothing tells
+it from a machine. Add the VM's name on the machine list to `INSTANCE_MACHINES` in `ai_manager/usage_fleet.py` (empty by
+default; upper and lower case do not matter). After the next collection that is saved with its identity, like for any other
+instance: it stays one if the VM is renamed or the entry removed. So add only names that are meant to stay.
+
+### Move an instance to its own VM
+
+1. Check that Main has collected it at least once: its bar shows figures.
+2. Stop it, and move its whole data directory. `manager.sqlite3` holds the durable identity and `usage/ledger-v3.sqlite3`
+   belongs to it. Do not start with an empty database: that would be a new installation.
+3. Start it on the VM, as the VM's own Bot Boss or registered there as an instance, and add the VM as above. The old copy must
+   not run again. Two copies that both go on are `ambiguous`, and neither is counted further.
+4. Remove the old registration, or it stays listed beside the moved one as an instance that cannot be read. Remove its SSH
+   source from the usage configuration, if it has one.
+5. After the next collection the same bar goes on with the same name and history. Technical details names the new machine, and
+   the VM has no second bar in Machines.
+
+### Check that nothing is missing
+
+1. Under **All time** and **All** providers, the bars of Instances add up to the total of Everything, and the bars of Machines
+   to **Everything else**. Small differences come from rounding.
+2. Every entry of Main's machine list has a bar in Machines or, when an instance is its own Bot Boss, in Instances. Every
+   registered instance has one in Instances.
+3. Open **Technical details → Sources**. Each installation is listed with its machine, state and last reading, and the reason
+   when it is not collected. That includes those beyond the limit of 32, which stay visible as `limit`, and machines whose
+   address Main does not ask.
+4. `partial` is true in the [API](#api-and-format) while figures may be missing.
 
 ## Minutes and days
 
@@ -116,27 +185,21 @@ and each new machine a number, from 1001 up. They are saved on Main and never re
 - An SSH source added later for an installation that already has an automatic slot is collected under that slot.
 - Up to 32 installations are collected, configured ones first, then those already enrolled. Any further one is listed as
   `limit` with a plain reason. An automatic source also stops, as `storage_full`, before Main's cache reaches its bound.
-- One that is no longer registered, or whose machine left the list, becomes `archived` and keeps its figures, name and group.
+- One that is no longer registered, or whose machine left the list, becomes `archived` and keeps its figures, name, group and bar.
 
 **Failures.** All machines are asked side by side, three requests per machine at a time, and no request starts later than 170
 seconds into a collection. A machine or installation that is offline, too old, refusing, unreadable or malformed keeps its
 last figures and gets a [state](#installations). While figures may be missing the response is `partial`; missing data is
 never shown as zero.
 
-**Groups.** Every installation is in exactly one group, and the two together are the full total:
-
-| Group | Holds |
-| --- | --- |
-| `main` | Main, every machine's own Bot Boss, and the registered instances in `MAIN_INSTANCES` (`ai_manager/usage_fleet.py`), now `ili`. |
-| `instances` | Every other registered instance. |
-
-An exception is one more name in `MAIN_INSTANCES`. It matches the registered instance name exactly, ignoring case, and never a
-machine or project. An SSH source that no machine has identified yet is matched by its display name or SSH alias, or the last
-word of it (`usage-vm-kaxa` is `kaxa`), to a registered instance or listed machine. Without a match it counts as an instance.
+**Groups.** Each installation is a machine or an instance, by [one rule](#what-is-counted-and-why). An SSH source that no machine has
+identified yet is matched by its display name or SSH alias, or the last word of it (`usage-vm-kaxa` is `kaxa`), to a registered
+instance or listed machine. Without a match it counts with the machines.
 
 **Names.** Main keeps the last known project and installation names, for machines that are offline, only in its private
-`DATA/usage/installations-v1.json`. A rename shows after the next collection, on Main's own projects at once. The names never
-enter the usage cache, the numeric export or the archive. If the file is lost, slots are found again by identity.
+`DATA/usage/installations-v1.json`, with the name of each instance. A rename shows after the next collection, on Main's own projects at once. The names never
+enter the usage cache, the numeric export or the archive. If the file is lost, slots are found again by identity. An instance
+that is the own Bot Boss of a VM then needs its name in `INSTANCE_MACHINES`.
 
 ### Read access to an instance
 
@@ -412,9 +475,9 @@ their installation gives two totals that add up to the full total. It does not d
 | `key` | A unique string for this entry, stable while the installation keeps its slot. |
 | `own` | True for the installation that answers. |
 | `slot`, `instance_id` | The numbers in `sources` and `rows`. `slot` is null for one that was never enrolled, `instance_id` is null without data. |
-| `name` | Readable name: the owner's display name, else the registered instance name or the machine's name, else the SSH alias, else `Installation N`. |
-| `kind` | `machine` (a machine's own Bot Boss) or `instance` (registered). Null in the local response. |
-| `group` | `main` or `instances`. Null in the local response, because only Main knows it. |
+| `name` | Readable name: the owner's display name, else the name as an instance or the machine's name, else the SSH alias, else `Installation N`. |
+| `kind` | How it is installed now: `machine` (a machine's own Bot Boss) or `instance` (registered). Null in the local response. |
+| `group` | What it [counts as](#what-is-counted-and-why): `machines` or `instances`. Null in the local response, because only Main knows it. |
 | `machine_id`, `machine` | The machine's number and readable name. `machine` is null in the local response. |
 | `state` | See below. |
 | `reason` | One plain sentence for the owner, or null when nothing is wrong. |
@@ -433,6 +496,7 @@ their installation gives two totals that add up to the full total. It does not d
 | `no_data` | Registered, but never started with a version that records usage. |
 | `ambiguous`, `regressed`, `retained_gap`, `archive_conflict` | The protections above and below. Accepted figures are kept. |
 | `limit`, `storage_full` | Not collected because a bound was reached. |
+| `unsupported` | On the machine list with an address outside Tailscale, which Main never asks. |
 | `archived` | No longer listed or configured. Its figures still count. |
 
 ### Ranges and fields

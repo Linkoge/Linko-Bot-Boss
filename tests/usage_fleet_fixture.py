@@ -11,6 +11,9 @@ from ai_manager import usage_sync
 from ai_manager.usage_base import epoch
 
 NOW = epoch(202701301200)
+ADMINX, BROWSER = 'https://adminx.tail1.ts.net:8787', 'https://browser.tail1.ts.net:8787'
+SMALL = ('Bread recipes', 'Budget', 'Garden planner', 'Home network', 'Photo archive', 'Reading list', 'Speech notes',
+         'Travel plans', 'Weather station', 'Workshop')
 MAIN_URL = 'https://mainpc.tail1.ts.net:8787'
 PROGRAM = APP.replace(
     'uvicorn.run(create_app(s, server, CatalogServer)',
@@ -46,13 +49,15 @@ def worker(db, ident, harness, project_id):
 
 
 def seed_fleet(root, monkeypatch, listed):
-    """Main, Coding, Atlas (offline by now), and on Coding ili, kax, lol, iaa, qee and kit, which never started."""
+    """Main, Coding, AdminX, Browser, Atlas (offline by now), and on Coding ili, kax, lol, iaa, qee and kit, which never started."""
     fleet = Fleet(root, monkeypatch, listed)
     fleet.now, opus, haiku = NOW, 'claude-opus-5-5', 'claude-haiku-5-5'
     main, coding, atlas, ili, kax, lol, iaa, qee = (
         fleet.database(name) for name in ('main', 'coding', 'atlas', 'ili', 'kax', 'lol', 'iaa', 'qee'))
+    adminx, browser = fleet.database('adminx'), fleet.database('browser')
     fleet.register('coding', 'kax', 'lol', 'iaa', 'qee', 'kit', 'ili')
-    for db, found in ((main, ('Linko-Bot-Boss', 'Website')), (coding, ('Website', 'Machine Pulse')), (atlas, ('Map tiles',)),
+    for db, found in ((main, ('Linko-Bot-Boss', 'Website', *SMALL)), (adminx, ('Backups',)), (browser, ('Price watch',)),
+                      (coding, ('Website', 'Machine Pulse')), (atlas, ('Map tiles',)),
                       (ili, ('Library',)), (kax, ('Invoices', 'Translations')), (lol, ('Game notes',)), (iaa, ('Thesis',))):
         for name in found:
             project(db, name, name)
@@ -61,6 +66,10 @@ def seed_fleet(root, monkeypatch, listed):
     month(main, 'manager', 310_000)
     month(main, 'boss', 420_000, model=opus, project='Linko-Bot-Boss', task='Linko-Bot-Boss-coding', role='agent')
     month(main, 'site', 120_000, step=3, model=opus, project='Website', task='Website-visual', role='agent')
+    for number, name in enumerate(SMALL, 1):
+        month(main, name, 9_000 * number, step=5, project=name, role='agent')
+    month(adminx, 'backups', 110_000, step=3, project='Backups', task='Backups-coding', role='agent')
+    month(browser, 'prices', 80_000, step=2, model=haiku, project='Price watch', task='Price watch-office', role='agent')
     month(coding, 'site', 210_000, step=2, project='Website', task='Website-coding', role='agent')
     month(coding, 'pulse', 380_000, step=2, model=opus, project='Machine Pulse', task='Machine Pulse-coding', role='agent')
     for name in ('removed-1', 'removed-2'):
@@ -77,8 +86,9 @@ def seed_fleet(root, monkeypatch, listed):
     month(lol, 'future', 20_000, step=6, model='gpt-future-preview')
     month(iaa, 'thesis', 45_000, step=5, model=haiku, project='Thesis', task='Thesis-office', role='agent')
     month(qee, 'chat', 8_000, step=11)
-    fleet.machines.update({CODING: 'coding', ATLAS: 'atlas'})
-    fleet.list_machines(('Main', MAIN_URL), ('Coding', CODING), ('Atlas', ATLAS))
+    fleet.machines.update({CODING: 'coding', ATLAS: 'atlas', ADMINX: 'adminx', BROWSER: 'browser'})
+    fleet.list_machines(('Main', MAIN_URL), ('Coding', CODING), ('Atlas', ATLAS), ('AdminX', ADMINX),
+                        ('Browser', BROWSER))
     fleet.now = NOW - 900
     fleet.cycle()
     fleet.broken = {ATLAS: 'offline'}

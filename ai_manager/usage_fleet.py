@@ -20,8 +20,9 @@ from .machine_projects import clean_name
 from .usage_protocol import MAX_ID, WIRE_BYTES, decode
 from .usage_summary import atomic
 
-# Registered instances that count with the owner's machines. Every other registered instance is in the group "instances".
-MAIN_INSTANCES = ("ili",)
+# Machines, by their name on Main's machine list, whose own Bot Boss is an instance. Only needed for an instance that was set
+# up from scratch on its own VM: one that Main already knows as an instance stays one wherever it moves.
+INSTANCE_MACHINES: tuple[str, ...] = ()
 
 MAX_SOURCES = 32  # hand-configured and automatic together
 FIRST_NUMBER = 1001  # automatic slots and machine numbers leave the small ones to the configuration file
@@ -39,6 +40,7 @@ REASONS = {
     "regressed": "Its records are older than what was already collected. The last figures are kept.",
     "retained_gap": "A part of its earlier records is gone. The collected figures are kept.",
     "archive_conflict": "The archive holds different figures. The archived ones are shown.",
+    "unsupported": "Its address on the machine list is not a Tailscale address, so Main does not ask it.",
     "limit": f"Not collected: Main collects at most {MAX_SOURCES} installations.",
     "storage_full": "Not collected: Main's usage storage is almost full.",
     "archived": "It is no longer listed. Its collected figures are kept.",
@@ -75,9 +77,20 @@ class Copy:
     ask: Callable  # (checkpoint, days) -> snapshot
 
 
-def group_of(kind, name):
-    exceptions = {item.casefold() for item in MAIN_INSTANCES}
-    return "main" if kind == "machine" or name.casefold() in exceptions else "instances"
+def instance_name(kind, name, machine, known=""):
+    """The one rule for what an installation is: its name as an instance, or "" for a machine's own Bot Boss.
+
+    `kind` and `name` are how its machine lists it now, and `known` is the name it already had as an instance. That one
+    stays, also when the installation becomes the own Bot Boss of another machine."""
+    if kind == "instance":
+        return name
+    marked = machine.casefold() in {item.casefold() for item in INSTANCE_MACHINES}
+    return known or (machine if marked else "")
+
+
+def known_as(record):
+    """The name a saved record has as an instance. Records saved before `instance` existed tell it by their kind."""
+    return record.get("instance", record["name"] if record["kind"] == "instance" else "")
 
 
 # ---- the saved directory -----------------------------------------------------------------------------------------------
@@ -86,8 +99,9 @@ def path_of(data_dir):
 
 
 def new_directory():
-    """`known`: {identity: record with a slot}. `waiting`: installations and machines that have no identity or slot yet.
-    `aliases`: {configured slot and SSH alias: the slot that installation already had}."""
+    """`known`: {identity: record with a slot; its `instance` is the name it has as an instance}. `waiting`:
+    installations and machines that have no identity or slot yet. `aliases`: {configured slot and SSH alias: the slot that
+    installation already had}."""
     return {"version": 1, "next_slot": FIRST_NUMBER, "next_machine": FIRST_NUMBER, "main": "Main", "machines": {},
             "known": {}, "waiting": [], "aliases": {}}
 
@@ -126,7 +140,7 @@ def listings(data_dir, directory, stop):
     port = int(os.getenv("AI_MANAGER_PORT") or machines.DEFAULT_PORT)
     marked = machines.mark_self(listed, self_hosts(run_status()), "", port)
     own = [entry for entry in marked if entry.get("self") or entry.get("main")]
-    others = [entry for entry in marked if entry not in own and machines.tailnet_host(machines.host_of(entry["url"]))]
+    others = [entry for entry in marked if entry not in own]
 
     def here():
         name = clean_name(own[0]["name"]) if own else "Main"
@@ -146,6 +160,8 @@ def listings(data_dir, directory, stop):
             finally:
                 gate.release()
 
+        if not machines.tailnet_host(machines.host_of(url)):
+            return Listing(url, name, "unsupported")
         try:
             found, complete = peer.machine_listing(url)
         except peer.PeerError as error:
@@ -178,7 +194,7 @@ class Enrollment:
         and `numbers` {slot: machine number}."""
         self.directory, self.now, self.numbers = directory, now, numbers
         self.own, self.fixed = configured[0].slot, {src.slot for src in configured}
-        self.known = directory["known"]
+        self.known, self.owned = directory["known"], owned
         self.slots = {**{int(key): record["slot"] for key, record in self.known.items()}, **owned}
         directory["next_slot"] = max([directory["next_slot"], *(slot + 1 for slot in (*numbers, *self.slots.values()))])
         self.copies, self.added, waiting = defaultdict(list), {}, []
@@ -210,7 +226,9 @@ class Enrollment:
             before = saved.get(listing.url, {"identity": 0, "number": 0})
             identity = next((entry["instance_id"] for entry in listing.entries
                              if entry["kind"] == "machine" and entry["state"] == "ok"), before["identity"])
-            number = self.numbers.get(self.slots.get(identity)) or by_identity.get(identity) or before["number"]
+            # The number in an instance's figures can be that of the machine it moved away from.
+            moved = known_as(self.known[str(identity)]) if str(identity) in self.known else ""
+            number = (not moved and self.numbers.get(self.slots.get(identity))) or by_identity.get(identity) or before["number"]
             if not number:
                 number = max([self.directory["next_machine"], *(value + 1 for value in self.numbers.values())])
                 self.directory["next_machine"] = number + 1
@@ -232,7 +250,8 @@ class Enrollment:
             if listing.state != "ok":
                 if record["active"]:
                     record.update(state=listing.state, reason="")
-                absent[listing.url][record["kind"], record["name"]] = record
+                if record["active"] or int(key) in self.owned:  # otherwise only a waiting row shows it
+                    absent[listing.url][record["kind"], record["name"]] = record
                 continue
             entry = next((item for item in listing.entries if item["state"] != "ok" and record["active"]
                           and (item["kind"], item["name"]) == (record["kind"], record["name"])), None)
@@ -256,20 +275,27 @@ class Enrollment:
                     waiting.append(self.waiting(listing, item, item["state"], item["reason"]))
 
     def waiting(self, listing, entry, state, reason=""):
+        """A row for what cannot be collected now. A machine whose own Bot Boss is a known instance keeps that name."""
+        place = self.directory["machines"][listing.url]
+        before = self.known.get(str(entry.get("instance_id", place["identity"])))
         return {"machine": listing.url, "machine_name": listing.name, "kind": entry["kind"], "name": entry["name"],
-                "machine_id": self.directory["machines"][listing.url]["number"], "state": state, "reason": reason}
+                "instance": instance_name(entry["kind"], entry["name"], listing.name, known_as(before) if before else ""),
+                "machine_id": place["number"], "state": state, "reason": reason}
 
     def enroll(self, instance_id, ways, active, waiting):
-        # A registered instance can also be on the machine list. The copy furthest ahead tells where it lives.
-        listing, entry = max(ways, key=lambda way: (way[1]["kind"] == "instance", way[1]["event_watermark"]))
+        # The copy furthest ahead tells where it lives. An instance can be registered and on the machine list at once.
+        listing, entry = max(ways, key=lambda way: (way[1]["event_watermark"], way[1]["kind"] == "instance"))
+        before = self.known.get(str(instance_id), {})
+        known = known_as(before) if before else ""
         slot = self.slots.get(instance_id)
         if slot == self.own:
             waiting.append(self.waiting(listing, entry, "ambiguous"))
             return
         if slot not in active and len(active) >= MAX_SOURCES:
-            waiting.append(self.waiting(listing, entry, "limit"))
-            if record := self.known.get(str(instance_id)):
-                record.update(active=False, state="limit", reason="")
+            if before:
+                before.update(active=False, state="limit", reason="")
+            if not before or instance_id not in self.owned:  # one with figures keeps its own row
+                waiting.append(self.waiting(listing, entry, "limit"))
             return
         if slot is None:
             if self.directory["next_slot"] > MAX_ID:
@@ -277,11 +303,11 @@ class Enrollment:
             slot = self.slots[instance_id] = self.directory["next_slot"]
             self.directory["next_slot"] += 1
         active.add(slot)
-        before = self.known.get(str(instance_id), {})
         number = self.directory["machines"][listing.url]["number"]
         self.known[str(instance_id)] = {
             "slot": slot, "active": True, "state": "pending", "reason": "", "kind": entry["kind"], "name": entry["name"],
-            "machine": listing.url, "machine_name": listing.name,
+            "instance": instance_name(entry["kind"], entry["name"], listing.name, known), "machine": listing.url,
+            "machine_name": listing.name,
             "machine_id": self.numbers[slot] if slot in self.fixed and slot in self.numbers else number,
             "projects": before.get("projects") if entry["projects"] is None else entry["projects"],
             "names_at": before.get("names_at", 0) if entry["projects"] is None else self.now}
@@ -313,10 +339,10 @@ def with_deleted(projects, used):
     return {**dict.fromkeys(map(str, sorted(used - {0})), DELETED), **projects}
 
 
-def shown(kind, name, label, machine, number, state, reason, **more):
+def shown(kind, name, instance, label, machine, number, state, reason, **more):
     """One entry of `installations` in the owner's API."""
     return {"key": f"slot:{more['slot']}" if more.get("slot") else f"{kind}:{number}:{name}",
-            "slot": None, "instance_id": None, "name": label, "kind": kind, "group": group_of(kind, name),
+            "slot": None, "instance_id": None, "name": label, "kind": kind, "group": "instances" if instance else "machines",
             "machine_id": number, "machine": machine, "state": state, "reason": REASONS.get(reason or state),
             "has_data": False, "last_ok": None, "stale": True, "needs_update": state == "needs_update",
             "projects": None, "own": False, **more}
@@ -324,7 +350,7 @@ def shown(kind, name, label, machine, number, state, reason, **more):
 
 def own_row(source, used, projects):
     """The one entry of an installation's local API. Only Main knows its registered name, machine and group."""
-    row = shown("machine", "", "This installation", None, source["machine_id"], "ok", "", slot=source["slot"],
+    row = shown("machine", "", "", "This installation", None, source["machine_id"], "ok", "", slot=source["slot"],
                 instance_id=source["instance_id"], has_data=True, last_ok=source["last_ok"], stale=False, own=True,
                 projects=None if projects is None else with_deleted(projects, used))
     return row | {"kind": None, "group": None}
@@ -348,8 +374,9 @@ class Described:
         return given.get(str(slot)) or given.get(self.renamed.get(str(slot), ""), "")
 
     def recognise(self, slot):
-        """(kind, registered name, machine name) of a hand-configured source that no machine has identified yet, by the name
-        the owner gave it. Its waiting row, if any, is then the same installation and is not shown a second time."""
+        """(name as an instance, machine name) of a hand-configured source that no machine has identified yet, by the name the
+        owner gave it. Its waiting row, if any, is then the same installation and is not shown a second time. Without a
+        match nothing says that it is an instance."""
         labels = [label for label in (self.owner_name(slot), self.ssh.get(slot)) if label]
         items = [*self.waiting, *self.records.values()]
         for kind in ("instance", "machine"):
@@ -359,8 +386,8 @@ class Described:
                     if item["kind"] == kind and names_it(label, word):
                         if item in self.waiting:
                             self.waiting.remove(item)
-                        return kind, item["name"], item["machine_name"]
-        return "instance", "", ""
+                        return known_as(item), item["machine_name"]
+        return "", ""
 
     def machine_name(self, number, given=""):
         return self.names["machines"].get(str(number)) or given or f"Machine {number}"
@@ -370,10 +397,10 @@ class Described:
         state, reason = source["status"], ""
         projects, fresh = None, False
         if slot == self.own:
-            kind, name, machine = "machine", "", self.directory["main"]
+            kind, name, instance, machine = "machine", "", "", self.directory["main"]
             projects, fresh = own_projects, own_projects is not None
         elif record:
-            kind, name, machine = record["kind"], record["name"], record["machine_name"]
+            kind, name, instance, machine = record["kind"], record["name"], known_as(record), record["machine_name"]
             projects = record["projects"]
             fresh = projects is not None and record["names_at"] + FRESH_NAMES >= source["last_ok"]
             if state == record["state"]:
@@ -381,13 +408,14 @@ class Described:
             elif state == "archived" and record["state"] == "limit":
                 state = "limit"
         else:
-            kind, name, machine = self.guessed[slot]
+            instance, machine = self.guessed[slot]
+            kind, name = "instance" if instance else "machine", instance
         number = source["machine_id"]
         alias = plain_alias(self.ssh.get(slot) or "")
-        label = self.owner_name(slot) or name or (machine if kind == "machine" else "") or alias or f"Installation {slot}"
+        label = self.owner_name(slot) or instance or (machine if kind == "machine" else "") or alias or f"Installation {slot}"
         if fresh:
             projects = with_deleted(projects, used)
-        return shown(kind, name, label, self.machine_name(number, machine), number, state, reason, slot=slot,
+        return shown(kind, name, instance, label, self.machine_name(number, machine), number, state, reason, slot=slot,
                      instance_id=source["instance_id"], projects=projects, last_ok=source["last_ok"] or None,
                      stale=source["stale"], needs_update=source["needs_update"] or state == "needs_update",
                      has_data=source["instance_id"] is not None, own=slot == self.own)
@@ -397,13 +425,15 @@ class Described:
         rows = [self.row(slot, used.get(slot, set()), own_projects) for slot in sorted(self.sources)]
         for item in self.waiting:
             machine = self.machine_name(item["machine_id"], item["machine_name"])
-            rows.append(shown(item["kind"], item["name"], item["name"] or machine, machine, item["machine_id"],
+            instance = known_as(item)
+            rows.append(shown(item["kind"], item["name"], instance, instance or machine, machine, item["machine_id"],
                               item["state"], item["reason"]))
         return rows
 
     def missing(self):
         """Whether usage may exist that Main does not have at all."""
-        return any(item["state"] != "no_data" for item in self.waiting)
+        return any(item["state"] != "no_data" for item in self.waiting) or \
+            any(record["state"] == "limit" for record in self.records.values())
 
     def labels(self, rows):
         """The owner's display names, completed for installations that a machine has listed."""

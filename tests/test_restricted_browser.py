@@ -64,10 +64,10 @@ def test_restricted_ui_selects_the_one_project_and_hides_rejected_controls(tmp_p
             page.locator('#usage-button').click()
             page.get_by_role('link', name='Usage dashboard').click()
             dashboard = page.frame_locator('#usage-page iframe')
-            expect(dashboard.locator('#own-price')).to_contain_text('no data yet')
+            expect(dashboard.locator('#chart-total')).to_contain_text('no data yet')
             expect(dashboard.locator('#empty')).to_have_text('No recorded activity in this period.')
-            expect(dashboard.locator('#tokens-reading')).to_have_text('No activity in this period')
-            for hidden in ('#groups', '#installations'):  # one price without groups
+            expect(dashboard.locator('#chart-reading')).to_have_text('No activity in this period')
+            for hidden in ('#machines-bars', '#instances-bars'):  # only its own usage
                 expect(dashboard.locator(hidden)).to_be_hidden()
             assert dashboard.locator('html').evaluate('n=>n.scrollWidth<=innerWidth')
             dashboard.get_by_role('button', name='Close usage dashboard').click()

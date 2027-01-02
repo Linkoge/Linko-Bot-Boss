@@ -18,37 +18,35 @@
     </div>
 
     <div id="dashboard" hidden>
-      <div id="groups" role="group" aria-label="Installations shown">
-        <button type="button" data-group="main"><span>Main</span> <strong></strong></button>
-        <button type="button" data-group="instances"><span>Instances</span> <strong></strong></button>
-      </div>
-      <p id="own-price" hidden><span class="sr-only">Price</span> <strong></strong></p>
-      <div id="filter-bar" hidden>
-        <span id="filters" role="status"></span>
-        <button id="reset" type="button"></button>
-      </div>
-
-      <section class="usage-card" aria-labelledby="price-heading">
-        <h2 id="price-heading">Price <strong id="price-total" hidden></strong></h2>
-        <figure>
-          <figcaption id="price-reading" aria-live="polite"></figcaption>
-          <canvas id="price-plot" tabindex="0" aria-label="Price chart. Use the left and right arrow keys to read each period." aria-describedby="price-reading"></canvas>
-        </figure>
-      </section>
-
-      <div id="controls">
-        <div class="choices" role="group" aria-label="Period">
-          <button type="button" data-preset="1">Day</button>
-          <button type="button" data-preset="7">Week</button>
-          <button type="button" data-preset="30">Month</button>
-          <button type="button" data-preset="365">Year</button>
-          <button type="button" data-preset="all">All time</button>
+      <details id="more">
+        <summary>More <span id="more-hint"></span></summary>
+        <div class="options">
+          <span id="measure-label">Show</span>
+          <div class="choices" role="group" aria-labelledby="measure-label">
+            <button type="button" data-measure="best">Dollars</button>
+            <button type="button" data-measure="tokens">Tokens</button>
+          </div>
+          <span id="provider-label">Provider</span>
+          <div class="choices" role="group" aria-labelledby="provider-label">
+            <button type="button" data-provider="">All</button>
+            <button type="button" data-provider="openai">OpenAI</button>
+            <button type="button" data-provider="anthropic">Anthropic</button>
+          </div>
         </div>
         <button id="cumulative" type="button" aria-pressed="false">Cumulative</button>
-      </div>
-
-      <details id="more">
-        <summary>More <span id="more-range"></span></summary>
+        <div class="range-track" id="range-track" role="group" aria-label="Adjust date range">
+          <span aria-hidden="true"></span>
+          <input id="range-start" type="range" aria-label="Start date">
+          <input id="range-end" type="range" aria-label="End date">
+        </div>
+        <form id="custom" aria-label="Custom range, Tbilisi time" autocomplete="off" novalidate>
+          <label for="custom-from">From</label>
+          <input id="custom-from" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
+          <label for="custom-to">To</label>
+          <input id="custom-to" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
+          <button id="custom-apply" type="submit">Apply</button>
+        </form>
+        <p id="custom-error" class="note warning" role="alert"></p>
         <button id="weekly-open" type="button" aria-expanded="false" aria-controls="weekly">Since weekly reset</button>
         <section id="weekly" aria-label="Since weekly reset" hidden>
           <p id="weekly-status" role="status"></p>
@@ -56,54 +54,52 @@
           <div id="weekly-providers"></div>
           <p class="note">Use outside Bot Boss, or a different account on another machine, makes this inaccurate.</p>
         </section>
-        <form id="custom" aria-label="Custom range, Tbilisi time" autocomplete="off" novalidate>
-          <label for="custom-from">From</label>
-          <input id="custom-from" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
-          <label for="custom-to">To</label>
-          <input id="custom-to" type="text" inputmode="numeric" maxlength="24" spellcheck="false" placeholder="DD/MM/YYYY HH:MM" aria-describedby="custom-error">
-          <button id="custom-apply" type="submit">Apply</button>
-          <button id="custom-last" type="button" hidden></button>
-        </form>
-        <p id="custom-error" class="note warning" role="alert"></p>
-        <p id="dates" class="note"></p>
-        <p id="range-note" class="note warning" role="status"></p>
-        <div class="range-track" id="range-track" role="group" aria-label="Adjust date range">
-          <span aria-hidden="true"></span>
-          <input id="range-start" type="range" aria-label="Start date">
-          <input id="range-end" type="range" aria-label="End date">
-        </div>
       </details>
 
-      <section class="usage-card" aria-labelledby="tokens-heading">
-        <h2 id="tokens-heading">Tokens <strong id="tokens-total"></strong></h2>
+      <div id="periods" class="choices" role="group" aria-label="Period">
+        <button type="button" data-preset="1">Day</button>
+        <button type="button" data-preset="7">Week</button>
+        <button type="button" data-preset="30">Month</button>
+        <button type="button" data-preset="365">Year</button>
+        <button type="button" data-preset="all">All time</button>
+      </div>
+      <p id="range-note" class="note warning" role="status"></p>
+      <div id="filter-bar" hidden>
+        <span id="filters" role="status"></span>
+        <button id="reset" type="button">Show all</button>
+      </div>
+
+      <section class="usage-card" aria-labelledby="chart-heading">
         <figure>
-          <figcaption id="tokens-reading" aria-live="polite"></figcaption>
-          <canvas id="tokens-plot" tabindex="0" aria-label="Token chart. Use the left and right arrow keys to read each period." aria-describedby="tokens-reading"></canvas>
+          <div class="chart-top">
+            <h2 id="chart-heading">Price</h2>
+            <strong id="chart-total"></strong>
+            <figcaption id="chart-reading" aria-live="polite"></figcaption>
+          </div>
+          <canvas id="chart-plot" tabindex="0" aria-label="Chart over time. Use the left and right arrow keys to read each period." aria-describedby="chart-reading"></canvas>
         </figure>
       </section>
 
-      <section id="installations" class="usage-card" aria-labelledby="installations-heading">
-        <h2 id="installations-heading">Installations</h2>
-        <ul id="installation-list"></ul>
+      <section class="usage-card fleet" aria-labelledby="machines-heading" hidden>
+        <h2 id="machines-heading">Machines</h2>
+        <ul id="machines-bars" class="bars" aria-labelledby="machines-heading"></ul>
+        <p id="machines-note" class="note warning"></p>
       </section>
 
-      <section class="usage-card" aria-labelledby="breakdown-heading">
-        <h2 id="breakdown-heading">Breakdown</h2>
+      <section class="usage-card fleet" aria-labelledby="instances-heading" hidden>
+        <h2 id="instances-heading">Instances</h2>
+        <ul id="instances-bars" class="bars" aria-labelledby="instances-heading"></ul>
+        <p id="instances-note" class="note warning"></p>
+      </section>
+
+      <section class="usage-card" aria-label="Breakdown">
         <div class="choices" role="group" aria-label="Break down by">
-          <button type="button" data-dimension="model">Models</button>
           <button type="button" data-dimension="project">Projects</button>
+          <button type="button" data-dimension="model">Models</button>
           <button type="button" data-dimension="agent">Agents</button>
         </div>
-        <table id="ranking" aria-labelledby="breakdown-heading">
-          <thead>
-            <tr>
-              <th scope="col"><button type="button" data-sort="name"></button></th>
-              <th scope="col" class="number"><button type="button" data-sort="best">Price</button></th>
-              <th scope="col" class="number"><button type="button" data-sort="tokens">Tokens</button></th>
-            </tr>
-          </thead>
-          <tbody id="rows"></tbody>
-        </table>
+        <ol id="rows"></ol>
+        <button id="rows-more" type="button" aria-controls="rows" hidden></button>
         <p id="empty" class="note" hidden>No recorded activity in this period.</p>
       </section>
 
