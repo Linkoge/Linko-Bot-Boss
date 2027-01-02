@@ -3,6 +3,7 @@ Serve and the guard that keeps Cloudflare steps off the production tunnel. Every
 import json
 import sqlite3
 import subprocess
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -245,7 +246,7 @@ def test_a_forged_forwarded_for_from_an_untrusted_peer_is_ignored(serve_host):
     for headers in ({"x-forwarded-for": "100.64.7.9"}, {"x-forwarded-for": "100.64.7.9", **identity}, identity):
         response, record = via(serve_host, "203.0.113.5", headers)
         assert response.status_code == 403 and serve_host.get(record["id"])["device_id"] == ""
-        with sqlite3.connect(serve_host.settings.db_path) as conn:
+        with closing(sqlite3.connect(serve_host.settings.db_path)) as conn, conn:
             conn.execute("DELETE FROM onboarding")
 
 
@@ -254,7 +255,7 @@ def test_loopback_with_a_non_tailnet_forwarded_address_is_rejected(serve_host):
         headers = {"x-forwarded-for": forwarded} if forwarded else {}
         response, _ = via(serve_host, "127.0.0.1", headers)
         assert response.status_code == 403, forwarded
-        with sqlite3.connect(serve_host.settings.db_path) as conn:
+        with closing(sqlite3.connect(serve_host.settings.db_path)) as conn, conn:
             conn.execute("DELETE FROM onboarding")
 
 
@@ -267,7 +268,7 @@ def test_the_right_most_untrusted_hop_decides_not_the_left_most(serve_host):
 def test_a_direct_non_tailnet_peer_is_rejected_and_a_direct_tailnet_peer_needs_no_header(serve_host):
     response, _ = via(serve_host, "198.51.100.7")
     assert response.status_code == 403
-    with sqlite3.connect(serve_host.settings.db_path) as conn:
+    with closing(sqlite3.connect(serve_host.settings.db_path)) as conn, conn:
         conn.execute("DELETE FROM onboarding")
     response, _ = via(serve_host, "100.64.0.9")
     assert response.status_code == 200
@@ -277,7 +278,7 @@ def test_cloudflare_headers_are_not_believed_on_the_report_route(serve_host):
     for extra in ({"cf-connecting-ip": "100.64.7.9"}, {"cf-ray": "abc"}):
         response, _ = via(serve_host, "127.0.0.1", {"x-forwarded-for": "100.64.7.9", **extra})
         assert response.status_code == 403
-        with sqlite3.connect(serve_host.settings.db_path) as conn:
+        with closing(sqlite3.connect(serve_host.settings.db_path)) as conn, conn:
             conn.execute("DELETE FROM onboarding")
 
 
@@ -334,7 +335,7 @@ def test_a_tunnel_not_named_for_onboarding_is_refused(world):
 
 def test_a_dedicated_tunnel_accepts_its_own_hostnames_records_and_the_allow_list(world, tmp_path):
     db = tmp_path / "manager.sqlite3"
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("CREATE TABLE onboarding(name TEXT, domain TEXT)")
         conn.executemany("INSERT INTO onboarding VALUES(?,?)", [("carl", "example.com"), ("dora", "")])
     assert pv.known_hostnames(tmp_path) == frozenset({"carl.example.com"}) and pv.known_hostnames(tmp_path / "missing") == frozenset()

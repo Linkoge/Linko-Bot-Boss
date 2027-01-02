@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -122,7 +123,7 @@ class Host:
         return re.search(r"-JoinToken '([^']+)'", command).group(1)
 
     def database_text(self):
-        with sqlite3.connect(self.settings.db_path) as conn:
+        with closing(sqlite3.connect(self.settings.db_path)) as conn, conn:
             return "\n".join(str(row) for row in conn.iterdump())
 
 
@@ -511,7 +512,7 @@ def test_records_survive_a_reload_and_names_are_unique(host):
 
 def test_records_only_ever_hold_one_of_five_states(host):
     host.create()
-    with sqlite3.connect(host.settings.db_path) as conn:
+    with closing(sqlite3.connect(host.settings.db_path)) as conn, conn:
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("UPDATE onboarding SET state='waiting'")
         schema = conn.execute("SELECT sql FROM sqlite_master WHERE name='onboarding'").fetchone()[0]
@@ -523,7 +524,7 @@ def test_an_older_table_gets_the_new_state_name_and_keeps_its_records(tmp_path):
     from ai_manager.db import Database
     path = tmp_path / "db.sqlite"
     Database(path)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         now = conn.execute("SELECT sql FROM sqlite_master WHERE name='onboarding'").fetchone()[0]
         conn.execute("DROP TABLE onboarding")
         conn.execute(now.replace("'joining'", "'formerly'"))

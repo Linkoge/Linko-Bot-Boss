@@ -1,5 +1,6 @@
 """SQLite durability: every commit is fsynced; only disposable test data opts out (tests/conftest.py)."""
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 
@@ -7,12 +8,16 @@ def test_sqlite_fsync_is_full_unless_disposable_test_data_opts_out(tmp_path, mon
     from ai_manager.db import SYNCHRONOUS_ENV, Database, synchronous
 
     db = Database(tmp_path / "manager.sqlite3")
+
+    def opened_with():
+        with closing(db.connect()) as conn:
+            return conn.execute("PRAGMA synchronous").fetchone()[0]
     monkeypatch.delenv(SYNCHRONOUS_ENV, raising=False)
-    assert synchronous(db.path) == "FULL" and db.connect().execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+    assert synchronous(db.path) == "FULL" and opened_with() == 2  # FULL
     monkeypatch.setenv(SYNCHRONOUS_ENV, "normal")  # anything but OFF keeps every commit durable
     assert synchronous(db.path) == "FULL"
     monkeypatch.setenv(SYNCHRONOUS_ENV, "off")
-    assert db.connect().execute("PRAGMA synchronous").fetchone()[0] == 0  # OFF, for a database in the temp directory
+    assert opened_with() == 0  # OFF, for a database in the temp directory
 
 
 def test_a_live_service_never_runs_with_synchronous_off_even_if_the_environment_says_so(monkeypatch):

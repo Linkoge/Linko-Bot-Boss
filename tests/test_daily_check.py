@@ -3,6 +3,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 
 import pytest
 from test_cloud_approver import box, cloud_install, short  # noqa: F401 -- fixtures
@@ -26,7 +27,7 @@ def host(tmp_path, box, short):  # noqa: F811
     (data / 'repair').mkdir(parents=True)
     (data / 'repair/installed.json').write_text('{"conversation_id": "c1"}')
     Database(data / 'manager.sqlite3')
-    with sqlite3.connect(data / 'manager.sqlite3') as db:
+    with closing(sqlite3.connect(data / 'manager.sqlite3')) as db, db:
         db.executemany('INSERT INTO conversations(id,context,created_at) VALUES(?,?,?)', [('c1', 'archive:c1', 1), ('c2', 'global', 2), ('c3', 'other', 3)])
     server = approver.Server(box.service, short / 'a', 0, peer=lambda _: 0).bind()
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -38,7 +39,7 @@ def host(tmp_path, box, short):  # noqa: F811
                                      '--config', str(box.paths.config), *more])
 
         def told(self):
-            with sqlite3.connect(data / 'manager.sqlite3') as db:
+            with closing(sqlite3.connect(data / 'manager.sqlite3')) as db, db:
                 return db.execute("SELECT conversation_id,role,status,content FROM messages").fetchall()
     host = Host()
     host.data, host.box = data, box

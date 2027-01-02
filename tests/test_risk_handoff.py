@@ -228,7 +228,8 @@ def test_admin_memory_and_undo_are_in_no_sync_or_github_path(tmp_path, db, apis)
     db.run("INSERT INTO memory(project_id,name,content,updated_at) VALUES(NULL,'chat_memory','ADMIN-ONLY-NOTE',1)")
     other = Database(tmp_path / 'instance' / 'manager.sqlite3')
     instance_sync.apply(other, instance_sync.values(db))
-    dump = '\n'.join(other.connect().iterdump())
+    with other.reading() as conn:
+        dump = '\n'.join(conn.iterdump())
     assert 'ADMIN-ONLY-NOTE' not in dump and 'admin_undo' not in dump and 'owner_typed' not in dump
     # The checkout never tracks the data folder or a database, and GitHub backup pushes commits only.
     tracked = subprocess.run(['git', '-c', 'safe.directory=*', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True,

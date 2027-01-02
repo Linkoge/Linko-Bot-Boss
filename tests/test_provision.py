@@ -3,6 +3,7 @@ import json
 import re
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -55,7 +56,7 @@ class World:
             (Path(argv[-1]) / '.git').mkdir(exist_ok=True)
         if argv[0] == 'runuser' and 'create-owner' in argv:
             data = Path(next(a for a in argv if a.startswith('AI_MANAGER_DATA=')).split('=', 1)[1])
-            with sqlite3.connect(data / 'manager.sqlite3') as conn:
+            with closing(sqlite3.connect(data / 'manager.sqlite3')) as conn, conn:
                 conn.execute('CREATE TABLE owner(id INTEGER, username TEXT)')
                 conn.execute('INSERT INTO owner VALUES(1,?)', (argv[-1],))
         return 0, ''
@@ -189,7 +190,7 @@ def test_syncthing_folder_path_in_use_refused(world):
 def test_existing_owner_not_replaced(world):
     plan = world.plan(True)
     plan.data.mkdir(parents=True)
-    with sqlite3.connect(plan.data / 'manager.sqlite3') as conn:
+    with closing(sqlite3.connect(plan.data / 'manager.sqlite3')) as conn, conn:
         conn.execute('CREATE TABLE owner(id INTEGER, username TEXT)')
         conn.execute("INSERT INTO owner VALUES(1,'boss')")
     receipt = pv.provision(world.plan(True))

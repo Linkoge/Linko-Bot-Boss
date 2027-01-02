@@ -20,9 +20,13 @@ class ExistingDatabase(Database):
     def connect(self):
         # mode=rw refuses missing databases. A bounded busy timeout makes a locked instance a visible error.
         conn = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=1)
-        install_history(conn)  # reads rows this instance has archived
-        conn.execute('PRAGMA foreign_keys=ON')
-        conn.execute(f'PRAGMA synchronous={synchronous(self.path)}')  # FULL unless disposable test data (db.py)
+        try:
+            install_history(conn)  # reads rows this instance has archived
+            conn.execute('PRAGMA foreign_keys=ON')
+            conn.execute(f'PRAGMA synchronous={synchronous(self.path)}')  # FULL unless disposable test data (db.py)
+        except BaseException:
+            conn.close()  # a locked or damaged instance is asked again and again; only close() frees the connection
+            raise
         return conn
 
 

@@ -66,3 +66,8 @@ Do: delete the disposable server's `login_attempts` rows before each sign-in, as
 When: adding a trigger that references a column introduced by migration.
 Symptom: a fixture recreating an older schema fails with `error in trigger ... after drop column`.
 Do: search tests for `DROP COLUMN` and keep those column references in the application transaction.
+
+### Unclosed SQLite connections use up descriptors (last helped 2027-01-02)
+When: code or a test opens `db.connect()` or `sqlite3.connect()`; `with sqlite3.connect(...)` only commits, and the garbage collector never frees a `db.connect()`.
+Symptom: unrelated tests fail in a parallel deploy suite with `[Errno 24] Too many open files` and pass alone.
+Do: `with closing(...)`, or `db.reading()` for a read; group `/proc/self/fd` by target to find the leak.

@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,7 @@ def current(repair):
 
 def app_db(repair):
     repair.data.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(repair.data / 'manager.sqlite3') as db:
+    with closing(sqlite3.connect(repair.data / 'manager.sqlite3')) as db, db:
         db.executescript('CREATE TABLE conversations(id TEXT PRIMARY KEY); '
                         "INSERT INTO conversations VALUES('origin'); "
                         'CREATE TABLE messages(id TEXT PRIMARY KEY, conversation_id TEXT, role TEXT, '
@@ -60,7 +61,7 @@ def test_launch_without_queue_or_database_and_deliver_after_recovery(repair, mon
     row['delivered'] = 0
     repair.save(row)
     repair.run()
-    with sqlite3.connect(repair.data / 'manager.sqlite3') as db:
+    with closing(sqlite3.connect(repair.data / 'manager.sqlite3')) as db, db:
         messages = db.execute('SELECT conversation_id,content FROM messages').fetchall()
     assert len(messages) == 3 and all(c == 'origin' for c, _ in messages)
     assert messages[-1][1].endswith('Host repaired')
@@ -181,7 +182,7 @@ def test_failed_delivery_after_recovery_and_bounded_delivery_error(repair, monke
     app_db(repair)
     monkeypatch.setattr(repair, 'healthy', lambda: True)
     repair.run()
-    with sqlite3.connect(repair.data / 'manager.sqlite3') as db:
+    with closing(sqlite3.connect(repair.data / 'manager.sqlite3')) as db, db:
         assert 'failed' in db.execute('SELECT content FROM messages ORDER BY rowid DESC').fetchone()[0]
         db.execute('DELETE FROM conversations')
     row = current(repair)
@@ -212,14 +213,14 @@ def test_watchdog_wakes_when_app_and_database_down_once_per_incident(repair, mon
 def test_watchdog_stuck_task_and_pending_owner_question(repair):
     repair.config.update(auto_detect=True, stuck_seconds=1)
     repair.save_worker_provider('codex')
-    with sqlite3.connect(repair.data / 'manager.sqlite3') as db:
+    with closing(sqlite3.connect(repair.data / 'manager.sqlite3')) as db, db:
         db.executescript('CREATE TABLE tasks(id,state,updated_at,lease_owner); CREATE TABLE events(task_id,created_at); '
                         'CREATE TABLE questions(execution_id,status); '
                         "INSERT INTO tasks VALUES('task','running',0,'worker'); "
                         "INSERT INTO questions VALUES('worker','pending');")
     repair.detect()
     assert not repair.records()
-    with sqlite3.connect(repair.data / 'manager.sqlite3') as db:
+    with closing(sqlite3.connect(repair.data / 'manager.sqlite3')) as db, db:
         db.execute('DELETE FROM questions')
     repair.run(lambda *a: 'Diagnosed stale task')
     assert current(repair)['key'].startswith('watchdog:stuck:task')

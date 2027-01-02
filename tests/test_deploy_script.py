@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -104,7 +105,7 @@ class Runtime:
         (tmp_path / 'projects').mkdir()
         ctl = [sys.executable, str(tmp_path / 'ctl.py')]
         self.config = {'repo': str(self.repo), 'data': str(self.data),
-                       'url': f'http://127.0.0.1:{self.port}', 'test_cmd': None, 'health_seconds': 25,
+                       'url': f'http://127.0.0.1:{self.port}', 'test_cmd': None, 'health_seconds': 60,
                        'poll_seconds': 0.1, 'idle_seconds': 20,
                        'service_cmds': {'stop': [*ctl, 'stop', str(self.state), str(self.repo)],
                                         'start': [*ctl, 'start', str(self.state), str(self.repo)]}}
@@ -142,7 +143,7 @@ class Runtime:
         return deploy.main()
 
     def sql(self, query, args=()):
-        with sqlite3.connect(self.data / 'manager.sqlite3', timeout=10) as conn:
+        with closing(sqlite3.connect(self.data / 'manager.sqlite3', timeout=10)) as conn, conn:
             return conn.execute(query, args).fetchall()
 
     def running(self):

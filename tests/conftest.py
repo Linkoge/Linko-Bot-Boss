@@ -100,6 +100,15 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.browser)
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown():
+    """Close the read connections that databases keep open, whoever still refers to them: each holds up to 3 descriptors,
+    and waiting for the (rare, see above) garbage collector ran long-lived xdist workers out of them (limit 1024)."""
+    yield
+    if module := sys.modules.get('ai_manager.db'):
+        module.close_idle_connections()
+
+
 def pytest_sessionfinish(session):
     config = session.config
     if config.getoption('markexpr') != 'smoke':

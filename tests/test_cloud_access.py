@@ -87,7 +87,8 @@ def events(db):
 
 
 def dump(db):
-    return '\n'.join(db.connect().iterdump())
+    with db.reading() as conn:
+        return '\n'.join(conn.iterdump())
 
 
 def act(db, op, project='p1', harness_id='zero', internal=False, restricted=False, conversation='c1', **request):

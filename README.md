@@ -2849,12 +2849,15 @@ any that fail again are *real* and fail it (the serial phase is rerun the same w
 Node ids come from pytest's junit `file`, which is relative to the invocation directory and may reach the repository through
 another path (a bind mount or symlink): `flaky.repo_path` maps them back to repository-relative ids, because the rerun cannot
 find a test by any other id. The rerun runs from the repository root. With the deploy's
-`AI_MANAGER_FLAKY_JOURNAL` set, each failure is appended to `<data dir>/flaky-journal.jsonl` (JSON lines: time, commit, test,
-error, `flaky`|`real`; a later green run appends `fixed` lines with the fix commit). A test flaky once is only journaled (and named
-in the deploy receipt); flaky twice within 14 days, it becomes one ready To-Do "Fix flaky test <id>" in the manager's
-To-Do/Fixes list (never again once archived). Each sync also removes an open automatic flaky To-Do none of whose tests met
-that threshold, unless it was edited or ever linked to a task; it is deleted rather than archived, so a later repeat creates
-it again. Main's Settings > Flaky tests lists the top 5.
+`AI_MANAGER_FLAKY_JOURNAL` set, each failure is appended to `<data dir>/flaky-journal.jsonl` (JSON lines: time, commit,
+run, test, error, `flaky`|`real`; a later green run appends `fixed` lines with the fix commit). `run` identifies the suite run;
+records without one belong to the same run when they share the commit and were written within a minute. A test flaky once is only
+journaled (and named in the deploy receipt). Flaky with the same error signature in 2 different runs within 14 days, it becomes
+one ready To-Do "Fix flaky test <id>" in the manager's To-Do/Fixes list (never again once archived); a body and a teardown error
+of one run count once, and different errors are not added up. The signature (`flaky.signature`) is the error without temporary
+paths, random names, numbers and hex ids; 3+ tests that repeat with the same one share one grouped To-Do. Each sync also removes
+an open automatic flaky To-Do none of whose tests met that threshold, unless it was edited or ever linked to a task; it is
+deleted rather than archived, so a later repeat creates it again. Main's Settings > Flaky tests lists the top 5.
 
 Fresh-machine setup, service environment, audio prerequisites, provider login, host repair,
 extra instances, updates and troubleshooting: [Installation guide](docs/INSTALL.md).

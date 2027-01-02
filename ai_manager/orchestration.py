@@ -29,6 +29,8 @@ from .repository import inspect_repository
 from .screenshots import screenshot
 from .todos import Todos
 
+log = logging.getLogger(__name__)
+
 MANAGER_TOOL = {
     "type": "function",
     "name": "manager_action",
@@ -599,7 +601,7 @@ class Scheduler:
         return scratch.cleanup(active, now=now)
 
     def flaky_todos(self):
-        """Main only: a test recorded flaky twice in 14 days becomes one ready To-Do in this application's own project."""
+        """Main only: keep the To-Dos about flaky tests in this application's own project (flaky.sync_todos)."""
         journal = self.db.path.parent / flaky.JOURNAL_NAME
         try:
             stamp = journal.stat().st_mtime_ns
@@ -608,9 +610,9 @@ class Scheduler:
         if self.restricted or stamp == getattr(self, "flaky_stamp", None):
             return []
         self.flaky_stamp = stamp
-        project = self.db.one("SELECT id FROM projects WHERE path=? AND status!='removed'",
-                              (str(Path(__file__).resolve().parents[1]),))
         try:
+            project = self.db.one("SELECT id FROM projects WHERE path=? AND status!='removed'",
+                                  (str(Path(__file__).resolve().parents[1]),))
             return flaky.sync_todos(self.db, Todos(self.db), project["id"]) if project else []
         except (ValueError, OSError, sqlite3.Error) as error:
             log.warning("flaky To-Do sync failed: %s", error)
@@ -648,7 +650,7 @@ class Scheduler:
                 self.error = ""
             except Exception as error:
                 self.error = str(error)[:1000]
-                logging.getLogger(__name__).exception("queue failed")
+                log.exception("queue failed")
             await asyncio.sleep(1)
 
     def start(self):

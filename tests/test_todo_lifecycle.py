@@ -56,7 +56,7 @@ def test_failed_task_returns_the_todo_with_a_note_and_it_can_start_again(client)
 
 def seed(app, project, journal, tests, error, now):
     for test in tests:
-        flaky.append(journal, [flaky.record(test, error.format(n=i), 'flaky', 'abc1234567', now=now - 5 * i)
+        flaky.append(journal, [flaky.record(test, error.format(n=i), 'flaky', f'abc123456{i}', now=now - 5 * i)
                                for i in (1, 2)])
 
 

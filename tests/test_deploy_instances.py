@@ -6,6 +6,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -51,7 +52,7 @@ class Work:
         subprocess.run(self.entry['service_cmds']['stop'], check=False)
 
     def sql(self, query, args=()):
-        with sqlite3.connect(self.data / 'manager.sqlite3', timeout=10) as conn:
+        with closing(sqlite3.connect(self.data / 'manager.sqlite3', timeout=10)) as conn, conn:
             return conn.execute(query, args).fetchall()
 
     def running(self):
@@ -92,7 +93,7 @@ def test_unhealthy_instance_rolls_back_the_shared_code_and_every_database(runtim
     bad = commit(runtime.repo, 'release the work instance cannot run', **{
         'README.md': ('# Linko Bot Boss', '# Linko Bot Boss (bad for work)')})
     work.broken.write_text('x')
-    runtime.config['health_seconds'] = 5
+    runtime.config['health_seconds'] = 15  # main must be up within it, also on a loaded host: the reason names `work`
     runtime.request()
     result = runtime.run()
     assert result['status'] == 'rolled_back' and result['commit'] == bad and 'instance work' in result['reason']

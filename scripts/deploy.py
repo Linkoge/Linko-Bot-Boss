@@ -407,14 +407,14 @@ class Deploy:
 
     # ---- idle, holds, health -------------------------------------------------------------------------------------
     def query(self, sql, args=()):
-        with sqlite3.connect(f'file:{self.db}?mode=ro', uri=True, timeout=10) as conn:
+        with closing(sqlite3.connect(f'file:{self.db}?mode=ro', uri=True, timeout=10)) as conn:
             return conn.execute(sql, args).fetchone()
 
     def busy(self):
         # One SQLite snapshot; queued/held/retry-waiting tasks are durable, not active writers.
         busy = {}
         for label, db in self.databases():
-            with sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10) as conn:
+            with closing(sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10)) as conn:
                 conn.execute('BEGIN')
                 busy.update({label + name: n for name, sql in IDLE.items() if (n := conn.execute(sql).fetchone()[0])})
         if self.root_files and root_update.status().get('applying'):
@@ -432,7 +432,7 @@ class Deploy:
         }
         found = {}
         for label, db in self.databases():
-            with sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10) as conn:
+            with closing(sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10)) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute('BEGIN')
                 found.update({label + name: [dict(row) for row in conn.execute(sql)] for name, sql in checks.items()})
@@ -787,7 +787,7 @@ class Deploy:
             self.service('stop')
             pids = []
             for _, db in self.databases():
-                with sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10) as conn:
+                with closing(sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10)) as conn:
                     pids += conn.execute('SELECT pid,process_start FROM executions WHERE pid IS NOT NULL').fetchall()
             def process_start(pid):
                 try:

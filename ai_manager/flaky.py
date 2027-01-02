@@ -3,8 +3,8 @@
 * `failures(xml)` reads pytest's junitxml (`-o junit_family=xunit1`) into [(node id, one-line error)].
 * `decide(first, rerun)` is the rerun decision: tests that fail again on the serial rerun are real, the others flaky.
 * The journal (<data dir>/flaky-journal.jsonl, never in the repository) is append-only JSON lines: one record per
-  failure {time, commit, test, error, kind: flaky|real}, and later {time, test, kind: 'fixed', fix_commit} lines.
-* `sync_todos` turns a test recorded flaky REPEAT time(s) within DAYS days into one ready To-Do "Fix flaky test <id>";
+  failure {time, commit, run, test, error, kind: flaky|real} (`run`: one id per suite run), and later {time, test, kind: 'fixed', fix_commit} lines.
+* `sync_todos` turns a test flaky with the same error signature in REPEAT suite runs within DAYS days into one ready To-Do "Fix flaky test <id>";
   GROUP+ such tests sharing an error signature become one grouped To-Do; a later 'fixed' record archives them.
   An open automatic To-Do below that threshold that nobody used is removed (`remove_unrepeated`).
 """
@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -21,6 +22,7 @@ COMMIT_ENV = 'AI_MANAGER_FLAKY_COMMIT'
 REPEAT, DAYS, GROUP = 2, 14, 3  # a one-off pass-on-rerun is only journaled: a To-Do for each one filled the owner's list
 TITLE = 'Fix flaky test '
 ERROR_LENGTH = 200
+RUN_GAP = 60  # seconds; a run writes all its records at once, and a full suite takes minutes
 
 
 def one_line(text):
@@ -104,8 +106,14 @@ def append(path, records):
     os.chmod(path, 0o600)
 
 
-def record(test, error, kind, commit='', now=None):
-    return {'time': now if now is not None else time.time(), 'commit': commit, 'test': test, 'error': error, 'kind': kind}
+def new_run():
+    return uuid.uuid4().hex
+
+
+def record(test, error, kind, commit='', now=None, run=None):
+    """`run` identifies the suite run: a test can fail more than once in one (its body and its teardown)."""
+    return {'time': now if now is not None else time.time(), 'commit': commit, 'test': test, 'error': error, 'kind': kind,
+            **({'run': run} if run else {})}
 
 
 def read(path):
@@ -149,27 +157,79 @@ def top(records, limit=5):
     return sorted(seen.values(), key=lambda e: (-e['count'], -e['last_seen'], e['test']))[:limit]
 
 
-def offenders(records, now=None):
-    """{test: its flaky records} for tests flaky REPEAT+ times in the last DAYS days."""
-    since = (now if now is not None else time.time()) - DAYS * 86400
+def runs(items):
+    """These records grouped by the suite run that wrote them, oldest first. A record without a `run` id (written before
+    there was one) belongs to the same run as the previous one of its commit at most RUN_GAP seconds earlier."""
+    found, latest = {}, {}
+    for item in sorted(items, key=lambda r: r.get('time', 0)):
+        key, at = item.get('run'), item.get('time', 0)
+        if not key:
+            commit = item.get('commit', '')
+            key, before = latest.get(commit, (None, 0))
+            if key is None or at - before > RUN_GAP:
+                key = (commit, at)
+            latest[commit] = key, at
+        found.setdefault(key, []).append(item)
+    return list(found.values())
+
+
+def repeats(items):
+    """The flaky records of one test that repeat: those sharing one error signature in REPEAT suite runs within DAYS days
+    of each other (the latest such signature), else []. Different errors are different problems and never add up."""
+    alike, best = {}, []
+    for item in items:
+        if item['kind'] == 'flaky':
+            alike.setdefault(signature(item.get('error')), []).append(item)
+    for same in alike.values():
+        times = [run[0].get('time', 0) for run in runs(same)]
+        if any(last - first <= DAYS * 86400 for first, last in zip(times, times[REPEAT - 1:])):
+            best = max(best, same, key=lambda found: max((i.get('time', 0) for i in found), default=0))
+    return best
+
+
+def by_test(records, since):
     grouped = {}
     for item in records:
-        if item['kind'] == 'flaky' and item.get('time', 0) >= since:
+        if item.get('time', 0) >= since:
             grouped.setdefault(item['test'], []).append(item)
-    return {test: items for test, items in grouped.items() if len(items) >= REPEAT}
+    return grouped
+
+
+def offenders(records, now=None):
+    """{test: its repeating flaky records (see repeats)} over the last DAYS days."""
+    recent = by_test(records, (now if now is not None else time.time()) - DAYS * 86400)
+    return {test: found for test, items in recent.items() if (found := repeats(items))}
 
 
 def details(test, items):
+    found = runs(items)
     rows = '\n'.join(time.strftime('- %Y-%m-%d %H:%M UTC', time.gmtime(i['time'])) + f" commit {i.get('commit', '')[:10] or '?'}: {i.get('error', '')}"
-                     for i in sorted(items, key=lambda r: r['time']))
+                     for i in (run[0] for run in found))
     return (f'The deploy suite reran `{test}` serially after it failed in the parallel phase and it passed, '
-            f'{len(items)} times in {DAYS} days. Find why it is order- or load-dependent and make it deterministic '
-            f'(see AGENTS.md "Known pitfalls"). Do not weaken or skip it.\n\nRecords:\n{rows}')
+            f'with the same error in {len(found)} suite runs in {DAYS} days. Find why it is order- or load-dependent and '
+            f'make it deterministic (see AGENTS.md "Known pitfalls"). Do not weaken or skip it.\n\nRecords:\n{rows}')
+
+
+# Parts of an error that differ between runs or tests although the failure is the same (matched in lower case).
+PATH = r"""[^\s'":,()]"""
+PYTEST_DIR = re.compile(rf"/(?:{PATH}*/)?pytest-of-[^/\s]+/pytest-\d+(?:/popen-gw\d+)?(?:/[\w.-]*\d(?=/|(?!{PATH})))?")
+TEMP_ROOT = re.compile(rf"/(?:{PATH}*/)?(?:linko-tmp|tmp|temp)/")
+# tempfile's names: a prefix and 8 random characters. Without a digit (1 in 16) they look like a word, so those count only
+# as a directory inside a temporary one.
+RANDOM_NAME = re.compile(r'(?<=-)(?=[a-z_]*\d)[a-z0-9_]{8}(?![\w-])|\btmp[a-z0-9_]{8}\b')
+RANDOM_DIR = re.compile(r'(?<=-)[a-z_]{8}(?=/)')
+NUMBER = re.compile(r'0x[0-9a-f]+|\b(?=[a-f]*\d)[0-9a-f]{7,}\b|\d+')
 
 
 def signature(error):
-    """The error with numbers and hex ids blanked, so tests that fail the same way share one signature."""
-    return re.sub(r'0x[0-9a-f]+|\d+', '#', (error or '').lower()).strip()[:120]
+    """The error with temporary paths, random names, numbers and hex ids blanked, so that failing the same way gives one
+    signature in every run and every test."""
+    text = (error or '').lower()
+    if len(text) >= ERROR_LENGTH:
+        text = re.sub(r'(?<=/)[^/\s]*$', '', text)  # a name cut in half by one_line
+    text = TEMP_ROOT.sub('<tmp>/', PYTEST_DIR.sub('<tmp>', text))
+    text = re.sub(rf'<tmp>{PATH}*', lambda path: RANDOM_DIR.sub('#', path[0]), RANDOM_NAME.sub('#', text))
+    return NUMBER.sub('#', text).strip()[:120]
 
 
 def group_details(sig, tests, offending):
@@ -214,14 +274,8 @@ def archive_fixed(db, project_id, records):
     return done
 
 
-def repeated(times):
-    """Whether REPEAT of these times fall within DAYS days of each other."""
-    times = sorted(times)
-    return any(last - first <= DAYS * 86400 for first, last in zip(times, times[REPEAT - 1:]))
-
-
 def remove_unrepeated(db, project_id, records):
-    """Delete open automatic flaky To-Dos none of whose tests ever met the threshold, if nobody used them.
+    """Delete open automatic flaky To-Dos none of whose tests ever met the threshold (see repeats), if nobody used them.
 
     Judged from DAYS days before the To-Do was created, so a justified one does not expire as time passes. Used means
     edited (updated_at moved; starting one does that too) or ever linked to a task. The row is deleted, not archived:
@@ -229,13 +283,11 @@ def remove_unrepeated(db, project_id, records):
     if not records:
         return  # a missing or unreadable journal proves nothing
     unused = ("archived_at IS NULL AND task_id IS NULL AND last_task_id IS NULL AND source_task_id IS NULL "
-              "AND auto>0 AND updated_at=created_at")
+              "AND auto>0 AND kind='ready' AND updated_at=created_at")
     for row in db.all(f"SELECT id,title,details,created_at FROM todos WHERE project_id=? AND {unused} "
                       "AND title LIKE 'Fix flaky test%'", (project_id,)):
-        since = row['created_at'] - DAYS * 86400
-        if any(repeated([r.get('time', 0) for r in records
-                         if r['kind'] == 'flaky' and r['test'] == test and r.get('time', 0) >= since])
-               for test in named_tests(row)):
+        judged = by_test(records, row['created_at'] - DAYS * 86400)
+        if any(repeats(judged.get(test, [])) for test in named_tests(row)):
             continue
         with db.transaction() as conn:
             if conn.execute(f"DELETE FROM todos WHERE id=? AND {unused}", (row['id'],)).rowcount:

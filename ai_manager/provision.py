@@ -31,6 +31,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -512,7 +513,7 @@ class OwnerLogin(Step):
         db = self.plan.data / "manager.sqlite3"
         if db.is_file():
             try:
-                with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5) as conn:
+                with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as conn:
                     row = conn.execute("SELECT username FROM owner").fetchone()
             except sqlite3.Error:
                 row = None
@@ -685,7 +686,7 @@ def known_hostnames(data):
     if not db or not db.is_file():
         return frozenset()
     try:
-        with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5) as conn:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as conn:
             rows = conn.execute("SELECT name, domain FROM onboarding WHERE domain != ''").fetchall()
     except sqlite3.Error:
         return frozenset()

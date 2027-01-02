@@ -6,6 +6,7 @@ request files as the service); the service and scripts/deploy.py are the real on
 import asyncio
 import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 from test_core import PASS, Lab
@@ -34,7 +35,7 @@ class Flow:
         deploy_script.atomic(runtime.data / 'deploy' / 'installed.json', runtime.config)
         self.pipeline = Pipeline(self.db, registry)
         # scripts/deploy.py reads the service database for the project status.
-        with sqlite3.connect(runtime.data / "manager.sqlite3") as conn:
+        with closing(sqlite3.connect(runtime.data / "manager.sqlite3")) as conn, conn:
             conn.execute("INSERT INTO projects(id,name,path,agent_id,created_at,updated_at) VALUES(?,?,?,?,1,1)",
                          (self.project["id"], "live", str(runtime.repo), "agent"))
         self.lab = Lab()

@@ -5,6 +5,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 import weakref
@@ -217,21 +218,37 @@ def new_id() -> str:
 
 
 IDLE_CONNECTIONS = 2  # read connections kept open per Database
+_databases, _databases_lock = weakref.WeakSet(), threading.Lock()  # every Database that may keep some
 
 
 def _close_idle(idle):
-    while idle:
-        idle.pop()[0].close()
+    while True:
+        try:
+            conn, _ = idle.pop()  # taken out first: a concurrent read never gets a connection that is being closed
+        except IndexError:
+            return
+        conn.close()
+
+
+def close_idle_connections():
+    """Close the kept read connections of every Database in this process (the test suite does so after each test)."""
+    with _databases_lock:
+        databases = list(_databases)
+    for db in databases:
+        db.close_idle()
 
 
 class Database:
     _idle = None  # stays so where __init__ is skipped (ExistingDatabase): every read opens and closes its own
+    _closed = False
 
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._idle = []  # (connection, identity of the file it opened), for reading()
-        weakref.finalize(self, _close_idle, self._idle)
+        weakref.finalize(self, _close_idle, self._idle)  # a fallback: collection may come late or never, so owners call close()
+        with _databases_lock:
+            _databases.add(self)
         with closing(self.connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
@@ -435,10 +452,14 @@ class Database:
     def connect(self, **options):
         wait = _busy.get()
         conn = sqlite3.connect(self.path, timeout=wait, **options)
-        install_history(conn)
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
-        conn.execute(f"PRAGMA synchronous={synchronous(self.path)}")
+        try:
+            install_history(conn)  # its functions refer to conn: from here on only close() frees it, never the garbage collector
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
+            conn.execute(f"PRAGMA synchronous={synchronous(self.path)}")
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     @contextmanager
@@ -465,10 +486,16 @@ class Database:
         with self.transaction() as conn:
             conn.execute(sql, params)
 
-    def close(self):
+    def close_idle(self):
         """Close the kept read connections; the next read opens a new one."""
         if self._idle is not None:
             _close_idle(self._idle)
+
+    def close(self):
+        """Keep no read connection from now on. A thread that outlives the application can still read: it opens and closes
+        its own."""
+        self._closed = True
+        self.close_idle()
 
     @contextmanager
     def reading(self):
@@ -490,19 +517,20 @@ class Database:
             conn = None
         if conn is None:
             conn = self.connect(check_same_thread=False)
-        else:
-            conn.execute(f"PRAGMA busy_timeout={int(_busy.get() * 1000)}")
         try:
+            conn.execute(f"PRAGMA busy_timeout={int(_busy.get() * 1000)}")  # this read's own wait
             yield conn
             if conn.in_transaction:  # closing used to discard a write made through all()
                 conn.rollback()
         except BaseException:
             conn.close()
             raise
-        if len(self._idle) < IDLE_CONNECTIONS:
-            self._idle.append((conn, identity))
-        else:
+        if self._closed or len(self._idle) >= IDLE_CONNECTIONS:
             conn.close()
+            return
+        self._idle.append((conn, identity))
+        if self._closed:  # closed since the check above
+            self.close_idle()
 
     def all(self, sql: str, params=()) -> list[dict]:
         with self.reading() as conn:

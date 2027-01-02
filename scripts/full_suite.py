@@ -115,8 +115,9 @@ def main(args):
                 last += f' ({len(hard)} still failing on the serial rerun)' if still is not None else ' (the rerun reported nothing)'
             real += items
             failed.append(f'{name} phase: {last}')
-        flaky.append(journal, [flaky.record(n, e, 'flaky', commit) for n, e in flaked]
-                     + [flaky.record(n, e, 'real', commit) for n, e in real])
+        this = flaky.new_run()
+        flaky.append(journal, [flaky.record(n, e, 'flaky', commit, run=this) for n, e in flaked]
+                     + [flaky.record(n, e, 'real', commit, run=this) for n, e in real])
     if flaked:
         print('\n'.join([FLAKY, *flaky.failure_lines(flaked)]))
     if real:

@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import time
 import zipfile
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 from xml.parsers import expat
 
@@ -107,7 +107,7 @@ def native_image(item):
 def backup_attachments(data_dir, database_snapshot, destination):
     """Copy exactly the immutable uploads referenced by an already verified DB snapshot."""
     destination.mkdir(mode=0o700)
-    with sqlite3.connect(database_snapshot) as snapshot:
+    with closing(sqlite3.connect(database_snapshot)) as snapshot:
         items = [json.loads(row[0]) for row in snapshot.execute("SELECT value FROM settings WHERE key LIKE 'attachment:%'")]
     for item in items:
         name = item['stored_name']
