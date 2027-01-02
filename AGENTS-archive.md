@@ -144,3 +144,8 @@ Do: update the label list, focus steps and height bound in the same commit; run 
 When: a deploy repair round arrives and main's last commit is "Merge task; preserve user files and save AI versions".
 Symptom: the full suite fails (receipt names no test) because main kept the other task's file and saved yours as `<name> (AI version).<ext>`.
 Do: `git log -1 --format=%B <base>` lists the copies; merge each into the real file (keep both tasks' tests) and delete the copy.
+
+### app.js also runs without its companion scripts (last helped 2026-12-26; archived 2027-01-02)
+When: `ai_manager/static/app.js` calls a function defined in another static script.
+Symptom: `test_provider_usage_display_and_send_independence` fails with `CalledProcessError` from `node -e`; browser tests pass.
+Do: guard the call with `typeof name==='function'` and run the non-browser tests that start `node`.

@@ -37,11 +37,6 @@ When: you change the parameters of a function that tests monkeypatch, or a turn 
 Symptom: turn checks pass, then the full suite fails with `positional arguments but`, `KeyError: 'fixture-title-` or an extra thread.
 Do: grep all of `tests/` for `setattr(<module>, '<name>'` and `FakeServer`, run those files; let `tests/fake_codex.py` answer title calls.
 
-### app.js also runs without its companion scripts (last helped 2026-12-26)
-When: `ai_manager/static/app.js` calls a function defined in another static script.
-Symptom: `test_provider_usage_display_and_send_independence` fails with `CalledProcessError` from `node -e`; browser tests pass.
-Do: guard the call with `typeof name==='function'` and run the non-browser tests that start `node`.
-
 ### A test server with the Main role probes the real tailnet (last helped 2027-01-01)
 When: a disposable server runs with `AI_MANAGER_MACHINE_ROLE=main`.
 Symptom: the machine list gains this host's real peers, e.g. `Actual value: Ma` where a one-letter label was expected.
@@ -52,7 +47,7 @@ When: you run `visual.py evidence add` after a `cd` out of the workspace.
 Symptom: the `visual` check fails with `there is no image in .linko-work/evidence/` although the command listed the files.
 Do: run it from the workspace root with absolute image paths, then check `ls .linko-work/evidence`.
 
-### Deploy-install tests need an owned checkout (last helped 2026-12-29)
+### Deploy-install tests need an owned checkout (last helped 2027-01-02)
 When: a worker runs `tests/test_self_update.py` or `tests/test_version_browser.py` in its own worktree.
 Symptom: `This user does not own the checkout; install deploy as its owner`, or a wait on `deploy_installed===true` times out.
 Do: copy the tracked files into a fresh `mktemp -d` Git repo and run those files there; do not change the tests.
